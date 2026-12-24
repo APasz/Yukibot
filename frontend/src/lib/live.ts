@@ -136,6 +136,8 @@ export function watchLive(options: LiveOptions) {
   void connect();
   return {
     retry,
+    // A connected stream may be reporting an offline node. Request a fresh snapshot.
+    refresh: connect,
     pause() {
       if (paused || stopped) return;
       paused = true;

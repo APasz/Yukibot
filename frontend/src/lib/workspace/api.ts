@@ -1,6 +1,7 @@
 import type { paths } from '../../generated/api';
 
 export const workspacePath = '/api/workspace/{node_name}/{app_name}';
+export const updatePath = `${workspacePath}/update` as const;
 export const propertiesPath = `${workspacePath}/properties` as const;
 export const settingsPath = `${workspacePath}/settings` as const;
 export const modsPath = `${workspacePath}/mods` as const;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { branchKind, orderedBranches } from './releases';
 import {
   changeInstallProfile,
   changeFactorioAccess,
@@ -7,9 +8,7 @@ import {
   selectFactorioCredentialSource,
   clearInstallSecrets,
   installDraft,
-  installBranches,
   installFields,
-  installBranchKind,
   installerSteps,
   installRequest,
   refreshInstallDraft,
@@ -55,9 +54,13 @@ describe('installer drafts', () => {
         },
         { branch_id: 'v2.6', label: 'Version 2.6 Stable' },
       ];
-      expect(
-        installBranches({ ...recipe, scope, branches }).map((branch) => branch.branch_id),
-      ).toEqual(['public', experimentalBranchId, 'v3.5', 'temporary_1_56', 'v2.6']);
+      expect(orderedBranches(branches).map((branch) => branch.branch_id)).toEqual([
+        'public',
+        experimentalBranchId,
+        'v3.5',
+        'temporary_1_56',
+        'v2.6',
+      ]);
       expect(branches[0]?.branch_id).toBe('v3.5');
     },
   );
@@ -73,7 +76,7 @@ describe('installer drafts', () => {
     ['temporary_1_56', 'Temporary 1.56', 'pinned'],
     ['x86-64', 'Chromium', 'named'],
   ] as const)('classifies %s (%s) as %s', (branch_id, label, kind) => {
-    expect(installBranchKind({ branch_id, label })).toBe(kind);
+    expect(branchKind({ branch_id, label })).toBe(kind);
   });
 
   it('marks overhaul versions as pinned and leaves an unavailable selection unclassified', () => {

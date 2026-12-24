@@ -8,7 +8,8 @@ import tarfile
 import threading
 import unittest
 import zipfile
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from modmux.models import ModID, Provider
 
+from _discord import App_Bound
 from apps._app import AppVersionSource
 from apps._config import (
     App_Config,
@@ -29,8 +31,12 @@ from apps._config import (
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._mod import Mod_Manager
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
+from apps._rcon import RconClient
+from apps._release_cache import ReleaseCache
+from apps._tailer import Tailer
 from apps._updater import UpdateGuard
 from apps._update_models import (
+    AppUpdateBranchState,
     AppUpdateOperationKind,
     AppUpdateProviderKind,
     AppUpdateState,
@@ -52,8 +58,6 @@ from apps.factorio import (
     Provider_FactorioEvolution,
     Provider_FactorioMapAge,
     Receiver,
-    _ensure_factorio_binary_executable,
-    _factorio_download_archive_path,
     _factorio_latest_headless_versions,
     _factorio_mod_portal_metadata,
     _factorio_mod_portal_release_from_mapping,
@@ -77,7 +81,11 @@ from apps.factorio import (
     resolve_factorio_mod_portal_candidates,
 )
 from apps.factorio.node_api import build_factorio_generation_state
-from apps.factorio.releases import require_factorio_release
+from apps.factorio.releases import (
+    _ensure_factorio_binary_executable,
+    _factorio_download_archive_path,
+    require_factorio_release,
+)
 from checks.factorio_helpers import factorio_app
 from checks.update_helpers import reviewed_target, start_update
 
@@ -201,8 +209,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             app = object.__new__(Factorio)
             app.directory = directory
             app.friendly = "Factorio Alpha"
-            app.process = MagicMock()
-            app.process.poll.return_value = None
+            app.process = MagicMock(poll=MagicMock(return_value=None))
             app._map_exchange_lock = asyncio.Lock()
 
             async def send(_command: str) -> None:
@@ -218,21 +225,22 @@ class FactorioVersionDetectionTests(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-            app._relay = SimpleNamespace(send=AsyncMock(side_effect=send))
+            relay_send = AsyncMock(side_effect=send)
+            app._relay = MagicMock(spec=RconClient, send=relay_send)
 
             imported = asyncio.run(app.import_map_exchange_string(">>>eA==<<<"))
             output_removed = not (directory / "script-output" / "yukibot-map-exchange-settings.json").exists()
 
         self.assertEqual(imported.map_gen_settings, {"seed": 7})
         self.assertEqual(imported.map_settings, {"enemy_evolution": {"enabled": False}})
-        app._relay.send.assert_awaited_once()
+        relay_send.assert_awaited_once()
         self.assertTrue(output_removed)
 
+    @patch.object(Factorio, "yuki_bridge_enabled", True)
     def test_running_map_exchange_string_uses_yuki_bridge_mapgen_snapshot(self) -> None:
         app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
-        app._factorio_yuki_bridge_enabled = True
         app._bridge_map_exchange_string = ">>>eA==<<<"
 
         map_exchange_string = asyncio.run(app.running_map_exchange_string())
@@ -240,11 +248,11 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         self.assertTrue(app.running_map_exchange_available)
         self.assertEqual(map_exchange_string, ">>>eA==<<<")
 
+    @patch.object(Factorio, "yuki_bridge_enabled", True)
     def test_running_map_exchange_string_requires_bridge_snapshot(self) -> None:
         app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
-        app._factorio_yuki_bridge_enabled = True
         app._bridge_map_exchange_string = None
 
         self.assertFalse(app.running_map_exchange_available)
@@ -255,7 +263,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
-        app._factorio_yuki_bridge_enabled = False
+        app.mods = None
 
         with self.assertRaisesRegex(RuntimeError, "requires yuki-bridge 1.2.0"):
             asyncio.run(app.running_map_exchange_string())
@@ -1311,6 +1319,37 @@ class FactorioVersionDetectionTests(unittest.TestCase):
 
 
 class FactorioUpdaterTests(unittest.TestCase):
+    def test_headless_listing_is_shared_and_failed_refresh_can_retry_immediately(self) -> None:
+        async def exercise(root: Path) -> None:
+            first = Factorio_Updater(_FakeFactorioUpdateApp(root / "first"))
+            second = Factorio_Updater(_FakeFactorioUpdateApp(root / "second"))
+            _write_factorio_metadata(first.app.directory, "2.0.66")
+            _write_factorio_metadata(second.app.directory, "2.0.68")
+            releases = {FactorioUpdateBranch.STABLE: (2, 0, 67)}
+            latest = {FactorioUpdateBranch.STABLE: (2, 0, 68)}
+            with (
+                patch.object(Factorio_Updater, "_release_cache", ReleaseCache[tuple[AppUpdateBranchState, ...]]()),
+                patch.object(Factorio_Updater, "fetch_latest_versions", side_effect=[releases, TimeoutError, latest]) as fetch,
+                patch("apps._release_cache.monotonic", return_value=0) as clock,
+            ):
+                await first.check_releases(manual=False)
+                await second.check_releases(manual=True)
+                fetch.assert_awaited_once()
+                self.assertFalse(first.info().branches[0].confirm_downgrade)
+                self.assertTrue(second.info().branches[0].confirm_downgrade)
+                clock.return_value = 15 * 60
+                await second.check_releases(manual=True)
+                self.assertIsNotNone(second.catalogue().blocked)
+                self.assertEqual(second.catalogue().checked_at_unix_ms, first.catalogue().checked_at_unix_ms)
+                await second.check_releases(manual=False)
+                self.assertIsNone(second.catalogue().blocked)
+                await first.check_releases(manual=False)
+                self.assertEqual(first.info().branches[0].version, "2.0.68")
+                self.assertEqual(fetch.await_count, 3)
+
+        with TemporaryDirectory() as directory, patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
+            asyncio.run(exercise(Path(directory)))
+
     def test_cancellation_finishes_the_archive_worker_before_releasing_its_lock(self) -> None:
         async def run(root: Path) -> None:
             app = _FakeFactorioUpdateApp(root)
@@ -1350,7 +1389,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                     release.set()
                     await asyncio.gather(task, return_exceptions=True)
                     if competing._held_scope_update_lock is not None:
-                        competing._release_scope_update_lock()
+                        competing._release_provider()
                 self.assertEqual(app.applied_versions[-1], AppVersion(main="2.1.25"))
                 self.assertEqual(updater.status().state, AppUpdateState.SUCCEEDED)
                 self.assertFalse(archive.exists())
@@ -1396,18 +1435,18 @@ class FactorioUpdaterTests(unittest.TestCase):
         self.assertEqual(archive_path, Path("/tmp/erinbot/factorio-experimental-linux64-2.0.68.tar.xz"))
 
     def test_factorio_downloads_follow_the_selected_architecture(self) -> None:
+        async def chunks(_size: int) -> AsyncIterator[bytes]:
+            yield b"release"
+
         async def download() -> None:
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
                 updater = Factorio_Updater(_FakeFactorioUpdateApp(root))
                 for target, download_target in ((LINUX_X86_64, "linux64"), (LINUX_ARM64, "linux-arm64")):
                     for branch in FactorioUpdateBranch:
-                        response = MagicMock(status=200, content_length=7)
-                        response.__aenter__.return_value = response
-                        response.content.iter_chunked.return_value.__aiter__.return_value = [b"release"]
-                        session = MagicMock()
-                        session.__aenter__.return_value = session
-                        session.get.return_value = response
+                        response = SimpleNamespace(status=200, content_length=7, content=SimpleNamespace(iter_chunked=chunks))
+                        get = MagicMock(return_value=nullcontext(response))
+                        session = nullcontext(SimpleNamespace(get=get))
                         with (
                             self.subTest(target=target, branch=branch),
                             patch.object(AppPlatform, "current", return_value=target),
@@ -1415,7 +1454,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                             patch("apps.factorio.aiohttp.ClientSession", return_value=session),
                         ):
                             archive = await updater.download_release(branch=branch, version_text="2.1.25")
-                            session.get.assert_called_once_with(
+                            get.assert_called_once_with(
                                 f"https://factorio.com/get-download/2.1.25/headless/{download_target}"
                             )
                             self.assertEqual(archive.name, f"factorio-{branch.value}-{download_target}-2.1.25.tar.xz")
@@ -1798,7 +1837,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "scope `factorio`"):
                     second._reserve_provider(AppUpdateOperationKind.VERIFY)
             finally:
-                first._release_scope_update_lock()
+                first._release_provider()
 
     def test_installing_an_arm_release_preserves_the_expected_binary_permissions(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -1994,143 +2033,71 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
                 return True
 
         bridge_mod = object.__new__(_BridgeMod)
-        bridge_mod.cfg = SimpleNamespace(enabled=True)
-        bridge_mod._detected_metadata = FactorioModMetadata(name="yuki-bridge")
         bridge_mod.name = "yuki-bridge_1.2.3.zip"
+        bridge_mod.cfg = Mod_Config(name=bridge_mod.name, directory=Path("."))
+        bridge_mod._detected_metadata = FactorioModMetadata(name="yuki-bridge")
         bridge_mod.friendly = "Yuki Bridge"
-        app = cast(Any, object.__new__(Factorio))
-        app.mods = SimpleNamespace(list_mods=lambda state=None: [bridge_mod])
+        app = object.__new__(Factorio)
+        app.mods = MagicMock(spec=Mod_Manager, list_mods=MagicMock(return_value=[bridge_mod]))
 
         self.assertTrue(app.yuki_bridge_enabled)
 
-    async def test_receiver_prefers_shout_without_script_fallback(self) -> None:
-        relay = SimpleNamespace(send=AsyncMock(return_value=None))
-        app = cast(Any, object.__new__(Factorio))
-        app._relay = relay
-        app._factorio_yuki_bridge_enabled = False
-        receiver = Receiver(app)
-        payload = SimpleNamespace(
-            alias="DiscordUser",
-            content="Hello \"factory\"",
-            urls=(),
-            files=(),
-            content_for_app=lambda _app: "Hello \"factory\"",
-        )
-
-        await receiver.send(payload)
-
-        relay.send.assert_awaited_once_with("/shout DiscordUser: Hello 'factory'")
-
-    async def test_receiver_prefers_yuki_bridge_say_without_shout_fallback(self) -> None:
-        relay = SimpleNamespace(send=AsyncMock(return_value=None))
-        app = cast(Any, object.__new__(Factorio))
-        app._relay = relay
-        app._factorio_yuki_bridge_enabled = True
-        receiver = Receiver(app)
-        payload = SimpleNamespace(
-            alias="DiscordUser",
-            content="Hello \"factory\"",
-            urls=(),
-            files=(),
-            content_for_app=lambda _app: "Hello \"factory\"",
-        )
-
-        await receiver.send(payload)
-
-        relay.send.assert_awaited_once_with('/yuki say DiscordUser|Hello "factory"')
-
-    async def test_receiver_falls_back_to_silent_command_for_failed_shout(self) -> None:
-        relay = SimpleNamespace(send=AsyncMock(side_effect=("Unknown command: /shout", None)))
-        app = cast(Any, object.__new__(Factorio))
-        app._relay = relay
-        app.cfg = SimpleNamespace(factorio_chat_relay_use_shout=True, rcon_requires_online_players=False)
-        app._factorio_yuki_bridge_enabled = False
-        receiver = Receiver(app)
-        payload = SimpleNamespace(
-            alias="DiscordUser",
-            content="Line one\nLine two",
-            urls=(),
-            files=(),
-            content_for_app=lambda _app: "Line one\nLine two",
-        )
-
-        await receiver.send(payload)
-
-        self.assertEqual(relay.send.await_count, 2)
-        self.assertEqual(relay.send.await_args_list[0].args, ("/shout DiscordUser: Line one Line two",))
-        self.assertEqual(
-            relay.send.await_args_list[1].args,
-            ('/silent-command game.print("DiscordUser: Line one Line two")',),
-        )
-
-    async def test_receiver_falls_back_to_shout_for_failed_yuki_bridge_say(self) -> None:
-        relay = SimpleNamespace(send=AsyncMock(side_effect=("Usage: /yuki say Speaker|message", None)))
-        app = cast(Any, object.__new__(Factorio))
-        app._relay = relay
-        app.cfg = SimpleNamespace(factorio_chat_relay_use_shout=True, rcon_requires_online_players=False)
-        app._factorio_yuki_bridge_enabled = True
-        receiver = Receiver(app)
-        payload = SimpleNamespace(
-            alias="DiscordUser",
-            content="Line one\nLine two",
-            urls=(),
-            files=(),
-            content_for_app=lambda _app: "Line one\nLine two",
-        )
-
-        await receiver.send(payload)
-
-        self.assertEqual(relay.send.await_count, 2)
-        self.assertEqual(relay.send.await_args_list[0].args, ("/yuki say DiscordUser|Line one Line two",))
-        self.assertEqual(relay.send.await_args_list[1].args, ("/shout DiscordUser: Line one Line two",))
-
-    async def test_receiver_uses_silent_command_when_shout_disabled(self) -> None:
-        relay = SimpleNamespace(send=AsyncMock(return_value=None))
-        app = cast(Any, object.__new__(Factorio))
-        app._relay = relay
-        app.cfg = SimpleNamespace(factorio_chat_relay_use_shout=False, rcon_requires_online_players=False)
-        receiver = Receiver(app)
-        payload = SimpleNamespace(
-            alias="DiscordUser",
-            content="Line one\nLine two",
-            urls=(),
-            files=(),
-            content_for_app=lambda _app: "Line one\nLine two",
-        )
-
-        await receiver.send(payload)
-
-        relay.send.assert_awaited_once_with('/silent-command game.print("DiscordUser: Line one Line two")')
-
-    async def test_receiver_skips_rcon_when_player_gate_has_no_online_players(self) -> None:
-        relay = SimpleNamespace(send=AsyncMock(return_value=None))
-        app = cast(Any, object.__new__(Factorio))
+    @staticmethod
+    async def _send_chat(
+        content: str, *, bridge: bool = False, shout: bool = True, failure: str | None = None,
+        player_count: AsyncMock | None = None,
+    ) -> AsyncMock:
+        app = object.__new__(Factorio)
         app.name = "factorio_alpha"
         app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
+        cfg = App_Config(
+            name=app.name, instance_key="alpha", friendly_name=app.friendly,
+            directory=Path("."), apps_dir=Path("."), scope="factorio",
+            factorio_chat_relay_use_shout=shout,
+            rcon_requires_online_players=False if player_count is None else None,
         )
-        app._relay = relay
-        app.player_count = AsyncMock(return_value=(0, 20))
-        app._factorio_yuki_bridge_enabled = False
-        receiver = Receiver(app)
-        payload = SimpleNamespace(
-            alias="DiscordUser",
-            content="Hello",
-            urls=(),
-            files=(),
-            content_for_app=lambda _app: "Hello",
-        )
+        send = AsyncMock(return_value=None, side_effect=(failure, None) if failure else None)
+        app._relay = MagicMock(spec=RconClient, send=send)
+        payload = App_Bound(MagicMock(), content, "DiscordUser", enrich=False)
+        with (
+            patch.object(app, "cfg", cfg, create=True),
+            patch.object(Factorio, "yuki_bridge_enabled", bridge),
+            patch.object(app, "player_count", player_count),
+        ):
+            await Receiver(app).send(payload)
+        return send
 
-        await receiver.send(payload)
+    async def test_receiver_prefers_shout_without_script_fallback(self) -> None:
+        send = await self._send_chat('Hello "factory"')
+        send.assert_awaited_once_with("/shout DiscordUser: Hello 'factory'")
 
-        relay.send.assert_not_awaited()
-        app.player_count.assert_awaited_once()
+    async def test_receiver_prefers_yuki_bridge_say_without_shout_fallback(self) -> None:
+        send = await self._send_chat('Hello "factory"', bridge=True)
+        send.assert_awaited_once_with('/yuki say DiscordUser|Hello "factory"')
+
+    async def test_receiver_falls_back_to_silent_command_for_failed_shout(self) -> None:
+        send = await self._send_chat("Line one\nLine two", failure="Unknown command: /shout")
+        self.assertEqual(send.await_args_list, [
+            call("/shout DiscordUser: Line one Line two"),
+            call('/silent-command game.print("DiscordUser: Line one Line two")'),
+        ])
+
+    async def test_receiver_falls_back_to_shout_for_failed_yuki_bridge_say(self) -> None:
+        send = await self._send_chat("Line one\nLine two", bridge=True, failure="Usage: /yuki say Speaker|message")
+        self.assertEqual(send.await_args_list, [
+            call("/yuki say DiscordUser|Line one Line two"),
+            call("/shout DiscordUser: Line one Line two"),
+        ])
+
+    async def test_receiver_uses_silent_command_when_shout_disabled(self) -> None:
+        send = await self._send_chat("Line one\nLine two", shout=False)
+        send.assert_awaited_once_with('/silent-command game.print("DiscordUser: Line one Line two")')
+
+    async def test_receiver_skips_rcon_when_player_gate_has_no_online_players(self) -> None:
+        count = AsyncMock(return_value=(0, 20))
+        send = await self._send_chat("Hello", player_count=count)
+        send.assert_not_awaited()
+        count.assert_awaited_once()
 
     async def test_match_player_session_updates_players_from_join_game_stdout_event(self) -> None:
         app = cast(Any, object.__new__(Factorio))
@@ -2353,18 +2320,21 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
-    @staticmethod
-    def _research_matcher_app(*, bridge_events_tail_active: bool = False) -> Factorio:
+    def _research_matcher_app(self, *, bridge_events_tail_active: bool = False) -> Factorio:
         app = object.__new__(Factorio)
         app.name = "factorio_demo"
         app.scope = "factorio"
         app.manage_embed_color = 0xDC6B0F
-        app.cfg = SimpleNamespace(relay_notice_progress=True)
-        app._factorio_yuki_bridge_enabled = True
+        cfg = App_Config(
+            name=app.name, instance_key="demo", scope=app.scope,
+            directory=Path("."), apps_dir=Path("."), relay_notice_progress=True,
+        )
+        self.enterContext(patch.object(app, "cfg", cfg, create=True))
+        self.enterContext(patch.object(Factorio, "yuki_bridge_enabled", True))
         app._tail_machers = set()
         if bridge_events_tail_active:
             app._bridge_tail_matchers = set()
-            app._bridge_events_tail = object()
+            app._bridge_events_tail = MagicMock(spec=Tailer)
         return app
 
     async def test_match_error_records_factorio_startup_failure(self) -> None:
@@ -2568,181 +2538,99 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
-    async def test_startup_failure_tears_down_relay_and_process(self) -> None:
-        app = object.__new__(Factorio)
+    def __init__(self, methodName: str = "runTest") -> None:
+        super().__init__(methodName)
+        self.send = AsyncMock(return_value="saved")
+        self.teardown = AsyncMock()
+        self.stop_tail = AsyncMock()
+        self.stop_bridge = AsyncMock()
+        self.terminate = AsyncMock()
+        self.drain = AsyncMock()
+        self.app = object.__new__(Factorio)
+
+    def setUp(self) -> None:
+        app = self.app
         app.name = "factorio_demo"
-        app._startup_error = "Util.cpp:81: failed"
-        app.check_running = lambda: True
-        tail = SimpleNamespace(stop=AsyncMock())
-        app._tail = tail
-        app._stop_bridge_events_tail = AsyncMock()
-        app._terminate = AsyncMock()
-        app._relay = SimpleNamespace(setup=AsyncMock(), teardown=AsyncMock())
+        app._running = True
+        app._activities = MagicMock(spec=FactorioActivities)
+        app._players = MagicMock(spec=Players)
+        app._relay = MagicMock(spec=RconClient, is_connected=True, send=self.send, teardown=self.teardown)
+        app._tail = None
+        app._bridge_events_tail = None
+        app._stop_bridge_events_tail = self.stop_bridge
+        app._terminate = self.terminate
+        app._drain_stderr_task = self.drain
+        app._lock = Path(self.enterContext(TemporaryDirectory())) / "factorio.lock"
+        app.process = None
 
+    async def test_startup_failure_tears_down_relay_and_process(self) -> None:
+        self.app._startup_error = "Util.cpp:81: failed"
+        self.app.check_running = lambda: True
+        self.app._tail = MagicMock(spec=Tailer, stop=self.stop_tail)
         with self.assertRaisesRegex(RuntimeError, "failed"):
-            await app._wait_for_startup_ready()
+            await self.app._wait_for_startup_ready()
 
-        tail.stop.assert_awaited_once()
-        self.assertIsNone(app._tail)
-        app._stop_bridge_events_tail.assert_awaited_once()
-        app._relay.teardown.assert_awaited_once()
-        app._terminate.assert_awaited_once()
+        self.stop_tail.assert_awaited_once()
+        self.assertIsNone(self.app._tail)
+        self.stop_bridge.assert_awaited_once()
+        self.teardown.assert_awaited_once()
+        self.terminate.assert_awaited_once()
+
+    async def _stop(self, *, expect_save: bool) -> None:
+        with (
+            patch("apps.factorio.run_blocking", new=AsyncMock(side_effect=_run_blocking_directly)),
+            patch("apps.factorio.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            self.assertTrue(await self.app.stop())
+        self.stop_bridge.assert_awaited_once()
+        self.teardown.assert_awaited_once()
+        if expect_save:
+            self.send.assert_awaited_once_with("/server-save", reconnect_on_failure=False)
+            self.assertEqual(sleep.await_args_list, [call(1.0), call(0.5)])
+        else:
+            self.send.assert_not_awaited()
+            sleep.assert_awaited_once_with(0.5)
 
     async def test_stop_uses_sigint_graceful_shutdown_when_process_is_running(self) -> None:
-        class _Process:
-            stdin = None
-            sent_signal: signal.Signals | None = None
-            wait_timeout: float | None = None
+        send_signal = MagicMock()
+        wait = MagicMock(return_value=0)
+        self.app.process = MagicMock(
+            spec=subprocess.Popen, poll=MagicMock(return_value=None), send_signal=send_signal, wait=wait,
+        )
+        self.app._tail = MagicMock(spec=Tailer, stop=self.stop_tail)
+        await self._stop(expect_save=False)
 
-            def poll(self) -> int | None:
-                return None
-
-            def send_signal(self, stop_signal: signal.Signals) -> None:
-                self.sent_signal = stop_signal
-
-            def wait(self, timeout: float) -> int:
-                self.wait_timeout = timeout
-                return 0
-
-        app = object.__new__(Factorio)
-        app.name = "factorio_demo"
-        app._running = True
-        app._activities = SimpleNamespace(stop=AsyncMock())
-        app._players = SimpleNamespace(stop=AsyncMock())
-        app._relay = SimpleNamespace(is_connected=True, send=AsyncMock(return_value="saved"), teardown=AsyncMock())
-        tail = SimpleNamespace(stop=AsyncMock())
-        app._tail = tail
-        app._bridge_events_tail = None
-        process = _Process()
-        app.process = process
-        app._stop_bridge_events_tail = AsyncMock()
-        app._terminate = AsyncMock()
-        app._drain_stderr_task = AsyncMock()
-        app._lock = Path("/tmp/factorio-test.lock")
-
-        with (
-            patch("apps.factorio.run_blocking", new=AsyncMock(side_effect=_run_blocking_directly)),
-            patch("apps.factorio.asyncio.sleep", new=AsyncMock()) as sleep_mock,
-        ):
-            result = await Factorio.stop(app)
-
-        self.assertTrue(result)
-        self.assertEqual(process.sent_signal, signal.SIGINT)
-        self.assertEqual(process.wait_timeout, 30.0)
-        app._relay.send.assert_not_awaited()
-        app._terminate.assert_not_awaited()
-        app._drain_stderr_task.assert_awaited_once()
-        tail.stop.assert_awaited_once()
-        app._stop_bridge_events_tail.assert_awaited_once()
-        app._relay.teardown.assert_awaited_once()
-        sleep_mock.assert_awaited_once_with(0.5)
-        self.assertIsNone(app.process)
+        send_signal.assert_called_once_with(signal.SIGINT)
+        wait.assert_called_once_with(30.0)
+        self.terminate.assert_not_awaited()
+        self.drain.assert_awaited_once()
+        self.stop_tail.assert_awaited_once()
+        self.assertIsNone(self.app.process)
 
     async def test_stop_falls_back_to_save_and_terminate_when_graceful_shutdown_times_out(self) -> None:
-        class _Process:
-            stdin = None
-
-            def poll(self) -> int | None:
-                return None
-
-            def send_signal(self, _stop_signal: signal.Signals) -> None:
-                return None
-
-            def wait(self, timeout: float) -> int:
-                raise subprocess.TimeoutExpired("factorio", timeout)
-
-        app = object.__new__(Factorio)
-        app.name = "factorio_demo"
-        app._running = True
-        app._activities = SimpleNamespace(stop=AsyncMock())
-        app._players = SimpleNamespace(stop=AsyncMock())
-        app._relay = SimpleNamespace(is_connected=True, send=AsyncMock(return_value="saved"), teardown=AsyncMock())
-        app._tail = None
-        app._bridge_events_tail = None
-        app.process = _Process()
-        app._stop_bridge_events_tail = AsyncMock()
-        app._terminate = AsyncMock()
-        app._drain_stderr_task = AsyncMock()
-        app._lock = Path("/tmp/factorio-test.lock")
-
-        with (
-            patch("apps.factorio.run_blocking", new=AsyncMock(side_effect=_run_blocking_directly)),
-            patch("apps.factorio.asyncio.sleep", new=AsyncMock()) as sleep_mock,
-        ):
-            result = await Factorio.stop(app)
-
-        self.assertTrue(result)
-        app._relay.send.assert_awaited_once_with("/server-save", reconnect_on_failure=False)
-        self.assertEqual(
-            sleep_mock.await_args_list,
-            [
-                call(1.0),
-                call(0.5),
-            ],
-        )
-        app._terminate.assert_awaited_once()
-        app._relay.teardown.assert_awaited_once()
+        wait = MagicMock(side_effect=subprocess.TimeoutExpired("factorio", 30))
+        self.app.process = MagicMock(spec=subprocess.Popen, poll=MagicMock(return_value=None), wait=wait)
+        await self._stop(expect_save=True)
+        wait.assert_called_once_with(30.0)
+        self.terminate.assert_awaited_once()
 
     async def test_stop_waits_after_save_request_before_terminating(self) -> None:
-        app = object.__new__(Factorio)
-        app._running = True
-        app._activities = SimpleNamespace(stop=AsyncMock())
-        app._players = SimpleNamespace(stop=AsyncMock())
-        app._relay = SimpleNamespace(is_connected=True, send=AsyncMock(return_value="saved"), teardown=AsyncMock())
-        app._tail = None
-        app._bridge_events_tail = None
-        app.process = None
-        app._stop_bridge_events_tail = AsyncMock()
-        app._terminate = AsyncMock()
-        app._lock = Path("/tmp/factorio-test.lock")
-
-        with patch("apps.factorio.asyncio.sleep", new=AsyncMock()) as sleep_mock:
-            result = await Factorio.stop(app)
-
-        self.assertTrue(result)
-        app._relay.send.assert_awaited_once_with("/server-save", reconnect_on_failure=False)
-        self.assertEqual(
-            sleep_mock.await_args_list,
-            [
-                call(1.0),
-                call(0.5),
-            ],
-        )
-        app._relay.teardown.assert_awaited_once()
-        app._terminate.assert_awaited_once()
+        await self._stop(expect_save=True)
+        self.terminate.assert_awaited_once()
 
     async def test_stop_continues_cleanup_when_stdin_save_fallback_fails(self) -> None:
-        class _BrokenStdin:
-            def write(self, _value: str) -> None:
-                raise BrokenPipeError("closed")
+        write = MagicMock(side_effect=BrokenPipeError("closed"))
+        flush = MagicMock()
+        self.app._relay = MagicMock(spec=RconClient, is_connected=False, send=self.send, teardown=self.teardown)
+        self.app._tail = MagicMock(spec=Tailer, stop=self.stop_tail)
+        self.app.process = MagicMock(spec=subprocess.Popen, stdin=MagicMock(write=write, flush=flush))
+        self.app._request_graceful_process_stop = AsyncMock(return_value=False)
+        await self._stop(expect_save=False)
 
-            def flush(self) -> None:
-                raise AssertionError("flush should not be called after failed write")
-
-        app = object.__new__(Factorio)
-        app.name = "factorio_demo"
-        app._running = True
-        app._activities = SimpleNamespace(stop=AsyncMock())
-        app._players = SimpleNamespace(stop=AsyncMock())
-        app._relay = SimpleNamespace(is_connected=False, teardown=AsyncMock())
-        tail = SimpleNamespace(stop=AsyncMock())
-        app._tail = tail
-        app._bridge_events_tail = None
-        app.process = SimpleNamespace(stdin=_BrokenStdin())
-        app._stop_bridge_events_tail = AsyncMock()
-        app._terminate = AsyncMock()
-        app._request_graceful_process_stop = AsyncMock(return_value=False)
-        app._lock = Path("/tmp/factorio-test.lock")
-
-        with patch("apps.factorio.asyncio.sleep", new=AsyncMock()) as sleep_mock:
-            result = await Factorio.stop(app)
-
-        self.assertTrue(result)
-        tail.stop.assert_awaited_once()
-        app._stop_bridge_events_tail.assert_awaited_once()
-        app._relay.teardown.assert_awaited_once()
-        app._terminate.assert_awaited_once()
-        sleep_mock.assert_awaited_once_with(0.5)
+        write.assert_called_once_with("/server-save\n")
+        flush.assert_not_called()
+        self.stop_tail.assert_awaited_once()
+        self.terminate.assert_awaited_once()
 
 
 if __name__ == "__main__":

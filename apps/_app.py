@@ -51,6 +51,7 @@ from apps._mod import Mod, Mod_Manager
 from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
 from apps._names import NameGroup
 from apps._platform import AppPlatform, LINUX_X86_64
+from apps._process import signal_app_process as signal_app_process
 from apps._save_models import SaveFormat, SavePolicy
 from apps._save_storage import PreparedSave
 from apps._save_transactions import (
@@ -84,21 +85,6 @@ def _validate_platforms(platforms: Collection[object], adapter: str) -> None:
         raise TypeError(f"{adapter}.supported_platforms must be a frozenset of AppPlatform values.")
     if not platforms:
         raise ValueError(f"{adapter}.supported_platforms must not be empty.")
-
-
-def signal_app_process(
-    process: subprocess.Popen[str] | asyncio.subprocess.Process, *, group: bool, force: bool,
-) -> None:
-    """Stop a launcher and its process group when supported, or just the stored process."""
-    kill_group = os.killpg if group and os.name == "posix" else None
-    if kill_group is not None:
-        import signal
-
-        kill_group(process.pid, signal.Signals["SIGKILL" if force else "SIGTERM"])
-    elif force:
-        process.kill()
-    else:
-        process.terminate()
 
 
 class ChatRelaySupport(enum.StrEnum):

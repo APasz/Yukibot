@@ -18,12 +18,18 @@
   } from './properties';
 
   let {
-    open = $bindable(),
+    open,
+    onclose,
+    onupdate,
+    updateHint,
     path,
     runtime,
     onsync,
   }: {
     open: boolean;
+    onclose: () => void;
+    onupdate?: () => void;
+    updateHint: string | null;
     path: InstancePath;
     runtime: Runtime;
     onsync: (snapshot: Snapshot) => void;
@@ -144,12 +150,21 @@
     closeLabel="Close properties"
     closeOnBackdrop
     busy={pending === 'action' || pending === 'save'}
-    onclose={() => (open = false)}
+    {onclose}
   >
     {#if pending === 'load'}
       <p class="feedback" role="status">Loading properties…</p>
     {:else if config && draft && groups}
       <div class="body">
+        {#if onupdate}
+          <button class="game-update" disabled={!!pending} onclick={onupdate}>
+            <Icon name="download" />
+            <span
+              >Game update{#if updateHint}<small>{updateHint}</small>{/if}</span
+            >
+            <Icon name="right" />
+          </button>
+        {/if}
         <form id={formId} onsubmit={save}>
           <PropertyFields {config} {groups} bind:draft />
         </form>
@@ -215,6 +230,27 @@
 {/if}
 
 <style>
+  .game-update {
+    width: 100%;
+    text-align: left;
+    border-width: 0 0 1px;
+    padding: 12px var(--panel-padding);
+    gap: 12px;
+    color: var(--mod-accent-text);
+  }
+  .game-update span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    color: var(--mod-text);
+  }
+  .game-update small {
+    display: block;
+    color: var(--mod-muted);
+    font-weight: 500;
+    margin-top: 3px;
+  }
   .body,
   form {
     display: flex;

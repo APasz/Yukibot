@@ -6,7 +6,15 @@
     config,
     runtime,
     nodeDown,
-  }: { config: Configuration; runtime: Runtime; nodeDown: boolean } = $props();
+    onupdate,
+    updateOpen,
+  }: {
+    config: Configuration;
+    runtime: Runtime;
+    nodeDown: boolean;
+    onupdate?: () => void;
+    updateOpen: boolean;
+  } = $props();
   const phases = ['running', 'startup'] as const;
   const resources = ['cpu', 'ram'] as const;
   const versionLabel = $derived(
@@ -41,19 +49,33 @@
         <dd>{config.direct_address}</dd>{/if}
     </dl>
   </Detail>
-  <Detail title="Game version">
-    {#snippet trigger()}
-      <span class="cell"><Icon name="branch" /><b>{versionLabel ?? '—'}</b></span>
-    {/snippet}
-    <dl>
-      <dt>Game</dt>
-      <dd>{config.game}</dd>
-      <dt>Version</dt>
-      <dd>{runtime.version ?? 'Unknown'}</dd>
-      {#if runtime.version_source}<dt>Source</dt>
-        <dd>{runtime.version_source}</dd>{/if}
-    </dl>
-  </Detail>
+  <div class="version">
+    <Detail title="Game version">
+      {#snippet trigger()}
+        <span class="cell"><Icon name="branch" /><b>{versionLabel ?? '—'}</b></span>
+      {/snippet}
+      <dl>
+        <dt>Game</dt>
+        <dd>{config.game}</dd>
+        <dt>Version</dt>
+        <dd>{runtime.version ?? 'Unknown'}</dd>
+        {#if runtime.version_source}<dt>Source</dt>
+          <dd>{runtime.version_source}</dd>{/if}
+      </dl>
+    </Detail>
+    {#if onupdate}
+      <button
+        class="update"
+        onclick={onupdate}
+        aria-expanded={updateOpen}
+        aria-haspopup="dialog"
+        aria-label="Update"
+        title="Game update"
+      >
+        <Icon name="download" /><span>Update</span>
+      </button>
+    {/if}
+  </div>
   <Detail title="Resource points">
     {#snippet trigger()}
       {#each resources as key}
@@ -122,6 +144,29 @@
       var(--mod-card-2) 28%
     );
     border-left: 1px solid var(--mod-border);
+  }
+  .version {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    min-width: 0;
+  }
+  .update {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 0.75rem;
+    color: var(--mod-accent-text);
+    border-width: 1px 1px 0 0;
+  }
+  .update[aria-expanded='true'] {
+    background: var(--mod-accent-surface);
+  }
+  @media (max-width: 800px) {
+    .update {
+      padding: 4px 7px;
+    }
+    .update span {
+      display: none;
+    }
   }
   .cell {
     display: flex;

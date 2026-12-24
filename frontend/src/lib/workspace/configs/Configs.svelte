@@ -308,17 +308,12 @@
 />
 
 {#snippet feedback()}
-  {#if unavailable}<div class="notice" role="status">Waiting to reconnect…</div>
-  {:else if listing.failed}<div class="notice error" role="alert">
-      Could not refresh configs. <button onclick={listing.reload}>Retry catalogue</button>
-    </div>
-  {:else if reader.failed}<div class="notice error" role="alert">
-      Could not open this file. <button onclick={reader.reload}>Retry file</button>
-    </div>
+  {#if listing.retry}
+    <button onclick={listing.retry}>Retry catalogue</button>
+  {:else if reader.retry}
+    <button onclick={reader.retry}>Retry file</button>
   {/if}
-  {#if binary.failed}<div class="notice error" role="alert">
-      Could not load mod settings. <button onclick={binary.reload}>Retry</button>
-    </div>{/if}
+  {#if binary.retry}<button onclick={binary.retry}>Retry mod settings</button>{/if}
   {#if error}<div class="notice error" role="alert">{error}</div>{/if}
   {#if settingsWarning}<div class="notice warning" role="alert">
       {settingsWarning}

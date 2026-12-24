@@ -103,6 +103,7 @@ class WorkspaceShell(WorkspaceModel):
     tabs: tuple[WorkspaceTab, ...]
     app_name: str
     properties: bool
+    updates: bool
     logs: bool
     chat_url: str | None
     cpu: WorkspacePoints | None

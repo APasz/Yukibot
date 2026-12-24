@@ -12,6 +12,7 @@
     closeLabel = 'Close dialog',
     footer,
     closeOnBackdrop = false,
+    headerStart,
     headerActions,
     onclose,
     children,
@@ -25,6 +26,7 @@
     closeLabel?: string;
     footer?: Snippet;
     closeOnBackdrop?: boolean;
+    headerStart?: Snippet;
     headerActions?: Snippet;
     onclose: () => void;
     children: Snippet;
@@ -86,9 +88,13 @@
   oncancel={(event) => {
     if (busy) event.preventDefault();
   }}
-  {onclose}
+  onclose={(event) => {
+    // Teardown can queue a close event after a replacement drawer has already opened.
+    if (event.currentTarget.isConnected) onclose();
+  }}
 >
   <div class="dialog-heading">
+    {@render headerStart?.()}
     <h2 id={titleId} class:prefixed={!!titlePrefix}>
       {#if titlePrefix}
         <span class="title-prefix" title={titlePrefix}>{titlePrefix}</span>
@@ -140,7 +146,8 @@
   }
   .dialog-body {
     min-height: 0;
-    overflow-y: auto;
+    overflow-y: var(--dialog-body-overflow, auto);
+    scrollbar-gutter: stable both-edges;
     padding: var(--panel-padding);
   }
   h2 {
@@ -203,7 +210,6 @@
     flex: 1;
     padding: 16px;
     overscroll-behavior: contain;
-    scrollbar-gutter: stable;
   }
   @media (max-width: 600px) {
     .drawer {
@@ -228,7 +234,6 @@
   .flush .dialog-body {
     --mod-accent-wash: color-mix(in srgb, var(--mod-accent) 8%, var(--mod-card));
     padding: 0;
-    scrollbar-gutter: auto;
   }
   .drawer.flush h2 {
     font-size: 1.125rem;

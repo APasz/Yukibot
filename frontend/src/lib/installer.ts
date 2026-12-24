@@ -1,3 +1,4 @@
+import { branchKind, type ReleaseKind } from './releases';
 import type { components } from '../generated/api';
 
 export type InstallerConfiguration = components['schemas']['InstallerConfiguration'];
@@ -12,36 +13,10 @@ type FactorioCredentialReference = NonNullable<InstallRequest['factorio_credenti
 export type InstallProfile = components['schemas']['AppInstallProfile'];
 export type InstallInputs = Partial<Record<components['schemas']['AppInstallInput'], string>>;
 export type InstallerStep = 'node' | 'app' | 'release' | 'requirements' | 'server' | 'review';
-export type ReleaseKind = 'stable' | 'experimental' | 'pinned' | 'named';
-type InstallBranch = InstallRecipe['branches'][number];
-
-export function installBranchKind(branch: InstallBranch): ReleaseKind {
-  const id = branch.branch_id.toLowerCase();
-  if (id === 'public' || /^(?:latest[_-])?stable$/.test(id)) return 'stable';
-  if (/^(?:temporary_|version_)?(?:v|a|alpha)?\d+(?:[._]\d+)+(?:[._-].*)?$/.test(id))
-    return 'pinned';
-  if (/(?:^|[\s_-])(experimental|beta|unstable|preview)(?:$|[\s_-])/i.test(`${id} ${branch.label}`))
-    return 'experimental';
-  return 'named';
-}
-
-export function installBranches(recipe: InstallRecipe): InstallBranch[] {
-  const stable: InstallBranch[] = [];
-  const experimental: InstallBranch[] = [];
-  const other: InstallBranch[] = [];
-  for (const branch of recipe.branches) {
-    const kind = installBranchKind(branch);
-    if (kind === 'stable') stable.push(branch);
-    else if (kind === 'experimental') experimental.push(branch);
-    else other.push(branch);
-  }
-  return [...stable, ...experimental, ...other];
-}
-
 export function releaseKind(recipe: InstallRecipe, draft: InstallDraft): ReleaseKind | null {
   if (selectedProfile(recipe, draft.profile).steam_branch_id) return 'pinned';
   const branch = recipe.branches.find((branch) => branch.branch_id === draft.branch);
-  return branch ? installBranchKind(branch) : null;
+  return branch ? branchKind(branch) : null;
 }
 
 export interface InstallDraft {

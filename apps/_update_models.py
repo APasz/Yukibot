@@ -2,11 +2,14 @@
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from functools import cached_property
 from hashlib import sha256
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator
+
+
+# The catalogue also supports explicit Refresh (true) and local-only progress reads (false).
+type ReleaseRefresh = Literal["auto"] | bool
 
 
 class AppUpdateProviderKind(StrEnum):
@@ -135,8 +138,9 @@ class AppUpdateInfo(UpdateModel):
     custom_verify_available: bool = False
     recovery_required: bool = False
 
-    @cached_property
+    @property
     def revision(self) -> str:
+        """Compute from this snapshot. Pydantic copies cached properties across model_copy updates."""
         return sha256(self.model_dump_json().encode()).hexdigest()
 
 

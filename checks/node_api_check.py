@@ -87,6 +87,7 @@ from apps._console import (
 )
 from apps._logs import LOG_PREVIEW_BYTES
 from apps._mod import Mod, Mod_Manager
+from apps._platform import LINUX_X86_64
 from apps._name_files import load_name_groups
 from apps._names import NameGroup
 from apps._mod_catalog import (
@@ -118,14 +119,8 @@ from apps._settings import (
 )
 from apps._config_models import FactorioGenerationRevision
 from apps._steam import SteamGameServerLoginTokenStatus
-from apps._update_models import UpdateProgress
-from apps._updater import (
-    AppUpdateOperationKind,
-    UpdateBranchConflict,
-    AppUpdateOperationResult,
-    AppUpdateState,
-    AppUpdateStatus,
-)
+from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateBranchConflict, UpdateProgress
+from apps._updater import AppUpdateOperationResult
 from apps.factorio import (
     Mod_Factorio,
     Factorio,
@@ -135,6 +130,7 @@ from apps.factorio import (
     FactorioModPortalResolution,
 )
 from apps.factorio.node_api import (
+    FACTORIO_MOD_SETTINGS_ACCESS_LEVEL,
     NodeModPortalInstallRequest,
     NodeModPortalResolveResult,
     NodeModPortalVersionEntry,
@@ -275,7 +271,6 @@ from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_api.route_contracts import DiscordHealthComponentState, DiscordHealthSnapshot, DiscordServiceState
 from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry, NodeSettingForcedState, NodeSettingList
-from node_api.storage_routes import FACTORIO_MOD_SETTINGS_ACCESS_LEVEL
 from node_api.system import (
     NodeRestartRecord,
     NodeRestartScheduleState,
@@ -502,32 +497,47 @@ def _running_updater() -> Mock:
     return Mock(status=Mock(return_value=status))
 
 
+def _submitted_details(update: Mock) -> NodeAppDetailsRequest:
+    update.assert_called_once()
+    args: tuple[object, ...] = update.call_args.args
+    _, details = args
+    assert isinstance(details, NodeAppDetailsRequest)
+    return details
+
+
+def _app_config(directory: Path | None = None, *, apps_dir: Path | None = None) -> App_Config:
+    directory = directory or Path(".")
+    return App_Config(
+        name="minecraft_alpha", instance_key="alpha", friendly_name="Minecraft Alpha",
+        directory=directory, apps_dir=apps_dir or directory, scope="minecraft",
+    )
+
+
+def _app_fixture[T: _DummyApp](app_type: type[T], cfg: App_Config, *, running: bool) -> T:
+    """Initialise the real base app without starting adapter services or writing to node logs."""
+    app = object.__new__(app_type)
+    with (
+        TemporaryDirectory() as logs,
+        patch.object(config, "DIR_LOG", Path(logs)),
+        patch.object(app_type, "require_supported_platform", return_value=LINUX_X86_64),
+    ):
+        App.__init__(app, bot=Mock(), activity_manager=Mock(), cfg=cfg)
+    app.check_running = Mock(return_value=running)
+    return app
+
+
 def _build_app(
-    mod_manager: object, *, running: bool = False, app_type: type[_DummyApp] = _DummyApp,
+    mod_manager: object, *, running: bool = False, app_type: type[_DummyApp] = _DummyApp, cfg: App_Config | None = None,
 ) -> _DummyApp:
     if isinstance(mod_manager, Mock):
         if isinstance(mod_manager.list_mods.return_value, Mock):
             mod_manager.list_mods.return_value = ()
         if isinstance(mod_manager.mod_cls, Mock):
             mod_manager.mod_cls = _TestMod
-    app = object.__new__(app_type)
-    app.name = "minecraft_alpha"
-    app.friendly = "Minecraft Alpha"
-    app.scope = "minecraft"
-    app.directory = Path(".")
-    app.mods = cast(Any, mod_manager)
-    app.mod_catalog = ModCatalog((LocalModSource(cast(Any, mod_manager)),))
-    app.settings = None
-    app.runtime_fault = None
-    app.cfg = App_Config(
-        name=app.name,
-        instance_key="alpha",
-        friendly_name=app.friendly,
-        directory=Path("."),
-        apps_dir=Path("."),
-        scope=app.scope,
-    )
-    app.check_running = Mock(return_value=running)  # type: ignore[method-assign]
+    app = _app_fixture(app_type, cfg or _app_config(), running=running)
+    if mod_manager is not None:
+        app.mods = cast(Mod_Manager, mod_manager)
+        app.mod_catalog = ModCatalog((LocalModSource(app.mods),))
     return app
 
 
@@ -536,23 +546,7 @@ def _build_console_action_app(
     actions: tuple[ConsoleAction, ...],
     running: bool = False,
 ) -> _ConsoleActionApp:
-    app = object.__new__(_ConsoleActionApp)
-    app.name = "minecraft_alpha"
-    app.friendly = "Minecraft Alpha"
-    app.scope = "minecraft"
-    app.directory = Path(".")
-    app.mods = None
-    app.settings = None
-    app.runtime_fault = None
-    app.cfg = App_Config(
-        name=app.name,
-        instance_key="alpha",
-        friendly_name=app.friendly,
-        directory=Path("."),
-        apps_dir=Path("."),
-        scope=app.scope,
-    )
-    app.check_running = Mock(return_value=running)  # type: ignore[method-assign]
+    app = _app_fixture(_ConsoleActionApp, _app_config(), running=running)
     app._console_actions = actions
     app.chat_relay_outbound = False
     app.am_receiver = None
@@ -2818,7 +2812,7 @@ class NodeApiTests(unittest.TestCase):
             def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
                 return self._save_file_roots
 
-        app = cast(_SaveListApp, object.__new__(_SaveListApp))
+        app = object.__new__(_SaveListApp)
         app.name = "minecraft_alpha"
         app.friendly = "Minecraft Alpha"
         app._save_file_roots = (
@@ -5412,7 +5406,7 @@ class NodeApiTests(unittest.TestCase):
 
     def test_node_ping_headers_include_discord_service_state(self) -> None:
         service = NodeApiService()
-        service.set_discord_service_state(node_api.DiscordServiceState.DEGRADED)
+        service.set_discord_service_state(DiscordServiceState.DEGRADED)
 
         self.assertEqual(
             service._node_ping_headers(),
@@ -5432,7 +5426,7 @@ class NodeApiTests(unittest.TestCase):
         with patch("node_api.service.requests.get", return_value=response):
             probe = NodeApiService._measure_node_latency_probe("https://erin.example/api/node/ping")
 
-        self.assertEqual(probe.discord_service_state, node_api.DiscordServiceState.DEGRADED)
+        self.assertEqual(probe.discord_service_state, DiscordServiceState.DEGRADED)
 
     def test_presence_stream_does_not_trigger_portal_latency_probes(self) -> None:
         sent_payloads: list[object] = []
@@ -7279,18 +7273,24 @@ class NodeApiTests(unittest.TestCase):
             self.assertEqual(app.instance_config_overrides["client_pack_name_changes"], [])
 
     def test_pending_names_entries_survive_reload_without_duplicates_and_support_reverts(self) -> None:
-        app = _build_app(Mock())
         persisted_overrides: list[dict[str, object]] = []
-        app.set_instance_config_change_handler(
-            lambda changed_app: persisted_overrides.append(dict(changed_app.instance_config_overrides))
-        )
+
+        def load_app(cfg: App_Config | None = None) -> _DummyApp:
+            app = _build_app(Mock(), cfg=cfg)
+            app.set_instance_config_change_handler(
+                lambda changed_app: persisted_overrides.append(dict(changed_app.instance_config_overrides))
+            )
+            return app
+
+        app = load_app()
         first = NameGroup("rebirth:RandomNamesGroup1", "Rebirth Light · Zombies", revision="b" * 64)
         second = NameGroup("rebirth:RandomNamesGroup2", "Rebirth Light · Feral", revision="d" * 64)
         app.record_client_pack_name_change(first, previous_revision="a" * 64)
         app.record_client_pack_name_change(replace(first, revision="c" * 64), previous_revision=first.revision)
         app.record_client_pack_name_change(second, previous_revision="e" * 64)
 
-        app.cfg = App_Config.model_validate({**app.cfg.model_dump(), **persisted_overrides[-1]})
+        restored = App_Config.model_validate({**app.cfg.model_dump(), **persisted_overrides[-1]})
+        app = load_app(restored)
         self.assertEqual(len(app.cfg.client_pack_name_changes), 2)
         self.assertEqual(len(persisted_overrides), 2)
         self.assertTrue(app.cfg.client_pack_content_dirty)
@@ -7898,15 +7898,16 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
 
-        def _update_details(current_app: _DummyApp, details: object) -> str:
-            setattr(current_app, "friendly", "Demo Alpha")
-            current_app.cfg.notes = "Main shard"
-            current_app.cfg.lifecycle_notice_started = False
-            current_app.cfg.lifecycle_notice_stopped = True
-            current_app.cfg.lifecycle_notice_crashed = False
-            return "Demo Alpha"
+        def _update_details(current_app: _DummyApp, details: NodeAppDetailsRequest) -> str:
+            current_app.friendly = details.friendly_name
+            current_app.cfg.notes = details.notes
+            current_app.cfg.lifecycle_notice_started = details.lifecycle_notice_started
+            current_app.cfg.lifecycle_notice_stopped = details.lifecycle_notice_stopped
+            current_app.cfg.lifecycle_notice_crashed = details.lifecycle_notice_crashed
+            return current_app.friendly
 
-        manager.update_app_details = Mock(side_effect=_update_details)
+        update = Mock(side_effect=_update_details)
+        manager.update_app_details = update
         service = NodeApiService()
         service.set_manager(manager)
         _allow_permissions(service)
@@ -7951,11 +7952,11 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        details = manager.update_app_details.call_args.args[1]
+        details = _submitted_details(update)
         with self.assertRaises(HTTPException) as conflict:
             asyncio.run(service.mutate_app(app=app, mutation=details, actor_user_id=42))
         self.assertEqual(conflict.exception.status_code, 412)
-        manager.update_app_details.assert_called_once()
+        update.assert_called_once()
         self.assertEqual(details.title_font_preset, AppTitleFont.MINECRAFT_TEN.value)
         self.assertEqual(details.running_cpu_points, 3)
         self.assertEqual(details.running_ram_points, 7)
@@ -8130,7 +8131,8 @@ class NodeApiTests(unittest.TestCase):
         app.apply_relay_advancements_enabled(True)
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
-        manager.update_app_details = Mock(return_value="Demo Alpha")
+        update = Mock(return_value="Demo Alpha")
+        manager.update_app_details = update
         service = NodeApiService()
         service.set_manager(manager)
         _allow_permissions(service)
@@ -8171,8 +8173,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        manager.update_app_details.assert_called_once()
-        details = manager.update_app_details.call_args.args[1]
+        details = _submitted_details(update)
         self.assertFalse(details.relay_advancements_enabled)
 
     def test_mutate_app_update_details_passes_generic_relay_notice_toggles(
@@ -8190,7 +8191,8 @@ class NodeApiTests(unittest.TestCase):
         app = _build_app(Mock(), app_type=_RelayNoticeApp)
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
-        manager.update_app_details = Mock(return_value="Demo Alpha")
+        update = Mock(return_value="Demo Alpha")
+        manager.update_app_details = update
         service = NodeApiService()
         service.set_manager(manager)
         _allow_permissions(service)
@@ -8233,8 +8235,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        manager.update_app_details.assert_called_once()
-        details = manager.update_app_details.call_args.args[1]
+        details = _submitted_details(update)
         self.assertFalse(details.relay_notice_player_session)
         self.assertFalse(details.relay_notice_player_death)
         self.assertFalse(details.relay_notice_progress)
@@ -8245,7 +8246,8 @@ class NodeApiTests(unittest.TestCase):
         app = _build_app(Mock())
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
-        manager.update_app_details = Mock(return_value="Demo Alpha")
+        update = Mock(return_value="Demo Alpha")
+        manager.update_app_details = update
         service = NodeApiService()
         service.set_manager(manager)
         _allow_permissions(service)
@@ -8285,8 +8287,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        manager.update_app_details.assert_called_once()
-        details = manager.update_app_details.call_args.args[1]
+        details = _submitted_details(update)
         self.assertIsNone(details.startup_cpu_points)
         self.assertEqual(details.startup_ram_points, 9)
 
@@ -8300,8 +8301,8 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock(apps={app.name: app})
         service = NodeApiService()
         service.set_manager(manager)
-        acl = Mock(spec=Access_Control)
-        service.set_acl(acl)
+        can = Mock(return_value=False)
+        service.set_acl(Mock(spec=Access_Control, can=can))
         with TemporaryDirectory() as directory:
             app.directory = app.dir_log = Path(directory)
             with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
@@ -8311,28 +8312,33 @@ class NodeApiTests(unittest.TestCase):
                 log_lines=("private line",), target_branch_id="beta",
             )
             read = service._app_mutations.update_catalogue
-            with patch.object(updater, "refresh", new=AsyncMock()) as refresh:
-                acl.can.return_value = False
+            with patch.object(updater, "check_releases", new=AsyncMock()) as refresh:
                 with self.assertRaises(HTTPException) as denied:
                     asyncio.run(read(app, 42, refresh=True))
                 self.assertEqual(denied.exception.status_code, 403)
                 refresh.assert_not_awaited()
-                acl.can.side_effect = (True, False)
+                can.side_effect = (True, False)
                 with self.assertRaises(HTTPException) as revoked:
                     asyncio.run(read(app, 42, refresh=True))
                 self.assertEqual(revoked.exception.status_code, 403)
-                acl.can.side_effect = lambda actor, level: level <= Power_Level.sudo
+                refresh.assert_awaited_once_with(manual=True)
+                def sudo(actor: int, level: Power_Level) -> bool:
+                    return actor == 42 and level <= Power_Level.sudo
+
+                can.side_effect = sudo
+                asyncio.run(read(app, 42, refresh="auto"))
+                refresh.assert_awaited_with(manual=False)
                 catalogue = asyncio.run(read(app, 42, refresh=False))
                 self.assertFalse(catalogue.can_view_logs)
                 self.assertNotIn("private", catalogue.model_dump_json())
                 assert catalogue.attempt is not None
                 self.assertEqual(catalogue.attempt.target_branch_id, "beta")
-                acl.can.side_effect = None
-                acl.can.return_value = True
+                can.side_effect = None
+                can.return_value = True
                 root = asyncio.run(read(app, 42, refresh=False))
                 self.assertTrue(root.can_view_logs)
                 self.assertEqual(root.attempt, updater.status())
-                refresh.assert_awaited_once()
+                self.assertEqual(refresh.await_count, 2)
 
     def test_mutate_app_update_starts_provider_and_rejects_overlap(self) -> None:
         app = _build_app(Mock())
@@ -8342,7 +8348,12 @@ class NodeApiTests(unittest.TestCase):
             kind=AppUpdateOperationKind.UPDATE,
             message="Updating Minecraft Alpha.",
         ))
-        app.updater = Mock(status=status, start_operation=start_operation, on_completion=on_completion, refresh=AsyncMock())
+        refresh = AsyncMock()
+        reviewed = object()
+        review = Mock(return_value=reviewed)
+        app.updater = Mock(
+            status=status, start_operation=start_operation, on_completion=on_completion, refresh=refresh, review=review,
+        )
         manager = object.__new__(App_Manager)
         manager.apps = {app.name: app}
         service = NodeApiService()
@@ -8381,8 +8392,8 @@ class NodeApiTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
             self.assertEqual(raised.exception.status_code, 409)
-            app.updater.review.assert_called_once_with(AppUpdateOperationKind.UPDATE, request)
-            start_operation.assert_called_once_with(app.updater.review.return_value)
+            review.assert_called_once_with(AppUpdateOperationKind.UPDATE, request)
+            start_operation.assert_called_once_with(reviewed)
             status.return_value = None
             start_operation.side_effect = UpdateBranchConflict("Branch changed")
             with self.assertRaises(HTTPException) as conflict:
@@ -8390,13 +8401,12 @@ class NodeApiTests(unittest.TestCase):
             self.assertEqual(conflict.exception.status_code, 412)
             on_completion.assert_called_once()
 
-            updater = app.updater
-            updater.refresh.side_effect = lambda: setattr(app, "updater", None)
-            updater.review.reset_mock()
+            refresh.side_effect = lambda: setattr(app, "updater", None)
+            review.reset_mock()
             with self.assertRaises(HTTPException) as replaced:
                 asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
             self.assertEqual(replaced.exception.status_code, 409)
-            updater.review.assert_not_called()
+            review.assert_not_called()
 
     def test_mutate_node_capacity_requires_root_and_returns_result(self) -> None:
         manager = Mock()
@@ -9419,20 +9429,12 @@ class NodeApiTests(unittest.TestCase):
             server_log_file = root / "server.log"
             server_log_file.write_bytes(b"log!")
 
-            app = _build_app(Mock())
-            app.directory = app_dir
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name=app.friendly,
-                directory=app_dir,
-                apps_dir=root,
-                mods_dir=mods_dir,
-                client_overrides_dir=client_overrides_dir,
-                settings_pointer=settings_pointer,
-                server_log_file=server_log_file,
-                scope=app.scope,
-            )
+            cfg = _app_config(app_dir, apps_dir=root)
+            cfg.mods_dir = mods_dir
+            cfg.client_overrides_dir = client_overrides_dir
+            cfg.settings_pointer = settings_pointer
+            cfg.server_log_file = server_log_file
+            app = _build_app(Mock(), cfg=cfg)
             app.chat_relay_outbound = False
             app.am_receiver = None
             app.updater = None
@@ -9850,16 +9852,7 @@ class NodeApiTests(unittest.TestCase):
     def test_app_footprint_size_bytes_uses_cache_for_stable_paths(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_app(Mock())
-            app.directory = root
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name=app.friendly,
-                directory=root,
-                apps_dir=root,
-                scope=app.scope,
-            )
+            app = _build_app(Mock(), cfg=_app_config(root))
 
             service = NodeApiService()
             with (

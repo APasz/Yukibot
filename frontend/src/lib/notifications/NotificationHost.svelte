@@ -144,20 +144,36 @@
   }
   .notification-stack {
     --notification-overflow-space: 16px;
+    --toast-width: var(--notification-width, 420px);
+    --toast-inset: var(--notification-inset, 16px);
+    --scrollbar: clamp(0px, 100vw - 100%, var(--toast-inset));
+    --edge-to-edge: 0;
+    --side-inset: calc(var(--toast-inset) * (1 - var(--edge-to-edge)));
     position: fixed;
     display: grid;
-    width: min(
-      var(--notification-width, 420px),
-      calc(
-        100% - 2 * var(--notification-inset, 16px) - env(safe-area-inset-left, 0px) -
-          env(safe-area-inset-right, 0px)
-      )
-    );
+    container-type: inline-size;
+    left: calc(var(--side-inset) + env(safe-area-inset-left, 0px));
+    right: calc(max(0px, var(--side-inset) - var(--scrollbar)) + env(safe-area-inset-right, 0px));
+    margin-inline: auto;
+    max-width: max(var(--toast-width), 100% * var(--edge-to-edge));
     max-height: calc(
-      100dvh - 2 * var(--notification-inset, 16px) - env(safe-area-inset-top, 0px) -
-        env(safe-area-inset-bottom, 0px)
+      100dvh - 2 * var(--toast-inset) - env(safe-area-inset-top, 0px) -
+        env(safe-area-inset-bottom, 0px) - var(--notification-top-offset, 0px) -
+        var(--notification-bottom-offset, 0px)
     );
     outline: none;
+  }
+  /* A desktop scrollbar can share the outer inset without moving the card. */
+  @supports (width: calc(sign(1px) * 1px)) {
+    .notification-stack {
+      --available-width: calc(
+        100% + var(--scrollbar) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)
+      );
+      --edge-to-edge: max(
+        0,
+        sign(var(--toast-width) + 2 * var(--toast-inset) - var(--available-width))
+      );
+    }
   }
   .notification-scroll {
     display: grid;
@@ -167,7 +183,10 @@
     box-sizing: content-box;
     /* Leave room for entrances and shadows inside the scroll boundary. */
     margin: calc(-1 * var(--notification-overflow-space));
-    padding: var(--notification-overflow-space);
+    padding-block: var(--notification-overflow-space);
+    grid-template-columns: min(100%, 100cqi);
+    justify-content: center;
+    scrollbar-gutter: stable both-edges;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -175,19 +194,19 @@
     display: none;
   }
   .notification-stack[data-position^='bottom'] {
-    bottom: calc(var(--notification-inset, 16px) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(
+      var(--toast-inset) + env(safe-area-inset-bottom, 0px) + var(--notification-bottom-offset, 0px)
+    );
   }
   .notification-stack[data-position^='top'] {
-    top: calc(var(--notification-inset, 16px) + env(safe-area-inset-top, 0px));
-  }
-  .notification-stack[data-position$='center'] {
-    left: calc(50% + (env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 2);
-    transform: translateX(-50%);
+    top: calc(
+      var(--toast-inset) + env(safe-area-inset-top, 0px) + var(--notification-top-offset, 0px)
+    );
   }
   .notification-stack[data-position$='left'] {
-    left: calc(var(--notification-inset, 16px) + env(safe-area-inset-left, 0px));
+    margin-left: 0;
   }
   .notification-stack[data-position$='right'] {
-    right: calc(var(--notification-inset, 16px) + env(safe-area-inset-right, 0px));
+    margin-right: 0;
   }
 </style>

@@ -38,7 +38,7 @@ def test_toast_motion_preserves_geometry_and_respects_reduced_motion(
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/mod-web/dev/notifications")
             page.get_by_role("checkbox", name="Keep until dismissed", exact=True).check()
-            problems = page.get_by_role("button", name="Show message", exact=True).evaluate("""async element => {
+            problems = cast(list[str], page.get_by_role("button", name="Show message", exact=True).evaluate("""async element => {
                 element.click();
                 await new Promise(requestAnimationFrame);
                 await new Promise(requestAnimationFrame);
@@ -64,7 +64,7 @@ def test_toast_motion_preserves_geometry_and_respects_reduced_motion(
                 }
                 for (const animation of animations) animation.finish();
                 return problems;
-            }""")
+            }"""))
             assert problems == []
 
             page.get_by_role("checkbox", name="Indeterminate progress", exact=True).check()
@@ -79,7 +79,7 @@ def test_toast_motion_preserves_geometry_and_respects_reduced_motion(
             page.wait_for_function("document.querySelector('.indeterminate-progress').getAnimations({subtree: true}).length === 0", timeout=5000)
             page.emulate_media(reduced_motion=reduced_motion)
 
-            problems = page.get_by_role("button", name="Succeed operation", exact=True).evaluate("""async element => {
+            problems = cast(list[str], page.get_by_role("button", name="Succeed operation", exact=True).evaluate("""async element => {
                 element.click();
                 await new Promise(requestAnimationFrame);
                 await new Promise(requestAnimationFrame);
@@ -99,7 +99,7 @@ def test_toast_motion_preserves_geometry_and_respects_reduced_motion(
                 }
                 for (const animation of animations) animation.finish();
                 return problems;
-            }""")
+            }"""))
             assert problems == []
             expect(operation).to_have_attribute("data-variant", "status")
             expect(operation.locator(".notification-chrome")).to_have_count(0)
@@ -128,7 +128,10 @@ def test_toast_variants_use_full_width_and_semantic_colours_by_default(
             executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
         )
         try:
-            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 320, reduced_motion="reduce")
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000},
+                is_mobile=width == 320, has_touch=width == 320, reduced_motion="reduce",
+            )
             errors: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/mod-web/dev/notifications")
@@ -180,6 +183,7 @@ def test_toast_variants_use_full_width_and_semantic_colours_by_default(
                 body = card.locator(".notification-body").bounding_box()
                 title = card.locator("strong").bounding_box()
                 assert bounds is not None and body is not None and title is not None
+                assert bounds["width"] == min(width, 420)
                 assert 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= width
                 assert 12 <= title["x"] - bounds["x"] <= 22
                 assert title["width"] >= bounds["width"] - 44
@@ -255,6 +259,7 @@ def test_toast_scroll_boundary_handles_short_viewports(
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
+            ignore_default_args=["--hide-scrollbars"],
         )
         try:
             page = browser.new_page(viewport={"width": 320, "height": 360}, reduced_motion="reduce")
@@ -267,7 +272,11 @@ def test_toast_scroll_boundary_handles_short_viewports(
             stack = page.get_by_role("region", name="Notifications", exact=True)
             for position in positions:
                 picker.select_option(position, force=True)
-                assert stack.evaluate("element => {const bounds = element.getBoundingClientRect(); return bounds.top >= 0 && bounds.bottom <= innerHeight;}")
+                assert stack.evaluate("""element => {
+                    const bounds = element.getBoundingClientRect();
+                    return bounds.left === 0 && bounds.right === document.body.clientWidth &&
+                        bounds.top >= 0 && bounds.bottom <= innerHeight;
+                }""")
                 scroll = stack.locator(".notification-scroll")
                 assert scroll.evaluate("element => element.scrollHeight > element.clientHeight")
                 scroll.evaluate("element => element.scrollTop = 0")
@@ -276,6 +285,19 @@ def test_toast_scroll_boundary_handles_short_viewports(
                 expect(stack.get_by_role("article").last).to_be_in_viewport()
                 assert stack.get_by_role("article").last.evaluate("element => element.getBoundingClientRect().bottom <= innerHeight")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            picker.select_option("bottom-center", force=True)
+            page.set_viewport_size({"width": 451, "height": 360})
+            assert stack.evaluate("el => el.clientWidth === document.body.clientWidth")
+            page.set_viewport_size({"width": 452, "height": 360})
+            expect(stack).to_have_css("width", "420px")
+            page.set_viewport_size({"width": 800, "height": 360})
+            shell = page.locator(".app-shell")
+            for overflow in ("auto", "hidden"):
+                page.evaluate("value => { document.documentElement.style.overflowY = value; }", overflow)
+                for element in (shell, stack):
+                    bounds = element.bounding_box()
+                    assert bounds is not None
+                    assert bounds["x"] + bounds["width"] / 2 == 400
         finally:
             browser.close()
 
@@ -443,8 +465,8 @@ def test_notification_timers_pause_for_pointer_and_keyboard_without_runtime_comp
             def restrict_compilation(route: Route) -> None:
                 response = route.fetch()
                 startup_hashes = " ".join(
-                    f"'sha256-{b64encode(sha256(script.encode()).digest()).decode()}'"
-                    for script in re.findall(r"<script>(.*?)</script>", response.text(), re.DOTALL)
+                    f"'sha256-{b64encode(sha256(script[1].encode()).digest()).decode()}'"
+                    for script in re.finditer(r"<script>(.*?)</script>", response.text(), re.DOTALL)
                 )
                 assert startup_hashes, "The frontend startup guard is missing."
                 route.fulfill(response=response, headers={

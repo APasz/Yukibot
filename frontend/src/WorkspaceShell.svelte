@@ -1,11 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { gameUpdate } from './lib/workspace/update/session.svelte';
+  import { recoveryMessage } from './lib/workspace/update/model';
   import UpdateProgress from './lib/UpdateProgress.svelte';
   import Chat from './Chat.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
   import Tabs from './lib/Tabs.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
+  import { notificationsFor, truncateMessage } from './lib/notifications';
   import { redirectToSignIn } from './lib/signin';
   import Console from './lib/workspace/Console.svelte';
   import AppSettings from './lib/workspace/AppSettings.svelte';
@@ -57,7 +60,40 @@
     initial.tabs.map((tab) => ({ ...tab, icon: workspaceIcon(tab.id, 'grid') })),
   );
   let requested = $state(readTab());
-  let propertiesOpen = $state(untrack(() => initial.properties && requested === 'properties'));
+  type Drawer = 'properties' | 'update' | 'update-from-properties';
+  function requestedDrawer(): Drawer | undefined {
+    if (initial.properties && requested === 'properties') return 'properties';
+    if (initial.updates && requested === 'update') return 'update';
+  }
+  let drawer = $state(untrack(requestedDrawer));
+  const updateOpen = $derived(drawer === 'update' || drawer === 'update-from-properties');
+  function showUpdate() {
+    drawer = drawer === 'properties' ? 'update-from-properties' : 'update';
+  }
+  const update = gameUpdate({
+    get path() {
+      return path;
+    },
+    get userId() {
+      return initial.identity.user_id;
+    },
+    get enabled() {
+      return initial.updates;
+    },
+    get open() {
+      return updateOpen;
+    },
+    get unavailable() {
+      return unavailable;
+    },
+    get runtime() {
+      return runtime;
+    },
+    get progress() {
+      return snapshot.update;
+    },
+    show: showUpdate,
+  });
   const active = $derived(tabs.find((tab) => tab.id === requested)?.id ?? tabs[0]?.id);
 
   let settings = $state<ReturnType<typeof AppSettings>>();
@@ -93,8 +129,7 @@
   let confirmKill = $state(false);
   let pending = $state<Exclude<Action, 'kill'>>();
   let killing = $state(false);
-  let feedback = $state('');
-  let failed = $state(false);
+  const notifications = $derived(notificationsFor(initial.identity.user_id));
   $effect(() => {
     if (unavailable || !runtime.kill || runtime.kill.disabled) confirmKill = false;
   });
@@ -103,18 +138,15 @@
     if (unavailable || !action || (action === 'kill' ? killing : pending)) return;
     if (action === 'kill') killing = true;
     else pending = action;
-    feedback = '';
     try {
       const result = validatedData(
         await api.POST(`${workspacePath}/actions`, { params: { path }, body: { action } }),
         validationMessages,
       );
-      failed = false;
-      feedback = result.message;
+      notifications.notify({ message: truncateMessage(result.message), tone: 'positive' });
     } catch (reason) {
-      if (sessionExpired(reason)) redirectToSignIn();
-      failed = true;
-      feedback = errorMessage(reason);
+      if (sessionExpired(reason)) return redirectToSignIn();
+      notifications.notify({ message: truncateMessage(errorMessage(reason)), tone: 'negative' });
     } finally {
       if (action === 'kill') killing = false;
       else pending = undefined;
@@ -125,7 +157,7 @@
 <svelte:window
   onpopstate={() => {
     requested = readTab();
-    propertiesOpen = initial.properties && requested === 'properties';
+    drawer = requestedDrawer();
   }}
 />
 
@@ -135,7 +167,13 @@
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
   <Hero {config} {runtime} {nodeDown} />
-  <InstanceInfo {config} {runtime} {nodeDown} />
+  <InstanceInfo
+    {config}
+    {runtime}
+    {nodeDown}
+    onupdate={initial.updates ? showUpdate : undefined}
+    {updateOpen}
+  />
   {#if runtime.start_stop || initial.properties || runtime.kill}
     <div class="controls">
       {#if runtime.start_stop}
@@ -143,7 +181,8 @@
         <button
           class="power"
           class:stop={control.tone === 'danger'}
-          disabled={!!snapshot.update ||
+          disabled={update.busy ||
+            (update.recovery && control.action === 'start') ||
             unavailable ||
             !!pending ||
             killing ||
@@ -156,7 +195,7 @@
         </button>
       {/if}
       {#if initial.properties}
-        <button class="properties" onclick={() => (propertiesOpen = true)}
+        <button class="properties" onclick={() => (drawer = 'properties')}
           ><Icon name="settings" />Properties</button
         >
       {/if}
@@ -171,8 +210,18 @@
       {/if}
     </div>
   {/if}
-  {#if feedback}<div class="notice" class:error={failed} role="status">{feedback}</div>{/if}
-  {#if snapshot.update && !unavailable}<UpdateProgress update={snapshot.update} />{/if}
+  {#if !unavailable && snapshot.update}
+    <div class="update-status">
+      <UpdateProgress update={snapshot.update} />
+      {#if initial.updates}<button onclick={showUpdate}>View progress <Icon name="right" /></button
+        >{/if}
+    </div>
+  {:else if initial.updates && update.recovery && !update.busy && !updateOpen && !unavailable}
+    <div class="update-status recovery" role="status">
+      <span><Icon name="alert" />{recoveryMessage}</span>
+      <button onclick={showUpdate}>Open Update</button>
+    </div>
+  {/if}
 
   {#if active}
     <div class="sections">
@@ -271,11 +320,39 @@
 
   {#if initial.properties}
     <PropertiesDrawer
-      bind:open={propertiesOpen}
+      open={drawer === 'properties'}
+      onclose={() => (drawer = undefined)}
+      onupdate={initial.updates ? showUpdate : undefined}
+      updateHint={update.busy
+        ? 'View progress'
+        : update.recovery
+          ? 'Update required to launch'
+          : runtime.version}
       {path}
       {runtime}
       onsync={(saved) => (sync = { initial, snapshot, saved })}
     />
+  {/if}
+  {#if initial.updates && updateOpen}
+    <DeferredPanel
+      active
+      label="Game update"
+      load={() => import('./lib/workspace/update/UpdateDrawer.svelte')}
+    >
+      {#snippet children(UpdateDrawer)}
+        <UpdateDrawer
+          session={update}
+          {runtime}
+          {unavailable}
+          progress={snapshot.update}
+          node={initial.node}
+          pending={!!pending || killing}
+          onstop={() => run('stop')}
+          onclose={() => (drawer = undefined)}
+          onback={drawer === 'update-from-properties' ? () => (drawer = 'properties') : undefined}
+        />
+      {/snippet}
+    </DeferredPanel>
   {/if}
   {#if confirmKill && runtime.kill}
     <Dialog title="Kill {config.title}?" onclose={() => (confirmKill = false)}>
@@ -304,6 +381,27 @@
   }
   .app-workspace.library {
     --pinned: 0px;
+  }
+  .update-status {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    background: var(--mod-card);
+    border: 1px solid var(--mod-border);
+    border-top: 0;
+    font-size: 0.8rem;
+  }
+  .update-status button {
+    min-height: 42px;
+    border-width: 0 0 0 1px;
+    font-size: 0.75rem;
+  }
+  .recovery span {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 12px;
+    color: var(--mod-warning-text);
   }
   .controls {
     width: 100%;

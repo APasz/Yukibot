@@ -21,7 +21,9 @@
   let snapshot = $state.raw<WorkspaceSnapshot>();
   let connected = $state(false);
   let failure = $state.raw<PageFailure>();
-  const recovery = provideRecovery(() => config?.identity.user_id ?? null).stream('App');
+  const recovery = provideRecovery(() => config?.identity.user_id ?? null);
+  const app = recovery.stream('App');
+  const node = recovery.stream(`Node ${path.node_name}`);
   const pageError = $derived(
     failure && !snapshot ? failurePage(failure, path.node_name + ' / ' + path.app_name) : null,
   );
@@ -45,6 +47,9 @@
       receive(value) {
         if (!validateWorkspaceSnapshot(value)) throw new Error('Invalid app status update.');
         snapshot = value;
+        if (value.node_down)
+          node.onFailure('Node unavailable. Waiting to reconnect…', live.refresh);
+        else node.onClearFailure();
         connected = true;
         failure = undefined;
       },
@@ -52,11 +57,12 @@
         connected = false;
       },
       onFailure(message, retry, status) {
-        if (snapshot) recovery.onFailure(message, retry);
+        if (snapshot) app.onFailure(message, retry);
         else failure = { message, status, retrying: true };
       },
-      onClearFailure: recovery.onClearFailure,
+      onClearFailure: app.onClearFailure,
       onStop(message, status) {
+        node.onClearFailure();
         snapshot = undefined;
         config = undefined;
         failure = { message, status, retrying: false };

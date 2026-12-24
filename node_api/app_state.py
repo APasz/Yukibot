@@ -59,7 +59,9 @@ from apps._node_api import (
     required_string,
     string_tuple,
 )
-from apps._update_models import AppUpdateOperationKind, AppUpdateTarget, UpdateBranchConflict, UpdateCatalogue, UpdateProgress
+from apps._update_models import (
+    AppUpdateOperationKind, AppUpdateTarget, ReleaseRefresh, UpdateBranchConflict, UpdateCatalogue, UpdateProgress,
+)
 from apps._updater import Update_Manager
 from .route_contracts import DiscordHealthSnapshot, HttpExceptionFactory
 from .system import NodeSystemSummary
@@ -786,7 +788,7 @@ class NodeAppMutationService:
         if app.updater is not updater or self._require_manager().apps.get(app.name) is not app:
             raise self._http_exception(409, "Installation changed. Reload the workspace.")
 
-    async def update_catalogue(self, app: App, actor: int, *, refresh: bool) -> UpdateCatalogue:
+    async def update_catalogue(self, app: App, actor: int, *, refresh: ReleaseRefresh) -> UpdateCatalogue:
         acl = self._require_acl()
         level = required_app_mutation_level(NodeAppMutationAction.UPDATE)
         if not acl.can(actor, level):
@@ -794,8 +796,8 @@ class NodeAppMutationService:
         updater = app.updater
         if updater is None:
             raise self._http_exception(404, "This installation does not support updates.")
-        if refresh:
-            await updater.refresh()
+        if refresh is not False:
+            await updater.check_releases(manual=refresh is True)
             self._require_current_updater(app, updater)
         busy = self._has_active_lifecycle_task(app.name) or app.name.casefold() in self._deleting_app_keys
         result = await run_blocking(updater.catalogue, busy=busy)

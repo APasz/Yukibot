@@ -8,8 +8,8 @@ export const api = createClient<paths>({
 });
 
 /** Bound a read without treating an expired deadline as a cancelled view. */
-export function readSignal(lifetime: AbortSignal): AbortSignal {
-  return AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]);
+export function readSignal(lifetime: AbortSignal, timeoutMs = 30_000): AbortSignal {
+  return AbortSignal.any([lifetime, AbortSignal.timeout(timeoutMs)]);
 }
 
 export type ValidationIssue = { path: readonly (string | number)[]; message: string };

@@ -19,7 +19,7 @@ def reviewed_target(updater: Update_Manager, branch: str | None = None, *, confi
 async def discover_steam(updater: SteamCmd_Update_Manager, *branches: SteamUpdateBranch) -> None:
     steam = updater.app.cfg.steam_update
     assert steam is not None
-    with patch("apps._updater.load_steam_update_branches", new=AsyncMock(return_value=branches or steam.branches)):
+    with patch("apps._steam._fetch_steam_update_branches", new=AsyncMock(return_value=branches or steam.branches)):
         await updater.refresh()
 
 

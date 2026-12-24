@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
 import logging
 import re
 import stat
 import threading
 import time
+from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, TextIO, cast
+from typing import Final, Literal, Protocol, TextIO, cast
 
 import _errors
 import config
@@ -20,13 +21,14 @@ from _json_data import is_mapping
 from _utils import Utilities
 from apps._config import App_Config, AppVersion, FactorioUpdateConfig, SteamUpdateBranch, SteamUpdateConfig
 from apps._logs import STEAM_UPDATE_LOG
+from apps._release_cache import ReleaseSnapshot, unix_ms_now
 from apps._steam import (
     SteamCmdLaunchError,
     build_steamcmd_login_arguments,
     launch_steamcmd,
-    load_steam_update_branches,
     merge_steam_update_branches,
     parse_steam_keyvalues_mapping,
+    steam_branch_cache,
     steam_update_preset_for_scope,
     stop_steamcmd,
 )
@@ -42,6 +44,9 @@ type SteamCmdOutputHandler = Callable[[str, str], None]
 
 _STEAMCMD_ERROR_OUTPUT_LINE_LIMIT = 4
 _UPDATE_LOG_LINES = 80
+_RELEASE_CACHE_SECONDS: Final = 3 * 60 * 60
+_MANUAL_REFRESH_SECONDS: Final = 15 * 60
+type ReleaseListing = ReleaseSnapshot[tuple[AppUpdateBranchState, ...]]
 
 
 def redact_steamcmd_output(
@@ -252,7 +257,7 @@ class UpdateManagerApp(Protocol):
     def persist_instance_config_overrides(self) -> None: ...
 
 
-class Update_Manager:
+class Update_Manager(ABC):
     def __init__(self, app: UpdateManagerApp) -> None:
         self.app = app
         self._branches: tuple[AppUpdateBranchState, ...] = ()
@@ -283,14 +288,14 @@ class Update_Manager:
             custom_branch=custom,
             previous_version=info.installed_version,
             progress_percent=0.0,
-            started_at_unix_ms=_unix_ms_now(),
+            started_at_unix_ms=unix_ms_now(),
         )
 
     def _launch_operation(self, worker: Coroutine[object, object, AppUpdateOperationResult]) -> None:
         try:
             task = create_deferred_task(worker, name=f"update-{self.app.friendly}")
         except BaseException:
-            self._release_operation()
+            self._finish_operation()
             raise
         with self._state_lock:
             self._active_task = task
@@ -300,44 +305,36 @@ class Update_Manager:
 
     def _background_done(self, task: asyncio.Task[AppUpdateOperationResult]) -> None:
         if task.cancelled():
-            # A task cancelled before its first step never entered the worker's finally block.
+            # A task cancelled before its first step never entered the worker.
             if self._active_task is task:
-                self._release_operation()
+                self._finish_operation()
         else:
             error = task.exception()
             if error is not None:
                 log.warning("App update task failed: app=%s error=%s", self.app.friendly, error)
 
-    def _release_operation(self) -> None:
-        with self._state_lock:
-            if self._status.running:
-                self._status = replace(
-                    self._status, state=AppUpdateState.FAILED, summary="Update task stopped.",
-                    finished_at_unix_ms=_unix_ms_now(),
-                )
-            self._started_info = None
-            self._active_task = None
-
     def _finish_operation(
         self,
         *,
-        state: AppUpdateState,
-        summary: str,
-        detail: str | None,
-        progress_percent: float | None = None,
+        state: Literal[AppUpdateState.SUCCEEDED, AppUpdateState.FAILED] = AppUpdateState.FAILED,
+        summary: str = "Update task stopped.",
+        detail: str | None = None,
         resulting_version: str | None = None,
     ) -> None:
-        finished_at_unix_ms = _unix_ms_now()
+        """Publish the terminal state and release the frozen installation as one change."""
         with self._state_lock:
+            self._release_provider()
             self._status = replace(
                 self._status,
                 state=state,
                 resulting_version=resulting_version,
                 summary=summary,
                 detail=detail,
-                progress_percent=progress_percent,
-                finished_at_unix_ms=finished_at_unix_ms,
+                progress_percent=100.0 if state is AppUpdateState.SUCCEEDED else None,
+                finished_at_unix_ms=unix_ms_now(),
             )
+            self._started_info = None
+            self._active_task = None
 
     def cancel_pending(self) -> None:
         """Stop a node-owned update when the node is shutting down."""
@@ -385,36 +382,55 @@ class Update_Manager:
         with self._state_lock:
             return self._status_snapshot(include_logs=include_logs)
 
-    async def _discover(self) -> tuple[AppUpdateBranchState, ...]:
+    @abstractmethod
+    def _cached_releases(self, max_age_seconds: int) -> ReleaseListing | None:
         raise NotImplementedError
 
+    @abstractmethod
+    async def _discover(self) -> ReleaseListing:
+        raise NotImplementedError
+
+    async def check_releases(self, *, manual: bool) -> None:
+        """Reuse publisher data for browsing. Always inspect the installation separately."""
+        await self._load_releases(_MANUAL_REFRESH_SECONDS if manual else _RELEASE_CACHE_SECONDS)
+
     async def refresh(self) -> None:
-        """Share one fresh publisher request across concurrent readers and submissions."""
+        """Submissions must always validate against a fresh publisher request."""
+        await self._load_releases(0)
+
+    async def _load_releases(self, max_age_seconds: int) -> None:
         with self._state_lock:
             if self._closing or self._started_info is not None:
                 return
             task = self._discovery_task
             if task is None or task.done():
+                if max_age_seconds and (cached := self._cached_releases(max_age_seconds)):
+                    self._accept_releases(cached)
+                    return
                 task = create_deferred_task(self._check_releases(), name=f"releases-{self.app.friendly}")
                 self._discovery_task = task
         await asyncio.shield(task)
 
+    def _accept_releases(self, listing: ReleaseListing) -> None:
+        self._branches = listing.value
+        self._checked_at = listing.checked_at_unix_ms
+        self._discovery_error = None
+
     async def _check_releases(self) -> None:
         try:
-            branches = await self._discover()
+            listing = await self._discover()
         except Exception as error:
             log.warning("Release check failed for %s: %s", self.app.friendly, type(error).__name__)
             with self._state_lock:
                 self._discovery_error = "Could not check available releases. Refresh before trying again."
         else:
             with self._state_lock:
-                self._branches = branches
-                self._checked_at = _unix_ms_now()
-                self._discovery_error = None
+                self._accept_releases(listing)
         finally:
             with self._state_lock:
                 self._discovery_task = None
 
+    @abstractmethod
     def info(self) -> AppUpdateInfo:
         raise NotImplementedError
 
@@ -507,6 +523,10 @@ class Update_Manager:
 
     def _reserve_provider(self, kind: AppUpdateOperationKind) -> None:
         """Providers with shared installation resources may reserve them here."""
+        del kind
+
+    def _release_provider(self) -> None:
+        """Release any shared installation resources under the same lock as reservation."""
 
     def review(self, kind: AppUpdateOperationKind, target: AppUpdateTarget) -> UpdateReview:
         """Inspect files and validate the revision off the event loop under instance maintenance."""
@@ -540,21 +560,20 @@ class Update_Manager:
     ) -> AppUpdateOperationResult:
         try:
             result = await self._execute(kind, branch, target)
-            self._finish_operation(
-                state=AppUpdateState.SUCCEEDED, summary=result.message, detail=None,
-                progress_percent=100.0, resulting_version=result.version_text,
-            )
-            return result
-        except (Exception, asyncio.CancelledError) as error:
-            if self.status(include_logs=False).running:
+        except BaseException as error:
+            # A deferred cancellation can arrive after the provider committed a successful install.
+            if self._active_task is asyncio.current_task():
                 self._finish_operation(
-                    state=AppUpdateState.FAILED, summary=f"{kind.display_label} failed for {self.app.friendly}.",
+                    summary=f"{kind.display_label} failed for {self.app.friendly}.",
                     detail="Operation cancelled." if isinstance(error, asyncio.CancelledError) else str(error),
                 )
             raise
-        finally:
-            self._release_operation()
+        self._finish_operation(
+            state=AppUpdateState.SUCCEEDED, summary=result.message, resulting_version=result.version_text,
+        )
+        return result
 
+    @abstractmethod
     async def _execute(
         self, kind: AppUpdateOperationKind, branch: AppUpdateBranchState, target: AppUpdateTarget,
     ) -> AppUpdateOperationResult:
@@ -588,15 +607,41 @@ class SteamCmd_Update_Manager(Update_Manager):
         self._preset = steam_update_preset_for_scope(app.scope)
         steam_update = self._steam_update_config()
         self._steamcmd_command_prefix: tuple[str, ...] = resolve_steamcmd_command_prefix(steam_update)
-        self._app_id: int = steam_update.app_id
+        self._release_cache = steam_branch_cache(steam_update)
         self._last_logged_manifest: SteamAppManifestState | None = None
         self._log_stream: TextIO | None = None
 
-    async def _discover(self) -> tuple[AppUpdateBranchState, ...]:
+    def _bind_account_locked(self, steam: SteamUpdateConfig) -> None:
+        """A local read must never reuse releases visible only to a previous account."""
+        if not self._release_cache.matches(steam):
+            self._release_cache = steam_branch_cache(steam)
+            self._branches = ()
+            self._checked_at = None
+            self._discovery_error = None
+
+    def _cached_releases(self, max_age_seconds: int) -> ReleaseListing | None:
+        self._bind_account_locked(self._steam_update_config())
+        snapshot = self._release_cache.cached(max_age_seconds)
+        return snapshot.map(self._available_branches) if snapshot else None
+
+    async def _discover(self) -> ReleaseListing:
         steam = self._steam_update_config()
-        discovered = await load_steam_update_branches(
-            steam, command_prefix=self._steamcmd_command_prefix, working_directory=self.app.dir_log, refresh=True,
+        with self._state_lock:
+            self._bind_account_locked(steam)
+            cache = self._release_cache
+        snapshot = await cache.discover(
+            steam, command_prefix=self._steamcmd_command_prefix, working_directory=self.app.dir_log,
         )
+        if not cache.matches(self._steam_update_config()):
+            raise UpdateBranchConflict("Steam application or account changed during branch discovery.")
+        return snapshot.map(self._available_branches)
+
+    def _reserve_provider(self, kind: AppUpdateOperationKind) -> None:
+        if not self._release_cache.matches(self._steam_update_config()):
+            raise UpdateBranchConflict("Steam application or account changed. Refresh and review the target.")
+
+    def _available_branches(self, discovered: tuple[SteamUpdateBranch, ...]) -> tuple[AppUpdateBranchState, ...]:
+        steam = self._steam_update_config()
         required = self._preset.required_selected_branch if self._preset else None
         # Saved labels and passwords are overrides, never evidence that a release still exists.
         available = merge_steam_update_branches(discovered, steam.branches, include_unlisted=False)
@@ -611,6 +656,8 @@ class SteamCmd_Update_Manager(Update_Manager):
 
     def info(self) -> AppUpdateInfo:
         steam = self._steam_update_config()
+        with self._state_lock:
+            self._bind_account_locked(steam)
         allows_custom = self._preset is None or self._preset.required_selected_branch is None
         manifest = self._safe_read_installed_manifest()
         installed = manifest.branch_id if manifest else None
@@ -776,11 +823,12 @@ class SteamCmd_Update_Manager(Update_Manager):
 
     def _read_installed_manifest(self) -> SteamAppManifestState | None:
         directory = self.app.directory
-        manifest_path = find_steam_app_manifest(directory, app_id=self._app_id)
+        app_id = self._steam_update_config().app_id
+        manifest_path = find_steam_app_manifest(directory, app_id=app_id)
         if manifest_path is None:
             return None
         return read_steam_app_manifest(
-            manifest_path, app_id=self._app_id, mounted_only=True,
+            manifest_path, app_id=app_id, mounted_only=True,
             library_folder=directory.name if manifest_path.parent == directory.parent.parent else None,
         )
 
@@ -1034,7 +1082,3 @@ def format_steamcmd_output(line: str) -> SteamCmdOutputLine:
             )
             text += f" ({completed_text} of {total_text})"
     return SteamCmdOutputLine(text=text, phase=phase_label, progress_percent=progress_percent)
-
-
-def _unix_ms_now() -> int:
-    return int(time.time() * 1000)

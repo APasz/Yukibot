@@ -79,5 +79,5 @@ export function retryNotices(center: () => NotificationCenter, namespace: string
     destroyed = true;
     clearAll();
   });
-  return { show, clear, clearAll };
+  return { show, clear, clearAll, id: (key: string) => notices.get(key)?.handle.id };
 }

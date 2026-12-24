@@ -27,10 +27,6 @@
   scrollbar-color: var(--mod-scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
-html {
-  overflow-y: scroll;
-  scrollbar-gutter: stable;
-}
 body {
   margin: 0;
 }
@@ -175,8 +171,9 @@ h2 {
 .app-shell {
   --header-min-height: 56px;
   --header-control-height: max(var(--header-min-height), 2.5rem);
-  width: min(calc(100% - 2 * var(--layout-gutter)), var(--layout-max));
-  margin-inline: auto;
+  /* Keep the shell centred by letting the native scrollbar use the outer margin. */
+  --shell-margin: max(var(--layout-gutter), (100vw - var(--layout-max)) / 2);
+  margin-inline: var(--shell-margin) max(0px, var(--shell-margin) - (100vw - 100%));
 }
 .site-header {
   display: flex;
@@ -792,13 +789,14 @@ main {
   margin: var(--layout-gutter) auto auto;
   color: var(--mod-text);
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
   overscroll-behavior: contain;
 }
 .expanded-panel::backdrop {
   background: #000c;
   backdrop-filter: blur(4px);
 }
-html:has(.expanded-panel[open]) {
+html:has(dialog:modal) {
   overflow: hidden;
 }
 .report-list {
@@ -1147,7 +1145,7 @@ button.text-button {
   white-space: pre-line;
 }
 .sr-only,
-.selection-row:has(> .selection-check) > input[type='checkbox'] {
+.selection-row:has(> .selection-check) > input:is([type='checkbox'], [type='radio']) {
   position: absolute;
   width: 1px;
   height: 1px;

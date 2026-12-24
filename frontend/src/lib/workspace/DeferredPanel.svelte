@@ -27,7 +27,7 @@
     {@render children(component.default)}
   {:catch}
     <div class="notice error" role="alert">
-      Could not load the {label} tab.
+      Could not load {label}.
       <button onclick={() => location.reload()}>Reload page</button>
     </div>
   {/await}

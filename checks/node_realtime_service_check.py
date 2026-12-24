@@ -11,6 +11,7 @@ from typing import cast
 from fastapi import WebSocket, status
 
 from apps._app import App, ChatRelaySupport
+from apps._update_models import UpdateProgress
 from node_api.app_state import (
     NodeAppEntry,
     NodeAppRuntimeSummary,
@@ -287,6 +288,30 @@ class NodeRealtimeServiceTests(unittest.TestCase):
             self.assertTrue(websocket.receive_cancelled)
             self.assertEqual(subscriptions.node_unsubscribe_count, 1)
             self.assertEqual(websocket.close_calls, [(None, None)])
+
+        asyncio.run(exercise())
+
+    def test_first_runtime_sample_can_finish_an_update_after_the_opening_snapshot(self) -> None:
+        async def exercise() -> None:
+            subscriptions = _SubscriptionSource()
+            realtime = _realtime_service(subscriptions)
+            websocket = _BlockingWebSocket()
+            progress = UpdateProgress(label="Update", percent=90)
+            app = cast(App, cast(object, SimpleNamespace(name="example", update_progress=progress)))
+            task = asyncio.create_task(realtime.serve_app_state_stream(_as_websocket(websocket), app))
+            try:
+                await asyncio.wait_for(websocket.initial_sent.wait(), timeout=1)
+                websocket.initial_sent.clear()
+                subscriptions.runtime_callbacks[0](
+                    NodeAppStateStreamEvent.initial(app_name=app.name, app_stats=_runtime_summary())
+                )
+                await asyncio.wait_for(websocket.initial_sent.wait(), timeout=1)
+                self.assertEqual(websocket.sent_payloads[1:], [
+                    NodeAppStateStreamEvent.update(app_name=app.name, update_progress=None).to_mapping()
+                ])
+            finally:
+                websocket.disconnect_requested.set()
+                await task
 
         asyncio.run(exercise())
 

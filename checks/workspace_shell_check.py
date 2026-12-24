@@ -10,10 +10,10 @@ import aiohttp
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from _security import Power_Level
+from _security import Access_Control, Power_Level
 from apps._app import ChatRelaySupport
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
-from mod_web_auth import ModWebUser
+from mod_web_auth import ModWebAuthService, ModWebUser
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
     NodeAppEntry,
@@ -79,29 +79,28 @@ def model() -> ModWebOverviewPageModel:
     )
 
 
+def _workspace_acl(service: ModWebService) -> Access_Control:
+    """Exercise the real permission checks without reading the host's users file."""
+    with patch.object(Access_Control, "reload", return_value=True):
+        acl = Access_Control()
+    service._acl = acl
+    acl._roles[USER.discord_id] = Power_Level.visitor
+    return acl
+
+
 def test_controls_respect_permissions_and_runtime_state() -> None:
     service = ModWebService()
+    acl = _workspace_acl(service)
     stopped = model()
-    with patch.object(
-        service,
-        "_user_has_level",
-        side_effect=lambda user, level: level <= Power_Level.visitor,
-    ):
-        state = service._workspace_runtime(model=stopped, user=USER)
-        assert state.start_stop is None and state.kill is None
-    with patch.object(
-        service,
-        "_user_has_level",
-        side_effect=lambda user, level: level <= Power_Level.user,
-    ):
-        state = service._workspace_runtime(model=stopped, user=USER)
-        assert state.start_stop is not None and state.start_stop.label == "Start"
-        assert not state.start_stop.disabled and state.kill is None
-        blocked = service._workspace_runtime(
-            model=replace(stopped, app_start_blocked=True), user=USER
-        )
-        assert blocked.start_stop is not None and blocked.start_stop.label == "Blocked"
-        assert blocked.start_stop.disabled
+    state = service._workspace_runtime(model=stopped, user=USER)
+    assert state.start_stop is None and state.kill is None
+    acl._roles[USER.discord_id] = Power_Level.user
+    state = service._workspace_runtime(model=stopped, user=USER)
+    assert state.start_stop is not None and state.start_stop.label == "Start"
+    assert not state.start_stop.disabled and state.kill is None
+    blocked = service._workspace_runtime(model=replace(stopped, app_start_blocked=True), user=USER)
+    assert blocked.start_stop is not None and blocked.start_stop.label == "Blocked"
+    assert blocked.start_stop.disabled
     assert stopped.app_stats is not None
     running = replace(stopped, app_stats=replace(stopped.app_stats, running=True))
     starting = replace(
@@ -250,9 +249,12 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
     )
     identity = BrowserIdentity(user_id="42", display_name="Tester", is_admin=False)
     command = {"action_key": "text", "value": "status"}
+    acl = _workspace_acl(service)
     with (
         TestClient(app) as client,
-        patch.object(service, "_backend") as backend,
+        patch.object(ModWebAuthService, "enabled", True),
+        patch.object(service._auth, "current_user", return_value=None) as current_user,
+        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
         patch.object(service, "_remote_node_link", return_value=NODE),
         patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=entry)) as read,
         patch.object(service, "_remote_console_action_list_async", new=AsyncMock()) as listing,
@@ -260,18 +262,9 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         patch.object(service, "browser_identity_for", return_value=identity),
         patch.object(service, "_node_role_color_hex", return_value=None),
     ):
-        backend.user_settings_for.return_value = ModWebUserSettings()
-        backend.auth.enabled = True
-        backend.auth.current_user.return_value = None
         for suffix in ("/config", "/events", "/console", "/console/events", "/logs", "/settings"):
             assert client.get(BASE + suffix).status_code == 401
-        backend.auth.current_user.return_value = USER
-        backend.user_level.return_value = Power_Level.visitor
-        backend.acl.can.side_effect = lambda uid, level: level <= backend.user_level.return_value
-        backend.acl.level_of.side_effect = lambda uid: backend.user_level.return_value
-        backend.user_has_level.side_effect = lambda user_id, required_level: (
-            required_level <= backend.user_level.return_value
-        )
+        current_user.return_value = USER
         assert client.get(BASE + "/console").status_code == 403
         assert client.get(BASE + "/settings").status_code == 403
         assert client.get(BASE + "/console/events").status_code == 403
@@ -288,14 +281,14 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         read.assert_awaited_once_with(NODE, "example", USER, properties_only=True)
         assert [tab.id for tab in visitor.tabs] == ["mods", "chat"]
         assert visitor.chat_url == "/mod-web/nodes/erin/chat/example"
-        assert not visitor.properties and not visitor.logs
+        assert not visitor.properties and not visitor.logs and not visitor.updates
         read.return_value = replace(entry, config_read_level=Power_Level.visitor)
         assert [tab.id for tab in config().tabs] == ["mods", "configs", "chat"]
         read.return_value = entry
-        backend.user_level.return_value = Power_Level.user
+        acl._roles[USER.discord_id] = Power_Level.user
         assert [tab.id for tab in config().tabs] == ["settings", "console", "mods", "saves", "chat"]
-        backend.user_level.return_value = Power_Level.admin
-        assert "update" not in [tab.id for tab in config().tabs]
+        acl._roles[USER.discord_id] = Power_Level.admin
+        assert not config().updates
         assert client.get(BASE + "/update/catalogue").status_code == 403
         assert client.post(BASE + "/update/start", json={
             "action": "update", "expected_branch_id": "public", "update_branch_id": "public", "revision": "a" * 64,
@@ -304,10 +297,10 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         for suffix in ("", "/archive", f"/{log_id}/preview", f"/{log_id}/download"):
             assert client.get(BASE + "/logs" + suffix).status_code == 403
         assert client.post(BASE + "/logs/archive", data={"ids": log_id}).status_code == 403
-        backend.user_level.return_value = Power_Level.sudo
+        acl._roles[USER.discord_id] = Power_Level.sudo
         operator = config()
         assert [tab.id for tab in operator.tabs] == ["settings", "console", "mods", "saves", "configs", "chat"]
-        assert operator.properties and operator.logs
+        assert operator.properties and operator.logs and operator.updates
         assert operator.cpu and operator.cpu.running == 0 and operator.cpu.startup == 3
         assert operator.ram and operator.ram.running == operator.ram.startup == 6
         response = client.post(BASE + "/console", json=command, headers={"Origin": "https://other.test"})
@@ -319,19 +312,19 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert client.get(BASE + "/settings").status_code == 404
         output_only = config()
         assert [tab.id for tab in output_only.tabs] == ["console"]
-        assert output_only.chat_url is None and output_only.logs
+        assert output_only.chat_url is None and output_only.logs and not output_only.updates
         assert client.post(BASE + "/console", json=command).status_code == 404
-        backend.user_level.return_value = Power_Level.user
+        acl._roles[USER.discord_id] = Power_Level.user
         viewer = config()
         assert viewer.tabs == output_only.tabs and not viewer.logs
         response = client.get(BASE + "/console")
         assert response.status_code == 200 and response.json()["actions"] == []
-        backend.user_level.return_value = Power_Level.visitor
+        acl._roles[USER.discord_id] = Power_Level.visitor
         assert not config().tabs
         listing.assert_not_awaited()
         execute.assert_not_awaited()
 
-        backend.user_level.return_value = Power_Level.user
+        acl._roles[USER.discord_id] = Power_Level.user
         read.side_effect = RemoteNodeCircuitOpenError(node_name="private-node", retry_after_seconds=5)
         for suffix in ("/config", "/console", "/console/events"):
             response = client.get(BASE + suffix)
@@ -365,21 +358,22 @@ def test_update_requires_same_origin_and_keeps_credentials_out_of_responses() ->
         patch.object(service, "_remote_node_link", return_value=NODE),
         patch.object(service, "_remote_json_async", new=AsyncMock(return_value=catalogue.model_dump(mode="json"))) as send,
     ):
-        for suffix, refresh in (("", "true"), ("?refresh=false", "false")):
+        for suffix, refresh in (("", "auto"), ("?refresh=true", "true"), ("?refresh=false", "false")):
             reply = client.get(BASE + "/update/catalogue" + suffix)
             assert UpdateCatalogue.model_validate_json(reply.content) == catalogue
             assert "no-store" in reply.headers["cache-control"]
             assert require.call_args.kwargs["required_level"] is Power_Level.sudo
-            assert send.await_args.kwargs["path"] == f"/apps/example/update/catalogue?refresh={refresh}"
-            assert send.await_args.kwargs["scopes"] == (NodeApiScope.APP_MANAGE,)
+            assert send.await_args_list[-1].kwargs["path"] == f"/apps/example/update/catalogue?refresh={refresh}"
+            assert send.await_args_list[-1].kwargs["scopes"] == (NodeApiScope.APP_MANAGE,)
 
+        send.reset_mock()
         url = BASE + "/update/start"
         assert client.post(url, json=body, headers={"Origin": "https://other.test"}).status_code == 403
         for invalid_password in ("+" + secret, " " + secret, secret + "\n", secret + " ", secret * 24):
             invalid = client.post(url, json={**body, "beta_password": invalid_password})
             assert invalid.status_code == 422 and secret not in invalid.text
             assert "no-store" in invalid.headers["cache-control"]
-        assert send.await_count == 2
+        send.assert_not_awaited()
         send.return_value = dict(
             app_name="example", app_friendly="Example", node="erin", action="update", message="Started.", app_stats=None,
         )
@@ -387,8 +381,8 @@ def test_update_requires_same_origin_and_keeps_credentials_out_of_responses() ->
         assert reply.json() == {"message": "Started."}
         assert "no-store" in reply.headers["cache-control"]
         assert require.call_args.kwargs["required_level"] is Power_Level.sudo
-        assert send.await_args.kwargs["path"] == "/apps/example/mutate"
-        assert send.await_args.kwargs["json_payload"] == body
+        assert send.await_args_list[-1].kwargs["path"] == "/apps/example/mutate"
+        assert send.await_args_list[-1].kwargs["json_payload"] == body
         mutation = NODE_APP_MUTATION_ADAPTER.validate_python(body)
         assert isinstance(mutation, NodeAppUpdateRequest)
         assert secret not in repr(mutation) and secret not in mutation.model_dump_json()
@@ -399,7 +393,7 @@ def test_update_requires_same_origin_and_keeps_credentials_out_of_responses() ->
         send.side_effect = RuntimeError("private-node is unavailable")
         unavailable = client.get(BASE + "/update/catalogue")
         assert unavailable.status_code == 502 and "private-node" not in unavailable.text
-        assert not send.await_args.kwargs.get("passthrough_errors")
+        assert not send.await_args_list[-1].kwargs.get("passthrough_errors")
 
 
 def test_missing_instance_stops_workspace_retries_after_legacy_lookup() -> None:
@@ -424,19 +418,19 @@ def test_log_archive_streams_the_selection_to_the_instance() -> None:
     app.include_router(create_workspace_router(service))
     ids = ["a" * 24, "b" * 24]
 
-    async def chunks(size: int) -> AsyncIterator[bytes]:
+    async def chunks(_size: int) -> AsyncIterator[bytes]:
         yield b"first"
         yield b"second"
 
-    session = Mock(spec=aiohttp.ClientSession)
-    context = AsyncMock()
-    context.__aenter__.return_value = Mock(
+    stream = Mock(
         status=200,
         headers={"Content-Type": "application/zip", "Content-Disposition": "attachment", "Cache-Control": "no-store"},
         content_length=None,
         content=Mock(iter_chunked=chunks),
     )
-    session.post.return_value = context
+    closed = AsyncMock(return_value=False)
+    post = Mock(return_value=AsyncMock(__aenter__=AsyncMock(return_value=stream), __aexit__=closed))
+    session = Mock(spec=aiohttp.ClientSession, post=post)
     with (
         TestClient(app) as client,
         patch.object(service, "_require_http_user", return_value=USER),
@@ -448,16 +442,16 @@ def test_log_archive_streams_the_selection_to_the_instance() -> None:
         endpoint = BASE + "/logs/archive"
         assert client.post(endpoint, data={"ids": ids}, headers={"Origin": "https://other.test"}).status_code == 403
         assert client.post(endpoint, data={"ids": "invalid"}).status_code == 422
-        session.post.assert_not_called()
+        post.assert_not_called()
         response = client.post(endpoint, data={"ids": ids})
         assert response.status_code == 200
         assert response.content == b"firstsecond"
         assert response.headers["content-disposition"] == "attachment"
         assert "no-store" in response.headers["cache-control"]
-        assert session.post.call_args.args == ("http://node/api/node/apps/example/logs/archive",)
-        assert session.post.call_args.kwargs["json"] == {"ids": ids}
+        assert post.call_args.args == ("http://node/api/node/apps/example/logs/archive",)
+        assert post.call_args.kwargs["json"] == {"ids": ids}
         assert token.call_args.kwargs["scopes"] == (NodeApiScope.LOGS_READ,)
-        context.__aexit__.assert_awaited_once()
+        closed.assert_awaited_once()
 
 
 def test_console_stream_replaces_reset_logs_and_releases_subscription_on_role_change() -> None:
@@ -465,11 +459,18 @@ def test_console_stream_replaces_reset_logs_and_releases_subscription_on_role_ch
     unsubscribe = Mock()
     request = Request({"type": "http", "headers": []})
 
+    updates: asyncio.Future[Callable[[ModWebConsoleStdoutUpdate], None]]
+
+    def subscribe(*, on_update: Callable[[ModWebConsoleStdoutUpdate], None], **_kwargs: object) -> Callable[[], None]:
+        updates.set_result(on_update)
+        return unsubscribe
+
     async def exercise() -> None:
+        nonlocal updates
+        updates = asyncio.get_running_loop().create_future()
         events = service.console_events(request, USER, NODE, "example")
         initial = asyncio.create_task(anext(events))
-        await asyncio.sleep(0)
-        publish = subscribe.call_args.kwargs["on_update"]
+        publish = await asyncio.wait_for(updates, timeout=3)
 
         def update(*lines: str) -> None:
             snapshot = NodeConsoleStdoutSnapshot("example", "Example", "erin", lines, False, True)
@@ -500,9 +501,7 @@ def test_console_stream_replaces_reset_logs_and_releases_subscription_on_role_ch
     with (
         patch.object(service, "_user_level", return_value=Power_Level.user) as level,
         patch.object(service, "_require_http_user", return_value=USER),
-        patch.object(
-            service, "_create_remote_console_stdout_subscription", return_value=unsubscribe
-        ) as subscribe,
+        patch.object(service, "_create_remote_console_stdout_subscription", new=subscribe),
     ):
         asyncio.run(exercise())
     unsubscribe.assert_called_once_with()

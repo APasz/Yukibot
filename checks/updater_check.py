@@ -12,20 +12,23 @@ from unittest.mock import AsyncMock, Mock, patch
 import apps._steam as steam_metadata
 import config
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig, SteamUpdatePreset
+from apps._release_cache import ReleaseCache
 from apps._steam import (
     STEAM_BRANCH_CACHE_TTL_SECONDS,
     load_steam_update_branches,
     parse_steam_app_info_branches,
     steam_update_preset_for_scope,
 )
-from apps._updater import (
+from apps._update_models import (
     AppUpdateBranchState,
     AppUpdateInfo,
     AppUpdateOperationKind,
-    AppUpdateTarget,
-    UpdateBranchConflict,
     AppUpdateProviderKind,
     AppUpdateState,
+    AppUpdateTarget,
+    UpdateBranchConflict,
+)
+from apps._updater import (
     SteamAppManifestState,
     SteamCmdOutputHandler,
     SteamCmd_Update_Manager,
@@ -461,7 +464,7 @@ class UpdaterTests(unittest.TestCase):
                 self.assertEqual(updater.status().detail, "ERROR! Disk write failed")
                 self.assertEqual(updater.status().log_lines[-1], "stderr: ERROR! Disk write failed")
                 self.assertFalse(updater.status(include_logs=False).log_lines)
-                updater._release_operation()
+                updater._finish_operation()
                 self.assertFalse(updater.status(include_logs=False).log_lines)
                 self.assertEqual(updater.catalogue().attempt, updater.status())
 
@@ -492,9 +495,10 @@ class UpdaterTests(unittest.TestCase):
     def test_steamcmd_cancellation_waits_for_creation_and_reaps_the_worker(self) -> None:
         async def run() -> None:
             started, ready = asyncio.Event(), asyncio.Event()
-            process = Mock(stdout=None, stderr=None, wait=AsyncMock(return_value=1))
+            wait = AsyncMock(return_value=1)
+            process = Mock(stdout=None, stderr=None, wait=wait)
 
-            async def spawn(*args: object, **kwargs: object) -> Mock:
+            async def spawn(*_args: object, **_kwargs: object) -> Mock:
                 started.set()
                 await ready.wait()
                 return process
@@ -511,7 +515,7 @@ class UpdaterTests(unittest.TestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await task
             signal.assert_called_once_with(process, kill=False)
-            process.wait.assert_awaited_once()
+            wait.assert_awaited_once()
 
         asyncio.run(run())
 
@@ -759,7 +763,7 @@ class UpdaterTests(unittest.TestCase):
                 start_update(updater, AppUpdateOperationKind.VERIFY, target)
             with self.assertRaisesRegex(RuntimeError, "downgrade"):
                 start_update(updater, AppUpdateOperationKind.UPDATE, target)
-            with patch("apps._updater.load_steam_update_branches", side_effect=TimeoutError):
+            with patch("apps._steam._fetch_steam_update_branches", side_effect=TimeoutError):
                 await updater.refresh()
             with self.assertRaisesRegex(RuntimeError, "Could not check"):
                 start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "beta", confirm=True))
@@ -926,12 +930,12 @@ class UpdaterTests(unittest.TestCase):
             started = asyncio.Event()
             finish = asyncio.Event()
 
-            async def discover() -> tuple[AppUpdateBranchState, ...]:
+            async def discover(**_kwargs: object) -> tuple[SteamUpdateBranch, ...]:
                 started.set()
                 await finish.wait()
-                return (AppUpdateBranchState(branch_id="public", label="Public", build_id=101),)
+                return (SteamUpdateBranch(branch_id="public", label="Public", build_id=101),)
 
-            with patch.object(updater, "_discover", new=AsyncMock(side_effect=discover)) as release_check:
+            with patch("apps._steam._fetch_steam_update_branches", new=AsyncMock(side_effect=discover)) as release_check:
                 first = asyncio.create_task(updater.refresh())
                 await asyncio.wait_for(started.wait(), timeout=2)
                 second = asyncio.create_task(updater.refresh())
@@ -966,6 +970,154 @@ class UpdaterTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             asyncio.run(exercise(Path(directory)))
 
+    def test_superseded_discovery_cannot_replace_or_invalidate_a_newer_listing(self) -> None:
+        async def exercise(*, fail: bool) -> None:
+            cache = ReleaseCache[str]()
+            started = asyncio.Event()
+            finish = asyncio.Event()
+
+            async def slow() -> str:
+                started.set()
+                await finish.wait()
+                if fail:
+                    raise TimeoutError
+                return "old"
+
+            async def latest() -> str:
+                return "latest"
+
+            pending = asyncio.create_task(cache.fetch(slow, name="old"))
+            await started.wait()
+            current = await asyncio.to_thread(asyncio.run, cache.fetch(latest, name="latest"))
+            finish.set()
+            if fail:
+                with self.assertRaises(TimeoutError):
+                    await pending
+            else:
+                self.assertEqual((await pending).value, "old")
+            self.assertEqual(cache.cached(60), current)
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                asyncio.run(exercise(fail=fail))
+
+    def test_release_cache_uses_publisher_age_and_keeps_installation_state_live(self) -> None:
+        async def exercise(root: Path) -> None:
+            now = 0
+            app = _FakeApp(root)
+            updater = SteamCmd_Update_Manager(app)
+            _manifest(updater)
+            first = (SteamUpdateBranch(branch_id="public", build_id=101),)
+            latest = (SteamUpdateBranch(branch_id="public", build_id=102),)
+            with (
+                patch("apps._release_cache.monotonic", side_effect=lambda: now),
+                patch("apps._release_cache.time", side_effect=lambda: 1000 + now),
+                patch("apps._steam._fetch_steam_update_branches", side_effect=[first, latest, latest, first]) as fetch,
+            ):
+                await updater.check_releases(manual=False)
+                initial = updater.catalogue()
+                self.assertEqual(initial.checked_at_unix_ms, 1_000_000)
+                now = 15 * 60 - 1
+                app.running = True
+                _manifest(updater, build=101)
+                await updater.check_releases(manual=True)
+                cached = updater.catalogue()
+                self.assertEqual(cached.checked_at_unix_ms, initial.checked_at_unix_ms)
+                self.assertIsNotNone(cached.blocked)
+                self.assertEqual(cached.info.installed_build_id, 101)
+                self.assertNotEqual(cached.revision, initial.revision)
+                fetch.assert_awaited_once()
+
+                app.running = False
+                now += 1
+                await updater.check_releases(manual=True)
+                refreshed = updater.catalogue()
+                self.assertEqual(refreshed.info.branches[0].build_id, 102)
+                self.assertEqual(refreshed.checked_at_unix_ms, 1_900_000)
+                now += 3 * 60 * 60 - 1
+                await updater.check_releases(manual=False)
+                self.assertEqual(updater.catalogue(), refreshed)
+                self.assertEqual(fetch.await_count, 2)
+                now += 1
+                await updater.check_releases(manual=False)
+                self.assertEqual(fetch.await_count, 3)
+                target = reviewed_target(updater)
+                await updater.refresh()
+                self.assertEqual(fetch.await_count, 4)
+                with self.assertRaises(UpdateBranchConflict):
+                    updater.review(AppUpdateOperationKind.UPDATE, target)
+
+        with TemporaryDirectory() as directory, patch.dict(steam_metadata._STEAM_BRANCH_CACHE, clear=True):
+            asyncio.run(exercise(Path(directory)))
+
+    def test_steam_shares_public_listings_but_keeps_labels_and_private_results_local(self) -> None:
+        async def exercise(root: Path) -> None:
+            first = SteamCmd_Update_Manager(_FakeApp(root / "first"))
+            app = _FakeApp(root / "second")
+            app.cfg.steam_update = SteamUpdateConfig(
+                app_id=294420, branches=(SteamUpdateBranch(branch_id="public", label="Default"),),
+            )
+            second = SteamCmd_Update_Manager(app)
+            signed_in = _FakeApp(root / "private")
+            signed_in.cfg.steam_update = SteamUpdateConfig.model_validate({
+                "app_id": 294420, "login": {"username": "private", "password": "secret"},
+            })
+            private = SteamCmd_Update_Manager(signed_in)
+            public_branches = (SteamUpdateBranch(branch_id="public", build_id=101),)
+            private_branches = (SteamUpdateBranch(branch_id="beta", build_id=102),)
+            with patch("apps._steam._fetch_steam_update_branches", side_effect=[public_branches, private_branches]) as fetch:
+                await asyncio.gather(first.check_releases(manual=False), second.check_releases(manual=True))
+                fetch.assert_awaited_once()
+                self.assertEqual(first.info().branches[0].label, "Stable")
+                self.assertEqual(second.info().branches[0].label, "Default")
+                self.assertEqual(first.catalogue().checked_at_unix_ms, second.catalogue().checked_at_unix_ms)
+                await private.check_releases(manual=False)
+                await private.check_releases(manual=True)
+                await first.check_releases(manual=True)
+                self.assertEqual(fetch.await_count, 2)
+                self.assertEqual(private.info().branches[0].branch_id, "beta")
+                self.assertEqual(first.info().branches[0].branch_id, "public")
+                self.assertEqual(steam_metadata.cached_steam_update_branches(294420), public_branches)
+
+        with TemporaryDirectory() as directory, patch.dict(steam_metadata._STEAM_BRANCH_CACHE, clear=True):
+            asyncio.run(exercise(Path(directory)))
+
+    def test_steam_login_change_drops_private_releases_even_when_discovery_fails(self) -> None:
+        async def exercise(root: Path) -> None:
+            app = _FakeApp(root)
+            anonymous = app.cfg.steam_update
+            private = SteamUpdateConfig.model_validate({
+                "app_id": 294420, "login": {"username": "private", "password": "secret"},
+            })
+            app.cfg.steam_update = private
+            updater = SteamCmd_Update_Manager(app)
+            hidden = SteamUpdateBranch(branch_id="private", build_id=100)
+            await discover_steam(updater, hidden)
+            self.assertEqual(updater.info().branches[0].branch_id, "private")
+
+            app.cfg.steam_update = anonymous
+            local = updater.catalogue()
+            self.assertEqual(local.info.branches, ())
+            self.assertIsNone(local.checked_at_unix_ms)
+            self.assertIsNotNone(local.blocked)
+            with patch("apps._steam._fetch_steam_update_branches", side_effect=TimeoutError):
+                await updater.check_releases(manual=False)
+            self.assertEqual(updater.info().branches, ())
+
+            async def switch_account(**_kwargs: object) -> tuple[SteamUpdateBranch, ...]:
+                app.cfg.steam_update = anonymous
+                return (hidden,)
+
+            app.cfg.steam_update = private
+            with patch("apps._steam._fetch_steam_update_branches", side_effect=switch_account):
+                await updater.refresh()
+            self.assertIsNotNone(updater.catalogue().blocked)
+            self.assertEqual(updater.info().branches, ())
+            self.assertIsNone(steam_metadata.cached_steam_update_branches(294420, allow_stale=True))
+
+        with TemporaryDirectory() as directory, patch.dict(steam_metadata._STEAM_BRANCH_CACHE, clear=True):
+            asyncio.run(exercise(Path(directory)))
+
     def test_private_steam_catalogues_do_not_enter_the_shared_installer_cache(self) -> None:
         async def exercise(directory: Path) -> None:
             private = SteamUpdateConfig.model_validate({
@@ -978,7 +1130,6 @@ class UpdaterTests(unittest.TestCase):
                 processes.append(Mock(returncode=0, communicate=AsyncMock(return_value=(output.encode(), b""))))
             with (
                 patch.dict(steam_metadata._STEAM_BRANCH_CACHE, {}, clear=True),
-                patch.dict(steam_metadata._STEAM_BRANCH_FETCHES, {}, clear=True),
                 patch("apps._steam.asyncio.create_subprocess_exec", side_effect=processes) as command,
             ):
                 for config, expected in ((public, "public"), (private, "private"), (public, "public")):
@@ -1006,6 +1157,7 @@ class UpdaterTests(unittest.TestCase):
             protected = AppUpdateTarget.model_validate({**target.transport_payload(), "beta_password": secret})
 
             async def command(*, on_output: SteamCmdOutputHandler, command: list[str], cwd: Path) -> bool:
+                self.assertEqual(cwd, app.directory)
                 self.assertIn(secret, command)
                 on_output("stderr", f"Could not use {secret}.")
                 raise RuntimeError(f"Rejected {secret}.")
@@ -1100,9 +1252,8 @@ Steam> quit
             command_runner = AsyncMock(return_value=_FakeProcess())
             with (
                 patch.dict("apps._steam._STEAM_BRANCH_CACHE", {}, clear=True),
-                patch.dict("apps._steam._STEAM_BRANCH_FETCHES", {}, clear=True),
                 patch("apps._steam.STEAM_BRANCH_CACHE_TTL_SECONDS", 1.0),
-                patch("apps._steam.time.monotonic", side_effect=lambda: now[0]),
+                patch("apps._release_cache.monotonic", side_effect=lambda: now[0]),
                 patch("apps._steam.asyncio.create_subprocess_exec", command_runner),
             ):
                 first = await load_steam_update_branches(
@@ -1156,7 +1307,6 @@ Steam> quit
 
             with (
                 patch.dict("apps._steam._STEAM_BRANCH_CACHE", {}, clear=True),
-                patch.dict("apps._steam._STEAM_BRANCH_FETCHES", {}, clear=True),
                 patch("apps._steam._fetch_steam_update_branches", new=_fetch),
             ):
                 waiter = asyncio.create_task(
@@ -1174,7 +1324,7 @@ Steam> quit
                 finish_fetch.set()
                 await asyncio.sleep(0)
                 await asyncio.sleep(0)
-                self.assertNotIn(update_config.app_id, steam_metadata._STEAM_BRANCH_FETCHES)
+                self.assertIsNone(steam_metadata.steam_branch_cache(update_config)._task)
 
         asyncio.run(_exercise())
 
@@ -1358,6 +1508,22 @@ Steam> quit
         with TemporaryDirectory() as directory:
             asyncio.run(exercise(SteamCmd_Update_Manager(_FakeApp(Path(directory)))))
 
+    def test_terminal_catalogue_exposes_current_launch_guard_and_releases_reservation(self) -> None:
+        with TemporaryDirectory() as directory:
+            app = _FakeApp(Path(directory))
+            updater = SteamCmd_Update_Manager(app)
+            target = asyncio.run(_public_target(updater))
+            updater._begin_selected_operation(updater.review(AppUpdateOperationKind.UPDATE, target))
+            app.update_guard.begin()
+            updater._finish_operation(state=AppUpdateState.FAILED, summary="Failed", detail="Interrupted")
+            current = updater.catalogue()
+            self.assertEqual(current.attempt, updater.status())
+            self.assertIsNone(current.blocked)
+            self.assertTrue(current.info.recovery_required)
+            self.assertNotEqual(current.revision, target.revision)
+            cleared = current.info.model_copy(update={"recovery_required": False})
+            self.assertEqual(cleared.revision, target.revision)
+
     def test_start_selected_update_sets_running_status_immediately(self) -> None:
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
@@ -1366,10 +1532,8 @@ Steam> quit
                     updater = SteamCmd_Update_Manager(app)
                 gate = asyncio.Event()
 
-                async def _pending_run(*, kind: AppUpdateOperationKind, branch: object, target: AppUpdateTarget) -> object:
-                    del kind, branch
+                async def _pending_run(**_kwargs: object) -> None:
                     await gate.wait()
-                    return object()
 
                 with patch.object(updater, "_run_started_operation", new=AsyncMock(side_effect=_pending_run)):
                     review = updater.review(AppUpdateOperationKind.UPDATE, await _public_target(updater))

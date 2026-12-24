@@ -20,12 +20,19 @@ from fastapi import Request
 from _json_data import decode_json
 
 if TYPE_CHECKING:
+    from typing import Protocol
+
     from playwright.sync_api import Browser, FloatRect, Locator, Page, Route
 
     from apps._config_models import ConfigDocument
+    from apps._mod_workspace import ModCatalogue
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
+    from web_api.mod_models import ModPanelFeed
+
+    class TouchSession(Protocol):
+        def send(self, method: Literal["Input.dispatchTouchEvent"], params: dict[str, object], /) -> object: ...
 
 
 pytestmark = pytest.mark.skipif(
@@ -122,6 +129,7 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     expect(page.get_by_role("heading", name="Example server")).to_be_visible()
     tabs = page.get_by_role("tablist", name="App sections")
     expect(tabs).to_be_visible()
+    expect(page.get_by_role("button", name="Update", exact=True)).to_have_count(0)
     page.get_by_label("Utilities", exact=True).click()
     expect(page.get_by_role("link", name="Settings")).to_be_visible()
     page.get_by_label("Utilities", exact=True).click()
@@ -206,6 +214,7 @@ def test_workspace_preserves_tabs_and_runtime_controls(
         if time.monotonic() >= deadline:
             pytest.fail("Start action was not delivered.")
         time.sleep(0.05)
+    expect(page.locator(".notification-stack article")).to_have_attribute("data-tone", "positive")
     assert not errors
 
 
@@ -577,7 +586,12 @@ def test_configs_reload_keeps_draft_until_read_succeeds(workspace_preview: str, 
     with page.expect_response("**/configs/file?*") as failed:
         reload()
     assert failed.value.status == 503
-    expect(panel.get_by_role("button", name="Retry file")).to_be_visible()
+    toast = page.locator(".notification-stack article")
+    expect(toast).to_contain_text("config file")
+    retry = panel.get_by_role("button", name="Retry file")
+    expect(retry).to_have_count(0)
+    toast.get_by_label("Dismiss notification").click()
+    expect(retry).to_be_visible()
     expect(content).to_contain_text("rate=30")
     expect(panel.get_by_role("button", name="Save", exact=True)).to_be_disabled()
     files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(update={"content": "players=42", "revision": "b" * 64})
@@ -1016,8 +1030,10 @@ def test_save_upload_retries_catalogue_without_resending_files(workspace_preview
     page.route("**/saves/catalogue", lambda route: route.fulfill(status=503, json={"detail": "Offline"}), times=1)
     dialog = _stage_save(page, current, WorldImport(folder=world.name))
     expect(dialog.get_by_role("button", name="Apply upload")).to_be_disabled()
-    dialog.get_by_label("Dismiss notification").click()
     retry = dialog.get_by_role("button", name="Retry catalogue")
+    expect(dialog.locator(".notification-stack article")).to_contain_text("saves")
+    expect(retry).to_have_count(0)
+    dialog.get_by_label("Dismiss notification").click()
     expect(retry).to_be_visible()
     retry.click()
     expect(dialog.get_by_text("Replace New")).to_be_visible()
@@ -1128,14 +1144,22 @@ def test_workspace_mods_export(workspace_preview: str, page: Page, width: int) -
     expect(row.get_by_text(description)).to_be_visible()
 
 
+def _mod_feed(body: bytes) -> tuple[ModPanelFeed, ModCatalogue]:
+    from web_api.mod_models import ModPanelFeed
+
+    feed = ModPanelFeed.model_validate_json(body)
+    assert feed.catalogue is not None
+    return feed, feed.catalogue
+
+
 def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     def enable_inspection(route: Route) -> None:
         response = route.fetch()
-        data = response.json()
-        data["catalogue"]["inspect_uploads"] = True
-        route.fulfill(response=response, json=data)
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.inspect_uploads = True
+        route.fulfill(response=response, body=feed.model_dump_json())
 
     def inspect(route: Route) -> None:
         request = route.request
@@ -1221,9 +1245,9 @@ def test_workspace_mods_long_dialog_title(workspace_preview: str, page: Page) ->
 
     def long_title(route: Route) -> None:
         response = route.fetch()
-        data = response.json()
-        data["catalogue"]["mods"][0]["friendly"] = title
-        route.fulfill(response=response, json=data)
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.mods[0].friendly = title
+        route.fulfill(response=response, body=feed.model_dump_json())
 
     page.set_viewport_size({"width": 568, "height": 320})
     page.route("**/mods/catalogue", long_title)
@@ -1247,7 +1271,7 @@ def test_workspace_mods_stale_properties(workspace_preview: str, page: Page) -> 
 
     with page.expect_response("**/mods/catalogue") as initial:
         page.goto(f"{workspace_preview}/?tab=mods")
-    catalogue = initial.value.json()["catalogue"]
+    _, catalogue = _mod_feed(initial.value.body())
     page.get_by_label("Search mods").fill("beta")
     row = page.locator(".entry")
     row.get_by_role("button", expanded=False).click()
@@ -1255,10 +1279,10 @@ def test_workspace_mods_stale_properties(workspace_preview: str, page: Page) -> 
     dialog = page.get_by_role("dialog", name="beta.jar Properties", exact=True)
     draft = dialog.get_by_label("Description", exact=True)
     draft.fill("Unsaved description")
-    target = next(item for item in catalogue["mods"] if item["name"] == "beta.jar")
+    target = next(item for item in catalogue.mods if item.name == "beta.jar")
     response = page.request.put(
         f"{workspace_preview}/api/workspace/erin/example/mods/edit",
-        data=dict(id=target["id"], revision=catalogue["revision"], change=dict(action="update_notes", notes="Changed")),
+        data=dict(id=target.id, revision=catalogue.revision, change=dict(action="update_notes", notes="Changed")),
     )
     assert response.ok, response.text()
     expect(dialog.get_by_role("alert")).to_contain_text("catalogue changed", timeout=12000)
@@ -1888,6 +1912,387 @@ def test_activity_overflow_keeps_warning_and_restores_readings(
     page.set_viewport_size({"width": 1280, "height": 800})
     expect(activity.get_by_text("Eastern settlement", exact=False)).to_be_visible()
     expect(activity.get_by_text("+1", exact=True)).not_to_be_visible()
+
+
+def _enable_updates(route: Route) -> None:
+    response = route.fetch()
+    route.fulfill(response=response, json={**response.json(), "updates": True})
+
+
+def test_game_update_factorio_running(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._update_models import (
+        AppUpdateBranchState,
+        AppUpdateInfo,
+        AppUpdateProviderKind,
+        AppUpdateState,
+        AppUpdateStatus,
+        UpdateCatalogue,
+    )
+
+    info = AppUpdateInfo(
+        provider_kind=AppUpdateProviderKind.FACTORIO, provider_label="Factorio.com",
+        selected_branch_id="stable", installed_branch_id="stable", installed_version="2.0.55",
+        branches=(
+            AppUpdateBranchState(branch_id="stable", label="Stable", version="2.0.55"),
+            AppUpdateBranchState(branch_id="experimental", label="Experimental", version="2.0.56"),
+        ),
+    )
+    catalogue = UpdateCatalogue(
+        info=info, revision=info.revision, checked_at_unix_ms=1755555512000,
+        blocked=None, can_view_logs=True,
+        attempt=AppUpdateStatus(state=AppUpdateState.FAILED, summary="Download failed.", log_lines=("Offline",)),
+    )
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.route("**/update/catalogue?*", lambda route: route.fulfill(json=catalogue.model_dump(mode="json")))
+    page.goto(f"{workspace_preview}/?tab=update")
+    drawer = page.get_by_role("dialog", name="Game Update")
+    expect(drawer.get_by_role("radiogroup", name="Release channel")).to_be_visible()
+    expect(drawer.get_by_role("radio")).to_have_count(2)
+    expect(drawer.get_by_text("Offline", exact=True)).to_be_visible()
+    expect(page.get_by_role("article", name="Notification")).to_have_count(0)
+    assert page.request.post(f"{workspace_preview}/running").ok
+    stop = drawer.get_by_role("button", name="Stop server")
+    expect(stop).to_be_enabled()
+    page.route("**/api/workspace/*/*/actions", lambda route: route.fulfill(
+        status=503, json={"detail": "Stop request failed."},
+    ), times=1)
+    stop.click()
+    toast = drawer.locator(".notification-stack article")
+    expect(toast).to_contain_text("Stop request failed.")
+    expect(drawer.locator(".update-page")).not_to_contain_text("Stop request failed.")
+    toast.get_by_label("Dismiss notification").click()
+    expect(toast).to_have_count(0)
+    review = drawer.get_by_role("button", name="Review update")
+    expect(review).to_be_disabled()
+    drawer.get_by_text("Experimental", exact=True).click()
+    assert page.request.post(f"{workspace_preview}/running?running=false").ok
+    review.click()
+    expect(drawer.get_by_role("cell", name="2.0.56")).to_be_visible()
+    expect(drawer.get_by_text("Beta password")).to_have_count(0)
+    page.route("**/update/start", lambda route: route.fulfill(
+        status=503, json={"detail": "Operation could not start."},
+    ), times=1)
+    drawer.get_by_role("button", name="Start update").click()
+    expect(toast).to_contain_text("Operation could not start.")
+    expect(drawer.locator(".update-page")).not_to_contain_text("Operation could not start.")
+    toast.get_by_label("Dismiss notification").click()
+
+    original = catalogue
+    changed = info.model_copy(update={"installed_version": "2.0.56"})
+    catalogue = catalogue.model_copy(update={"info": changed, "revision": changed.revision})
+    assert page.request.post(f"{workspace_preview}/running").ok
+    refresh = drawer.get_by_role("button", name="Refresh releases")
+    expect(refresh).to_be_visible()
+    catalogue = original
+    with page.expect_response("**/update/catalogue?refresh=false"):
+        assert page.request.post(f"{workspace_preview}/running?running=false").ok
+    expect(refresh).to_be_visible()
+    expect(drawer.get_by_role("button", name="Start update")).to_have_count(0)
+
+
+def test_game_update_stream_polls_only_visible_output_and_drops_revoked_data(
+    workspace_preview: str, page: Page,
+) -> None:
+    from playwright.sync_api import expect
+
+    from apps._update_models import (
+        AppUpdateInfo,
+        AppUpdateOperationKind,
+        AppUpdateProviderKind,
+        AppUpdateState,
+        AppUpdateStatus,
+        UpdateCatalogue,
+    )
+
+    info = AppUpdateInfo(
+        provider_kind=AppUpdateProviderKind.STEAMCMD, provider_label="SteamCMD",
+        selected_branch_id="public", branches=(),
+    )
+    reads = 0
+    denied = False
+
+    def catalogue(route: Route) -> None:
+        nonlocal reads
+        reads += 1
+        if denied:
+            route.fulfill(status=403, json={"detail": "Sudo access required."})
+            return
+        data = UpdateCatalogue(
+            info=info, revision=info.revision, checked_at_unix_ms=None, blocked=None, can_view_logs=True,
+            attempt=AppUpdateStatus(
+                state=AppUpdateState.RUNNING, summary="Verifying", log_lines=(f"Private line {reads}",),
+                operation_kind=AppUpdateOperationKind.VERIFY, started_at_unix_ms=100,
+            ),
+        )
+        route.fulfill(json=data.model_dump(mode="json"))
+
+    page.clock.install()
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.route("**/update/catalogue?refresh=false", catalogue)
+    page.goto(workspace_preview)
+    expect(page.get_by_role("button", name="Update", exact=True)).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/progress?running=true").ok
+    page.get_by_role("button", name="View progress").click()
+    drawer = page.get_by_role("dialog", name="Game Update")
+    output = drawer.get_by_text("SteamCMD output")
+    expect(output).to_be_visible()
+    page.clock.fast_forward(5000)
+    assert reads == 1
+    output.click()
+    expect(drawer.get_by_text("Private line 2")).to_be_visible()
+    assert reads == 2
+    denied = True
+    page.clock.fast_forward(3000)
+    toast = drawer.get_by_role("article", name="Unable to load", exact=True)
+    expect(toast).to_contain_text("Game update")
+    expect(drawer.locator(".update-page").get_by_role("alert")).to_have_count(0)
+    expect(drawer.get_by_text("Private line 2")).to_have_count(0)
+    retry = drawer.get_by_role("button", name="Retry game update details")
+    expect(retry).to_have_count(0)
+    page.clock.fast_forward(5000)
+    assert reads == 3
+    toast.get_by_label("Dismiss notification").click()
+    expect(toast).to_have_count(0)
+    retry.click()
+    expect(toast).to_contain_text("Game update")
+    assert reads == 4
+    denied = False
+    toast.get_by_role("button", name="Retry", exact=True).click()
+    expect(output).to_be_visible()
+    expect(retry).to_have_count(0)
+    expect(toast).to_have_count(0)
+    assert reads == 5
+
+    # A healthy progress stream does not establish permission to see the private log.
+    assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
+    expect(drawer.get_by_text("Offline", exact=True)).to_be_visible()
+    expect(output).to_have_count(0)
+    denied = True
+    assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+    expect(toast).to_contain_text("Game update")
+    expect(output).to_have_count(0)
+    assert reads == 6
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_game_update_drawer(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._update_models import (
+        AppUpdateBranchState,
+        AppUpdateInfo,
+        AppUpdateOperationKind,
+        AppUpdateProviderKind,
+        AppUpdateState,
+        AppUpdateStatus,
+        UpdateCatalogue,
+        UpdateCommand,
+    )
+
+    info = AppUpdateInfo(
+        provider_kind=AppUpdateProviderKind.STEAMCMD, provider_label="SteamCMD", app_id=294420,
+        selected_branch_id="public", installed_branch_id="public", installed_build_id=21346082,
+        allows_custom_branch=True,
+        branches=(
+            AppUpdateBranchState(branch_id="v2.6", label="Version 2.6", build_id=20788190, confirm_downgrade=True),
+            AppUpdateBranchState(branch_id="latest_experimental", label="Experimental", build_id=21508432),
+            AppUpdateBranchState(branch_id="public", label="Stable", build_id=21475216),
+            AppUpdateBranchState(branch_id="playtest", label="Playtest", build_id=21521005, password_required=True),
+        ),
+    )
+    attempt: AppUpdateStatus | None = None
+    commands: list[UpdateCommand] = []
+    reads: list[str] = []
+    errors: list[str] = []
+
+    def catalogue(route: Route) -> None:
+        reads.append(route.request.url.split("?")[-1])
+        data = UpdateCatalogue(
+            info=info, revision=info.revision, checked_at_unix_ms=1755555512000,
+            blocked=None, can_view_logs=False, attempt=attempt,
+        )
+        route.fulfill(json=data.model_dump(mode="json"))
+
+    def start(route: Route) -> None:
+        nonlocal attempt
+        command = UpdateCommand.model_validate(route.request.post_data_json)
+        commands.append(command)
+        if len(commands) == 1:
+            route.fulfill(status=412, json={"detail": "Review again."})
+            return
+        verifying = command.action is AppUpdateOperationKind.VERIFY
+        attempt = AppUpdateStatus(
+            state=AppUpdateState.RUNNING if verifying else AppUpdateState.SUCCEEDED,
+            operation_kind=command.action, target_branch_id=command.update_branch_id,
+            summary="Private output", log_lines=("Hidden line",),
+            previous_version="Build 21346082", resulting_version=None if verifying else "Build 21475216",
+            started_at_unix_ms=1000 * len(commands), finished_at_unix_ms=None if verifying else 2500,
+        )
+        route.fulfill(json={"message": "Started"})
+
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.route("**/update/catalogue?*", catalogue)
+    page.route("**/update/start", start)
+    page.set_viewport_size({"width": width, "height": 740})
+    page.goto(workspace_preview)
+    page.set_default_timeout(5000)
+    update = page.get_by_role("button", name="Update", exact=True)
+    expect(update).to_be_visible()
+    assert not reads
+    page.get_by_role("button", name="Properties", exact=True).click()
+    properties = page.get_by_role("dialog", name="Properties", exact=True)
+    name = properties.get_by_label("Friendly name", exact=True)
+    name.fill("Local edit")
+    page.emulate_media(reduced_motion="no-preference")
+    open_update = properties.get_by_role("button", name=re.compile("Game update"))
+    request = _hold_request(page, "**/update/catalogue?refresh=auto", open_update.click)
+    drawer = page.get_by_role("dialog", name="Game Update", exact=True)
+    expect(drawer.get_by_text("Stopped", exact=True)).to_be_visible()
+    checking = drawer.get_by_text("Checking releases…", exact=True)
+    spinner = checking.locator("svg")
+    expect(spinner).to_be_visible()
+    expect(spinner).not_to_have_css("animation-name", "none")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-game-update-back-{width}.png")
+    page.emulate_media(reduced_motion="reduce")
+    expect(spinner).to_have_css("animation-name", "none")
+    catalogue(request)
+    expect(checking).to_have_count(0)
+    page.emulate_media(reduced_motion="no-preference")
+    drawer.get_by_role("button", name="Back to Properties").click()
+    expect(name).to_have_value("Local edit")
+    properties.get_by_role("button", name="Close properties").click()
+    update.click()
+    choices = drawer.get_by_role("radio")
+    expect(choices.first).to_be_checked()
+    assert reads == ["refresh=auto", "refresh=auto"]
+    with page.expect_response("**/update/catalogue?refresh=true"):
+        drawer.get_by_role("button", name="Refresh", exact=True).click()
+    choices.first.press("ArrowDown")
+    expect(choices.nth(1)).to_be_checked()
+    expect(drawer.get_by_text("Build 21508432")).to_be_visible()
+    expect(drawer.locator(".selection-check:visible")).to_have_count(1)
+    expect(drawer.locator(".release-indicator.experimental")).to_have_count(1)
+    content = drawer.locator(".update-content")
+    assert content.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if width == 320:
+        branches = drawer.get_by_role("radiogroup")
+        before = branches.bounding_box()
+        page.set_viewport_size({"width": width, "height": 360})
+        assert content.evaluate("el => el.scrollHeight > el.clientHeight")
+        after = branches.bounding_box()
+        assert before is not None and after is not None
+        assert (before["x"], before["width"]) == (after["x"], after["width"])
+        page.set_viewport_size({"width": width, "height": 740})
+    footer = drawer.locator(".save-bar")
+    assert footer.evaluate("""bar => {
+        const dialog = bar.closest('dialog');
+        const bounds = bar.getBoundingClientRect();
+        return bounds.left === dialog.getBoundingClientRect().left + dialog.clientLeft &&
+            bounds.right === innerWidth;
+    }""")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-game-update-{width}.png")
+    review = drawer.get_by_role("button", name="Review update")
+    submit = drawer.get_by_role("button", name="Start update")
+    warning = drawer.locator(".notification-stack article")
+    assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
+    expect(warning).to_contain_text("Node erin will reconnect automatically.")
+    expect(content).not_to_contain_text("Waiting to reconnect")
+    expect(review).to_be_disabled()
+    expect(drawer.get_by_text("Offline", exact=True)).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+    expect(warning).to_have_count(0)
+    expect(review).to_be_enabled()
+    expect(choices.nth(1)).to_be_checked()
+    drawer.get_by_text("Playtest", exact=True).click()
+    review.click()
+    expect(submit).to_be_disabled()
+    password = drawer.get_by_label(re.compile("Beta password"))
+    password.fill("example")
+    expect(submit).to_be_enabled()
+    drawer.get_by_role("button", name="Back", exact=True).click()
+    expect(choices.nth(3)).to_be_checked()
+    drawer.get_by_text("Custom branch", exact=True).click()
+    custom = drawer.get_by_placeholder("Branch name")
+    custom.fill("PUBLIC")
+    expect(review).to_be_disabled()
+    custom.fill("private-beta")
+    review.click()
+    expect(password).to_have_value("")
+    expect(submit).to_be_disabled()
+    drawer.get_by_role("button", name="Back", exact=True).click()
+    drawer.get_by_text("Version 2.6", exact=True).click()
+    review.click()
+    expect(submit).to_be_disabled()
+    drawer.get_by_role("checkbox").check()
+    submit.click()
+    with page.expect_response("**/update/catalogue?refresh=true"):
+        drawer.get_by_role("button", name="Refresh releases").click()
+    expect(choices.first).to_be_checked()
+    assert commands[0].confirm_downgrade and commands[0].update_branch_id == "v2.6"
+    assert commands[0].revision == info.revision
+    drawer.get_by_role("button", name="Review update").click()
+    submit.click()
+    notifications = page.get_by_role("article", name="Notification")
+    expect(notifications.get_by_text("Update succeeded.", exact=True)).to_be_visible()
+    stack = page.get_by_role("region", name="Notifications", exact=True)
+    expect(stack).to_have_css("width", f"{min(width, 420)}px")
+    toast_bounds = stack.bounding_box()
+    footer_bounds = footer.bounding_box()
+    assert toast_bounds is not None and footer_bounds is not None
+    assert toast_bounds["y"] + toast_bounds["height"] <= footer_bounds["y"]
+    expect(drawer.get_by_role("button", name="View result")).to_have_count(0)
+    expect(drawer.get_by_text("Hidden line")).to_have_count(0)
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-game-update-result-{width}.png", animations="disabled")
+    with page.expect_response("**/update/catalogue?refresh=auto"):
+        drawer.get_by_role("button", name="Releases", exact=True).click()
+    drawer.get_by_text("Experimental", exact=True).click()
+    drawer.get_by_role("button", name="Verify installed").click()
+    drawer.get_by_role("button", name="Start verification").click()
+    expect(drawer.get_by_text("Verify / repair in progress")).to_be_visible()
+    assert commands[-1].update_branch_id == "public"
+    assert reads[-1] == "refresh=false"
+    assert page.request.post(f"{workspace_preview}/progress?running=true").ok
+    expect(drawer.get_by_role("progressbar")).to_have_attribute("value", "42.5")
+    drawer.get_by_role("button", name="Close view").click()
+    expect(page.get_by_role("button", name="View progress")).to_be_visible()
+    info = info.model_copy(update={"recovery_required": True})
+    attempt = AppUpdateStatus(
+        state=AppUpdateState.FAILED, operation_kind=AppUpdateOperationKind.VERIFY,
+        summary="Private output", started_at_unix_ms=3000, finished_at_unix_ms=4000,
+    )
+    assert page.request.post(f"{workspace_preview}/progress?running=false").ok
+    expect(notifications.get_by_text("Verify / repair failed.", exact=True)).to_have_count(1)
+    expect(page.get_by_role("button", name="Open Update")).to_be_visible()
+    expect(page.get_by_role("button", name="Start", exact=True)).to_be_disabled()
+    # Delayed progress for the same attempt must not retire its result action.
+    assert page.request.post(f"{workspace_preview}/progress?running=true").ok
+    expect(page.get_by_role("button", name="View progress")).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/progress?running=false").ok
+    expect(page.get_by_role("button", name="Open Update")).to_be_visible()
+    expect(notifications.get_by_text("Verify / repair failed.", exact=True)).to_have_count(1)
+    page.get_by_role("button", name="View result").click()
+    expect(drawer.get_by_text("Verify / repair failed", exact=True)).to_be_visible()
+    expect(drawer.get_by_text("Private output")).to_have_count(0)
+    drawer.get_by_role("button", name="Done").click()
+    update.click()
+    expect(drawer.get_by_text("Last attempt")).to_be_visible()
+    expect(notifications.get_by_text("Verify / repair failed.", exact=True)).to_have_count(0)
+    drawer.get_by_role("button", name="Close game update").click()
+    expect(page.get_by_role("button", name="Open Update")).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
+    expect(page.locator(".node.down")).to_be_visible()
+    info = info.model_copy(update={"recovery_required": False})
+    attempt = None
+    assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+    expect(page.locator(".node.down")).to_have_count(0)
+    expect(page.get_by_role("button", name="Start", exact=True)).to_be_enabled()
+    assert not errors
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -2578,28 +2983,28 @@ def test_settings_touch_sliders_distinguish_scrolling_from_edits(
         saved = exact.input_value()
         touch = page.context.new_cdp_session(page)
 
-        def swipe(dx: int, dy: int) -> None:
+        def swipe(session: TouchSession, dx: int, dy: int) -> None:
             track.evaluate("el => el.scrollIntoView({block:'center'})")
             before = cast(float, page.evaluate("scrollY"))
             box = track.bounding_box()
             assert box
             x, y = box["x"] + box["width"] * 0.75, box["y"] + box["height"] / 2
             for i in range(5):
-                touch.send("Input.dispatchTouchEvent", {
+                session.send("Input.dispatchTouchEvent", {
                     "type": "touchMove" if i else "touchStart",
                     "touchPoints": [{"x": x + i * dx, "y": y + i * dy}],
                 })
-            touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
             if dy:
                 page.wait_for_function("before => scrollY > before", arg=before)
 
         track.tap()
         expect(exact).not_to_have_value(saved)
         tapped = exact.input_value()
-        swipe(8, 0)
+        swipe(touch, 8, 0)
         expect(exact).not_to_have_value(tapped)
         dragged = exact.input_value()
-        swipe(1, -20)
+        swipe(touch, 1, -20)
         expect(exact).to_have_value(dragged)
 
         row.locator(".saved").tap()
@@ -4049,7 +4454,9 @@ def _serve_preview(port: int) -> None:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
                 response = await client.request(str(_kwargs.get("method", "GET")), "/api/node" + path, json=json_payload)
                 response.raise_for_status()
-                return response.json()
+                data = decode_json(response.content)
+                assert isinstance(data, dict)
+                return dict(data)
         if path.endswith("/settings"):
             if json_payload is None:
                 return settings_node.build_setting_list(app=settings_app, actor_user_id=user.discord_id).to_mapping()

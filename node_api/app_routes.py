@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from _async_utils import run_blocking
 from apps._app import App
-from apps._update_models import UpdateCatalogue
+from apps._update_models import ReleaseRefresh, UpdateCatalogue
 from _api_forms import NO_STORE_HEADERS
 from apps.minecraft.node_api import NodeMinecraftRecipeMutationRequest
 from .app_game_service import NodeAppGameService
@@ -232,7 +232,7 @@ def register_app_routes(
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/update/catalogue")
     async def _update_catalogue(
-        app_name: str, request: Request, response: Response, refresh: bool = True,
+        app_name: str, request: Request, response: Response, refresh: ReleaseRefresh = "auto",
     ) -> UpdateCatalogue:
         context = auth.require_access(request, None, app_name=app_name, scopes=(NodeApiScope.APP_MANAGE,))
         actor = auth.require_actor(context).require_actor_user_id()

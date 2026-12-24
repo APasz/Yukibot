@@ -7,9 +7,7 @@ import importlib
 import logging
 import os
 import re
-import signal
 import threading
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +16,8 @@ from typing import Final, TypeGuard, cast
 from _async_utils import wait_with_deferred_cancellation
 from apps._config import SteamUpdateBranch, SteamUpdateConfig, SteamUpdatePreset
 from apps._install_types import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL as STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
+from apps._process import signal_app_process
+from apps._release_cache import ReleaseCache, ReleaseSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -61,15 +61,45 @@ class SteamGameServerLoginTokenStatus:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _SteamBranchCacheEntry:
-    branches: tuple[SteamUpdateBranch, ...]
-    captured_at_seconds: float
+class SteamBranchCache(ReleaseCache[tuple[SteamUpdateBranch, ...]]):
+    """Bind a listing to the Steam application and account that can see it."""
+
+    def __init__(self, steam: SteamUpdateConfig) -> None:
+        super().__init__()
+        self._app_id = steam.app_id
+        self._account = steam.login.username.casefold()
+
+    def matches(self, steam: SteamUpdateConfig) -> bool:
+        return steam.app_id == self._app_id and steam.login.username.casefold() == self._account
+
+    async def discover(
+        self, steam: SteamUpdateConfig, *, command_prefix: tuple[str, ...], working_directory: Path,
+    ) -> ReleaseSnapshot[tuple[SteamUpdateBranch, ...]]:
+        if not self.matches(steam):
+            raise ValueError("Steam application or account changed during branch discovery.")
+        # Discovery runs in a deferred task. Freeze the login before yielding to other callers.
+        config = steam.model_copy(update={"login": steam.login.model_copy()})
+        return await self.fetch(
+            lambda: _fetch_steam_update_branches(
+                steam_update=config, command_prefix=command_prefix, working_directory=working_directory,
+            ),
+            name=f"steam-branch-discovery-{self._app_id}",
+        )
 
 
-_STEAM_BRANCH_CACHE_LOCK = threading.RLock()
-_STEAM_BRANCH_CACHE: dict[int, _SteamBranchCacheEntry] = {}
-_STEAM_BRANCH_FETCHES: dict[int, asyncio.Task[tuple[SteamUpdateBranch, ...]]] = {}
+_STEAM_BRANCH_CACHE_LOCK = threading.Lock()
+_STEAM_BRANCH_CACHE: dict[int, SteamBranchCache] = {}
+
+
+def steam_branch_cache(steam_update: SteamUpdateConfig) -> SteamBranchCache:
+    """Only anonymous branch listings can be shared across installations."""
+    if not steam_update.login.anonymous:
+        return SteamBranchCache(steam_update)
+    with _STEAM_BRANCH_CACHE_LOCK:
+        cache = _STEAM_BRANCH_CACHE.get(steam_update.app_id)
+        if cache is None:
+            cache = _STEAM_BRANCH_CACHE[steam_update.app_id] = SteamBranchCache(steam_update)
+        return cache
 
 
 def normalise_steam_game_server_login_token(raw: object) -> str:
@@ -120,16 +150,11 @@ def cached_steam_update_branches(
     """Return cached Steam branches for an app, if they are still usable."""
 
     with _STEAM_BRANCH_CACHE_LOCK:
-        entry = _STEAM_BRANCH_CACHE.get(app_id)
-        if entry is None:
-            return None
-        if (
-            not allow_stale
-            and time.monotonic() - entry.captured_at_seconds
-            >= STEAM_BRANCH_CACHE_TTL_SECONDS
-        ):
-            return None
-        return entry.branches
+        cache = _STEAM_BRANCH_CACHE.get(app_id)
+    if cache is None:
+        return None
+    snapshot = cache.cached(None if allow_stale else STEAM_BRANCH_CACHE_TTL_SECONDS)
+    return snapshot.value if snapshot else None
 
 
 async def load_steam_update_branches(
@@ -139,37 +164,12 @@ async def load_steam_update_branches(
     working_directory: Path,
     refresh: bool = False,
 ) -> tuple[SteamUpdateBranch, ...]:
-    """Only anonymous results may enter the shared installer cache."""
-    if not steam_update.login.anonymous:
-        return await _fetch_steam_update_branches(
-            steam_update=steam_update, command_prefix=command_prefix, working_directory=working_directory,
-        )
-
-    loop = asyncio.get_running_loop()
-    with _STEAM_BRANCH_CACHE_LOCK:
-        if not refresh:
-            cached = cached_steam_update_branches(steam_update.app_id)
-            if cached is not None:
-                return cached
-        task = _STEAM_BRANCH_FETCHES.get(steam_update.app_id)
-        if task is None or task.done() or task.get_loop() is not loop:
-            task = loop.create_task(
-                _fetch_steam_update_branches(
-                    steam_update=steam_update,
-                    command_prefix=command_prefix,
-                    working_directory=working_directory,
-                ),
-                name=f"steam-branch-discovery-{steam_update.app_id}",
-            )
-            _STEAM_BRANCH_FETCHES[steam_update.app_id] = task
-            task.add_done_callback(
-                lambda completed_task, app_id=steam_update.app_id: _discard_completed_steam_branch_fetch(
-                    app_id=app_id,
-                    task=completed_task,
-                )
-            )
-
-    return await asyncio.shield(task)
+    """Load the installer listing, sharing anonymous requests with game updates."""
+    cache = steam_branch_cache(steam_update)
+    if not refresh and (snapshot := cache.cached(STEAM_BRANCH_CACHE_TTL_SECONDS)):
+        return snapshot.value
+    snapshot = await cache.discover(steam_update, command_prefix=command_prefix, working_directory=working_directory)
+    return snapshot.value
 
 
 def merge_steam_update_branches(
@@ -258,13 +258,8 @@ async def launch_steamcmd(command: Sequence[str], *, cwd: Path) -> asyncio.subpr
 
 def _signal_steamcmd(process: asyncio.subprocess.Process, *, kill: bool) -> None:
     try:
-        if os.name == "posix":
-            # SteamCMD can be a shell script. Its worker inherits the private process group.
-            os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
-        elif kill:
-            process.kill()
-        else:
-            process.terminate()
+        # SteamCMD can be a shell script. Its worker inherits the private process group.
+        signal_app_process(process, group=True, force=kill)
     except ProcessLookupError:
         pass
 
@@ -325,11 +320,6 @@ async def _fetch_steam_update_branches(
             f"SteamCMD branch discovery failed for app {steam_update.app_id} with exit code {process.returncode}."
         )
     branches = parse_steam_app_info_branches(output, app_id=steam_update.app_id)
-    if steam_update.login.anonymous:
-        with _STEAM_BRANCH_CACHE_LOCK:
-            _STEAM_BRANCH_CACHE[steam_update.app_id] = _SteamBranchCacheEntry(
-                branches=branches, captured_at_seconds=time.monotonic(),
-            )
     log.info(
         "Discovered Steam branches: app_id=%s count=%s",
         steam_update.app_id,
@@ -540,16 +530,3 @@ def _parse_steam_keyvalues_block(
 
 def _decode_steamcmd_output(value: bytes | None) -> str:
     return "" if value is None else value.decode(encoding="utf-8", errors="replace")
-
-
-def _discard_completed_steam_branch_fetch(
-    *,
-    app_id: int,
-    task: asyncio.Future[tuple[SteamUpdateBranch, ...]],
-) -> None:
-    # A shielded discovery can outlive every waiter.
-    if not task.cancelled():
-        task.exception()
-    with _STEAM_BRANCH_CACHE_LOCK:
-        if _STEAM_BRANCH_FETCHES.get(app_id) is task:
-            _STEAM_BRANCH_FETCHES.pop(app_id, None)

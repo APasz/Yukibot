@@ -93,11 +93,12 @@
 </script>
 
 <script lang="ts">
-  let { name }: { name: IconName } = $props();
+  let { name, spin = false }: { name: IconName; spin?: boolean } = $props();
 </script>
 
 <svg
   class="icon"
+  class:spin
   viewBox="0 0 24 24"
   fill="none"
   stroke="currentColor"
@@ -108,3 +109,16 @@
 >
   <path d={paths[name]} />
 </svg>
+
+<style>
+  @media (prefers-reduced-motion: no-preference) {
+    .spin {
+      animation: spin var(--icon-spin-duration, 1s) linear infinite;
+    }
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+</style>

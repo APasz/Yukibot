@@ -6438,6 +6438,8 @@ export interface components {
             app_name: string;
             /** Properties */
             properties: boolean;
+            /** Updates */
+            updates: boolean;
             /** Logs */
             logs: boolean;
             /** Chat Url */
@@ -9499,7 +9501,7 @@ export interface operations {
     workspace_update_catalogue: {
         parameters: {
             query?: {
-                refresh?: boolean;
+                refresh?: "auto" | boolean;
             };
             header?: never;
             path: {

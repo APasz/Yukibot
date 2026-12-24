@@ -2,6 +2,8 @@
   import { onMount, tick, untrack } from 'svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import AppShell from './lib/AppShell.svelte';
+  import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
+  import { orderedBranches } from './lib/releases';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import {
@@ -10,7 +12,6 @@
     changeFactorioCredential,
     changeInstallProfile,
     clearInstallSecrets,
-    installBranches,
     installDraft,
     installerSteps,
     installFields,
@@ -30,7 +31,6 @@
     type InstallerStep,
     type InstallJob,
     type InstallRecipe,
-    type ReleaseKind,
   } from './lib/installer';
   import type { InstallerPreview } from './lib/notice-previews';
   import { notificationsFor, retryNotices } from './lib/notifications';
@@ -150,21 +150,8 @@
     return items;
   });
 
-  const branches = $derived(recipe ? installBranches(recipe) : []);
+  const branches = $derived(recipe ? orderedBranches(recipe.branches) : []);
   const branchKind = $derived(recipe && draft ? releaseKind(recipe, draft) : null);
-  const releaseIndicators: Record<ReleaseKind, { icon: IconName; description: string }> = {
-    stable: {
-      icon: 'shield-check',
-      description: 'Stable branch: follows the current stable release.',
-    },
-    experimental: {
-      icon: 'alert',
-      description: 'Experimental branch: follows experimental or beta releases.',
-    },
-    pinned: { icon: 'pin', description: 'Pinned to a specific version branch.' },
-    named: { icon: 'branch', description: 'Uses the selected release branch.' },
-  };
-  const releaseIndicator = $derived(branchKind ? releaseIndicators[branchKind] : null);
   const releaseHintId = $props.id();
   type WizardStatus = {
     tone: 'busy' | 'ready' | 'warning' | 'error';
@@ -728,21 +715,6 @@
 
 <svelte:head><title>App Installer · Yukibot</title></svelte:head>
 
-{#snippet releaseBadge()}
-  {#if releaseIndicator}
-    <span
-      class="release-indicator"
-      class:experimental={branchKind === 'experimental'}
-      role="img"
-      aria-label={releaseIndicator.description}
-      title={releaseIndicator.description}
-    >
-      <Icon name={releaseIndicator.icon} />
-      <span class="sr-only" id={releaseHintId}>{releaseIndicator.description}</span>
-    </span>
-  {/if}
-{/snippet}
-
 <AppShell
   identity={configuration?.identity ?? null}
   currentPage="/mod-web/app-installer"
@@ -876,9 +848,10 @@
                     class:warning={headerStatus.tone === 'warning'}
                     title={headerStatus.detail ?? headerStatus.label}
                   >
-                    <span class="status-icon" class:spinning={headerStatus.tone === 'busy'}
-                      ><Icon name={statusIcons[headerStatus.tone]} /></span
-                    >
+                    <Icon
+                      name={statusIcons[headerStatus.tone]}
+                      spin={headerStatus.tone === 'busy'}
+                    />
                     <span class="wizard-status-text">{headerStatus.label}</span>
                   </span>
                 </div>{/if}
@@ -976,7 +949,7 @@
                 >{/if}
               {#if profile?.steam_branch_id}<div class="release-summary">
                   <p>{releaseLabel(recipe, draft)}</p>
-                  {@render releaseBadge()}
+                  {#if branchKind}<ReleaseIndicator kind={branchKind} hintId={releaseHintId} />{/if}
                 </div>
                 <p class="muted">
                   Fresh installation. Game and overhaul updates are deferred for this profile.
@@ -994,12 +967,16 @@
                 <div class="step-field">
                   <div class="release-field-heading">
                     <label for={`${releaseHintId}-branch`}>Release branch</label>
-                    {@render releaseBadge()}
+                    {#if branchKind}<ReleaseIndicator
+                        kind={branchKind}
+                        hintId={releaseHintId}
+                        compact
+                      />{/if}
                   </div>
                   <select
                     id={`${releaseHintId}-branch`}
                     bind:value={draft.branch}
-                    aria-describedby={releaseIndicator ? releaseHintId : undefined}
+                    aria-describedby={branchKind ? releaseHintId : undefined}
                   >
                     {#each branches as branch}<option value={branch.branch_id}
                         >{branch.label}</option
@@ -1333,22 +1310,15 @@
     gap: 0;
     margin-block-start: 0;
   }
-  .status-message,
-  .status-icon,
-  .release-indicator {
+  .status-message {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-  }
-  .status-message {
     min-width: 0;
     max-width: 100%;
     gap: var(--wizard-gap);
     color: var(--mod-positive-text);
     font-size: 0.8rem;
-  }
-  .status-icon {
-    flex: none;
   }
   .wizard-node {
     min-width: 0;
@@ -1373,22 +1343,8 @@
   .status-message.error {
     color: var(--mod-negative-text);
   }
-  .status-message.warning,
-  .release-indicator.experimental {
+  .status-message.warning {
     color: var(--mod-warning-text);
-  }
-  .spinning {
-    animation: spin 1s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinning {
-      animation: none;
-    }
   }
   .release-summary {
     display: flex;
@@ -1398,12 +1354,6 @@
   .release-summary > p {
     flex: 1;
     min-width: 0;
-  }
-  .release-indicator {
-    flex-shrink: 0;
-    width: 24px;
-    height: var(--control-height);
-    color: var(--mod-muted);
   }
   .installer,
   .wizard,
@@ -1552,10 +1502,6 @@
     justify-content: space-between;
     gap: var(--wizard-gap);
     padding: var(--wizard-gap) var(--wizard-padding) 0;
-  }
-  .release-field-heading .release-indicator {
-    width: auto;
-    height: auto;
   }
   .step-fields > :is(.release-summary, p) {
     background: var(--mod-card);

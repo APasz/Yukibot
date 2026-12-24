@@ -1,4 +1,5 @@
 import { createContext, onDestroy } from 'svelte';
+import { fromStore } from 'svelte/store';
 import { errorMessage } from '../api';
 import { truncateMessage } from './contracts';
 import { retryNotices, type Retry } from './retry.svelte';
@@ -12,6 +13,12 @@ const [useRecovery, setRecovery] = createContext<ReturnType<typeof recoveryNotic
 function recoveryNotices(owner: () => string | null) {
   const center = $derived(notificationsFor(owner()));
   const notices = retryNotices(() => center, 'recovery');
+  const connectionKey = 'connection';
+  const snapshot = $derived(fromStore(center));
+  const visible = $derived.by(() => {
+    const id = notices.id(connectionKey);
+    return snapshot.current.visible.some((view) => view.id === id);
+  });
   const pending = new Map<symbol, Failure>();
 
   $effect(() => {
@@ -27,7 +34,7 @@ function recoveryNotices(owner: () => string | null) {
   }
 
   function update(reopen = false) {
-    if (!pending.size) return notices.clear('connection');
+    if (!pending.size) return notices.clear(connectionKey);
     const streams = new Set<string>();
     const loads = new Set<string>();
     const details = new Set<string>();
@@ -41,7 +48,7 @@ function recoveryNotices(owner: () => string | null) {
     ]
       .filter(Boolean)
       .join(' ');
-    notices.show('connection', message, retry, {
+    notices.show(connectionKey, message, retry, {
       reopen,
       title: streams.size ? 'Connection interrupted' : 'Unable to load',
       tone: streams.size ? 'warning' : 'negative',
@@ -72,6 +79,12 @@ function recoveryNotices(owner: () => string | null) {
     load(label: string, retry: Retry) {
       const notice = source(label, false);
       let destroyed = false;
+      function retryLocally() {
+        if (destroyed) return;
+        // An explicit retry starts a new attempt, even after a dismissed failure.
+        notice.clear();
+        return retry();
+      }
       onDestroy(() => {
         destroyed = true;
         notice.clear();
@@ -79,6 +92,10 @@ function recoveryNotices(owner: () => string | null) {
       return {
         failed(cause: unknown) {
           if (!destroyed) notice.failed(errorMessage(cause), retry);
+        },
+        // A dismissed or queued toast must not leave a view without a retry control.
+        get fallback() {
+          return visible ? undefined : retryLocally;
         },
         clear: notice.clear,
       };

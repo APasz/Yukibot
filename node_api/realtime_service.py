@@ -213,23 +213,31 @@ class NodeRealtimeService:
         await websocket.accept()
         update_queue: asyncio.Queue[NodeAppStateStreamEvent] = asyncio.Queue()
         loop = asyncio.get_running_loop()
-        skip_runtime_initial = True
-        skip_node_initial = True
+        initial_event: NodeAppStateStreamEvent | None = None
 
         def _enqueue_runtime_update(event: NodeAppStateStreamEvent) -> None:
-            nonlocal skip_runtime_initial
-            if skip_runtime_initial and event.is_initial:
-                skip_runtime_initial = False
-                return
+            # The watcher's first sample may follow the opening snapshot, even after a job finishes.
+            if event.is_initial:
+                if initial_event is None:
+                    return
+                runtime_changed = event.app_stats != initial_event.app_stats
+                update_changed = event.update_progress != initial_event.update_progress
+                if not runtime_changed and not update_changed:
+                    return
+                event = NodeAppStateStreamEvent(
+                    app_name=event.app_name,
+                    runtime_changed=runtime_changed,
+                    app_stats=event.app_stats if runtime_changed else None,
+                    update_changed=update_changed,
+                    update_progress=event.update_progress if update_changed else None,
+                )
             self._enqueue_stream_event(loop, update_queue, event)
 
         def _enqueue_node_update(event: NodeStateStreamEvent) -> None:
-            nonlocal skip_node_initial
-            if skip_node_initial and event.is_initial:
-                skip_node_initial = False
-                return
             system_summary = event.system_summary
-            if system_summary is None:
+            if system_summary is None or (
+                event.is_initial and (initial_event is None or system_summary == initial_event.system_summary)
+            ):
                 return
             self._enqueue_stream_event(
                 loop,

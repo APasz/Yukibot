@@ -53,6 +53,9 @@ export function resource<T>(
     get failed() {
       return failed;
     },
+    get retry() {
+      return failed ? notice.fallback : undefined;
+    },
     get loading() {
       return loading;
     },

@@ -144,13 +144,8 @@
 </script>
 
 {#snippet feedback()}
-  {#if listing.failed}
-    <div class="notice error" role="alert">
-      Could not refresh saves.
-      <button disabled={unavailable} onclick={listing.reload}>Retry catalogue</button>
-    </div>
-  {:else if unavailable}
-    <div class="notice" role="status">Waiting to reconnect…</div>
+  {#if listing.retry}
+    <button onclick={listing.retry}>Retry catalogue</button>
   {/if}
   {#if error}<div class="notice error" role="alert">{error}</div>{/if}
 {/snippet}
@@ -191,7 +186,7 @@
             <Icon name={selecting ? 'spinner' : 'check'} />Apply change
           </button>
         </div>
-        {#if !panel && (error || listing.failed || unavailable)}
+        {#if !panel && (error || listing.retry)}
           <div class="save-bar-feedback">{@render feedback()}</div>
         {/if}
       </div>

@@ -4697,8 +4697,16 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "boolean",
-              "default": true,
+              "anyOf": [
+                {
+                  "const": "auto",
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ],
+              "default": "auto",
               "title": "Refresh"
             }
           }
@@ -19060,6 +19068,10 @@
             "type": "boolean",
             "title": "Properties"
           },
+          "updates": {
+            "type": "boolean",
+            "title": "Updates"
+          },
           "logs": {
             "type": "boolean",
             "title": "Logs"
@@ -19119,6 +19131,7 @@
           "tabs",
           "app_name",
           "properties",
+          "updates",
           "logs",
           "chat_url",
           "cpu",

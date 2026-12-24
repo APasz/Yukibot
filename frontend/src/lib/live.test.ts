@@ -79,6 +79,27 @@ it('does no work while hidden and cancels a superseded bootstrap', async () => {
   expect(streams[0]?.close).toHaveBeenCalledOnce();
 });
 
+it('refreshes a connected stream only on an explicit request for a new snapshot', async () => {
+  const { live, prepare, receive } = setup();
+  try {
+    await Promise.resolve();
+    streams[0]!.snapshot('1');
+    await live.retry();
+    expect(prepare).toHaveBeenCalledOnce();
+    await Promise.all([live.refresh(), live.refresh()]);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(streams[0]!.close).toHaveBeenCalledOnce();
+    streams[0]!.snapshot('2');
+    streams[1]!.snapshot('3');
+    expect(receive.mock.calls).toEqual([
+      [1, 'snapshot'],
+      [3, 'snapshot'],
+    ]);
+  } finally {
+    live.close();
+  }
+});
+
 it('ignores stale events and never reconnects after losing access', async () => {
   const { live, receive, onStop, prepare } = setup();
   try {

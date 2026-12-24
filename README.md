@@ -393,11 +393,13 @@ On Yuki, the public authority endpoint also falls back to `PUBLIC_BASE_URL`, but
 
 ### Game update API
 
-Update is available through the workspace API while the dashboard tab is deferred. Both Portal and the owning node require Sudo or Root. The [API contracts](web_api/update_routes.py) are under `/api/workspace/{node_name}/{app_name}/update`.
+Open **Update** beside the installed version or **Game update** in Properties. Both Portal and the owning node require Sudo or Root. The [API contracts](web_api/update_routes.py) are under `/api/workspace/{node_name}/{app_name}/update`.
 
-- `GET /catalogue` checks publisher releases and returns the installed and saved branches, available releases, a revision and the latest attempt. Use `?refresh=false` to read local state without querying the publisher. Checks never install anything.
+- `GET /catalogue` returns the installed and saved branches, available releases, a revision and the latest attempt. The default (`?refresh=auto`) reuses publisher data for up to three hours. **Refresh** (`?refresh=true`) reuses it for up to 15 minutes. Both windows start at the last successful publisher check. Use `?refresh=false` for local state and progress only. Checks never install anything.
 - `POST /start` accepts `action` (`update` or `verify`), `revision`, `expected_branch_id` (saved) and `update_branch_id` (requested). The server must be stopped. The node rechecks releases and returns HTTP 412 for stale reviews. Refresh and review again before resubmitting. Set `confirm_downgrade` only after reviewing a possible downgrade.
 - Update saves a new target only after success. Verify can change versions on the installed branch. SteamCMD validates files and Factorio reinstalls the current headless release. An unknown or removed branch requires an Update to an available branch first, except for a confirmed custom installation as described below.
+
+Each node shares public Factorio releases and anonymous Steam listings by Steam app ID in memory. Signed-in Steam listings stay with their installation. A failed check blocks submissions until a successful retry. Opening the drawer still reads the local installation, server state and permissions.
 
 The node owns the job and retains only the latest attempt in memory. Closing the client does not cancel the job. Shared app events carry the action and progress percentage. Detailed output respects the instance’s Root-only log policy.
 
@@ -407,7 +409,7 @@ Before SteamCMD can change files or Factorio begins replacing them, the node cre
 
 Discovery, fresh installs and updates resolve relative SteamCMD paths and shell scripts from the directory containing the node’s `configuration.json`. Absolute paths stay unchanged. Bare executable names such as `steamcmd` use `PATH`.
 
-The installer caches anonymous branch listings for 12 hours. Update requests fresh metadata. Steam installs the current build on the chosen branch. A lower Steam build ID, a switch with incomplete build metadata or an unlisted target requires downgrade confirmation.
+The installer accepts anonymous branch listings up to 12 hours old. Starting Update or Verify always requests fresh metadata. Steam installs the current build on the chosen branch. A lower Steam build ID, a switch with incomplete build metadata or an unlisted target requires downgrade confirmation.
 
 Where the game permits it, send `custom_branch=true` for an unlisted target with an optional `beta_password`. Steam must confirm the exact branch in the installed manifest’s `MountedConfig`. A successful Update saves supplied passwords in the instance’s `steam_update.branches` configuration. Protect the instance file and its backups.
 

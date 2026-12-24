@@ -26,7 +26,7 @@ Switch sections with the tabs, arrow keys or browser history. The [shell](src/Wo
 
 If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
 
-Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers the workspace, active tab and open dialogs. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
+Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Configs and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
@@ -316,6 +316,14 @@ Set `logs` in the instance configuration to override these defaults. Both limits
 ```
 
 Use `root_only` to restrict any of `Yukibot`, `Game`, `Mods`, `Updates` or `Crash reports` to root users. For example, `["Crash reports", "Mods"]` hides those sources from sudo users and excludes them from their archives.
+
+## Game update
+
+On supported instances, Sudo and Root can open **Update** beside the version or **Game update** in Properties. A `?tab=update` link opens the same [drawer](src/lib/workspace/update/UpdateDrawer.svelte). Returning to Properties preserves its draft.
+
+Opening the drawer uses the node’s three-hour release cache. Refresh uses a 15-minute window. Checked shows when the publisher last responded successfully. Progress reads stay local to the node. Review compares installed and saved values with the proposed release. Verify always targets the installed branch. A changed revision requires a fresh review. The [node](../README.md#game-update-api) owns the operation and decides whether launch is blocked after a failed installation.
+
+The [workspace session](src/lib/workspace/update/session.svelte.ts) uses shared progress and sends one completion toast for each observed result. With a live progress stream it polls private output only while the log is expanded. **View result** opens the latest attempt when the drawer was closed. Opening a past attempt does not repeat the notification.
 
 ## Properties
 

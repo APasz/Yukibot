@@ -74,6 +74,7 @@ from apps._mod import Mod, humanise_mod_identifier
 from apps._platform import AppPlatform
 from apps._rcon import RconClient
 from apps._registry import AppRegistration
+from apps._release_cache import ReleaseCache
 from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describe_app_save_path
 from apps._save_models import SaveFormat, SaveKind, SavePolicy
 from apps._save_storage import PreparedSave, file_import, open_save_archive, save_archive_root
@@ -104,7 +105,7 @@ from apps._update_models import (
     AppUpdateState,
     AppUpdateTarget,
 )
-from apps._updater import AppUpdateOperationResult, UpdateManagerApp, Update_Manager
+from apps._updater import AppUpdateOperationResult, ReleaseListing, UpdateManagerApp, Update_Manager
 from config import Activity_Manager
 from relay_notices import (
     GameDeathKind,
@@ -2576,6 +2577,7 @@ class Factorio(App[App_Config]):
 
 
 class Factorio_Updater(Update_Manager):
+    _release_cache = ReleaseCache[tuple[AppUpdateBranchState, ...]]()
     _scope_update_locks: dict[str, threading.Lock] = {}
     _scope_update_locks_guard = threading.Lock()
 
@@ -2583,8 +2585,14 @@ class Factorio_Updater(Update_Manager):
         super().__init__(app)
         self._held_scope_update_lock: threading.Lock | None = None
 
-    async def _discover(self) -> tuple[AppUpdateBranchState, ...]:
+    def _cached_releases(self, max_age_seconds: int) -> ReleaseListing | None:
+        return self._release_cache.cached(max_age_seconds)
+
+    async def _discover(self) -> ReleaseListing:
         Factorio.require_supported_platform()
+        return await self._release_cache.fetch(self._headless_releases, name="factorio-headless-releases")
+
+    async def _headless_releases(self) -> tuple[AppUpdateBranchState, ...]:
         versions = await self.fetch_latest_versions()
         return tuple(
             AppUpdateBranchState(branch_id=branch.value, label=branch.display_label, version=factorio_version_text(version))
@@ -2626,16 +2634,10 @@ class Factorio_Updater(Update_Manager):
             f"Another Factorio {kind.value} operation is already in progress for scope `{scope}`."
         )
 
-    def _release_operation(self) -> None:
-        self._release_scope_update_lock()
-        super()._release_operation()
-
-    def _release_scope_update_lock(self) -> None:
-        with self._state_lock:
-            scope_update_lock = self._held_scope_update_lock
+    def _release_provider(self) -> None:
+        if self._held_scope_update_lock is not None:
+            self._held_scope_update_lock.release()
             self._held_scope_update_lock = None
-        if scope_update_lock is not None:
-            scope_update_lock.release()
 
     async def _execute(
         self, kind: AppUpdateOperationKind, branch: AppUpdateBranchState, target: AppUpdateTarget,
@@ -2682,8 +2684,7 @@ class Factorio_Updater(Update_Manager):
             message = f"Updated {self.app.friendly} on {channel.display_label} to {version}."
         if installation_cancelled:
             self._finish_operation(
-                state=AppUpdateState.SUCCEEDED, summary=message, detail=None,
-                progress_percent=100.0, resulting_version=version,
+                state=AppUpdateState.SUCCEEDED, summary=message, resulting_version=version,
             )
             raise asyncio.CancelledError
         return AppUpdateOperationResult(

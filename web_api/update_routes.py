@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, Depends, Request
 
 from _api_forms import PrivateFormRoute
-from apps._update_models import UpdateCatalogue, UpdateCommand, UpdateStarted
+from apps._update_models import ReleaseRefresh, UpdateCatalogue, UpdateCommand, UpdateStarted
 from .browser import require_same_origin
 
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ def create_update_router(backend: "ModWebWorkspaceMixin | None" = None) -> APIRo
 
     @router.get("/catalogue", operation_id="workspace_update_catalogue")
     async def catalogue(
-        request: Request, node_name: str, app_name: str, refresh: bool = True,
+        request: Request, node_name: str, app_name: str, refresh: ReleaseRefresh = "auto",
     ) -> UpdateCatalogue:
         return await service().update_catalogue(request, node_name, app_name, refresh=refresh)
 

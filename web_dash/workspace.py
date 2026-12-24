@@ -15,7 +15,7 @@ from _async_utils import run_blocking
 from _security import LOG_ACCESS, Access_Control, Power_Level
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
-from apps._update_models import UpdateCatalogue, UpdateCommand, UpdateStarted
+from apps._update_models import ReleaseRefresh, UpdateCatalogue, UpdateCommand, UpdateStarted
 from apps._logs import LogListing, LogPreview
 from node_auth import NodeApiScope
 from node_api.logs import LogArchive, LogId
@@ -140,7 +140,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         return await run_blocking(resolve)
 
     async def update_catalogue(
-        self, request: Request, node_name: str, app_name: str, *, refresh: bool,
+        self, request: Request, node_name: str, app_name: str, *, refresh: ReleaseRefresh,
     ) -> UpdateCatalogue:
         user, node = await self.workspace_access(request, node_name, level=_UPDATE_LEVEL)
         with node_request():
@@ -220,6 +220,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             node_color=self._node_role_color_hex(node_name=entry.node),
             app_name=entry.name,
             logs=self._user_has_level(user, LOG_ACCESS),
+            updates=entry.supports_updates and self._user_has_level(user, _UPDATE_LEVEL),
             properties=self._user_has_level(
                 user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS)
             ),
