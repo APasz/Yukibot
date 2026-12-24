@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { panelLink } from './panel';
   import { onDestroy } from 'svelte';
   import type { InstancePath } from './api';
   import LogsDrawer from './LogsDrawer.svelte';
@@ -65,13 +66,7 @@
         ),
   );
   const unread = $derived(feed.sequence - (paused?.sequence ?? readThrough));
-  const href = $derived.by(() => {
-    const url = new URL(location.href);
-    url.searchParams.set('tab', 'console');
-    if (popout) url.searchParams.delete('popout');
-    else url.searchParams.set('popout', 'console');
-    return url.href;
-  });
+  const href = $derived(panelLink('console', popout));
 
   function resetFilters() {
     search = '';

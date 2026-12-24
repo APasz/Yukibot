@@ -192,7 +192,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(card.locator(".home-runtime")).to_have_text("")
         expect(card.locator(".home-app-meta")).to_contain_text("2 / 20")
         expect(card).not_to_contain_text("example.test")
-        for title in ("Chat", "Console"):
+        for title in ("Chat", "Console", "Map"):
             expect(card.get_by_role("link", name=title, exact=True)).to_have_count(1)
         output_only = page.locator(".home-app").nth(1)
         expect(
@@ -338,14 +338,18 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         page.goto(f"{base_url}/mod-web?dev_api=0&dev_api=1")
         expect(summary).to_contain_text("2 running")
         expect(first.locator(".home-api-links")).to_contain_text("Mods")
-        chat = first.locator(".home-features").get_by_role("link", name="Chat")
-        expect(chat).to_have_attribute(
-            "href", "/mod-web/nodes/erin/mods/survival?dev_api=1&tab=chat"
-        )
-        with page.context.expect_page() as popout:
-            chat.click(modifiers=["Shift"])
-        popout.value.wait_for_url("**/chat/survival?dev_api=1")
-        popout.value.close()
+        for label, popout_url in (
+            ("Chat", "**/chat/survival?dev_api=1"),
+            ("Map", "**/mods/survival?dev_api=1&popout=map"),
+        ):
+            shortcut = card.get_by_role("link", name=label, exact=True)
+            expect(shortcut).to_have_attribute(
+                "href", f"/mod-web/nodes/erin/mods/survival?dev_api=1&tab={label.lower()}"
+            )
+            with page.context.expect_page() as popout:
+                shortcut.click(modifiers=["Shift"])
+            popout.value.wait_for_url(popout_url)
+            popout.value.close()
         assert errors == []
         with patch.object(
             service, "_require_http_user", side_effect=HTTPException(401, "Expired")

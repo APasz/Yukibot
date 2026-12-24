@@ -483,20 +483,6 @@ class ModWebRoutesMixin(
                 asset=cacheable_text_asset(MOD_WEB_TOAST_JAVASCRIPT, "text/javascript"),
             )
 
-        @nicegui_app.get("/mod-web/assets/map.css")
-        async def _map_stylesheet(request: Request) -> StarletteResponse:
-            return self._static_text_asset_response(
-                request=request,
-                asset=cacheable_text_asset(self._map_client_stylesheet(), "text/css"),
-            )
-
-        @nicegui_app.get("/mod-web/assets/map.js")
-        async def _map_script(request: Request) -> StarletteResponse:
-            return self._static_text_asset_response(
-                request=request,
-                asset=cacheable_text_asset(self._map_client_script(), "text/javascript"),
-            )
-
         @nicegui_app.get("/mod-web/assets/fonts/{asset_path:path}")
         async def _font_asset(asset_path: str) -> FileResponse:
             requested_path = font_assets.fonts_root / asset_path

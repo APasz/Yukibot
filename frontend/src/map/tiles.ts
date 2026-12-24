@@ -3,8 +3,12 @@ import type { operations } from '../generated/api';
 import limits from '../generated/map-limits.json';
 import L from './leaflet';
 import { apiUrl, fetchJson, MAP_REQUEST_TIMEOUT_MS } from './api';
-import { isBounds } from './coordinates';
+import { validateTileIndex } from '../generated/map-validator';
 import type { TileIndex, World } from './types';
+
+const tileBuffer = 2;
+const tileIndex = (index: number) =>
+  Math.max(limits.minTileIndex, Math.min(limits.maxTileIndex, index));
 
 interface VisibleTile {
   element: HTMLElement;
@@ -54,25 +58,13 @@ function contains(area: TileArea, coords: TilePosition): boolean {
 
 const tileKey = (coords: TilePosition) => `${coords.z}/${coords.x}_${coords.y}`;
 
-function validatePage(area: TileArea, index: TileIndex, etag: string | null): IndexPage {
-  if (
-    index.zoom !== area.zoom ||
-    !Array.isArray(index.tiles) ||
-    (index.bounds !== null && !isBounds(index.bounds))
-  )
+function validatePage(area: TileArea, index: unknown, etag: string | null): IndexPage {
+  if (!validateTileIndex(index) || index.zoom !== area.zoom)
     throw new Error('Tile index is invalid.');
   const revisions = new Map<string, string>();
   for (const tile of index.tiles) {
-    if (
-      !tile ||
-      !Number.isInteger(tile.x) ||
-      !Number.isInteger(tile.y) ||
-      typeof tile.revision !== 'string' ||
-      !tile.revision
-    )
-      throw new Error('Tile index is invalid.');
     const coords = { x: tile.x, y: tile.y, z: index.zoom };
-    if (!contains(area, coords)) throw new Error('Tile index is invalid.');
+    if (!tile.revision || !contains(area, coords)) throw new Error('Tile index is invalid.');
     const key = tileKey(coords);
     if (revisions.has(key)) throw new Error('Tile index contains duplicate tiles.');
     revisions.set(key, tile.revision);
@@ -86,7 +78,11 @@ export class MapTileLayer extends L.GridLayer {
   private revisions = new Map<string, string>();
   private readonly request = new AbortController();
   private failedTiles = 0;
-  private pendingRequest: AbortController | null = null;
+  private pendingRequest: {
+    area: TileArea;
+    controller: AbortController;
+    result: Promise<void>;
+  } | null = null;
   private lastArea: TileArea | null = null;
   private indexPages = new Map<string, IndexPage>();
 
@@ -103,7 +99,7 @@ export class MapTileLayer extends L.GridLayer {
       maxZoom: world.zoom.max + world.zoom.extra,
       noWrap: true,
       updateWhenZooming: false,
-      keepBuffer: 2,
+      keepBuffer: tileBuffer,
     });
     this.on('tileunload', (event: Leaflet.TileEvent) => {
       const key = tileKey(event.coords);
@@ -131,9 +127,10 @@ export class MapTileLayer extends L.GridLayer {
     };
     const key = tileKey(coords);
     this.visible.set(key, tile);
+    if (!this.lastArea) return element;
     const revision = this.revisions.get(key);
     if (revision) this.updateTile(tile, revision);
-    else if (this.lastArea && contains(this.lastArea, coords)) {
+    else if (contains(this.lastArea, coords)) {
       // Leaflet registers the tile after createTile returns.
       queueMicrotask(() => this.completeTile(tile));
     }
@@ -149,8 +146,7 @@ export class MapTileLayer extends L.GridLayer {
 
   override onRemove(map: Leaflet.Map): this {
     this.request.abort();
-    this.pendingRequest?.abort();
-    for (const tile of this.visible.values()) this.cancelImage(tile);
+    this.cancelRefresh();
     this.visible.clear();
     this.failedTiles = 0;
     return super.onRemove(map);
@@ -223,6 +219,13 @@ export class MapTileLayer extends L.GridLayer {
     );
   }
 
+  cancelRefresh() {
+    this.pendingRequest?.controller.abort();
+    this.pendingRequest = null;
+    this.lastArea = null;
+    for (const tile of this.visible.values()) this.cancelImage(tile);
+  }
+
   async refresh(map: Leaflet.Map): Promise<void> {
     const zoom = Math.min(this.world.zoom.max, Math.max(0, Math.round(map.getZoom())));
     const tileSize = this.getTileSize();
@@ -232,14 +235,31 @@ export class MapTileLayer extends L.GridLayer {
     if (!bounds.min || !bounds.max) return;
     const area = {
       zoom,
-      min_x: Math.floor(bounds.min.x / tileSize.x) - 2,
-      max_x: Math.floor((bounds.max.x - 1) / tileSize.x) + 2,
-      min_y: Math.floor(bounds.min.y / tileSize.y) - 2,
-      max_y: Math.floor((bounds.max.y - 1) / tileSize.y) + 2,
+      min_x: tileIndex(Math.floor(bounds.min.x / tileSize.x) - tileBuffer),
+      max_x: tileIndex(Math.ceil(bounds.max.x / tileSize.x) - 1 + tileBuffer),
+      min_y: tileIndex(Math.floor(bounds.min.y / tileSize.y) - tileBuffer),
+      max_y: tileIndex(Math.ceil(bounds.max.y / tileSize.y) - 1 + tileBuffer),
     };
-    this.pendingRequest?.abort();
+    const pending = this.pendingRequest;
+    if (pending) {
+      const previous = pending.area;
+      if (
+        previous.zoom === zoom &&
+        previous.min_x === area.min_x &&
+        previous.max_x === area.max_x &&
+        previous.min_y === area.min_y &&
+        previous.max_y === area.max_y
+      )
+        return pending.result;
+      pending.controller.abort();
+    }
     const controller = new AbortController();
-    this.pendingRequest = controller;
+    const result = this.loadIndex(area, controller);
+    this.pendingRequest = { area, controller, result };
+    return result;
+  }
+
+  private async loadIndex(area: TileArea, controller: AbortController) {
     try {
       const signal = AbortSignal.any([this.request.signal, controller.signal]);
       const next = new Map<string, IndexPage>();
@@ -252,7 +272,7 @@ export class MapTileLayer extends L.GridLayer {
           range,
         );
         const cached = this.indexPages.get(url);
-        const result = await fetchJson<TileIndex>(url, {
+        const result = await fetchJson(url, {
           signal,
           headers: cached?.etag ? { 'If-None-Match': cached.etag } : {},
         });
@@ -267,7 +287,6 @@ export class MapTileLayer extends L.GridLayer {
       changed ||= next.size !== this.indexPages.size;
       if (changed) {
         this.indexPages = next;
-        this.lastArea = area;
         if (next.size === 1) this.revisions = page.revisions;
         else {
           this.revisions = new Map();
@@ -275,19 +294,27 @@ export class MapTileLayer extends L.GridLayer {
             for (const [key, revision] of revisions) this.revisions.set(key, revision);
         }
       }
-      if (changed || this.failedTiles) this.refreshVisible(area);
+      const resume = this.lastArea === null;
+      this.lastArea = area;
+      if (changed || resume || this.failedTiles) this.refreshVisible(area);
       this.onBounds(page.bounds);
       this.reportHealth();
     } catch (error) {
       if (!controller.signal.aborted && !this.request.signal.aborted) throw error;
     } finally {
-      if (this.pendingRequest === controller) this.pendingRequest = null;
+      if (this.pendingRequest?.controller === controller) this.pendingRequest = null;
     }
   }
 
   private refreshVisible(area: TileArea): void {
     for (const [key, tile] of this.visible) {
-      if (!contains(area, tile.coords)) continue;
+      if (!contains(area, tile.coords)) {
+        // Leaflet can retain previous levels until all their tile callbacks settle.
+        this.cancelImage(tile);
+        this.setTileFailed(tile, false);
+        if (tile.ready) this.completeTile(tile);
+        continue;
+      }
       const revision = this.revisions.get(key);
       if (revision) {
         this.updateTile(tile, revision);

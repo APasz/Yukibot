@@ -229,7 +229,9 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert app["players"] == ["Finch", "Moss"]
     assert app["scope_label"] == "Minecraft"
     capabilities = {item["id"]: item for item in app["capabilities"]}
-    assert set(capabilities) == {"chat", "console", "mods", "saves", "configs", "settings"}
+    assert set(capabilities) == {"chat", "console", "mods", "saves", "configs", "map", "settings"}
+    assert capabilities["map"]["href"].endswith("?tab=map")
+    assert capabilities["map"]["popout_href"].endswith("?popout=map")
     assert capabilities["configs"]["href"].endswith("?tab=configs")
     assert capabilities["saves"]["href"].endswith("?tab=saves")
     assert capabilities["mods"]["href"].endswith("?tab=mods")

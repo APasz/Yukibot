@@ -3,6 +3,7 @@
   import { gameUpdate } from './lib/workspace/update/session.svelte';
   import { recoveryMessage } from './lib/workspace/update/model';
   import UpdateProgress from './lib/UpdateProgress.svelte';
+  import MapTab from './map/MapTab.svelte';
   import Chat from './Chat.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
@@ -303,6 +304,16 @@
               />
             {/snippet}
           </DeferredPanel>
+        {:else if tab.id === 'map'}
+          <MapTab
+            {path}
+            {unavailable}
+            userId={initial.identity.user_id}
+            active={active === tab.id}
+            openSettings={tabs.some((item) => item.id === 'settings')
+              ? () => selectTab('settings')
+              : undefined}
+          />
         {:else if tab.id === 'chat'}
           <Chat
             nodeName={initial.node}
@@ -492,7 +503,7 @@
       display: none;
     }
   }
-  @media (max-width: 620px) {
+  @media (max-width: 850px) {
     .sections :global(.tabs:has(> :nth-child(5)) > button) {
       flex-direction: column;
       min-width: 0;
@@ -502,6 +513,12 @@
     }
     .sections :global(.tabs:has(> :nth-child(5)) .icon) {
       display: block;
+    }
+  }
+  @media (max-width: 469px) {
+    .sections :global(.tabs:has(> :nth-child(7)) > button) {
+      font-size: 0;
+      gap: 0;
     }
   }
   @media (max-width: 380px) {

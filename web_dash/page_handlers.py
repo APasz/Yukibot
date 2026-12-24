@@ -86,8 +86,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             available_tab_ids.append("configs")
         if app_entry.supports_settings and can_manage_app:
             available_tab_ids.append("settings")
-        if app_entry.supports_map:
-            available_tab_ids.append("map")
         if app_entry.supports_saves and can_manage_app:
             available_tab_ids.append("saves")
         if app_entry.supports_blueprints and can_manage_app:
@@ -698,7 +696,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         sevendays_sandbox_options=sevendays_sandbox_options,
                         name_groups=name_groups,
                     ),
-                    can_write_map_annotations=can_manage_app,
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),
                 )
             else:
@@ -814,7 +811,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         factorio_generation=factorio_generation,
                         factorio_mod_settings=factorio_mod_settings,
                     ),
-                    can_write_map_annotations=can_manage_app,
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),
                 )
 

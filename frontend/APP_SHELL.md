@@ -20,7 +20,7 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Mods and Chat are available from Visitor level on games that support each feature. Saves and Configs appear between Mods and Chat. Saves requires User level. Configs follows the lowest read level reported by the node for that app. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Mods, Map and Chat are available from Visitor level on games that support each feature. Saves and Configs appear between Mods and Map. Saves requires User level. Configs follows the lowest read level reported by the node for that app. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
@@ -29,6 +29,18 @@ If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [
 Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Configs and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
+
+## Map
+
+The [Map panel](src/map/MapPanel.svelte) loads on first use at `?tab=map`. **Pop out** opens the same panel at `?popout=map`. Shift-click the Home shortcut to open it directly. Only apps with an internal map provider advertise this tab. Public Squaremap links remain external.
+
+The configured 7D2D save supplies the title, explored terrain and shared annotations. Rendering status explains when to enable Map Rendering, restart or explore. The map checks for changes every 15 seconds. It pauses polling while hidden or disconnected. Changing saves clears the old overlays and draft. Switching tabs keeps the draft intact.
+
+Open **Index** to centre a player, point or line. Pin it beside the terrain on desktop. On mobile the list opens from the bottom. **Map options** controls labels and 45° snapping. These preferences and pinning stay in browser storage per user, node and app. Camera position and zoom are also scoped to the save. Annotation drafts stay in memory.
+
+Choose **Point** and place it, or choose **Line** and add vertices before pressing **Finish**. Set the label and colour, then **Save**. To edit an annotation you own, select it and choose **Edit**. **Move** replaces a point. **Reshape** lets you drag vertices, extend the line and undo its last point. The server supplies creation and modification permissions. Saves and deletions use the revision you selected. A conflict preserves the draft for **Save as new** or **Discard**.
+
+Run `pnpm --dir frontend test src/map` for client regressions. After building, run `BOT_PROFILE=yuki YUKIBOT_BROWSER_CHECKS=1 uv run pytest checks/workspace_browser_check.py -k workspace_map` to exercise the compiled panel against a temporary rendered save.
 
 ## Configs
 

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from fastapi import HTTPException, Request, Response
 
 from _async_utils import run_blocking
-from _security import LOG_ACCESS, Access_Control, Power_Level
+from _security import LOG_ACCESS, MAP_READ_ACCESS, Access_Control, Power_Level
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
 from apps._update_models import ReleaseRefresh, UpdateCatalogue, UpdateCommand, UpdateStarted
@@ -68,6 +68,7 @@ _CONFIGS = WorkspaceTab(id=WorkspaceSection.CONFIGS, label="Configs")
 _UPDATE_LEVEL = required_app_mutation_level(NodeAppMutationAction.UPDATE)
 # Allow the publisher's 30-second discovery timeout to return a useful error.
 _UPDATE_TIMEOUT_SECONDS = 45.0
+_MAP = WorkspaceTab(id=WorkspaceSection.MAP, label="Map")
 _CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
 
 
@@ -88,6 +89,8 @@ def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTa
         tabs.append(_SAVES)
     if entry.supports_configs and level >= entry.config_read_level:
         tabs.append(_CONFIGS)
+    if entry.supports_map and level >= MAP_READ_ACCESS:
+        tabs.append(_MAP)
     if entry.supports_chat:
         tabs.append(_CHAT)
     return tuple(tabs)

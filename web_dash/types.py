@@ -597,7 +597,6 @@ class ModWebAppLink:
     settings_api_url: str | None = None
     map_url: str | None = field(default=None, kw_only=True)
     supports_blueprints: bool = field(default=False, kw_only=True)
-    supports_map: bool = field(default=False, kw_only=True)
     supports_console_actions: bool = field(default=False, kw_only=True)
     supports_chat: bool = field(default=False, kw_only=True)
     chat_url: str | None = field(default=None, kw_only=True)
@@ -698,8 +697,6 @@ class ModWebBasePageModel:
     console_actions: NodeConsoleActionList | None = field(default=None, kw_only=True)
     blueprints: NodeBlueprintList | None = field(default=None, kw_only=True)
     map_url: str | None = field(default=None, kw_only=True)
-    map_api_url: str | None = field(default=None, kw_only=True)
-    can_write_map_annotations: bool = field(default=False, kw_only=True)
     supports_chat: bool = field(default=False, kw_only=True)
     client_pack_content_dirty: bool = field(default=False, kw_only=True)
     client_pack_published_version: str | None = field(default=None, kw_only=True)
@@ -829,7 +826,6 @@ class ModWebAppTabContext:
     app_version: str | None = None
     app_scope: str | None = None
     enabled_mod_names: tuple[str, ...] = ()
-    supports_map: bool = False
     supports_blueprints: bool = False
     supports_names: bool = False
     supports_sevendays_sandbox_options: bool = False

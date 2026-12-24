@@ -92,19 +92,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
         is_detail_page: bool,
     ) -> tuple[ModWebAppTabDefinition, ...]:
         definitions: list[ModWebAppTabDefinition] = []
-        if context.supports_map:
-            definitions.append(
-                ModWebAppTabDefinition.custom(
-                    tab_id="map",
-                    label="Map",
-                    page_order=350,
-                    app_card_order=150,
-                    app_card_tone="purple",
-                    icon="map",
-                    render_handler_name="_render_map_section",
-                    action_handler_name="_map_tab_actions",
-                )
-            )
         if context.supports_blueprints:
             definitions.append(
                 ModWebAppTabDefinition.custom(
@@ -196,7 +183,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
             ),
             app_scope=model.app_scope,
             enabled_mod_names=enabled_mod_names,
-            supports_map=model.map_api_url is not None,
             supports_blueprints=model.blueprints is not None,
             supports_names=model.name_groups is not None,
             supports_sevendays_sandbox_options=model.sevendays_sandbox_options is not None,
@@ -207,7 +193,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
         return ModWebAppTabContext(
             app_name=app.name,
             app_scope=app.app_scope,
-            supports_map=app.supports_map,
             supports_blueprints=app.supports_blueprints,
         )
 

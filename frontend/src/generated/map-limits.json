@@ -1,8 +1,9 @@
 {
   "maxViewportTiles": 4096,
+  "maxAnnotationLabel": 80,
   "maxAnnotationPoints": 4096,
+  "minTileIndex": -2147483648,
+  "maxTileIndex": 2147483647,
   "minTileSize": 16,
-  "maxTileSize": 2048,
-  "maxZoom": 16,
-  "maxExtraZoom": 8
+  "maxZoom": 16
 }

@@ -257,7 +257,7 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is
         mods=context.model.mods,
         name_groups=groups,
     )
-    model = service._mods_page_model(node=node, page_data=data, can_write_map_annotations=False, chat_url=None)
+    model = service._mods_page_model(node=node, page_data=data, chat_url=None)
     assert model.name_groups is groups
     assert any(tab.tab_id == "names" for tab in model.tabs)
     with (

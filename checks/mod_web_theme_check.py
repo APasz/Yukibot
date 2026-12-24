@@ -46,10 +46,9 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-skip-link:focus-visible", css)
         self.assertIn(".q-notification.bg-warning", css)
         self.assertIn(".q-notification.bg-negative", css)
-        self.assertIn(".q-tooltip,", css)
         self.assertRegex(
             css,
-            r"(?s)\.q-tooltip,.*?\.leaflet-tooltip \{.*?max-width: min\(22rem, calc\(100vw - 2rem\)\);.*?"
+            r"(?s)\.q-tooltip \{.*?max-width: min\(22rem, calc\(100vw - 2rem\)\);.*?"
             r"border-radius: 0 !important;.*?background: #000000 !important;.*?"
             r"font-size: 0\.88rem !important;.*?overflow-wrap: anywhere;",
         )

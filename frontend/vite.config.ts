@@ -44,15 +44,5 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    rollupOptions: {
-      preserveEntrySignatures: 'exports-only',
-      input: {
-        index: resolve(import.meta.dirname, 'index.html'),
-        map: resolve(import.meta.dirname, 'src/map/client.ts'),
-      },
-      output: {
-        entryFileNames: (chunk) => (chunk.name === 'map' ? 'map.js' : 'assets/[name]-[hash].js'),
-      },
-    },
   },
 });

@@ -1,22 +1,17 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 from abc import ABC, abstractmethod
-from functools import lru_cache
 from io import StringIO
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from apps._config import (
     mod_capabilities_for_scope,
 )
-from apps._map_models import MAX_ANNOTATION_LABEL
 from apps._mod_catalog import (
     ModSourceKind,
 )
 from apps.sevendays.horde import HordeStatus
-from mod_web_theme import mod_web_tooltip_css
 from web_api.workspace_shell import (
     WorkspaceActivity,
     WorkspaceControl,
@@ -134,9 +129,6 @@ if TYPE_CHECKING:
     from nicegui.elements.tabs import Tab
 
 
-_LEAFLET_VENDOR_DIRECTORY: Path = Path(__file__).resolve().parent.parent / "resources" / "vendor" / "leaflet"
-
-
 class _TabDetailsHandler[T](Protocol):
     def __call__(
         self, *, model: ModWebBasePageModel, user: ModWebUser, tab: ModWebAppTabDefinition,
@@ -171,11 +163,6 @@ __all__ = (
     "_MinecraftRecipeEditorSelection",
     "_MinecraftRecipeEditorState",
 )
-
-
-@lru_cache(maxsize=1)
-def _leaflet_vendor_asset(file_name: str) -> str:
-    return (_LEAFLET_VENDOR_DIRECTORY / file_name).read_text(encoding="utf-8")
 
 
 class ModWebAppPageMixin(
@@ -1337,229 +1324,6 @@ class ModWebAppPageMixin(
     ) -> tuple[_ModWebBadgeSpec, ...]:
         del tab
         return self._blueprint_section_badges(model=model, user=user)
-
-    @staticmethod
-    def _map_tab_actions(
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        tab: ModWebAppTabDefinition,
-    ) -> tuple[_ModWebTabActionSpec, ...]:
-        del user, tab
-        if model.map_url is None:
-            return ()
-        return (_ModWebTabActionSpec(label="Open Public", url=model.map_url, new_tab=True),)
-
-    def _render_map_section(
-        self,
-        *,
-        ui: ModWebUi,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        tab: ModWebAppTabDefinition,
-    ) -> None:
-        del user, tab
-        if model.map_api_url is None:
-            raise ValueError("The Map tab requires a map_api_url.")
-        self._ensure_map_client_assets(ui)
-        container_id = self._map_container_id(model)
-        canvas_id = f"{container_id}-canvas"
-        canvas_frame_id = f"{container_id}-canvas-frame"
-        world_id = f"{container_id}-world"
-        color_id = f"{container_id}-color"
-        snap_id = f"{container_id}-snap"
-        status_id = f"{container_id}-status"
-        notice_id = f"{container_id}-notice"
-        players_id = f"{container_id}-players"
-        coordinates_id = f"{container_id}-coordinates"
-        prompt_id = f"{container_id}-prompt"
-        prompt_title_id = f"{container_id}-prompt-title"
-        prompt_form_id = f"{container_id}-prompt-form"
-        prompt_input_id = f"{container_id}-prompt-input"
-        prompt_submit_id = f"{container_id}-prompt-submit"
-        refresh_id = f"{container_id}-refresh"
-        marker_id = f"{container_id}-marker"
-        line_id = f"{container_id}-line"
-        read_only_note = (
-            ""
-            if model.can_write_map_annotations
-            else (
-                '<div class="mod-card mod-card-plain mod-map-note">'
-                '<div class="mod-map-readonly mod-subtitle">Sign in with a `User` level account to add shared annotations.</div>'
-                "</div>"
-            )
-        )
-        navigation_controls = (
-            '<div class="mod-map-toolbar-pair mod-map-toolbar-pair-tools">'
-            f'<button id="{refresh_id}" type="button" class="mod-list-button secondary mod-toolbar-button mod-map-button">Refresh</button>'
-            '<button type="button" data-map-action="fit" class="mod-list-button secondary mod-map-button">Fit terrain</button>'
-            "</div>"
-        )
-        write_toolbar_controls = (
-            ""
-            if not model.can_write_map_annotations
-            else (
-                f'<div class="mod-map-toolbar-group mod-map-toolbar-group-dimension">'
-                f'<select id="{world_id}" class="mod-map-select" aria-label="Map world or save"></select>'
-                f'<div class="mod-map-toolbar-pair mod-map-toolbar-pair-dimension">'
-                f'<input id="{color_id}" class="mod-map-color" type="color" value="#22C55E" aria-label="Annotation colour">'
-                f'<label class="mod-map-toggle" for="{snap_id}"><input id="{snap_id}" type="checkbox" checked>45°</label>'
-                f"</div>"
-                f"</div>"
-                f'<div class="mod-map-toolbar-group mod-map-toolbar-group-tools">'
-                f'<div class="mod-map-toolbar-pair mod-map-toolbar-pair-tools">'
-                f'<button id="{marker_id}" type="button" class="mod-list-button secondary mod-toolbar-button mod-map-button">Point</button>'
-                f'<button id="{line_id}" type="button" class="mod-list-button secondary mod-toolbar-button mod-map-button">Line</button>'
-                f"</div>"
-                f"{navigation_controls}"
-                f"</div>"
-            )
-        )
-        map_html = ui.html(
-            f"""
-            <div id="{container_id}" class="mod-map-shell">
-              <div class="mod-card mod-card-plain mod-tab-toolbar mod-tab-toolbar-surface mod-map-toolbar">
-                <div class="mod-tab-toolbar-actions mod-map-toolbar-actions">
-                  {write_toolbar_controls}
-                  {"" if model.can_write_map_annotations else f'<select id="{world_id}" class="mod-map-select" aria-label="Map world or save"></select>{navigation_controls}'}
-                </div>
-                <div class="mod-map-draft-actions" hidden>
-                  <button type="button" data-map-action="finish" class="mod-list-button mod-map-button">Finish</button>
-                  <button type="button" data-map-action="undo" class="mod-list-button secondary mod-map-button">Undo point</button>
-                  <button type="button" data-map-action="cancel" class="mod-list-button secondary mod-map-button">Cancel</button>
-                  <span class="mod-subtitle">Click or tap to add points. Escape cancels.</span>
-                </div>
-              </div>
-              {read_only_note}
-              <div class="mod-card mod-card-plain mod-map-status-panel">
-                <div id="{notice_id}" class="mod-map-notice mod-subtitle" role="status" aria-live="polite"></div>
-                <div id="{status_id}" class="mod-map-status mod-subtitle" role="status" aria-live="polite">Loading map…</div>
-                <div class="mod-map-live-row">
-                  <div id="{players_id}" class="mod-map-players" aria-label="Online players" hidden></div>
-                  <output id="{coordinates_id}" class="mod-map-coordinates mod-subtitle" aria-label="Map coordinates">Centre: —</output>
-                </div>
-                <form class="mod-map-coordinate-form">
-                  <label>North <input name="north" type="number" step="any" required placeholder="N + / S −"></label>
-                  <label>East <input name="east" type="number" step="any" required placeholder="E + / W −"></label>
-                  <button type="submit" data-map-action="go" class="mod-list-button secondary mod-map-button">Go to coordinates</button>
-                </form>
-              </div>
-              <div class="mod-card mod-card-plain mod-map-stage">
-                <div id="{canvas_frame_id}" class="mod-map-canvas-frame">
-                  <div id="{canvas_id}" class="mod-map-canvas"></div>
-                  <div id="{prompt_id}" class="mod-map-label-prompt" role="region" aria-label="Label annotation" hidden>
-                    <div id="{prompt_title_id}" class="mod-map-label-prompt-title">Label annotation</div>
-                    <form id="{prompt_form_id}" class="mod-map-label-prompt-form">
-                      <input
-                        id="{prompt_input_id}"
-                        class="mod-map-label-input"
-                        type="text"
-                        maxlength="{MAX_ANNOTATION_LABEL}"
-                        autocomplete="off"
-                      spellcheck="false"
-                      aria-label="Annotation label">
-                      <div class="mod-map-label-prompt-actions">
-                        <button id="{prompt_submit_id}" type="submit" class="mod-list-button mod-toolbar-button mod-map-button">Save</button>
-                        <button type="button" data-map-action="cancel-label" class="mod-list-button secondary mod-map-button">Cancel</button>
-                      </div>
-                    </form>
-                  </div>
-                </div>
-              </div>
-            </div>
-            """
-        )
-        map_html.classes("w-full")
-        ui.run_javascript(
-            self._map_client_bootstrap_script(
-                config_payload={
-                    "containerId": container_id,
-                    "canvasId": canvas_id,
-                    "canvasFrameId": canvas_frame_id,
-                    "worldSelectId": world_id,
-                    "colorInputId": color_id,
-                    "snapToggleId": snap_id,
-                    "statusId": status_id,
-                    "noticeId": notice_id,
-                    "playersId": players_id,
-                    "coordinatesId": coordinates_id,
-                    "promptId": prompt_id,
-                    "promptTitleId": prompt_title_id,
-                    "promptFormId": prompt_form_id,
-                    "promptInputId": prompt_input_id,
-                    "promptSubmitId": prompt_submit_id,
-                    "refreshButtonId": refresh_id,
-                    "markerButtonId": marker_id,
-                    "lineButtonId": line_id,
-                    "appName": model.app_name,
-                    "nodeName": model.node_name,
-                    "mapApiUrl": model.map_api_url,
-                    "clientErrorUrl": "/mod-web/client-errors/map",
-                    "publicMapUrl": model.map_url,
-                    "canWrite": model.can_write_map_annotations,
-                }
-            ),
-            timeout=1.0,
-        )
-        return None
-
-    @staticmethod
-    def _map_container_id(model: ModWebBasePageModel) -> str:
-        return (
-            f"mod-map-{model.node_name}-{model.app_name}".replace("_", "-")
-            .replace(" ", "-")
-            .replace("/", "-")
-            .casefold()
-        )
-
-    @staticmethod
-    def _ensure_map_client_assets(ui: ModWebUi) -> None:
-        version = ModWebAppPageMixin._map_client_asset_version()
-        ui.add_head_html(
-            f'<link rel="stylesheet" href="/mod-web/assets/map.css?v={version}">'
-            f'<script type="module" src="/mod-web/assets/map.js?v={version}"></script>'
-        )
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def _map_client_stylesheet() -> str:
-        directory = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-        return "\n".join((
-            _leaflet_vendor_asset("leaflet.css"), mod_web_tooltip_css(),
-            (directory / "map.css").read_text(encoding="utf-8"),
-        ))
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def _map_client_script() -> str:
-        path = Path(__file__).resolve().parents[1] / "frontend" / "dist" / "map.js"
-        return path.read_text(encoding="utf-8")
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def _map_client_asset_version() -> str:
-        content = (ModWebAppPageMixin._map_client_stylesheet() + ModWebAppPageMixin._map_client_script()).encode("utf-8")
-        return hashlib.sha256(content).hexdigest()[:12]
-
-    @staticmethod
-    def _map_client_assets_html() -> str:
-        return (
-            f"<style>{ModWebAppPageMixin._map_client_stylesheet()}</style>"
-            f'<script type="module">{ModWebAppPageMixin._map_client_script()}</script>'
-        )
-
-    @staticmethod
-    def _map_client_bootstrap_script(*, config_payload: dict[str, object]) -> str:
-        return """
-            (() => {
-              const config = __CONFIG__;
-              if (window.modWebMap) {
-                window.modWebMap.mount(config);
-              } else {
-                window.addEventListener("yukibot-map-ready", () => window.modWebMap?.mount(config), { once: true });
-              }
-            })();
-            """.replace("__CONFIG__", json.dumps(config_payload))
 
     @staticmethod
     def _requested_tab(current_url: str) -> str:

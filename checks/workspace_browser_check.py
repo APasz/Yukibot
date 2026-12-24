@@ -4082,6 +4082,160 @@ def test_app_settings_generic_nested_form(workspace_preview: str, page: Page) ->
     }
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from playwright.sync_api import expect
+
+    from apps._map_models import MapAnnotationDraft, MapAnnotationEdit
+    from checks.sevendays_map_check import browser_map
+
+    api, base = browser_map(tmp_path)
+    actor = "2"
+    page.set_viewport_size({"width": width, "height": 860})
+    page.set_default_timeout(4000)
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    panel = page.get_by_role("region", name="World map")
+    canvas = panel.get_by_role("region", name="Terrain")
+    index = panel.get_by_role("complementary", name="Map index")
+
+    def button(name: str) -> Locator:
+        return panel.get_by_role("button", name=name, exact=True)
+
+    with TestClient(api) as node:
+        def serve(route: Route) -> None:
+            request = route.request
+            suffix = request.url.partition("/map/")[2]
+            response = node.request(
+                request.method, f"{base}/{suffix}", content=request.post_data_buffer,
+                headers={"test-user": actor, "content-type": "application/json"},
+            )
+            route.fulfill(status=response.status_code, body=response.content, content_type=response.headers["content-type"])
+
+        page.route("**/map/**", serve)
+        page.route(
+            "**/map/manifest",
+            lambda route: route.fulfill(json={"readiness": "disabled", "worlds": [], "initial_world_name": None}),
+            times=1,
+        )
+        page.goto(f"{workspace_preview}/?app_name=outdoor&tab=map")
+        button("Fullscreen").click()
+        expect(button("Exit fullscreen")).to_be_visible()
+        button("Open Settings").click()
+        expect(page.get_by_role("tab", name="Settings", exact=True)).to_have_attribute("aria-selected", "true")
+        page.get_by_role("tab", name="Map", exact=True).click()
+        expect(button("Fullscreen")).to_be_visible()
+        expect(panel).to_be_visible()
+        expect(canvas.locator(".leaflet-tile img").first).to_be_visible()
+        expect(panel.get_by_text("Kotavu County / The Leg")).to_be_visible()
+        button("Map index").click()
+        if width > 720:
+            button("Pin index").click()
+            page.reload()
+            expect(index).to_be_visible()
+        else:
+            button("Close index").click()
+        expect(canvas.locator(".leaflet-tile img").first).to_be_visible()
+        button("Point").click()
+        canvas.click()
+        label = panel.get_by_role("textbox", name="Point label")
+        label.fill("Hilltop base")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("tab", name="Console").click()
+        page.get_by_role("tab", name="Map", exact=True).click()
+        expect(label).to_have_value("Hilltop base")
+        button("Save").click()
+        pin = canvas.get_by_title("Hilltop base")
+        expect(pin).to_be_visible()
+        if width > 720:
+            tooltip = canvas.get_by_text("Hilltop base", exact=True)
+            tooltip.evaluate("element => element.dataset.preserved = 'yes'")
+            button("Pin index").click()
+            expect(button("Pin index")).to_have_attribute("aria-pressed", "false")
+            button("Pin index").click()
+            expect(tooltip).to_have_attribute("data-preserved", "yes")
+        pin.click()
+        button("Edit").click()
+        label.fill("Coal mine")
+        button("Move").click()
+        canvas.click(position={"x": 95, "y": 115})
+        page.route("**/edit", lambda route: route.fulfill(status=412, json={"detail": "Stale revision"}), times=1)
+        button("Save").click()
+        expect(button("Save as new")).to_be_visible()
+        label.press("Enter")
+        expect(label).to_have_value("Coal mine")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        button("Save as new").click()
+        expect(pin).to_be_visible()
+        canvas.get_by_title("Coal mine").click()
+        button("Delete").click()
+        button("Confirm delete").click()
+        expect(canvas.get_by_title("Coal mine")).to_have_count(0)
+        button("Line").click()
+        canvas.click(position={"x": 95, "y": 120})
+        canvas.click(position={"x": 165, "y": 152})
+        expect(canvas.locator(".leaflet-tile img").first).to_be_visible()
+        button("Finish").click()
+        panel.get_by_role("textbox", name="Line label").fill("Supply run")
+        with page.expect_request(lambda req: req.url.endswith("/annotations") and req.method == "POST") as create:
+            button("Save").click()
+        assert create.value.post_data
+        line = MapAnnotationDraft.model_validate_json(create.value.post_data)
+        expect(canvas.get_by_text("Supply run")).to_be_visible()
+        if width <= 720:
+            button("Map index").click()
+        index.get_by_role("button", name=re.compile("Supply run")).click()
+        button("Edit").click()
+        button("Reshape").click()
+        handle = canvas.get_by_title("Drag point 1")
+        handle.hover()
+        box = handle.bounding_box()
+        assert box
+        page.mouse.down()
+        page.mouse.move(box["x"] + 40, box["y"] + 12, steps=8)
+        page.mouse.up()
+        button("Finish").click()
+        panel.get_by_role("textbox", name="Line label").fill("Updated line")
+        with page.expect_request("**/edit") as edit:
+            button("Save").click()
+        expect(canvas.get_by_text("Updated line")).to_be_visible()
+        assert edit.value.post_data
+        change = MapAnnotationEdit.model_validate_json(edit.value.post_data)
+        assert change.revision == 1
+        assert change.draft.points[0] != line.points[0]
+        assert change.draft.points[1:] == line.points[1:]
+        button("Go to coordinates").click()
+        panel.get_by_role("textbox", name="North", exact=False).fill("448")
+        panel.get_by_role("textbox", name="East", exact=False).fill("-192")
+        button("Go").click()
+        button("Map options").click()
+        button("Selected").click()
+        expect(canvas.get_by_text("Updated line")).to_have_count(0)
+        button("Map options").click()
+        button("Fullscreen").click()
+        button("Exit fullscreen").click()
+        link = panel.get_by_role("link", name="Pop out")
+        expect(link).to_have_attribute("href", re.compile("popout=map"))
+        actor = "1"
+        href = link.get_attribute("href")
+        assert href
+        page.goto(href)
+        expect(page.get_by_role("tablist", name="App sections")).to_have_count(0)
+        expect(panel.get_by_role("link", name="Open app")).to_be_visible()
+        if width <= 720:
+            button("Map index").click()
+        expect(index.get_by_text("Updated line")).to_be_visible()
+        expect(button("Point")).to_have_count(0)
+        expect(canvas.get_by_text("Updated line")).to_have_count(0)
+        index.get_by_role("button", name=re.compile("Updated line")).click()
+        expect(button("Done")).to_be_visible()
+        expect(button("Edit")).to_have_count(0)
+        expect(button("Delete")).to_have_count(0)
+        assert not errors
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def _serve_preview(port: int) -> None:
     import asyncio
     from dataclasses import replace
@@ -4204,7 +4358,7 @@ def _serve_preview(port: int) -> None:
         entry, name="editable", supports_saves=True,
         supports_settings=settings_node.build_property_entry(settings_app).supports_settings,
     )
-    outdoor = replace(editable, name="outdoor")
+    outdoor = replace(editable, name="outdoor", supports_map=True)
     minecraft = replace(editable, name="minecraft", scope="minecraft")
     ets = replace(entry, name="ets", scope="ets")
     entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets)}

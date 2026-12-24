@@ -11,8 +11,7 @@ BadgeTone = Literal["black", "purple", "red", "warn", "grey"]
 
 def mod_web_tooltip_css() -> str:
     return """
-                .q-tooltip,
-                .leaflet-tooltip {
+                .q-tooltip {
                     max-width: min(22rem, calc(100vw - 2rem));
                     padding: 0.4rem 0.55rem !important;
                     border: 1px solid var(--mod-accent-border-strong) !important;
@@ -28,20 +27,11 @@ def mod_web_tooltip_css() -> str:
                     letter-spacing: 0.01em;
                     overflow-wrap: anywhere;
                     backdrop-filter: blur(10px);
+                    white-space: pre-line;
                 }
                 .q-tooltip .q-icon {
                     color: inherit !important;
                 }
-                .q-tooltip {
-                    white-space: pre-line;
-                }
-                .leaflet-tooltip {
-                    white-space: normal;
-                }
-                .leaflet-tooltip-top::before { border-top-color: rgba(10, 10, 14, 0.98); }
-                .leaflet-tooltip-bottom::before { border-bottom-color: rgba(10, 10, 14, 0.98); }
-                .leaflet-tooltip-left::before { border-left-color: rgba(10, 10, 14, 0.98); }
-                .leaflet-tooltip-right::before { border-right-color: rgba(10, 10, 14, 0.98); }
             """
 
 

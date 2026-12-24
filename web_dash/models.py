@@ -29,7 +29,6 @@ from apps.minecraft import (
     MinecraftStonecuttingRecipe,
 )
 from apps.sevendays import SevenDays, SevenDaysSandboxOptionsSnapshot
-from web_api.map_routes import MAP_PREFIX
 
 from .constants import (
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
@@ -356,12 +355,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             presence_health_url=_PORTAL_HEALTH_PATH if is_portal else None,
             portal_node_latencies_url=_PORTAL_NODE_LATENCIES_PATH if is_portal else None,
         )
-
-    @staticmethod
-    def _map_api_url(node: ModWebNodeLink, entry: NodeAppEntry) -> str | None:
-        if not entry.supports_map:
-            return None
-        return MAP_PREFIX.format(node_name=quote(node.node_name, safe=""), app_name=quote(entry.name, safe=""))
 
     @staticmethod
     def _node_app_api_url(node: ModWebNodeLink, app_name: str) -> str:
@@ -696,12 +689,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             load_warnings=tuple(load_warnings),
         )
 
-    def _page_model_from_local_page_data(
-        self,
-        page_data: AppPageData,
-        *,
-        can_manage_app: bool,
-    ) -> ModWebPageModel:
+    def _page_model_from_local_page_data(self, page_data: AppPageData) -> ModWebPageModel:
         if page_data.mods is None:
             raise ValueError(f"Local app page data for {page_data.app_entry.name!r} does not include mods.")
         current_node: ModWebNodeLink = self._current_node_link()
@@ -718,13 +706,10 @@ class ModWebModelsMixin(ModWebServiceSupport):
         return self._mods_page_model(
             node=current_node,
             page_data=page_data,
-            can_write_map_annotations=can_manage_app,
             chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
         )
 
-    def _overview_model_from_local_page_data(
-        self, page_data: AppPageData, *, can_manage_app: bool
-    ) -> ModWebOverviewPageModel:
+    def _overview_model_from_local_page_data(self, page_data: AppPageData) -> ModWebOverviewPageModel:
         current_node: ModWebNodeLink = self._current_node_link()
         traffic_log.info(
             "Mod web overview model built: app=%s configs=%s saves=%s blueprints=%s settings=%s",
@@ -737,30 +722,22 @@ class ModWebModelsMixin(ModWebServiceSupport):
         return self._overview_page_model(
             node=current_node,
             page_data=page_data,
-            can_write_map_annotations=can_manage_app,
             chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
         )
 
     async def _build_page_model(self, app: App, *, user: ModWebUser) -> ModWebPageModel:
         page_data = await self._build_local_app_page_data(app, user=user)
-        return self._page_model_from_local_page_data(
-            page_data,
-            can_manage_app=self._user_has_level(user, Power_Level.user),
-        )
+        return self._page_model_from_local_page_data(page_data)
 
     async def _build_overview_page_model(self, app: App, *, user: ModWebUser) -> ModWebOverviewPageModel:
         page_data = await self._build_local_app_page_data(app, user=user)
-        return self._overview_model_from_local_page_data(
-            page_data,
-            can_manage_app=self._user_has_level(user, Power_Level.user),
-        )
+        return self._overview_model_from_local_page_data(page_data)
 
     def _mods_page_model(
         self,
         *,
         node: ModWebNodeLink,
         page_data: AppPageData,
-        can_write_map_annotations: bool,
         chat_url: str | None,
     ) -> ModWebPageModel:
         if page_data.mods is None:
@@ -794,7 +771,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     console_actions=page_data.console_actions,
                     blueprints=page_data.blueprints,
                     map_url=entry.map_url,
-                    can_write_map_annotations=entry.supports_map and can_write_map_annotations,
                     supports_chat=entry.supports_chat,
                     client_pack_changelog=shared_changelog_draft,
                     chat_url=chat_url,
@@ -816,7 +792,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                         for mod in page_data.mods.mods
                         if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
                     },
-                    map_api_url=self._map_api_url(node, entry),
                     minecraft_item_icon_api_url=f"{app_api_url}/minecraft/recipes/item-icon",
                 ).with_client_pack_state(entry),
             ),
@@ -827,7 +802,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         *,
         node: ModWebNodeLink,
         page_data: AppPageData,
-        can_write_map_annotations: bool,
         chat_url: str | None,
     ) -> ModWebOverviewPageModel:
         entry = page_data.app_entry
@@ -854,9 +828,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     console_actions=page_data.console_actions,
                     blueprints=page_data.blueprints,
                     map_url=entry.map_url,
-                    map_api_url=self._map_api_url(node, entry),
                     minecraft_item_icon_api_url=f"{app_api_url}/minecraft/recipes/item-icon",
-                    can_write_map_annotations=entry.supports_map and can_write_map_annotations,
                     supports_chat=entry.supports_chat,
                     chat_url=chat_url,
                     resource_points=entry.resource_points,

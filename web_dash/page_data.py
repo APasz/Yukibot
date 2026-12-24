@@ -55,6 +55,5 @@ class AppPageModelBuilder[PageModel: ModWebBasePageModel](Protocol):
         *,
         node: ModWebNodeLink,
         page_data: AppPageData,
-        can_write_map_annotations: bool,
         chat_url: str | None,
     ) -> PageModel: ...

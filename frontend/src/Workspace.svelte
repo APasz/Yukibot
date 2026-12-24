@@ -10,10 +10,13 @@
   import { appSegments } from './lib/pages';
   import { validationMessages, workspacePath, workspaceEvents } from './lib/workspace/api';
   import type { Configuration, WorkspaceSnapshot } from './lib/workspace/model';
+  import MapTab from './map/MapTab.svelte';
   import Console from './lib/workspace/Console.svelte';
   import WorkspaceShell from './WorkspaceShell.svelte';
 
-  const popout = new URLSearchParams(location.search).get('popout') === 'console';
+  const requested = new URLSearchParams(location.search).get('popout');
+  const popout = requested === 'console' || requested === 'map' ? requested : null;
+  const popoutLabel = popout === 'map' ? 'Map' : 'Console';
   const segments = appSegments(location.pathname);
   if (segments?.page !== 'workspace') throw new Error('The app address is invalid.');
   const path = { node_name: segments.node_name, app_name: segments.app_name };
@@ -38,8 +41,8 @@
           validationMessages,
         );
         signal.throwIfAborted();
-        if (popout && !data.tabs.some((tab) => tab.id === 'console'))
-          throw new ApiError(403, 'Console is unavailable for this app.');
+        if (popout && !data.tabs.some((tab) => tab.id === popout))
+          throw new ApiError(403, `${popoutLabel} is unavailable for this app.`);
         if (config?.identity.user_id !== data.identity.user_id) snapshot = undefined;
         config = data;
         return data.heartbeat_seconds;
@@ -76,7 +79,7 @@
 
 <AppShell
   identity={config?.identity ?? null}
-  pageTitle={pageError ? undefined : popout ? (config?.title ?? 'Console') : 'App'}
+  pageTitle={pageError ? undefined : popout ? (config?.title ?? popoutLabel) : 'App'}
   connectHeader={!popout || !!pageError}
   currentPage={location.pathname}
 >
@@ -84,7 +87,15 @@
     <StatusPage configuration={pageError} recovery={failure?.retrying ? 'waiting' : undefined} />
   {:else if config && snapshot}
     {#key config.identity.user_id}
-      {#if popout}
+      {#if popout === 'map'}
+        <MapTab
+          {path}
+          unavailable={snapshot.node_down || !connected}
+          userId={config.identity.user_id}
+          active
+          popout
+        />
+      {:else if popout === 'console'}
         <Console
           {path}
           runtime={snapshot.runtime}

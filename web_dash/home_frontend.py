@@ -196,6 +196,14 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                 HomeCapability(id=action.label, label=action.label, href=action.url)
                 for action in ModWebHomeMixin._app_card_api_actions(link)
             )
+
+        def popout(section: WorkspaceSection) -> str | None:
+            if section is WorkspaceSection.CHAT:
+                return self._app_list_view_url(self.node_app_chat_path(node_name, entry.name), show_api_actions=api)
+            if section is WorkspaceSection.MAP:
+                return self._request_url_with_query_values(href, param_name="popout", values=(section,))
+            return None
+
         capabilities = tuple(
             HomeCapability(
                 id=tab.id,
@@ -203,13 +211,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                 href=self._request_url_with_query_values(
                     href, param_name=_APP_SECTION_QUERY_PARAM, values=(tab.id,)
                 ),
-                popout_href=(
-                    self._app_list_view_url(
-                        self.node_app_chat_path(node_name, entry.name), show_api_actions=api
-                    )
-                    if tab.id is WorkspaceSection.CHAT
-                    else None
-                ),
+                popout_href=popout(tab.id),
                 feature_order=_FEATURE_ORDER.get(tab.id),
             )
             for tab in workspace_tabs(entry, level)

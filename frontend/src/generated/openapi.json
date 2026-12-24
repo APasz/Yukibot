@@ -19642,6 +19642,7 @@
           "saves",
           "configs",
           "console",
+          "map",
           "chat",
           "settings"
         ],

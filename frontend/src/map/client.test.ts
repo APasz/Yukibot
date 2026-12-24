@@ -2,36 +2,23 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import L, { MAP_PANES } from './leaflet';
 import type * as Leaflet from 'leaflet';
-import { MapController } from './client';
-import { MAP_REQUEST_TIMEOUT_MS } from './api';
+import { MapPreferences } from './preferences.svelte';
+import { MapController } from './client.svelte';
 import { formatCoordinates, readView, snapLinePoint, toPoint } from './coordinates';
-import type { Annotation, Manifest, MapConfig, PlayerResponse, WorldSettings } from './types';
+import type { Annotation, Manifest, PlayerResponse, WorldSettings } from './types';
 
-const config: MapConfig = {
-  containerId: 'map',
-  canvasId: 'canvas',
-  canvasFrameId: 'frame',
-  worldSelectId: 'world',
-  colorInputId: 'color',
-  snapToggleId: 'snap',
-  statusId: 'status',
-  noticeId: 'notice',
-  playersId: 'players',
-  coordinatesId: 'coordinates',
-  promptId: 'prompt',
-  promptTitleId: 'prompt-title',
-  promptFormId: 'prompt-form',
-  promptInputId: 'label',
-  promptSubmitId: 'save',
-  refreshButtonId: 'refresh',
-  markerButtonId: 'point',
-  lineButtonId: 'line',
-  appName: 'sevendays',
-  nodeName: 'erin',
-  mapApiUrl: '/map',
-  clientErrorUrl: '/errors',
-  publicMapUrl: null,
-  canWrite: true,
+const path = { node_name: 'erin', app_name: 'sevendays' };
+let canvas: HTMLDivElement;
+const point: Annotation = {
+  annotation_id: 'a'.repeat(32),
+  revision: 3,
+  shape: 'marker',
+  points: [{ x: 0, z: 0 }],
+  label: 'Hilltop base',
+  color_hex: '#FFCB61',
+  created_at_unix_ms: 1,
+  created_by_name: 'Finch',
+  can_modify: true,
 };
 const summary = { name: 'save-one', display_name: 'Save one' };
 let manifest: Manifest;
@@ -55,16 +42,12 @@ let annotationDelay: Promise<Response> | null;
 let annotationFailure: Error | null;
 let mutation: (options: RequestInit) => Promise<Response>;
 let fetcher: ReturnType<typeof vi.fn>;
-let visible: boolean;
 let canvasSize: { width: number; height: number };
 let resized: () => void;
 
 function response(payload: unknown): Response {
   return new Response(JSON.stringify(payload));
 }
-const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const action = (name: string) =>
-  document.querySelector<HTMLButtonElement>(`[data-map-action="${name}"]`)!;
 async function settle(): Promise<void> {
   for (let index = 0; index < 30; index++) await Promise.resolve();
 }
@@ -77,7 +60,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   settings = structuredClone(initialSettings);
-  visible = true;
   canvasSize = { width: 800, height: 600 };
   Object.assign(L.Browser, { canvas: false, svg: true });
   vi.stubGlobal(
@@ -91,19 +73,8 @@ beforeEach(() => {
     },
   );
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  document.body.innerHTML = `<div id="map"><div id="status">Loading map…</div><div id="notice"></div>
-    <select id="world"></select><input id="color" type="color" value="#22c55e"><label class="mod-map-toggle"><input id="snap" type="checkbox" checked></label>
-    <button id="refresh"></button><button id="point"></button><button id="line"></button>
-    <div id="players"></div><output id="coordinates"></output><div id="frame"><div id="canvas"></div>
-    <div id="prompt" hidden><div id="prompt-title"></div><form id="prompt-form"><input id="label" maxlength="80"><button id="save">Save</button>
-    <button type="button" data-map-action="cancel-label">Cancel</button></form></div></div>
-    <button data-map-action="fit"></button>
-    <div class="mod-map-draft-actions" hidden><button data-map-action="finish"></button><button data-map-action="undo"></button><button data-map-action="cancel"></button></div>
-    <form class="mod-map-coordinate-form"><input name="north" value="-123"><input name="east" value="456"><button data-map-action="go"></button></form></div>`;
-  Object.defineProperty(element('map'), 'offsetParent', {
-    get: () => (visible ? document.body : null),
-  });
-  Object.defineProperties(element('canvas'), {
+  canvas = document.body.appendChild(document.createElement('div'));
+  Object.defineProperties(canvas, {
     clientWidth: { get: () => canvasSize.width },
     clientHeight: { get: () => canvasSize.height },
   });
@@ -119,10 +90,10 @@ beforeEach(() => {
   annotations = [];
   annotationDelay = null;
   annotationFailure = null;
-  mutation = async () => response({});
+  mutation = async () => response(point);
   fetcher = vi.fn((url: string, options: RequestInit = {}) => {
     const path = new URL(url, location.origin).pathname;
-    if (path === '/errors') return Promise.resolve(response({}));
+    if (path === '/mod-web/client-errors/map') return Promise.resolve(response({}));
     if (options.method === 'POST') return mutation(options);
     if (path.endsWith('/manifest')) return Promise.resolve(response(manifest));
     if (path.endsWith('/settings')) return Promise.resolve(response(settings));
@@ -155,7 +126,8 @@ afterEach(() => {
 });
 
 async function mount(): Promise<void> {
-  controller = new MapController(config);
+  controller = new MapController(canvas, path, '1');
+  controller.setActive(true);
   await settle();
   await advance(150);
 }
@@ -166,7 +138,7 @@ function mapClick(x: number, z: number): void {
   });
 }
 async function refresh(): Promise<void> {
-  element('refresh').click();
+  controller.refresh();
   await settle();
   await advance(150);
 }
@@ -174,59 +146,34 @@ async function refresh(): Promise<void> {
 async function expectAnnotationReadRecovery(): Promise<void> {
   annotationFailure = new Error('Annotations unavailable');
   await advance(16000);
-  expect(element('status').textContent).toBe('Annotations unavailable');
+  expect(controller.status).toBe('Annotations unavailable');
   annotationFailure = null;
   await advance(16000);
-  expect(element('status').textContent).toBe('');
+  expect(controller.status).toBe('');
 }
 
-it('waits for the map DOM when initialization arrives before the tab renders', async () => {
-  const container = element('map');
-  container.remove();
-  window.modWebMap!.mount(config);
-  window.modWebMap!.mount(config);
-  await settle();
+it('pauses polling and clears live positions until the panel is active again', async () => {
+  await mount();
+  controller.setActive(false);
+  expect(controller.players).toHaveLength(0);
+  fetcher.mockClear();
+  await advance(32000);
   expect(fetcher).not.toHaveBeenCalled();
-  document.body.append(container);
-  await settle();
+  controller.setActive(true);
   await advance(150);
-  expect(element<HTMLSelectElement>('world').value).toBe(summary.name);
-  expect(element('status').textContent).toBe('');
-  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/manifest'))).toHaveLength(1);
-  container.remove();
-  await advance(1000);
-  expect(vi.getTimerCount()).toBe(0);
-});
-
-it('cleans up and reports an initialization wait if the tab never renders', async () => {
-  const container = element('map');
-  container.remove();
-  window.modWebMap!.mount(config);
-  await advance(MAP_REQUEST_TIMEOUT_MS);
-  expect(fetcher).toHaveBeenCalledWith(
-    config.clientErrorUrl,
-    expect.objectContaining({ body: expect.stringContaining('"context":"mount"') }),
-  );
-  expect(vi.getTimerCount()).toBe(0);
-  document.body.append(container);
-  await settle();
-  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/manifest'))).toBe(false);
+  expect(controller.players).toEqual(players.players);
 });
 
 it('clears loading feedback once ready and keeps a successful refresh quiet', async () => {
-  expect(element('status').textContent).toBe('Loading map…');
-  expect(element('notice').textContent).toBe('');
   await mount();
-  expect(element('status').textContent).toBe('');
-  expect(element('notice').textContent).toBe('');
-  expect(element<HTMLSelectElement>('world').selectedOptions[0]?.textContent).toBe(
-    summary.display_name,
-  );
-  element('refresh').click();
-  expect(element('status').textContent).toBe('Refreshing map data…');
+  expect(controller.status).toBe('');
+  expect(controller.notice).toBe('');
+  expect(controller.world?.display_name).toBe(summary.display_name);
+  controller.refresh();
+  expect(controller.status).toBe('Refreshing map data…');
   await settle();
-  expect(element('status').textContent).toBe('');
-  expect(element('notice').textContent).toBe('');
+  expect(controller.status).toBe('');
+  expect(controller.notice).toBe('');
 });
 
 it('preserves a concurrent annotation error when a metadata refresh finishes', async () => {
@@ -243,19 +190,21 @@ it('preserves a concurrent annotation error when a metadata refresh finishes', a
     return original(url, options);
   });
   await advance(1000);
-  element('refresh').click();
+  controller.refresh();
   await advance(14000);
-  expect(element('status').textContent).toBe('Annotations offline');
+  expect(controller.status).toBe('Annotations offline');
   release(response(settings));
   await settle();
-  expect(element('status').textContent).toBe('Annotations offline');
+  expect(controller.status).toBe('Annotations offline');
 });
 
 it('keeps unresolved errors visible through a manual refresh and successful actions', async () => {
+  annotations = [point];
   await mount();
+  controller.select(point.annotation_id);
   annotationFailure = new Error('Annotations offline');
   await advance(16000);
-  expect(element('status').textContent).toBe('Annotations offline');
+  expect(controller.status).toBe('Annotations offline');
   annotationFailure = null;
   let release!: (result: Response) => void;
   annotationDelay = new Promise((resolve) => {
@@ -263,27 +212,45 @@ it('keeps unresolved errors visible through a manual refresh and successful acti
   });
 
   await refresh();
-  expect(element('status').textContent).toBe('Annotations offline');
-  await controller.deleteAnnotation('a'.repeat(32), 1);
-  expect(element('status').textContent).toBe('Annotations offline');
+  expect(controller.status).toBe('Annotations offline');
+  await controller.deleteSelected();
+  expect(controller.status).toBe('Annotations offline');
 
   release(response({ can_create: true, annotations }));
   await settle();
-  expect(element('status').textContent).toBe('');
+  expect(controller.status).toBe('');
+});
+
+it('preserves the current map on a corrupt manifest or settings response', async () => {
+  annotations = [point];
+  await mount();
+  const world = controller.world;
+  manifest.worlds = [summary, summary];
+  await refresh();
+  expect(controller.status).toBe('Map manifest is invalid.');
+  expect(controller.world).toBe(world);
+  manifest.worlds = [summary];
+  settings.tile_size = 0;
+  await refresh();
+  expect(controller.status).toBe('Map world settings are invalid.');
+  expect(controller.world).toBe(world);
+  expect(controller.annotations).toEqual([point]);
 });
 
 it('keeps polling the manifest until the map becomes ready', async () => {
   manifest.readiness = 'waiting_for_tiles';
+  manifest.initial_world_name = null;
   manifest.worlds = [];
   await mount();
-  expect(element('notice').textContent).toContain('Waiting for explored terrain');
+  expect(controller.notice).toContain('Waiting for explored terrain');
   manifest.readiness = 'ready';
+  manifest.initial_world_name = summary.name;
   manifest.worlds = [summary];
 
   await advance(16000);
 
-  expect(element('notice').textContent).toBe('');
-  expect(element('players').textContent).toContain('Zoë <3');
+  expect(controller.notice).toBe('');
+  expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
 });
 
 it.each(['/manifest', '/settings', '/players', '/annotations', '/tiles/index'])(
@@ -300,11 +267,11 @@ it.each(['/manifest', '/settings', '/players', '/annotations', '/tiles/index'])(
         : original(url, options),
     );
     await advance(16000);
-    expect(element('status').textContent).toBe('Erin is unavailable');
+    expect(controller.status).toBe('Erin is unavailable');
     offline = false;
     await advance(16000);
-    expect(element('status').textContent).toBe('');
-    expect(element('notice').textContent).toBe('');
+    expect(controller.status).toBe('');
+    expect(controller.notice).toBe('');
   },
 );
 
@@ -322,24 +289,24 @@ it('restores an unresolved player error when annotations recover', async () => {
     return original(url, options);
   });
   await refresh();
-  expect(element('status').textContent).toBe('Annotations unavailable');
+  expect(controller.status).toBe('Annotations unavailable');
   annotationsOffline = false;
   await advance(16000);
-  expect(element('status').textContent).toBe('Players unavailable');
+  expect(controller.status).toBe('Players unavailable');
   playersOffline = false;
   await advance(60000);
-  expect(element('status').textContent).toBe('');
+  expect(controller.status).toBe('');
 });
 
 it('recovers automatically when the initial manifest request fails', async () => {
   const original = fetcher.getMockImplementation()!;
   fetcher.mockImplementationOnce(() => Promise.reject(new Error('Erin is unavailable')));
   await mount();
-  expect(element('status').textContent).toBe('Erin is unavailable');
+  expect(controller.status).toBe('Erin is unavailable');
   fetcher.mockImplementation(original);
   await advance(16000);
-  expect(element('status').textContent).toBe('');
-  expect(element('players').textContent).toContain('Zoë <3');
+  expect(controller.status).toBe('');
+  expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
 });
 
 it.each(['retry', 'cancel'] as const)('keeps a failed save until %s retires it', async (action) => {
@@ -347,36 +314,36 @@ it.each(['retry', 'cancel'] as const)('keeps a failed save until %s retires it',
   mutation = async () => {
     throw new Error('Could not save point');
   };
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
-  element<HTMLInputElement>('label').value = 'Retry this point';
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  controller.draft!.label = 'Retry this point';
+  void controller.saveDraft();
   await settle();
-  expect(element('status').textContent).toBe('Could not save point');
+  expect(controller.status).toBe('Could not save point');
   await advance(16000);
-  expect(element('status').textContent).toBe('Could not save point');
-  expect(element('prompt').hidden).toBe(false);
-  mutation = async () => response({});
-  if (action === 'retry')
-    element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
-  else
-    element('prompt').querySelector<HTMLButtonElement>('[data-map-action="cancel-label"]')!.click();
+  expect(controller.status).toBe('Could not save point');
+  expect(controller.draft?.phase).toBe('labeling');
+  mutation = async () => response(point);
+  if (action === 'retry') void controller.saveDraft();
+  else controller.cancelDraft();
   await settle();
-  expect(element('prompt').hidden).toBe(true);
+  expect(controller.draft).toBeUndefined();
   await expectAnnotationReadRecovery();
 });
 
 it.each(['retry', 'switch saves'] as const)(
   'retires a failed deletion after %s',
   async (action) => {
+    annotations = [point];
     await mount();
+    controller.select(point.annotation_id);
     mutation = async () => {
       throw new Error('Could not delete point');
     };
-    await controller.deleteAnnotation('a'.repeat(32), 1);
-    expect(element('status').textContent).toBe('Could not delete point');
-    mutation = async () => response({});
-    if (action === 'retry') await controller.deleteAnnotation('a'.repeat(32), 1);
+    await controller.deleteSelected();
+    expect(controller.status).toBe('Could not delete point');
+    mutation = async () => response(point);
+    if (action === 'retry') await controller.deleteSelected();
     else {
       manifest.worlds = [{ ...summary, name: 'save-two' }];
       manifest.initial_world_name = 'save-two';
@@ -392,7 +359,7 @@ it('updates players and terrain while annotations are stalled, and reuses player
     release = resolve;
   });
   await mount();
-  expect(element('players').textContent).toContain('Zoë <3');
+  expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
   expect(fetcher.mock.calls.some(([url]) => String(url).includes('/tiles/index'))).toBe(true);
   const label = document.querySelector('.mod-map-player-label');
   expect(label?.textContent).toBe('Zoë <3');
@@ -407,8 +374,8 @@ it('annotation failures preserve terrain and do not clear fresh players', async 
   await mount();
   annotationDelay = Promise.reject(new Error('Annotations offline'));
   await refresh();
-  expect(element('players').textContent).toContain('Zoë <3');
-  expect(element('status').textContent).toContain('Annotations offline');
+  expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
+  expect(controller.status).toContain('Annotations offline');
   expect(
     fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length,
   ).toBeGreaterThan(1);
@@ -417,14 +384,15 @@ it('annotation failures preserve terrain and do not clear fresh players', async 
 it('expires disconnected player positions and removes them on an empty successful poll', async () => {
   players.max_age_seconds = 0.2;
   await mount();
-  await advance(1000);
-  expect(element('players').textContent).toBe('No live player positions.');
+  expect(controller.players).toHaveLength(1);
+  await advance(51);
+  expect(controller.players).toHaveLength(0);
   players.max_age_seconds = 15;
   await refresh();
-  expect(element('players').textContent).toContain('Zoë <3');
+  expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
   players.players = [];
   await advance(6000);
-  expect(element('players').textContent).toBe('No live player positions.');
+  expect(controller.players).toHaveLength(0);
 });
 
 it('removes departed players from their layer group without retaining old markers', async () => {
@@ -446,15 +414,15 @@ it('removes departed players from their layer group without retaining old marker
 it('disables tracking for the same world without discarding the view or draft', async () => {
   await mount();
   const center = controller.map.getCenter();
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 10);
-  element<HTMLInputElement>('label').value = 'Keep this draft';
+  controller.draft!.label = 'Keep this draft';
   settings.player_tracker = null;
   await refresh();
-  expect(element('players').hidden).toBe(true);
+  expect(controller.world?.player_tracker).toBeFalsy();
   expect(document.querySelector('.mod-map-player-label')).toBeNull();
-  expect(element('prompt').hidden).toBe(false);
-  expect(element<HTMLInputElement>('label').value).toBe('Keep this draft');
+  expect(controller.draft?.phase).toBe('labeling');
+  expect(controller.draft!.label).toBe('Keep this draft');
   expect(controller.map.getCenter()).toEqual(center);
   const polls = fetcher.mock.calls.filter(([url]) => String(url).endsWith('/players')).length;
   await advance(20000);
@@ -472,7 +440,7 @@ it('keeps the active provider when refreshed world settings fail to load', async
       : original(url, options),
   );
   await refresh();
-  expect(element('status').textContent).toContain('Settings unavailable');
+  expect(controller.status).toContain('Settings unavailable');
   const indexes = fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length;
   await advance(15000);
   expect(
@@ -482,7 +450,7 @@ it('keeps the active provider when refreshed world settings fail to load', async
 
 it('clears an obsolete save even when the replacement settings fail to load', async () => {
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
   const next = { ...summary, name: 'save-two', display_name: 'Save two' };
   manifest.worlds = [next];
@@ -494,16 +462,16 @@ it('clears an obsolete save even when the replacement settings fail to load', as
       : original(url, options),
   );
   await refresh();
-  expect(element('status').textContent).toContain('Settings unavailable');
-  expect(element('prompt').hidden).toBe(true);
-  expect(element('players').hidden).toBe(true);
+  expect(controller.status).toContain('Settings unavailable');
+  expect(controller.draft).toBeUndefined();
+  expect(controller.world?.player_tracker).toBeFalsy();
   expect(document.querySelector('.mod-map-player-label')).toBeNull();
-  expect(element<HTMLSelectElement>('world').value).toBe('');
-  expect(element<HTMLButtonElement>('point').disabled).toBe(true);
+  expect(controller.world?.name).toBeUndefined();
+  expect(controller.canCreate).toBe(false);
   fetcher.mockImplementation(original);
   await refresh();
-  expect(element<HTMLSelectElement>('world').value).toBe(next.name);
-  expect(element('status').textContent).toBe('');
+  expect(controller.world?.name).toBe(next.name);
+  expect(controller.status).toBe('');
 });
 
 it('restores the selected world when a world switch fails', async () => {
@@ -516,13 +484,11 @@ it('restores the selected world when a world switch fails', async () => {
       ? Promise.reject(new Error('Settings unavailable'))
       : original(url, options),
   );
-  const select = element<HTMLSelectElement>('world');
-  select.value = next.name;
-  select.dispatchEvent(new Event('change'));
+  controller.refresh(next.name);
   await settle();
-  expect(select.value).toBe(summary.name);
-  expect(element('status').textContent).toContain('Settings unavailable');
-  expect(element('players').textContent).toContain('Zoë <3');
+  expect(controller.world?.name).toBe(summary.name);
+  expect(controller.status).toContain('Settings unavailable');
+  expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
 });
 
 it('does not resurrect players when tracking is disabled during a pending poll', async () => {
@@ -541,46 +507,47 @@ it('does not resurrect players when tracking is disabled during a pending poll',
   await refresh();
   release(response(players));
   await settle();
-  expect(element('players').hidden).toBe(true);
+  expect(controller.world?.player_tracker).toBeFalsy();
   expect(document.querySelector('.mod-map-player-label')).toBeNull();
 });
 
 it('uses the selected world, annotation revision and returned permissions', async () => {
+  annotations = [point];
   await mount();
-  const id = 'a'.repeat(32);
-  await controller.deleteAnnotation(id, 3);
+  const id = point.annotation_id;
+  controller.select(id);
+  await controller.deleteSelected();
   const deletion = fetcher.mock.calls.find(([url]) => String(url).endsWith('/delete'))!;
   expect(new URL(String(deletion[0])).pathname).toBe(
-    '/map/worlds/save-one/annotations/' + id + '/delete',
+    '/api/workspace/erin/sevendays/map/worlds/save-one/annotations/' + id + '/delete',
   );
   expect(JSON.parse(String(deletion[1].body))).toEqual({ revision: 3 });
   annotationDelay = Promise.resolve(response({ can_create: false, annotations: [] }));
   await refresh();
-  expect(element<HTMLButtonElement>('point').disabled).toBe(true);
-  expect(element<HTMLButtonElement>('line').disabled).toBe(true);
+  expect(controller.canCreate).toBe(false);
 });
 
 it('keeps a draft without submitting it when write access is withdrawn', async () => {
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
-  element<HTMLInputElement>('label').value = 'My draft';
+  controller.draft!.label = 'My draft';
   annotationDelay = Promise.resolve(response({ can_create: false, annotations: [] }));
   await refresh();
-  expect(element<HTMLButtonElement>('save').disabled).toBe(true);
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  expect(controller.canSave).toBe(false);
+  void controller.saveDraft();
   await settle();
   expect(fetcher.mock.calls.some(([, options]) => options.method === 'POST')).toBe(false);
   annotationDelay = null;
   await refresh();
-  expect(element<HTMLButtonElement>('save').disabled).toBe(false);
-  expect(element<HTMLInputElement>('label').value).toBe('My draft');
+  expect(controller.canSave).toBe(true);
+  expect(controller.draft!.label).toBe('My draft');
 });
 
 it('does not redraw unchanged annotations and treats their labels as text', async () => {
   annotations = [
     {
-      annotation_id: 'one',
+      annotation_id: point.annotation_id,
       shape: 'marker',
       points: [{ x: 0, z: 0 }],
       label: '<img src=x onerror=alert(1)>',
@@ -592,29 +559,94 @@ it('does not redraw unchanged annotations and treats their labels as text', asyn
     },
   ];
   await mount();
+  const snapshot = controller.annotations;
   const label = document.querySelector('.mod-map-annotation-label');
   expect(label?.textContent).toBe(annotations[0]!.label);
   expect(label?.querySelector('img')).toBeNull();
   for (let index = 0; index < 5; index++) await refresh();
   expect(document.querySelector('.mod-map-annotation-label')).toBe(label);
+  expect(controller.annotations).toBe(snapshot);
 });
 
-it('has contextual touch drawing controls, undo and Escape cancellation', async () => {
+it('rejects duplicate IDs and malformed shapes without partially replacing the map', async () => {
+  annotations = [point];
   await mount();
-  element('line').click();
-  expect(element('line').getAttribute('aria-pressed')).toBe('true');
-  expect(action('finish').disabled).toBe(true);
+  const label = document.querySelector('.mod-map-annotation-label');
+  const edited = { ...point, revision: 4, label: 'Renamed' };
+  for (const invalid of [point, { ...point, annotation_id: 'b'.repeat(32), points: [] }]) {
+    annotations = [edited, invalid];
+    await refresh();
+    expect(controller.status).toContain('invalid');
+    expect(controller.annotations).toEqual([point]);
+    expect(document.querySelector('.mod-map-annotation-label')).toBe(label);
+  }
+  annotations = [edited];
+  await refresh();
+  expect(controller.status).toBe('');
+  expect(controller.annotations).toEqual([edited]);
+});
+
+it('keeps unchanged player snapshots and labels stable across polls and selection', async () => {
+  annotations = [point];
+  await mount();
+  const snapshot = controller.players;
+  const player = document.querySelector('.mod-map-player-label');
+  const pin = document.querySelector('.mod-map-annotation-label');
+  controller.select(point.annotation_id);
+  await refresh();
+  expect(controller.players).toBe(snapshot);
+  expect(document.querySelector('.mod-map-player-label')).toBe(player);
+  expect(document.querySelector('.mod-map-annotation-label')).toBe(pin);
+  players.players[0]!.name = 'New name';
+  await refresh();
+  expect(controller.players[0]?.name).toBe('New name');
+  expect(document.querySelector('.mod-map-player-label')?.textContent).toBe('New name');
+});
+
+it('refreshes a removed annotation immediately and preserves the unsaved edit', async () => {
+  annotations = [point];
+  await mount();
+  controller.select(point.annotation_id);
+  controller.edit();
+  controller.draft!.label = 'Keep this';
+  annotations = [];
+  mutation = async () => new Response(JSON.stringify({ detail: 'Removed' }), { status: 404 });
+  await controller.saveDraft();
+  await settle();
+  expect(controller.conflict).toBe(true);
+  expect(controller.draft?.label).toBe('Keep this');
+  expect(controller.annotations).toEqual([]);
+});
+
+it('reconciles restored annotations even when their revision numbers match', async () => {
+  annotations = [point];
+  await mount();
+  controller.select(point.annotation_id);
+  controller.edit();
+  annotations = [{ ...point, label: 'Restored', points: [{ x: 21, z: 17 }] }];
+  await refresh();
+  expect(document.querySelector('.mod-map-annotation-label')?.textContent).toBe('Restored');
+  expect(controller.selected).toEqual(annotations[0]);
+  expect(controller.conflict).toBe(true);
+  expect(controller.draft?.label).toBe(point.label);
+});
+
+it('has contextual drawing phases, undo and cancellation', async () => {
+  await mount();
+  controller.start('polyline');
+  expect(controller.draft?.shape).toBe('polyline');
+  expect(controller.canFinish).toBe(false);
   mapClick(0, 0);
   mapClick(128, 128);
-  expect(action('finish').disabled).toBe(false);
-  action('undo').click();
-  expect(action('finish').disabled).toBe(true);
+  expect(controller.canFinish).toBe(true);
+  controller.undo();
+  expect(controller.canFinish).toBe(false);
   mapClick(128, 128);
-  action('finish').click();
-  expect(element('prompt').hidden).toBe(false);
-  element('label').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  expect(element('prompt').hidden).toBe(true);
-  expect(element('line').getAttribute('aria-pressed')).toBe('false');
+  controller.changePhase('labeling');
+  expect(controller.draft?.phase).toBe('labeling');
+  controller.cancelDraft();
+  expect(controller.draft).toBeUndefined();
+  expect(controller.draft).toBeUndefined();
 });
 
 it('keeps overlay backgrounds click-through when Canvas is supported', async () => {
@@ -623,9 +655,9 @@ it('keeps overlay backgrounds click-through when Canvas is supported', async () 
     throw new Error('Interactive overlays must allow clicks through their empty area.');
   });
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(0, 0);
-  action('cancel-label').click();
+  controller.cancelDraft();
   for (const pane of [MAP_PANES.players, MAP_PANES.preview]) {
     const root = controller.map.getPane(pane.name)!.querySelector('svg');
     expect(root?.getAttribute('pointer-events')).toBe('none');
@@ -641,23 +673,23 @@ it('keeps overlay backgrounds click-through when Canvas is supported', async () 
 
 it('retains a failed annotation label and draft, and can retry successfully', async () => {
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(256, 512);
-  element<HTMLInputElement>('label').value = 'My base';
+  controller.draft!.label = 'My base';
   mutation = async () => {
     throw new Error('Save failed');
   };
-  element('prompt-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  void controller.saveDraft();
   await settle();
-  expect(element('prompt').hidden).toBe(false);
-  expect(element<HTMLInputElement>('label').value).toBe('My base');
-  expect(element<HTMLButtonElement>('save').disabled).toBe(false);
+  expect(controller.draft?.phase).toBe('labeling');
+  expect(controller.draft!.label).toBe('My base');
+  expect(controller.canSave).toBe(true);
   const saved: unknown[] = [];
   mutation = async (options) => {
     saved.push(JSON.parse(String(options.body)));
-    return response({});
+    return response(point);
   };
-  element('prompt-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  void controller.saveDraft();
   await settle();
   expect(saved).toEqual([
     expect.objectContaining({
@@ -665,46 +697,50 @@ it('retains a failed annotation label and draft, and can retry successfully', as
       points: [{ x: 256, z: 512 }],
     }),
   ]);
-  expect(element('prompt').hidden).toBe(true);
+  expect(controller.draft).toBeUndefined();
 });
 
 it('releases saved draft controls while the subsequent annotation read is stalled', async () => {
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
-  element<HTMLInputElement>('label').value = 'Saved';
+  controller.draft!.label = 'Saved';
   let release!: (result: Response) => void;
   annotationDelay = new Promise((resolve) => {
     release = resolve;
   });
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  void controller.saveDraft();
   await settle();
-  expect(element('prompt').hidden).toBe(true);
-  element('point').click();
+  expect(controller.draft).toBeUndefined();
+  controller.start('marker');
   mapClick(30, 40);
-  expect(element('prompt').hidden).toBe(false);
-  expect(element<HTMLInputElement>('label').disabled).toBe(false);
+  expect(controller.draft?.phase).toBe('labeling');
+  expect(controller.busy).toBe(false);
   release(response({ can_create: true, annotations: [] }));
   await settle();
 });
 
 it('ignores an older annotation read failure after the post-save read succeeds', async () => {
+  await mount();
   let reject!: (error: Error) => void;
   annotationDelay = new Promise((_resolve, fail) => {
     reject = fail;
   });
-  await mount();
+  await advance(16000);
   annotationDelay = null;
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
-  element<HTMLInputElement>('label').value = 'Saved';
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  controller.draft!.label = 'Saved';
+  void controller.saveDraft();
   await settle();
-  expect(element('status').textContent).toBe('Added Saved.');
+  expect(controller.status).toBe('');
+  expect(controller.draft).toBeUndefined();
   reject(new Error('Obsolete annotation request failed'));
   await settle();
-  expect(element('status').textContent).toBe('Added Saved.');
-  expect(fetcher.mock.calls.filter(([url]) => url === '/errors')).toHaveLength(0);
+  expect(controller.status).toBe('');
+  expect(fetcher.mock.calls.filter(([url]) => url === '/mod-web/client-errors/map')).toHaveLength(
+    0,
+  );
 });
 
 it('reports a follow-up read failure separately from a successful annotation save', async () => {
@@ -715,22 +751,56 @@ it('reports a follow-up read failure separately from a successful annotation sav
       ? Promise.reject(new Error('Read unavailable'))
       : original(url, options),
   );
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
-  element<HTMLInputElement>('label').value = 'Saved';
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  controller.draft!.label = 'Saved';
+  void controller.saveDraft();
   await settle();
-  const reports = fetcher.mock.calls.filter(([url]) => url === '/errors');
+  const reports = fetcher.mock.calls.filter(([url]) => url === '/mod-web/client-errors/map');
   expect(reports).toHaveLength(1);
   expect(JSON.parse(String(reports[0]![1]!.body))).toMatchObject({ context: 'annotations' });
-  expect(element('prompt').hidden).toBe(true);
+  expect(controller.draft).toBeUndefined();
+  expect(controller.annotations).toEqual([point]);
+  expect(document.querySelector('.mod-map-annotation-label')?.textContent).toBe(point.label);
+});
+
+it('applies confirmed edits and deletions even when the next read fails', async () => {
+  annotations = [point];
+  await mount();
+  controller.select(point.annotation_id);
+  controller.edit();
+  const edited = { ...point, label: 'Renamed', revision: point.revision + 1 };
+  controller.draft!.label = edited.label;
+  mutation = async () => response(edited);
+  annotationFailure = new Error('Annotations unavailable');
+  await controller.saveDraft();
+  await settle();
+  expect(controller.annotations).toEqual([edited]);
+  expect(document.querySelector('.mod-map-annotation-label')?.textContent).toBe(edited.label);
+  controller.select(point.annotation_id);
+  await controller.deleteSelected();
+  await settle();
+  expect(controller.annotations).toEqual([]);
+  expect(document.querySelector('.mod-map-annotation-label')).toBeNull();
+  expect(controller.status).toBe('Annotations unavailable');
+});
+
+it('reports store contention during creation without offering a second copy', async () => {
+  await mount();
+  controller.start('marker');
+  mapClick(0, 0);
+  controller.draft!.label = point.label;
+  mutation = async () => new Response(JSON.stringify({ detail: 'Store changed' }), { status: 412 });
+  await controller.saveDraft();
+  await settle();
+  expect(controller.conflict).toBe(false);
+  expect(controller.status).toBe('Store changed');
+  expect(controller.draft?.label).toBe(point.label);
 });
 
 it('fits explored terrain once the initially hidden map has a usable size', async () => {
-  visible = false;
   canvasSize = { width: 0, height: 0 };
   await mount();
-  visible = true;
   canvasSize = { width: 800, height: 600 };
   resized();
   await advance(150);
@@ -743,7 +813,7 @@ it('uses the latest player position after a click during zoom, and discards expi
   await mount();
   const pan = vi.spyOn(controller.map, 'panTo').mockReturnValue(controller.map);
   controller.map.fire('zoomstart');
-  document.querySelector<HTMLButtonElement>('.mod-map-player-button')!.click();
+  controller.focusPlayer('177');
   expect(pan).not.toHaveBeenCalled();
   players.players[0]!.x = 32;
   players.players[0]!.z = 48;
@@ -754,7 +824,7 @@ it('uses the latest player position after a click during zoom, and discards expi
   players.max_age_seconds = 0.1;
   await refresh();
   controller.map.fire('zoomstart');
-  document.querySelector<HTMLButtonElement>('.mod-map-player-button')!.click();
+  controller.focusPlayer('177');
   await advance(1000);
   controller.map.fire('zoomend');
   expect(pan).not.toHaveBeenCalled();
@@ -762,44 +832,44 @@ it('uses the latest player position after a click during zoom, and discards expi
 
 it('a late save response cannot reset the next save’s draft', async () => {
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 20);
   let release!: (response: Response) => void;
   mutation = () =>
     new Promise((resolve) => {
       release = resolve;
     });
-  element<HTMLInputElement>('label').value = 'Old world';
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  controller.draft!.label = 'Old world';
+  void controller.saveDraft();
   await settle();
   const next = { ...summary, name: 'save-two' };
   manifest.worlds = [next];
   manifest.initial_world_name = next.name;
   await advance(15000);
-  element('point').click();
+  controller.start('marker');
   mapClick(30, 40);
-  element<HTMLInputElement>('label').value = 'Next world';
+  controller.draft!.label = 'Next world';
   release(response({}));
   await settle();
-  expect(element('prompt').hidden).toBe(false);
-  expect(element<HTMLInputElement>('label').value).toBe('Next world');
-  expect(element<HTMLButtonElement>('save').disabled).toBe(false);
+  expect(controller.draft?.phase).toBe('labeling');
+  expect(controller.draft!.label).toBe('Next world');
+  expect(controller.canSave).toBe(true);
 });
 
 it('double-click finishing does not add a duplicate line endpoint', async () => {
   await mount();
-  element('line').click();
+  controller.start('polyline');
   mapClick(0, 0);
   mapClick(16, 16);
   mapClick(16, 16);
   controller.map.fire('dblclick');
-  element<HTMLInputElement>('label').value = 'Line';
+  controller.draft!.label = 'Line';
   const submitted: unknown[] = [];
   mutation = async (options) => {
     submitted.push(JSON.parse(String(options.body)));
-    return response({});
+    return response(point);
   };
-  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  void controller.saveDraft();
   await settle();
   expect(submitted).toEqual([
     expect.objectContaining({
@@ -815,34 +885,36 @@ it.each(['disabled', 'restart_required', 'waiting_for_tiles'] as const)(
   'automatically recovers from %s without reloading the page',
   async (readiness) => {
     manifest.readiness = readiness;
+    manifest.initial_world_name = null;
     manifest.worlds = [];
     await mount();
-    expect(element('notice').textContent).not.toBe('');
-    expect(element('status').textContent).toBe('');
-    expect(element<HTMLButtonElement>('point').disabled).toBe(true);
+    expect(controller.notice).not.toBe('');
+    expect(controller.status).toBe('');
+    expect(controller.canCreate).toBe(false);
     manifest.readiness = 'ready';
+    manifest.initial_world_name = summary.name;
     manifest.worlds = [summary];
     await advance(15000);
-    expect(element<HTMLSelectElement>('world').options[0]?.textContent).toBe(summary.display_name);
-    expect(element<HTMLButtonElement>('point').disabled).toBe(false);
-    expect(element('players').textContent).toContain('Zoë <3');
-    expect(element('notice').textContent).toBe('');
-    expect(element('status').textContent).toBe('');
+    expect(controller.world?.display_name).toBe(summary.display_name);
+    expect(controller.canCreate).toBe(true);
+    expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
+    expect(controller.notice).toBe('');
+    expect(controller.status).toBe('');
   },
 );
 
 it('clears an old world draft and player positions after save selection changes', async () => {
   await mount();
-  element('point').click();
+  controller.start('marker');
   mapClick(10, 10);
   const next = { ...summary, name: 'save-two', display_name: 'Save two' };
   manifest.worlds = [next];
   manifest.initial_world_name = next.name;
   players.players = [];
   await advance(15000);
-  expect(element('prompt').hidden).toBe(true);
-  expect(element('players').textContent).toBe('No live player positions.');
-  expect(element<HTMLSelectElement>('world').value).toBe(next.name);
+  expect(controller.draft).toBeUndefined();
+  expect(controller.players).toHaveLength(0);
+  expect(controller.world?.name).toBe(next.name);
 });
 
 it('polls the newly selected world immediately after aborting an old player request', async () => {
@@ -864,7 +936,7 @@ it('polls the newly selected world immediately after aborting an old player requ
   manifest.initial_world_name = next.name;
   players.players = [{ name: 'New world player', id: 'new', x: 10, z: 20 }];
   await refresh();
-  expect(element('players').textContent).toContain('New world player');
+  expect(controller.players.map((player) => player.name)).toContain('New world player');
 });
 
 it('supports coordinate navigation and restores a view per save', async () => {
@@ -872,9 +944,7 @@ it('supports coordinate navigation and restores a view per save', async () => {
   vi.spyOn(controller.map, 'panTo').mockImplementation((point) =>
     controller.map.setView(point, controller.map.getZoom(), { animate: false }),
   );
-  document
-    .querySelector('form.mod-map-coordinate-form')!
-    .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  controller.go('-123', '456');
   await advance(500);
   const world = { ...summary, ...settings, scale: 1 / 16 };
   expect(toPoint(world, controller.map.getCenter()).x).toBe(456);
@@ -882,41 +952,35 @@ it('supports coordinate navigation and restores a view per save', async () => {
   controller.map.setZoom(5);
   const saved = toPoint(world, controller.map.getCenter());
   controller.destroy();
-  controller = new MapController(config);
+  controller = new MapController(canvas, path, '1');
+  controller.setActive(true);
   await settle();
   expect(toPoint(world, controller.map.getCenter())).toEqual(saved);
   expect(controller.map.getZoom()).toBe(5);
-  expect(readView('missing', 6)).toBeNull();
+  expect(readView('missing', world)).toBeNull();
 });
 
-it.each(['', '1e20'])(
+it.each(['', '1e20', '1e13'])(
   'rejects unsafe coordinate navigation %s and unsafe remembered views',
   async (north) => {
     await mount();
     const pan = vi.spyOn(controller.map, 'panTo').mockReturnValue(controller.map);
-    document.querySelector<HTMLInputElement>('[name="north"]')!.value = north;
-    document
-      .querySelector('form.mod-map-coordinate-form')!
-      .dispatchEvent(new Event('submit', { cancelable: true }));
+    controller.go(north, '456');
     expect(pan).not.toHaveBeenCalled();
-    expect(element('status').textContent).toContain('Enter valid');
-    localStorage.setItem('invalid-view', JSON.stringify({ x: 1e20, z: 0, zoom: 4 }));
-    expect(readView('invalid-view', 6)).toBeNull();
+    expect(controller.status).toContain('Enter valid');
+    localStorage.setItem(
+      'invalid-view',
+      JSON.stringify({ x: Number(north || '1e20'), z: 0, zoom: 4 }),
+    );
+    expect(readView('invalid-view', controller.world!)).toBeNull();
   },
 );
 
-it('leaves Escape available while panning and removes timers and handlers on destruction', async () => {
+it('removes timers and handlers on destruction', async () => {
   await mount();
-  const escape = new KeyboardEvent('keydown', {
-    key: 'Escape',
-    bubbles: true,
-    cancelable: true,
-  });
-  element('map').dispatchEvent(escape);
-  expect(escape.defaultPrevented).toBe(false);
   controller.destroy();
   const count = fetcher.mock.calls.length;
-  element('refresh').click();
+  controller.refresh();
   await advance(30000);
   expect(fetcher.mock.calls).toHaveLength(count);
 });
@@ -926,4 +990,81 @@ it('formats provider coordinates and snaps lines in each direction', () => {
   expect(formatCoordinates({ north_positive: false }, { x: 12.4, z: 34.4 })).toBe('34 S · 12 E');
   expect(formatCoordinates({ north_positive: true }, { x: -0.1, z: -0.1 })).toBe('0 N · 0 E');
   expect(snapLinePoint({ x: 0, z: 0 }, { x: -3, z: 2 })).toEqual({ x: -3, z: 3 });
+});
+
+it('retains a conflicting move and only creates a copy on explicit submission', async () => {
+  annotations = [point];
+  await mount();
+  controller.select(point.annotation_id);
+  controller.edit();
+  controller.changePhase('drawing');
+  mapClick(256, 512);
+  controller.setColor('#ABCDEF');
+  controller.draft!.label = 'My copy';
+  const changes = {
+    shape: 'marker',
+    label: 'My copy',
+    color_hex: '#ABCDEF',
+    points: [{ x: 256, z: 512 }],
+  };
+  mutation = async () =>
+    new Response(JSON.stringify({ detail: 'Stale revision' }), { status: 412 });
+  await controller.saveDraft();
+  await settle();
+  const writes = () => fetcher.mock.calls.filter(([, options]) => options.method === 'POST');
+  expect(writes()).toHaveLength(1);
+  expect(writes()[0]![0]).toContain('/' + point.annotation_id + '/edit');
+  expect(JSON.parse(writes()[0]![1].body)).toEqual({ revision: 3, draft: changes });
+  expect(controller.conflict).toBe(true);
+  expect(controller.draft).toMatchObject(changes);
+  expect(controller.selected).toEqual(point);
+  mutation = async () => response({ ...point, ...changes, annotation_id: 'b'.repeat(32) });
+  await controller.saveDraft();
+  expect(writes()).toHaveLength(1);
+  await controller.saveDraft('copy');
+  expect(writes()).toHaveLength(2);
+  expect(writes()[1]![0]).toMatch(/\/annotations$/);
+  expect(JSON.parse(writes()[1]![1].body)).toEqual(changes);
+  expect(controller.draft).toBeUndefined();
+});
+
+it('keeps read-only annotations selectable without offering writes', async () => {
+  annotations = [{ ...point, can_modify: false }];
+  await mount();
+  controller.select(point.annotation_id);
+  controller.edit();
+  expect(controller.selected?.label).toBe(point.label);
+  expect(controller.draft).toBeUndefined();
+  await controller.deleteSelected();
+  expect(fetcher.mock.calls.some(([, options]) => options.method === 'POST')).toBe(false);
+});
+
+it('does not overwrite a newer popout camera when an idle panel closes', async () => {
+  await mount();
+  await advance(500);
+  const key = controller.prefs.key + '.view.' + summary.name;
+  const latest = { x: 72, z: 48, zoom: 5 };
+  localStorage.setItem(key, JSON.stringify(latest));
+  controller.setActive(false);
+  controller.destroy();
+  expect(readView(key, controller.world!)).toEqual(latest);
+});
+
+it('scopes map preferences to account and app and restores a separate camera per save', async () => {
+  await mount();
+  const preferences = { pinned: true, labels: 'Players', snap: false } as const;
+  controller.prefs.update(preferences);
+  expect(new MapPreferences('1', path).data).toEqual(preferences);
+  expect(new MapPreferences('2', path).data).not.toEqual(preferences);
+  expect(new MapPreferences('1', { ...path, app_name: 'other' }).data).not.toEqual(preferences);
+  controller.map.setView([3, 4], 5, { animate: false });
+  const next = { ...summary, name: 'second' };
+  manifest.worlds = [summary, next];
+  controller.refresh(next.name);
+  await settle();
+  expect(controller.map.getZoom()).toBe(2);
+  controller.refresh(summary.name);
+  await settle();
+  expect(controller.map.getZoom()).toBe(5);
+  expect(controller.map.getCenter().equals(L.latLng(3, 4))).toBe(true);
 });

@@ -1,0 +1,981 @@
+<div id="yuki-map-directions" class="viz-carousel" aria-label="Yukibot Map tab designs">
+  <section data-variant="Terrain first" aria-label="Terrain first"></section>
+  <section data-variant="Map index" aria-label="Map index" hidden></section>
+</div>
+<template id="yuki-map-shell">
+  <article class="yk" aria-label="Map workspace">
+    <header class="yk-banner">
+      <canvas width="1700" height="142" aria-hidden="true"></canvas>
+      <div class="yk-emblem" aria-hidden="true">7</div>
+      <div class="yk-title">
+        <h2>Undead Legacy</h2>
+        <div class="yk-activity"><span><i data-lucide="users"></i>3 / 8</span><span><i data-lucide="clock-3"></i>Day 34 · 16:00</span></div>
+      </div>
+      <div class="yk-connection"><b>Running</b><span>Wakusei</span></div>
+    </header>
+    <div class="yk-sections" aria-label="App sections">
+      <span><i data-lucide="sliders-horizontal"></i>Settings</span>
+      <span><i data-lucide="square-terminal"></i>Console</span>
+      <span><i data-lucide="package"></i>Mods</span>
+      <span><i data-lucide="save"></i>Saves</span>
+      <span><i data-lucide="file-text"></i>Configs</span>
+      <span aria-current="page"><i data-lucide="map"></i>Map</span>
+      <span><i data-lucide="messages-square"></i>Chat</span>
+    </div>
+    <div class="yk-work">
+      <div class="yk-bar">
+        <div class="yk-world"><i data-lucide="layers-3"></i><span>Kotavu County</span><em>/</em><b>The Leg</b></div>
+        <div class="yk-tools">
+          <button data-do="index" aria-expanded="false"><i data-lucide="users"></i><span>Players</span><b>3</b><i data-lucide="chevron-down"></i></button>
+          <button data-do="fit" aria-label="Fit terrain"><i data-lucide="scan"></i><span>Fit terrain</span></button>
+          <button data-do="go" aria-label="Go to coordinates" aria-expanded="false"><i data-lucide="locate-fixed"></i><span>Go to coordinates</span></button>
+          <button data-do="expand" aria-label="Expand map"><i data-lucide="maximize-2"></i></button>
+        </div>
+      </div>
+      <div class="yk-main">
+        <aside aria-label="Players and shared annotations"></aside>
+        <div class="yk-viewport">
+          <canvas class="yk-terrain" role="img" aria-label="Example explored terrain with rivers, forest, roads and a town"></canvas>
+          <div class="yk-symbols"></div>
+          <div class="yk-zoom">
+            <button data-do="plus" aria-label="Zoom in"><i data-lucide="plus"></i></button>
+            <button data-do="minus" aria-label="Zoom out"><i data-lucide="minus"></i></button>
+          </div>
+          <div class="yk-north" aria-label="North is up">N<svg width="20" height="23" viewBox="0 0 20 23" aria-hidden="true"><path fill="#f3f4f7" d="M10 1 2 22 10 17Z"/><path fill="#a4a4ad" d="M10 1 18 22 10 17Z"/></svg></div>
+          <div class="yk-coords"><i data-lucide="crosshair"></i><output></output></div>
+          <div class="yk-scale"></div>
+          <div class="yk-dock"></div>
+          <div class="yk-flyout" hidden></div>
+          <div class="yk-unready" hidden></div>
+        </div>
+      </div>
+    </div>
+    <div class="yk-accessible" aria-live="polite"></div>
+  </article>
+</template>
+<style>
+  #yuki-map-directions .yk {
+    --yk-bg: light-dark(#f1f1f4,#000);
+    --yk-card: light-dark(#fff,#08080a);
+    --yk-raised: light-dark(#fafafd,#101014);
+    --yk-fg: light-dark(#17161d,#f4f4f5);
+    --yk-soft: light-dark(#5d5c67,#a1a1aa);
+    --yk-edge: light-dark(#dcdce3,#27272a);
+    --yk-line: light-dark(#c4c4cf,#3f3f46);
+    --yk-purple: #8b5cf6;
+    --yk-tint: color-mix(in srgb,var(--yk-purple) 22%,var(--yk-card));
+    --yk-wash: color-mix(in srgb,var(--yk-purple) 8%,var(--yk-card));
+    --yk-bright: color-mix(in srgb,var(--yk-purple) 30%,var(--yk-fg));
+    --yk-live:light-dark(#08734d,#4fbf8b);
+    --yk-red: light-dark(#972c32,#f87171);
+    --yk-shadow:0 2px 10px #0505084a,0 0 0 1px #0003;
+    --yk-height:466px;
+    --yk-rail:274px;
+    --yk-control:40px;
+    --yk-divider:1px solid var(--yk-edge);
+    --yk-mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    font: 13px/1.35 Inter,ui-sans-serif,system-ui,sans-serif;
+    font-variant-numeric:tabular-nums;
+    color:var(--yk-fg);
+    background:var(--yk-bg);
+    container-type:inline-size;
+    width:100%;
+    isolation:isolate;
+  }
+  .yk * {box-sizing:border-box}
+  .yk [hidden] {display:none!important}
+  .yk .lucide {width:16px;height:16px;flex:none;stroke-width:1.9}
+  .yk button,.yk input {
+    position:relative;
+    color:inherit;
+    background:transparent;
+    border:0;
+    min-height:var(--yk-control);
+    min-width:0;
+    border-radius:0;
+    padding:8px 12px;
+    font:inherit;
+    font-weight:600;
+  }
+  .yk button {display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;font-size:12px;font-weight:700}
+  .yk button:enabled:not(.yk-symbol):hover,.yk button[aria-expanded=true],.yk button[aria-pressed=true] {
+    color:var(--yk-bright);background:var(--yk-wash);box-shadow:inset 0 2px var(--yk-purple)
+  }
+  .yk button.yk-primary,.yk button.yk-primary:enabled:hover {
+    background:var(--yk-tint);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--yk-purple) 58%,transparent)
+  }
+  .yk button.yk-primary:enabled:hover {box-shadow:inset 0 0 0 1px var(--yk-purple)}
+  .yk button.yk-danger,.yk button.yk-danger:enabled:hover {
+    color:var(--yk-red);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--yk-red) 48%,transparent)
+  }
+  .yk button:enabled:active {filter:brightness(.88)}
+  .yk button:disabled {opacity:.55}
+  .yk button:focus-visible,.yk input:focus-visible {z-index:12}
+  .yk svg {display:block;flex:none}
+  .yk .yk-banner {
+    height:74px;position:relative;isolation:isolate;display:flex;align-items:center;gap:14px;
+    padding:0 20px;border-top:5px solid #73e9b2;background:#110e16;color:#faf8fe
+  }
+  .yk-banner canvas,.yk-banner:after {position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+  .yk-banner:after {content:"";background:linear-gradient(90deg,#0c0a10f5,#110e15a8 29%,#130c1633 58%,#160e1b66 72%,#06060afc)}
+  .yk-emblem {
+    width:34px;height:34px;display:grid;place-items:center;border:1px solid #ffffff42;
+    color:#ff5741;background:radial-gradient(ellipse,#421e18,#100e14 74%);
+    font:italic 950 29px/1 system-ui;text-shadow:1px 2px 0 #731516;transform:skew(-3deg)
+  }
+  .yk h2 {font:750 23px/1.1 Inter,system-ui,sans-serif;letter-spacing:-.6px;color:inherit;margin:0}
+  .yk-activity,.yk-activity span,.yk-connection b,.yk-sections span,.yk-world,
+  .yk-coords,.yk-summary,.yk-field {display:flex;align-items:center}
+  .yk-tools,.yk-row,.yk-dock,.yk-new,.yk-edit,.yk-colour,.yk-drawing {display:flex;align-items:stretch;min-width:0}
+  .yk :is(.yk-tools,.yk-row,.yk-new,.yk-dock,.yk-edit,.yk-colour,.yk-drawing)>*+* {border-left:var(--yk-divider)}
+  .yk-activity {margin-top:5px;gap:12px;font-size:12px;font-weight:550}
+  .yk-activity span {gap:6px}
+  .yk-activity span+span {border-left:1px solid #ffffff45;padding-left:12px}
+  .yk-activity .lucide {width:14px;height:14px}
+  .yk-connection {margin-left:auto;text-align:right}
+  .yk-connection b {color:#73e9b2;gap:8px;font-size:15px}
+  .yk-connection b:before,.yk-dot {content:"";width:8px;height:8px;background:currentColor;border-radius:50%;box-shadow:0 0 10px #52e5a266}
+  .yk-connection span {font:12px/1.75 var(--yk-mono);color:#ece5f2}
+  .yk-sections {display:flex;border:1px solid var(--yk-line);margin-bottom:16px;background:var(--yk-card)}
+  .yk-sections span {
+    flex:1;min-width:0;gap:8px;justify-content:center;height:44px;text-transform:uppercase;
+    font-size:11.5px;letter-spacing:.06em;font-weight:700;border-right:var(--yk-divider)
+  }
+  .yk-sections span:last-child {border:0}
+  .yk-sections [aria-current] {box-shadow:inset 0 2px var(--yk-purple);background:var(--yk-tint);color:var(--yk-bright)}
+  .yk-work {background:var(--yk-card);border:var(--yk-divider)}
+  .yk-bar {display:flex;justify-content:space-between;align-items:stretch;background:var(--yk-raised);border-bottom:var(--yk-divider)}
+  .yk-world {padding:10px 16px;gap:10px;font-size:15px;font-weight:550;min-width:0}
+  .yk-world .lucide {color:var(--yk-soft);width:18px;height:18px}
+  .yk-world em {font-style:normal;color:var(--yk-soft)}
+  .yk-world span {color:var(--yk-soft)}
+  .yk-world b {font-size:16px;font-weight:750;letter-spacing:-.015em}
+  .yk-tools {border-left:var(--yk-divider);flex:none}
+  .yk-tools button:last-child,.yk-zoom button {width:var(--yk-control);padding:0}
+  .yk-tools b {font-size:12px;color:var(--yk-soft);font-weight:550}
+  .yk-tools button[data-do=index] .lucide:last-child {width:13px}
+  .yk-main {position:relative;display:flex;height:var(--yk-height)}
+  .yk-viewport {position:relative;isolation:isolate;overflow:hidden;flex:1;min-width:0;background-color:#13141b;background-image:linear-gradient(#ffffff06 1px,transparent 1px),linear-gradient(90deg,#ffffff06 1px,transparent 1px);background-size:44px 44px}
+  .yk-terrain,.yk-symbols {position:absolute;inset:0;display:block;width:100%;height:100%}
+  .yk-terrain {touch-action:none;cursor:grab}
+  .yk-terrain:active {cursor:grabbing}
+  .yk-terrain.drawing {cursor:crosshair}
+  .yk-symbols {pointer-events:none}
+  .yk button.yk-symbol {
+    position:absolute;padding:0;width:32px;height:32px;min-height:0;transform:translate(-50%,-50%);background:none;
+    border:none;pointer-events:auto;overflow:visible;color:#fff;isolation:isolate
+  }
+  .yk .yk-symbol svg {position:absolute;bottom:50%;width:26px;height:31px;filter:drop-shadow(0 2px 2px #0008);overflow:visible}
+  .yk .yk-symbol span {
+    position:absolute;bottom:calc(50% + 30px);padding:3px 7px;line-height:1.25;font-size:12px;font-weight:650;
+    background:#111016;color:#fafafe;box-shadow:0 1px 5px #0006;border-bottom:2px solid var(--ink);
+    max-width:154px;overflow:hidden;text-overflow:ellipsis
+  }
+  .yk .yk-symbol.player span {bottom:calc(50% + 13px);background:#0b211d;color:#afffe1;border:1px solid #67dca87a}
+  .yk .yk-symbol.player:before {content:"";width:14px;height:14px;background:#51f5af;border:2.5px solid #0b1e18;border-radius:50%;box-shadow:0 0 0 1.5px #c1ffe5,0 1px 5px #000b}
+  .yk .yk-symbol.line span {bottom:auto;color:var(--ink);border:1px solid var(--ink);padding:3px 8px}
+  .yk .yk-symbol.selected:after,.yk .yk-symbol:hover:after {content:"";position:absolute;width:34px;height:34px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #0008;z-index:-1}
+  .yk .yk-symbol.line:after {display:none}
+  .yk .yk-symbol.selected.line span {outline:2px solid #fff;outline-offset:2px}
+  .yk .yk-symbol:hover,.yk .yk-symbol:focus-visible,.yk .yk-symbol.selected {z-index:6}
+  .yk .yk-symbol:is(:hover,:focus-visible) span {display:block!important}
+  .yk .yk-symbol span.below {bottom:auto;top:calc(50% + 12px)}
+  .yk-zoom,.yk-north,.yk-scale,.yk-coords,.yk-dock,.yk-flyout,.yk-unready {position:absolute;z-index:3}
+  .yk-zoom {display:grid;top:12px;left:12px;box-shadow:var(--yk-shadow);background:var(--yk-card);border:1px solid var(--yk-line)}
+  .yk-zoom button+button {border-top:var(--yk-divider)}
+  .yk-zoom .lucide {width:19px;height:19px}
+  .yk-north {top:14px;right:18px;text-align:center;color:#fff;font-weight:800;font-size:12px;filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 1px #000)}
+  .yk-coords {left:12px;bottom:12px;gap:8px;padding:8px 10px;background:var(--yk-card);color:var(--yk-fg);font:600 12px/1.3 var(--yk-mono);box-shadow:var(--yk-shadow);border:1px solid var(--yk-line)}
+  .yk-coords .lucide {width:15px;height:15px;color:var(--yk-soft)}
+  .yk-scale {right:15px;bottom:16px;text-align:center;color:white;text-shadow:0 1px 3px #000,0 0 4px #000;font:600 11px/1 var(--yk-mono)}
+  .yk-scale:after {content:"";display:block;border:2px solid white;border-top:0;filter:drop-shadow(0 1px 2px #000);height:6px}
+  .yk-dock,.yk-flyout {background:var(--yk-card);border:1px solid var(--yk-line);box-shadow:var(--yk-shadow)}
+  .yk-dock {left:50%;transform:translateX(-50%);bottom:12px;width:max-content;max-width:100%}
+  .yk-dock:empty {display:none}
+  .yk-dock>button {min-width:88px}
+  .yk .yk-dock button[aria-pressed=true] {background:var(--yk-tint)}
+  .yk-dock.yk-expanded {width:100%;bottom:0;border-width:1px 0 0;box-shadow:0 -8px 28px #0005;min-height:48px}
+  .yk .yk-viewport:has(.yk-dock.yk-expanded:not(:empty)) :is(.yk-coords,.yk-scale) {bottom:calc(var(--dock-size, 60px) + 12px)}
+  .yk-row {margin-left:auto;flex:none}
+  .yk-row button {flex:1 1 auto}
+  .yk .yk-summary,.yk .yk-field {gap:8px}
+  .yk .yk-summary {min-width:0;flex:1;padding:9px 12px;overflow-wrap:anywhere}
+  .yk-summary b,.yk-summary small {display:block}
+  .yk small,.yk .yk-coordtext {color:var(--yk-soft);font-size:12px;font-weight:500}
+  .yk .yk-field {font-size:12px;font-weight:500;padding:6px 10px;min-height:var(--yk-control)}
+  .yk .yk-field:has(:checked) {background:var(--yk-wash);font-weight:700}
+  .yk .yk-field input[type=checkbox] {min-height:0;height:16px;width:16px;accent-color:var(--yk-purple);margin:0}
+  .yk-edit,.yk-drawing {flex:1 1 auto}
+  .yk-cell {display:grid;grid-template-rows:auto 1fr;min-width:0;flex:1;background:var(--yk-card)}
+  .yk-cell>span {padding:8px 12px 0;color:var(--yk-soft);font-size:12px;font-weight:600}
+  .yk-cell input {width:100%;color:var(--yk-fg);padding:4px 12px 7px;font-size:14px}
+  .yk-cell:hover,.yk-cell:focus-within {background:var(--yk-raised)}
+  .yk-cell:has(:focus-visible) {box-shadow:inset 0 0 0 2px var(--yk-purple)}
+  .yk .yk-colour {align-items:stretch}
+  .yk .yk-colour input[type=color] {width:var(--yk-control);min-height:var(--yk-control);height:100%;border:0;padding:0;background:var(--swatch)}
+  .yk .yk-colour input[type=color]::-webkit-color-swatch-wrapper {padding:0}
+  .yk .yk-colour input[type=color]::-webkit-color-swatch {border:0}
+  .yk .yk-colour input[name=hex] {width:84px;font:600 13px var(--yk-mono);text-transform:uppercase;padding:8px}
+  .yk .yk-colour input:invalid {box-shadow:inset 0 -2px var(--yk-red)}
+  .yk .yk-colour button {width:var(--yk-control);color:var(--yk-soft);padding:0}
+  .yk .yk-drawing .yk-summary {font-size:12px;color:var(--yk-bright);gap:8px}
+  .yk .yk-drawing .yk-summary:before {content:"";width:6px;height:6px;background:var(--yk-purple)}
+  .yk-flyout {right:0;top:0;width:min(326px,100%);z-index:8;box-shadow:0 16px 40px #0009}
+  .yk .yk-flyout.list {width:min(var(--yk-rail),100%)}
+  .yk-jump {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .yk-jump .yk-group,.yk-jump .yk-row {grid-column:1/-1}
+  .yk-jump label+label {border-left:var(--yk-divider)}
+  .yk-jump .yk-row {width:100%;border-top:var(--yk-divider)}
+  .yk aside {display:none;flex-direction:column;border-right:var(--yk-divider);width:var(--yk-rail);background:var(--yk-card)}
+  .yk.index aside {display:flex}
+  .yk.index .yk-tools [data-do=index] {display:none}
+  .yk .yk-group {font-weight:750;display:flex;align-items:center;gap:8px;font-size:14px;letter-spacing:-.015em;background:var(--yk-raised);padding-left:12px;min-height:var(--yk-control);border-bottom:var(--yk-divider)}
+  .yk .yk-group b {margin-left:auto;color:var(--yk-soft);font-weight:500;font-size:12px;padding-inline:12px}
+  .yk .yk-group button {font-size:11px;gap:3px;align-self:stretch;padding-inline:8px;border-left:var(--yk-divider)}
+  .yk .yk-group button .lucide {width:12px}
+  .yk .yk-entry {
+    border-bottom:var(--yk-divider);display:flex;justify-content:flex-start;
+    width:100%;padding:0 12px 0 0;gap:0;min-height:calc((var(--yk-height) - 3 * var(--yk-control)) / 7);text-align:left
+  }
+  .yk .yk-entry.current,.yk .yk-entry.current:enabled:hover {box-shadow:inset 3px 0 var(--yk-purple);background:var(--yk-wash);color:var(--yk-bright)}
+  .yk .yk-entry small {display:block;font-size:11px}
+  .yk .yk-entry strong {font-size:13px;flex:1;overflow:hidden;text-overflow:ellipsis;font-weight:650}
+  .yk .yk-entry .yk-coordtext {font:500 12px var(--yk-mono);white-space:nowrap;margin-left:5px}
+  .yk .yk-glyph {display:grid;place-items:center;color:color-mix(in srgb,var(--mark) 80%,var(--yk-fg));flex:none}
+  .yk-entry .yk-glyph {width:40px;align-self:stretch}
+  .yk-entry .yk-glyph .lucide {width:17px;height:17px}
+  .yk .yk-glyph.player {color:var(--yk-live)}
+  .yk-new {margin-top:auto;background:var(--yk-raised)}
+  .yk-new button {flex:1}
+  .yk-new .yk-row {width:100%}
+  .yk-new .yk-row button {padding-inline:6px}
+  .yk .yk-subpanel {display:flex;flex-direction:column;flex:1}
+  .yk .yk-subpanel :is(.yk-edit,.yk-drawing) {flex-direction:column}
+  .yk .yk-subpanel .yk-row {margin:auto 0 0;background:var(--yk-card);border-top:var(--yk-divider)}
+  .yk .yk-subpanel :is(.yk-edit,.yk-drawing)>:not(.yk-row) {border-width:0 0 1px;border-color:var(--yk-edge);border-style:solid;flex:none}
+  .yk .yk-subpanel .yk-colour {height:calc(var(--yk-control) + 1px)}
+  .yk .yk-subpanel .yk-colour input[name=hex] {flex:1}
+  .yk .yk-subpanel>.yk-summary {align-items:center;flex:0 0 auto;gap:10px;border-bottom:var(--yk-divider)}
+  .yk .yk-subpanel .yk-summary b {font-size:14px}
+  .yk .yk-subpanel button {padding-inline:8px}
+  .yk-unready {inset:0;background:var(--yk-card);display:grid;place-content:center;justify-items:center;text-align:center;padding:25px;gap:10px}
+  .yk .yk-unready .lucide {width:32px;height:32px;color:var(--yk-soft)}
+  .yk .yk-unready h3 {margin:0;font-size:18px}
+  .yk .yk-unready p {margin:0;max-width:360px;color:var(--yk-soft);font-size:14px}
+  .yk.empty aside,.yk.empty .yk-bar,.yk.empty .yk-viewport>:not(.yk-unready),.yk.full .yk-sections,.yk.full .yk-banner {display:none}
+  .yk.empty .yk-main {height:calc(var(--yk-height) + 50px)}
+  .yk.full .yk-main {height:calc(var(--yk-height) + 136px)}
+  .yk .yk-accessible {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  @container (max-width:825px) {
+    .yk .yk-sections span {font-size:10px;gap:5px;letter-spacing:.035em}
+    .yk .yk-world {font-size:13px;gap:7px;padding-inline:12px}
+    .yk .yk-world b {font-size:14px}
+    .yk .yk-tools button,.yk .yk-row button {padding-inline:8px}
+    .yk .yk-main {--yk-rail:242px}
+    .yk .yk-entry .yk-coordtext {font-size:11px}
+    .yk .yk-entry .yk-glyph {width:34px}
+  }
+  @container (max-width:695px) {
+    .yk .yk-sections {margin-bottom:12px}
+    .yk .yk-sections span {height:48px;flex-direction:column;font-size:clamp(8px,2.2cqw,10px);gap:4px}
+    .yk .yk-tools button {min-width:var(--yk-control)}
+    .yk .yk-tools button span {display:none}
+    .yk .yk-main {--yk-height:493px}
+    .yk .yk-dock:not(.yk-expanded) {bottom:55px}
+    .yk .yk-dock.yk-expanded,.yk .yk-subpanel {display:block}
+    .yk .yk-dock:empty {display:none}
+    .yk .yk-subpanel :is(.yk-edit,.yk-drawing),.yk .yk-edit,.yk .yk-drawing {display:flex;flex-direction:row;flex-wrap:wrap}
+    .yk .yk-drawing .yk-summary {flex:1}
+    .yk .yk-drawing .yk-field {flex:0 0 auto}
+    .yk .yk-drawing .yk-colour,.yk .yk-subpanel .yk-drawing .yk-colour {flex:1 1 100%;border-bottom:var(--yk-divider);border-left:0;order:-1;height:calc(var(--yk-control) + 1px)}
+    .yk .yk-colour input[name=hex] {flex:1}
+    .yk .yk-edit .yk-cell,.yk .yk-subpanel .yk-edit .yk-cell {flex:1 1 138px}
+    .yk .yk-edit .yk-colour,.yk .yk-subpanel .yk-edit .yk-colour {height:auto;flex:1 0 145px}
+    .yk .yk-edit .yk-colour input[name=hex] {width:70px}
+    .yk .yk-subpanel :is(.yk-edit,.yk-drawing)>:not(.yk-row) {border-bottom:0}
+    .yk .yk-subpanel :is(.yk-edit,.yk-drawing)>:nth-child(2) {border-left:var(--yk-divider)}
+    .yk .yk-dock .yk-row,.yk .yk-subpanel .yk-row {border-width:1px 0 0;border-style:solid;border-color:var(--yk-edge);flex:1 0 100%;margin:0}
+    .yk.index .yk-main {flex-direction:column-reverse}
+    .yk.index aside {width:100%;height:169px;border:none;border-top:var(--yk-divider);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-content:start}
+    .yk.index .yk-section:first-child {border-right:var(--yk-divider)}
+    .yk aside .yk-group {padding-inline:9px 0;gap:4px;font-size:13px;height:36px;min-height:36px}
+    .yk aside .yk-group b {padding-inline:6px}
+    .yk aside .yk-group:has(button) b {display:none}
+    .yk aside .yk-group button {padding-inline:5px;min-height:0;margin-left:auto}
+    .yk aside .yk-entry {min-height:33px;height:33px}
+    .yk aside .yk-entry strong {font-size:12px}
+    .yk aside .yk-entry .yk-coordtext {display:none}
+    .yk.index .yk-new {display:none}
+    .yk.index aside:has(.yk-subpanel) {display:flex}
+    .yk.index .yk-subpanel {display:flex}
+    .yk.index .yk-subpanel>.yk-row {flex:0 0 auto;margin-top:auto}
+    .yk.index .yk-subpanel .yk-summary b {font-size:13px}
+    .yk .yk-north {right:11px}
+    .yk .yk-zoom {left:10px;top:10px}
+    .yk .yk-scale {right:11px;bottom:12px}
+    .yk .yk-coords {left:10px;bottom:10px}
+    .yk .yk-banner {padding:0 13px;gap:10px}
+    .yk.empty aside {display:none}
+  }
+  @container (max-width:470px) {
+    .yk .yk-title h2 {font-size:18px}
+    .yk .yk-activity {gap:7px;font-size:10.5px}
+    .yk .yk-activity span+span {padding-left:7px}
+    .yk .yk-connection b {font-size:12px;gap:6px}
+    .yk .yk-connection span {font-size:11px}
+    .yk .yk-world {font-size:12px;display:grid;grid-template-columns:auto;gap:0;padding:6px 9px}
+    .yk .yk-world em,.yk .yk-world .lucide,.yk .yk-tools [data-do=index] .lucide:last-child {display:none}
+    .yk .yk-tools button {padding-inline:6px}
+    .yk .yk-dock button {padding-inline:8px;font-size:12px}
+    .yk .yk-symbol span {font-size:11px;padding-inline:5px}
+    .yk .yk-coords {font-size:11px}
+    .yk .yk-summary {font-size:12px}
+    .yk .yk-edit .yk-colour {max-width:50%}
+    .yk .yk-colour input[name=hex] {font-size:12px;padding-inline:6px}
+    .yk .yk-row button {gap:5px}
+  }
+  @container (max-width:355px) {
+    .yk .yk-emblem {display:none}
+    .yk .yk-sections span {letter-spacing:0;font-size:7.5px}
+    .yk .yk-tools button {min-width:40px}
+  }
+  @media (pointer:coarse) {
+    .yk .yk-work {--yk-control:44px}
+    .yk .yk-cell input {font-size:16px}
+    .yk .yk-section .yk-entry {min-height:44px}
+    .yk button.yk-symbol {width:44px;height:44px}
+    @container(max-width:695px) {
+      .yk.index aside {height:221px}
+      .yk aside .yk-group {min-height:44px}
+      .yk .yk-main {--yk-height:565px}
+      .yk .yk-tools button {min-width:44px}
+    }
+  }
+</style>
+<script>
+(() => {
+  "use strict";
+  const root = document.getElementById("yuki-map-directions");
+  const shell = document.getElementById("yuki-map-shell");
+  const clamp = (n,lo,hi) => Math.max(lo,Math.min(hi,n));
+  let seed = 3019;
+  const random = () => (seed = Math.imul(seed,1664525) + 1013904223 >>> 0) / 4294967296;
+  const choose = values => values[Math.floor(random()*values.length)];
+  const noiseGrid = Float32Array.from({length:65536}, random);
+  function noise(x,y) {
+    const i = Math.floor(x), j = Math.floor(y);
+    let u = x-i, v = y-j;
+    u *= u*(3-2*u); v *= v*(3-2*v);
+    const a = (i+j*256)&65535;
+    return (noiseGrid[a]*(1-u)+noiseGrid[(a+1)&65535]*u)*(1-v)+
+      (noiseGrid[(a+256)&65535]*(1-u)+noiseGrid[(a+257)&65535]*u)*v;
+  }
+  const box = (c,color,x,y,w,h) => { c.fillStyle=color; c.fillRect(x,y,w,h); };
+  function stroke(c,path,width,color) {
+    c.strokeStyle=color; c.lineWidth=width; c.stroke(path);
+  }
+  function disc(c,x,y,r,color) {
+    c.fillStyle=color; c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fill();
+  }
+  function skyline(canvas) {
+    const c = canvas.getContext("2d");
+    c.scale(1.7,1.7);
+    const sky = c.createLinearGradient(0,0,0,80);
+    ["#3b2530","#b05a45","#fb955c","#251e28"].forEach((color,i)=>sky.addColorStop(i/3,color));
+    box(c,sky,0,0,1000,85);
+    disc(c,593,55,37,"#ffb16826"); disc(c,593,55,29,"#ffd797");
+    for(let i=0;i<160;i++) box(c,"#34131d16",random()*980,random()*46,random()*85,random()*4);
+    for(let layer=0;layer<3;layer++) {
+      const ink = ["#703c3a","#422734","#211821"][layer];
+      for(let x=0;x<1000;x+=1) {
+        const y = 14+layer*13+noise(x/115,layer*4)*34+noise(x/16,layer*9)*7;
+        box(c,ink,x,y,1.1,85-y);
+        if (layer && random()<.25) {
+          const h=3+random()*17;
+          for(let j=0;j<h;j++)box(c,ink,x-j*.16,y-h+j,j*.32+1,1.2);
+        }
+      }
+    }
+    for(const [x,y,k] of [[650,24,1],[716,39,.75],[515,43,.65]]) {
+      c.save(); c.translate(x,y); c.scale(k,k);
+      const tower=new Path2D("M-9 52L-2 0H2L9 52 M-6 37L5 23L-4 12L3 0 M6 37L-5 23L4 12L-3 0 M-16 9H16L3 5H-3Z M-13 17H13L4 14H-4Z");
+      stroke(c,tower,1.4,"#221820");
+      c.restore();
+    }
+    stroke(c,new Path2D("M379 18Q448 73 505 49Q561 68 635 33Q675 59 705 45Q759 61 860 5 M387 18Q455 69 525 49Q598 65 666 33Q690 57 728 45Q790 62 877 5"),.9,"#251a22");
+    for(let i=0;i<100;i++) {
+      const x=random()*1000;
+      if(x>500 && x<720)continue;
+      const y=76-random()*64;
+      box(c,"#100f16",x,y,2,90-y);
+      for(let j=0;j<9;j++) {
+        const t=(88-y)*(j+1)*.09;
+        const tree=new Path2D();
+        tree.moveTo(x+1,y+t-10);
+        tree.lineTo(x+t*.23,y+t+2); tree.lineTo(x-t*.23,y+t+3);
+        c.fillStyle="#100f16";c.fill(tree);
+      }
+    }
+  }
+  const extent = {w:1080,h:620};
+  const route = [[250,290],[322,362],[474,362],[538,298],[716,298],[752,262],[820,262]];
+  function terrain() {
+    const canvas=document.createElement("canvas"), detail=1.5;
+    canvas.width=extent.w*detail; canvas.height=extent.h*detail;
+    const c=canvas.getContext("2d"), w=canvas.width, h=canvas.height;
+    const heights=new Float32Array(w*h), img=c.createImageData(w,h);
+    for(let j=0,o=0;j<h;j++) for(let i=0;i<w;i++,o++) {
+      const x=i/detail,y=j/detail;
+      heights[o]=noise(x/86,y/86)*68+noise(x/39,y/39)*30+noise(x/14,y/14)*13+noise(x/5,y/5)*5;
+    }
+    const desert=(x,y)=>clamp((x+noise(x/130,y/130)*210+noise(x/20,y/20)*35-845)/95,0,1);
+    const woods=(x,y)=>noise(23+x/69,y/78)*.55+noise(x/20,78+y/23)*.28+noise(72+x/6,y/6)*.17;
+    for(let j=0,o=0;j<h;j++) for(let i=0;i<w;i++,o++) {
+      const x=i/detail,y=j/detail, v=heights[o], arid=desert(x,y);
+      const shade=clamp((heights[Math.max(o-w-1,0)]-v)*21,-46,43);
+      const ridge=clamp((v-71)/12,0,1);
+      const p=(woods(x,y)-.43)*65;
+      const t=(random()-.5)*32+shade+(noise(x/4,y/4)-.5)*15+ridge*17;
+      img.data[4*o]=99+t-p*1.35+arid*78+ridge*15;
+      img.data[4*o+1]=122+t-p*.85+arid*7;
+      img.data[4*o+2]=76+t*.82-p*.32+arid*6+ridge*35;
+      img.data[4*o+3]=255;
+    }
+    c.putImageData(img,0,0); c.scale(detail,detail);
+    for(let i=0;i<36000;i++) {
+      const x=1080*random(),y=620*random();
+      if(woods(x,y)<.35+random()*.28+desert(x,y)*.32) continue;
+      const r=.9+random()*3.2;
+      disc(c,x+1.4,y+1.8,r*1.2,"#12201d70");
+      disc(c,x,y,r,choose(["#254a37","#354e33","#435e39","#4a643c","#37573c","#556f3c"]));
+      disc(c,x-.65,y-.9,r*.59,choose(["#82934b99","#92a6588a","#77935680","#6b844aaa"]));
+    }
+    const river=new Path2D("M299 -12 C284 31 385 55 392 102 S361 144 388 192 S468 218 446 279 S391 327 403 377 S441 409 398 463 Q368 501 302 515 T284 642");
+    const lake=new Path2D("M396 448 Q405 433 378 422 L364 429 354 421 Q346 403 319 416 L307 428 281 419 Q268 426 248 407 L217 407 204 423 171 432 Q137 462 169 477 L162 499 Q164 512 198 509 L208 523 236 516 Q262 547 289 524 L309 531 340 493 380 485Z");
+    c.lineCap="round"; c.lineJoin="round";
+    for(const [width,col] of [[30,"#475536"],[24,"#93876b"],[21,"#b9ad87"],[18,"#347488"],[14,"#29627d"],[9,"#255879"]]) {
+      stroke(c,river,width,col);stroke(c,lake,width,col); c.fillStyle=col;c.fill(lake);
+    }
+    for(let i=0;i<3000;i++) {
+      const x=156+random()*253,y=414+random()*112;
+      if(c.isPointInPath(lake,x*detail,y*detail))box(c,"#a0e1d51c",x,y,random()*5,.7);
+    }
+    function road(path,width=6) {
+      const p=new Path2D(path);
+      stroke(c,p,width+5,"#352f294f");stroke(c,p,width+2.8,"#b5a384");stroke(c,p,width,"#706962");
+      if(width>=7) {c.setLineDash([6,8]);stroke(c,p,.8,"#e4d5ad99");c.setLineDash([])}
+    }
+    function house(x,y,w,h) {
+      const roof=choose(["#979289","#b6b1a6","#8b6556","#9b7464","#888783","#666868","#786962","#c2bca4"]);
+      box(c,"#211f1ba3",x+1.4,y+2.3,w+.7,h+.6);
+      box(c,"#474340",x-.5,y-.5,w+1,h+1);box(c,roof,x,y,w,h);
+      box(c,"#3027214f",x,y+h/2,w,h/2);box(c,"#e6dcbc96",x,y,w,.8);
+      if(w>14)for(let i=0;i<3;i++) box(c,"#dfdcd5aa",x+2+random()*(w-5),y+2+random()*(h-5),2,2);
+    }
+    function lot(x,y,w,h) {
+      const industrial=random()<.27;
+      box(c,industrial?"#91887a":choose(["#858361","#8f866b","#7a7c5e","#6d7959"]),x,y,w,h);
+      if(industrial) {
+        box(c,"#68665f",x+1,y+1,w-2,h-2);
+        house(x+4,y+4,w*.66,h*.71);house(x+w*.78,y+5,w*.16,h*.37);
+        for(let j=0;j<8;j++)box(c,"#d2cbb788",x+3+4*j,y+h-6,.8,4);
+      } else {
+        for(let i=0;i<4;i++) {
+          const px=x+i%2*w/2, py=y+Math.floor(i/2)*h/2;
+          box(c,"#d0bf994f",px,py,w/2-.5,h/2-.5);
+          box(c,"#c6b18f",px+6,py+5,2,h/2-5);
+          if(random()>.11)house(px+3,py+3,w*(.22+random()*.12),h*(.18+random()*.15));
+          for(let n=0;n<5;n++)disc(c,px+random()*w*.46,py+random()*h*.46,random()*2.3,choose(["#37482d","#5c6938","#3f5239"]));
+        }
+      }
+    }
+    for(const [x,y] of [[134,202],[170,202],[116,245],[182,358],[778,360],[897,232],[908,301]]) {
+      box(c,"#907b49",x,y,32,39);
+      for(let j=0;j<16;j++)box(c,"#aa9c61",x+2*j,y,1,39);
+    }
+    road("M0 295 Q77 302 100 282 L126 261 Q144 253 165 261 L193 286 250 290 322 362H474L538 298H716L752 262H877 Q910 254 916 235 L965 160 1100 146",8);
+    road("M116 640 Q98 591 151 565 Q203 531 149 489 Q109 457 127 420 L198 324 Q228 305 220 277 L207 191 242 147 Q273 118 254 70 L248 0");
+    road("M344 641 Q426 558 451 514 L504 451 504 193 543 154 Q559 136 555 111 L544 -10",7);
+    road("M682 -10 L686 54 Q690 90 724 118 L799 185 820 238 820 332 862 383 Q874 411 852 452 L782 517 770 632",7);
+    road("M450 515 Q486 531 517 516 L593 450 714 450 Q755 462 809 445 L865 412 1055 441");
+    road("M717 298V388L809 445 M716 241 L775 201 800 185 M541 156 L618 155 650 119 Q660 87 687 72");
+    road("M0 127 Q75 106 106 151 L150 182 207 191 M118 261L104 225 105 151 M247 291L266 239 265 199 340 124 393 102 446 104 504 194",4);
+    for(const [x,y] of [[228,263],[258,297],[800,232],[828,271],[521,127],[153,137],[615,127],[864,389],[444,506],[170,316],[351,365]]) {
+      box(c,"#beab86",x,y,36,25);box(c,"#706353",x+2,y+2,32,21);
+      house(x+4,y+5,16,12);house(x+24,y+6,8,7);house(x+27,y+16,5,4);
+    }
+    for(let ix=0;ix<6;ix++)for(let iy=0;iy<6;iy++) {
+      if((ix===0 && iy>2)||(ix===5 && (iy===0||iy===5))||(ix===1&&iy===4))continue;
+      const x=462+ix*42,y=194+iy*42;
+      box(c,"#c3b297",x-1,y-1,44,44);box(c,"#66625f",x,y,42,42);
+      lot(x+3,y+3,36,36);
+    }
+    road("M504 194V450 M462 278H714 M503 362H717 M631 194V445",5);
+    for(let i=0;i<40500;i++)box(c,random()>.5?"#2e201824":"#fff1c321",random()*1080,random()*620,random()*2.4,random()*1.7);
+    c.globalCompositeOperation="destination-out";
+    for(let j=0;j<620;j+=20)for(let i=0;i<1080;i+=20) {
+      const edge=Math.pow(Math.abs((i-530)/538),3.1)+Math.pow(Math.abs((j-300)/313),3.1);
+      if(edge+noise(i/97,j/91)*.42+noise(i/27,j/25)*.14>1.24)box(c,"#000",i,j,20,20);
+    }
+    return canvas;
+  }
+  const land = terrain();
+  const survivors = [
+    {id:"p1",name:"Mika",pos:[342,203]},
+    {id:"p2",name:"Rin",pos:[644,399]},
+    {id:"p3",name:"Tomo",pos:[737,184]}
+  ];
+  const examples = [
+    {id:"a1",name:"Hilltop base",color:"#ffcb61",points:[[250,290]],author:"You"},
+    {id:"a2",name:"Coal mine",color:"#7ddcff",points:[[550,154]],author:"Rin"},
+    {id:"a3",name:"Trader Rekt",color:"#e39eff",points:[[820,262]],author:"Mika"},
+    {id:"a4",name:"Supply run",color:"#ffcb61",points:route,author:"You"}
+  ];
+  const origin = [616,392], metres = 2;
+  const coords = ([x,y]) => [Math.round((origin[1]-y)*metres),Math.round((x-origin[0])*metres)];
+  function position(point) {
+    const [n,e]=coords(point);
+    return Math.abs(n)+(n<0?" S":" N")+" · "+Math.abs(e)+(e<0?" W":" E");
+  }
+  function middle(points) {
+    if(points.length===1)return points[0];
+    const mid=points.length>>1, a=points[mid-1], b=points[mid];
+    return [a[0]*.5+b[0]*.5,a[1]*.5+b[1]*.5];
+  }
+  const icon = name => '<i data-lucide="'+name+'" aria-hidden="true"></i>';
+  const button = (key,name,image="",style="") => '<button type="button" class="'+style+'" data-do="'+key+'">'+(image?icon(image):"")+name+'</button>';
+  const escapeText = value => {
+    const node=document.createElement("div");node.textContent=value;return node.innerHTML;
+  };
+  const actionIcon = item => item.pos
+    ? '<span class="yk-glyph player">'+icon("user-round")+'</span>'
+    : '<span class="yk-glyph" style="--mark:'+item.color+'">'+icon(item.points.length>1?"route":"map-pin")+'</span>';
+  const defaultColour="#FFCB61";
+  const hexPattern="#[0-9a-fA-F]{6}";
+  const actions=items=>'<div class="yk-row">'+items+'</div>';
+  const updateIcons = () => globalThis.lucide?.createIcons({attrs:{width:16,height:16}});
+  const states = {
+    "Disabled":["map","Map Rendering is off","Enable Map Rendering in Settings, then restart the server."],
+    "Restart required":["rotate-cw","Restart required","Restart the server to apply Map Rendering."],
+    "Waiting for tiles":["footprints","Waiting for explored terrain","Join the server and explore. The map will appear automatically."]
+  };
+  const modes=["Running","Stopped",...Object.keys(states)];
+  const defaults={camera:[540,310,1], selected:null, expanded:false};
+  const snapshots={};
+  const restore=[];
+  function save() {
+    if(!window.openai?.setWidgetState) return;
+    const views=Object.fromEntries(Object.entries(snapshots).map(([key,snapshot])=>[key,snapshot()]));
+    window.openai.setWidgetState({modelContent:null,privateContent:{views}}).catch(()=>{});
+  }
+  function build(section,index) {
+    section.append(shell.content.cloneNode(true));
+    const host=section.querySelector(".yk");
+    const key=section.dataset.variant;
+    const q=selector=>host.querySelector(selector);
+    host.classList.toggle("index",index);
+    const viewport=q(".yk-viewport"),canvas=q(".yk-terrain"),c=canvas.getContext("2d");
+    const symbols=q(".yk-symbols"),dock=q(".yk-dock"),fly=q(".yk-flyout"),aside=q("aside");
+    const output=q("output"),scaleBar=q(".yk-scale"),live=q(".yk-accessible");
+    const design={scenario:"Running",visitor:false,labels:index?"Players":"All",accent:"#8b5cf6"};
+    const marks=structuredClone(examples);
+    let nextId=5, camera=[...defaults.camera],selected=null,expanded=false,flyout="",draft=null;
+    let confirm=false,snap=true,drag=null,cursor=null,page=0,narrow=false;
+    let width=0,height=0,scale=1,ratio=1;
+    const players=()=>design.scenario==="Running"?survivors:[];
+    const current=()=>[...players(),...marks].find(m=>m.id===selected);
+    const screen=([x,y])=>[(x-camera[0])*scale+width/2,(y-camera[1])*scale+height/2];
+    const fromScreen=([x,y])=>[(x-width/2)/scale+camera[0],(y-height/2)/scale+camera[1]];
+    const eventPoint=e=>{const rect=canvas.getBoundingClientRect();return [e.clientX-rect.left,e.clientY-rect.top]};
+    const baseScale=()=>Math.max(.46,Math.min(width/943,height/462));
+    const center=([x,y])=>{camera[0]=x;camera[1]=y;cursor=null};
+    skyline(q(".yk-banner canvas"));
+    function fit() {
+      center(defaults.camera);
+      camera[2]=Math.min((width-28)/extent.w,(height-28)/extent.h)/baseScale();
+    }
+    function nextPoint(point) {
+      const start=draft?.points.at(-1);
+      if(!start||!snap||draft.type!=="line")return point;
+      const x=point[0]-start[0],y=point[1]-start[1];
+      if(Math.abs(x)>Math.abs(y)*2)return [point[0],start[1]];
+      if(Math.abs(y)>Math.abs(x)*2)return [start[0],point[1]];
+      const reach=Math.max(Math.abs(x),Math.abs(y));
+      return [start[0]+Math.sign(x)*reach,start[1]+Math.sign(y)*reach];
+    }
+    function path(points) {
+      const shape=new Path2D();
+      points.forEach((p,i)=>shape[i?"lineTo":"moveTo"](...screen(p)));
+      return shape;
+    }
+    function line(points,color,editing,chosen) {
+      const shape=path(points);
+      c.lineJoin="round"; c.lineCap="round";
+      if(chosen)stroke(c,shape,11,"#ffffff9c");
+      stroke(c,shape,7,"#21151aab");
+      c.setLineDash([9,6]);stroke(c,shape,3.7,color);c.setLineDash([]);
+      if(editing) for(const p of points) {
+        const [x,y]=screen(p);
+        disc(c,x,y,6.5,"#251d26");disc(c,x,y,4.8,color);disc(c,x,y,2.2,"#fff");
+      }
+    }
+    function updateTerrain() {
+      if(!width||!height)return;
+      scale=baseScale()*camera[2];
+      c.setTransform(ratio,0,0,ratio,0,0);c.clearRect(0,0,width,height);
+      const [x,y]=screen([0,0]);
+      c.imageSmoothingEnabled=scale<2;
+      c.drawImage(land,x,y,extent.w*scale,extent.h*scale);
+      for(const item of marks) if(item.points.length>1&&draft?.id!==item.id)line(item.points,item.color,false,selected===item.id);
+      if(draft?.points.length) {
+        line(draft.points,draft.color,true,false);
+        if(cursor&&draft.type==="line"&&draft.draw)line([draft.points.at(-1),nextPoint(cursor)],draft.color,false,false);
+      }
+    }
+    function makeSymbols() {
+      symbols.replaceChildren();
+      for(const item of [...marks,...players()]) {
+        if(draft?.id===item.id)continue;
+        const b=document.createElement("button");
+        const type=item.pos?"player":item.points.length===1?"point":"line";
+        b.type="button";b.className="yk-symbol "+type+(item.id===selected?" selected":"");
+        b.dataset.id=item.id; b.setAttribute("aria-label",item.name+" · "+(item.pos?"player":type));
+        b.style.setProperty("--ink",item.color||"#51f5af");
+        if(type==="point")b.innerHTML='<svg viewBox="0 0 26 31" aria-hidden="true"><path d="M13 30C11 27 2 20 2 12a11 11 0 1 1 22 0C24 20 15 27 13 30Z" fill="var(--ink)" stroke="#1c151a" stroke-width="2.2"/><circle cx="13" cy="12" r="4.2" fill="#1c151a"/></svg>';
+        const label=document.createElement("span"); label.textContent=item.name; b.append(label);
+        b.disabled=!!draft?.draw;
+        b.style.pointerEvents=draft?.draw?"none":"auto";
+        if(draft)b.style.opacity=".55";
+        symbols.append(b);
+      }
+    }
+    function place() {
+      updateTerrain();
+      viewport.style.setProperty("--dock-size",dock.offsetHeight+"px");
+      const placed=[];
+      const bounds=viewport.getBoundingClientRect();
+      for(const control of [q(".yk-zoom"),q(".yk-north"),q(".yk-coords"),scaleBar,dock]) {
+        const r=control.getBoundingClientRect();
+        if(r.width)placed.push([r.x-bounds.x+r.width/2,r.y-bounds.y+r.height/2,r.width+5,r.height+5]);
+      }
+      const ordered=[...symbols.children].sort((a,b)=>Number(b.dataset.id===selected)-Number(a.dataset.id===selected));
+      for(const item of [...marks,...players()]) {
+        if(!item.pos&&item.points.length>1)continue;
+        const [x,y]=screen(item.pos||item.points[0]);
+        placed.push(item.pos?[x,y,20,19]:[x,y-15,26,28]);
+      }
+      for(const b of ordered) {
+        const item=marks.find(m=>m.id===b.dataset.id)||survivors.find(m=>m.id===b.dataset.id);
+        const [x,y]=screen(item.pos||middle(item.points));
+        b.style.left=x+"px";b.style.top=y+"px";
+        b.hidden=x<8||x>width-8||y<12||y>height-8;
+        if(b.hidden)continue;
+        const label=b.querySelector("span");
+        const isLine=b.classList.contains("line");
+        const w=Math.min(156,item.name.length*7.2+16);
+        const nx=clamp(x,w/2+4,width-w/2-4);
+        label.style.transform="translateX("+(nx-x)+"px)";
+        const clear=t=>t>12&&t<height-12&&!placed.some(([px,py,pw,ph])=>Math.abs(nx-px)<(w+pw)/2+1&&Math.abs(t-py)<(22+ph)/2+1);
+        const above=y-(item.pos?25:isLine?0:43);
+        const below=!clear(above)&&!isLine;
+        const t=below?y+24:above;
+        label.classList.toggle("below",below);
+        const visible=isLine||selected===item.id||design.labels==="All"||design.labels==="Players"&&item.pos;
+        label.hidden=!visible||!clear(t);
+        if(!label.hidden)placed.push([nx,t,w,22]);
+      }
+      const distance=[25,50,100,200,500,1000,2000].find(n=>n*scale/metres>=42)||2000;
+      scaleBar.style.width=distance*scale/metres+"px";
+      scaleBar.textContent=distance>=1000?distance/1000+" km":distance+" m";
+      output.textContent=position(cursor||camera);
+      q('[data-do="plus"]').disabled=camera[2]>=5;
+      q('[data-do="minus"]').disabled=camera[2]<=.3;
+    }
+    function group(title,rows,count) {
+      const next=count>4?button("more",page+1+"/"+Math.ceil(count/4),"chevron-right"):"";
+      return '<div class="yk-section"><div class="yk-group">'+title+'<b>'+count+'</b>'+next+'</div>'+rows.map(entry).join("")+'</div>';
+    }
+    function entry(item) {
+      const player=!!item.pos;
+      const text=player?position(item.pos):item.points.length>1?item.points.length+" points":position(item.points[0]);
+      const active=selected===item.id;
+      const author=active&&item.author?'<small>By '+(item.author==="You"?"you":escapeText(item.author))+'</small>':"";
+      return '<button class="yk-entry '+(active?"current":"")+'" data-id="'+item.id+'" aria-current="'+active+'" '+(draft?"disabled":"")+'>'+
+        actionIcon(item)+
+        '<strong>'+escapeText(item.name)+author+'</strong><span class="yk-coordtext">'+text+'</span></button>';
+    }
+    const addTools=()=>button("point","Point","map-pin")+button("line","Line","route");
+    function inspector(item,inline) {
+      if(confirm)return '<div class="yk-summary"><b>Delete '+escapeText(item.name)+'?</b></div>'+actions(button("back","Keep")+button("delete","Delete","trash-2","yk-danger"));
+      const info=item.pos?"Player":item.author+" · "+(item.points.length>1?item.points.length+" points":position(item.points[0]));
+      const editable=!design.visitor&&item.author==="You";
+      const modify=editable?button("remove","Delete","trash-2","yk-danger")+button("edit","Edit","pencil"):"";
+      const summary='<div class="yk-summary">'+actionIcon(item)+
+        '<div><b>'+escapeText(item.name)+'</b><small>'+(item.pos?position(item.pos):info)+'</small></div></div>';
+      return (inline?"":summary)+actions(modify+button("close","Done","check","yk-primary"));
+    }
+    function editor() {
+      const color='<div class="yk-colour"><input type="color" aria-label="Pick annotation colour" value="'+draft.color+'">'+
+        '<input name="hex" type="text" aria-label="Hex colour" value="'+draft.color.toUpperCase()+'" required pattern="'+hexPattern+'" maxlength="7" spellcheck="false">'+
+        '<button type="button" data-do="restore-colour" aria-label="Reset colour" '+(draft.color===defaultColour?"disabled":"")+'>'+icon("rotate-ccw")+'</button></div>';
+      const discard=button("cancel","Discard","undo-2");
+      if(!draft.draw) {
+        return '<form class="yk-edit"><label class="yk-cell"><span>Label</span><input name="label" type="text" aria-label="Annotation label" placeholder="'+(draft.points.length>1?"Line":"Point")+' name" required maxlength="80"></label>'+
+          color+actions(discard+button("save","Save","save","yk-primary"))+'</form>';
+      }
+      const line=draft.type==="line";
+      const caption=line?draft.points.length+(draft.points.length===1?" point":" points"):"Place a point";
+      const snapToggle='<label class="yk-field"><input type="checkbox" '+(snap?"checked":"")+'>45° snap</label>';
+      const undo='<button data-do="undo" '+(draft.points.length?"":"disabled")+'>'+icon("undo-2")+'Undo point</button>';
+      const finish='<button data-do="finish" class="yk-primary" '+(draft.points.length<2?"disabled":"")+'>'+icon("check")+'Finish</button>';
+      return '<div class="yk-drawing"><div class="yk-summary"><b>'+caption+'</b></div>'+color+(line?snapToggle:"")+
+        actions((line?undo:"")+button("cancel","Cancel")+(line?finish:""))+'</div>';
+    }
+    function panels() {
+      const item=current(), data=players();
+      const playerGroup=data.length?group("Players",data,data.length):'<div class="yk-group">No live positions</div>';
+      const inline=index&&!narrow&&item&&!draft&&!confirm;
+      const panel=draft?editor():item?inspector(item,inline):"";
+      const canDraw=!design.visitor;
+      aside.innerHTML="";
+      if(index) {
+        page=clamp(page,0,Math.max(0,Math.ceil(marks.length/4)-1));
+        const browse=group("Annotations",marks.slice(page*4,page*4+4),marks.length);
+        const tools=inline?panel:canDraw?addTools():"";
+        const newTools=tools?'<div class="yk-new">'+tools+'</div>':"";
+        const selectedPanel='<div class="yk-subpanel">'+panel+'</div>';
+        aside.innerHTML=panel&&narrow?selectedPanel:playerGroup+(panel&&!inline?
+          '<div class="yk-group">'+(draft?draft.id?"Edit annotation":"New "+draft.type:"Selected")+'</div>'+selectedPanel:browse+newTools);
+      }
+      dock.classList.toggle("yk-expanded",!!panel);
+      dock.innerHTML=index?(narrow&&!panel&&canDraw?addTools():""):panel||(canDraw?
+        '<button data-do="pan" aria-pressed="true">'+icon("hand")+'Pan</button>'+addTools():"");
+      if(draft&&!draft.draw) q('.yk-edit input[name=label]').value=draft.name;
+      fly.hidden=!flyout;fly.classList.toggle("list",flyout==="index");
+      q('[data-do="index"]').setAttribute("aria-expanded",String(flyout==="index"));
+      q('[data-do="go"]').setAttribute("aria-expanded",String(flyout==="go"));
+      if(flyout==="index")fly.innerHTML=playerGroup;
+      else if(flyout==="go") {
+        const [n,e]=coords(camera);
+        const axis=(label,key,value)=>'<label class="yk-cell"><span>'+label+'</span><input name="'+key+'" type="number" required value="'+value+'"></label>';
+        fly.innerHTML='<form class="yk-jump"><div class="yk-group">Go to coordinates</div>'+
+          axis("North (+) / South (−)","n",n)+axis("East (+) / West (−)","e",e)+
+          actions(button("dismiss","Cancel")+button("jump","Go","locate-fixed","yk-primary"))+'</form>';
+      } else fly.innerHTML="";
+      for(const b of host.querySelectorAll("button")) b.classList.add("cursor-interaction");
+      updateIcons();
+    }
+    function paint() {
+      const unavailable=states[design.scenario],stopped=design.scenario==="Stopped";
+      if(!current())selected=null;
+      host.classList.toggle("empty",!!unavailable);
+      host.classList.toggle("full",expanded);
+      host.style.setProperty("--yk-purple",design.accent);
+      q(".yk-connection b").textContent=stopped?"Stopped":"Running";
+      q(".yk-connection b").style.color=stopped?"#c5c4cc":"";
+      q(".yk-activity").hidden=stopped;
+      q(".yk-world").hidden=!!unavailable;
+      q('[data-do="index"]').hidden=stopped||!!draft;
+      const expand=q('[data-do="expand"]');
+      expand.innerHTML=icon(expanded?"minimize-2":"maximize-2");expand.setAttribute("aria-label",expanded?"Restore workspace":"Expand map");
+      const state=q(".yk-unready");
+      state.hidden=!unavailable;
+      state.innerHTML=unavailable?icon(unavailable[0])+'<h3>'+unavailable[1]+'</h3><p>'+unavailable[2]+'</p>':"";
+      canvas.classList.toggle("drawing",!!draft?.draw);
+      makeSymbols();panels();place();
+    }
+    function reset() {selected=null;confirm=false;draft=null;flyout="";cursor=null}
+    function focus(id) {
+      if(draft)return;
+      reset();selected=id;
+      const item=current();
+      if(!item)return;
+      if(!item.pos)page=Math.floor(marks.indexOf(item)/4);
+      if(item.pos||item.points.length===1)center(item.pos||item.points[0]);
+      else {
+        const bounds=[0,1].map(dim=>item.points.map(p=>p[dim])).map(values=>[Math.min(...values),Math.max(...values)]);
+        center(bounds.map(([min,max])=>(min+max)/2));
+        const [[x1,x2],[y1,y2]]=bounds;
+        camera[2]=Math.min(camera[2],(width-94)/(x2-x1||1)/baseScale(),(height-138)/(y2-y1||1)/baseScale());
+      }
+      live.textContent="Centred on "+item.name;
+      paint();save();
+    }
+    function setZoom(factor,at=[width/2,height/2]) {
+      const before=fromScreen(at);
+      camera[2]=clamp(camera[2]*factor,.3,5);
+      scale=baseScale()*camera[2];
+      const after=fromScreen(at);
+      center([camera[0]+before[0]-after[0],camera[1]+before[1]-after[1]]);
+      place();save();
+    }
+    function changeColour(value) {
+      draft.color=value.toUpperCase();
+      q(".yk-colour input[type=color]").value=draft.color;
+      const hex=q(".yk-colour input[name=hex]");
+      if(hex.value.toUpperCase()!==draft.color)hex.value=draft.color;
+      q('[data-do="restore-colour"]').disabled=draft.color===defaultColour;
+      updateTerrain();
+    }
+    host.addEventListener("click",e=>{
+      const b=e.target.closest("button");
+      if(!b||b.disabled)return;
+      if(b.dataset.id) {focus(b.dataset.id);return}
+      const key=b.dataset.do;
+      if(!key)return;
+      if(key==="jump"||key==="save"){submit(b.form);return}
+      if(!["index","go","plus","minus"].includes(key))flyout="";
+      switch(key) {
+        case "plus":setZoom(1.45);return;
+        case "minus":setZoom(1/1.45);return;
+        case "expand":expanded=!expanded;break;
+        case "fit":fit();if(!draft)reset();break;
+        case "go":case "index":flyout=key===flyout?"":key;break;
+        case "dismiss":break;
+        case "more":page=(page+1)%Math.ceil(marks.length/4);break;
+        case "point":case "line":
+          reset();draft={type:key,points:[],color:defaultColour,name:"",draw:true};break;
+        case "restore-colour":changeColour(defaultColour);return;
+        case "finish":
+          if(!q(".yk-colour input[name=hex]").reportValidity())return;
+          if(draft.points.length>=2)draft.draw=false;
+          break;
+        case "undo":draft.points.pop();cursor=null;break;
+        case "edit":draft={...structuredClone(current()),color:current().color.toUpperCase(),draw:false};break;
+        case "remove":confirm=true;break;
+        case "back":confirm=false;break;
+        case "delete":
+          if(confirm&&current()?.author==="You"&&!design.visitor)marks.splice(marks.indexOf(current()),1);
+          reset();break;
+        case "cancel":draft=null;break;
+        default:reset();
+      }
+      paint();save();
+      if(flyout==="go")q(".yk-jump input").select();
+      else if(draft&&!draft.draw)q(".yk-edit input[name=label]").select();
+    });
+    host.addEventListener("input",e=>{
+      if(!draft)return;
+      const input=e.target;
+      if(input.type==="checkbox")snap=input.checked;
+      if(input.type==="color"||input.name==="hex") {
+        if(input.validity.valid)changeColour(input.value);
+        else q('[data-do="restore-colour"]').disabled=false;
+        return;
+      }
+      if(input.name==="label"){input.setCustomValidity("");draft.name=input.value}
+      updateTerrain();
+    });
+    function submit(container) {
+      if(!container.reportValidity())return;
+      if(container.matches(".yk-jump")) {
+        const form=new FormData(container);
+        const n=Number(form.get("n")),east=Number(form.get("e"));
+        if(!Number.isSafeInteger(n)||!Number.isSafeInteger(east))return;
+        center([origin[0]+east/metres,origin[1]-n/metres]);flyout="";
+        if(!draft)reset();
+      } else if(draft&&!draft.draw&&!design.visitor) {
+        const label=q('.yk-edit input[name=label]');
+        if(!label.value.trim()){label.setCustomValidity("Enter a label.");label.reportValidity();return}
+        const data={name:label.value.trim(),color:draft.color,points:draft.points,author:"You"};
+        if(draft.id) Object.assign(current(),data);
+        else {marks.push({...data,id:"a"+nextId++});page=Math.floor((marks.length-1)/4)}
+        reset();live.textContent="Saved "+data.name;
+      }
+      paint();save();
+    }
+    window.addEventListener("keydown",e=>{
+      if(section.hidden||!host.getClientRects().length)return;
+      if(e.key==="Enter"&&e.target instanceof HTMLInputElement&&e.target.form&&e.target.type!=="color") {
+        e.preventDefault();submit(e.target.form);return;
+      }
+      if(e.key!=="Escape")return;
+      if(flyout)flyout="";
+      else if(draft||selected)reset();
+      else expanded=false;
+      paint();save();
+    });
+    canvas.addEventListener("pointerdown",e=>{
+      if(e.button!==0)return;
+      const [x,y]=eventPoint(e);
+      drag={x,y,start:[...camera],moved:false};
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove",e=>{
+      const pos=eventPoint(e);
+      if(drag) {
+        const dx=pos[0]-drag.x,dy=pos[1]-drag.y;
+        if(Math.abs(dx)+Math.abs(dy)>4)drag.moved=true;
+        if(drag.moved) {center([drag.start[0]-dx/scale,drag.start[1]-dy/scale]);place()}
+      } else if(e.pointerType!=="touch") {
+        cursor=fromScreen(pos);output.textContent=position(cursor);
+        if(draft?.draw&&draft.points.length)updateTerrain();
+      }
+    });
+    canvas.addEventListener("pointerleave",()=>{
+      cursor=null;output.textContent=position(camera);
+      if(draft?.draw)updateTerrain();
+    });
+    canvas.addEventListener("pointercancel",()=>{drag=null});
+    canvas.addEventListener("pointerup",e=>{
+      const click=drag&&!drag.moved;
+      drag=null;
+      if(!click) {save();return}
+      const pos=eventPoint(e);
+      if(flyout) {flyout="";panels();return}
+      if(draft?.draw) {
+        const point=nextPoint(fromScreen(pos));
+        const previous=draft.points.at(-1);
+        if(!previous||Math.hypot(previous[0]-point[0],previous[1]-point[1])>1)draft.points.push(point);
+        if(draft.type==="point")draft.draw=false;
+        cursor=null;paint();
+        if(!draft.draw)q('.yk-edit input[name=label]').focus();
+      } else if(!draft) {
+        const hit=marks.find(m=>{
+          if(m.points.length<2)return false;
+          c.lineWidth=16;return c.isPointInStroke(path(m.points),pos[0]*ratio,pos[1]*ratio);
+        });
+        if(hit)focus(hit.id);
+        else if(selected){reset();paint();save()}
+      }
+    });
+    function resize() {
+      if(!viewport.clientWidth)return;
+      width=viewport.clientWidth;height=viewport.clientHeight;
+      ratio=Math.min(2,window.devicePixelRatio||1);
+      canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+      const compact=host.clientWidth<=695;
+      if(compact!==narrow){narrow=compact;panels()}
+      place();
+    }
+    snapshots[key]=()=>({camera:[...camera],expanded,selected});
+    const applyState=state=>{
+      const view=state?.privateContent?.views?.[key]||defaults;
+      if(width&&JSON.stringify(snapshots[key]())===JSON.stringify(view))return;
+      if(Array.isArray(view.camera)&&view.camera.length===3&&view.camera.every(Number.isFinite)&&view.camera[2]>0)camera=[...view.camera];
+      expanded=view.expanded===true;
+      if(!draft)selected=view.selected;
+      paint();resize();
+    };
+    restore.push(applyState);
+    applyState(window.openai?.widgetState);
+    new ResizeObserver(resize).observe(viewport);
+    if(globalThis.Tweak) {
+      const tweak=new Tweak({container:host,onChange:()=>{
+        host.style.setProperty("--yk-purple",design.accent);
+        if(design.visitor||states[design.scenario])reset();
+        paint();resize();
+      }});
+      tweak.addSelect(design,"scenario",{label:"Map state",options:modes});
+      tweak.addToggle(design,"visitor",{label:"Visitor view"});
+      tweak.addSelect(design,"labels",{label:"Map labels",options:["All","Players","Selected"]});
+      tweak.addColorPicker(design,"accent",{label:"Accent",reference:"--yk-purple"});
+    }
+  }
+  Array.from(root.children).forEach((section,i)=>build(section,i===1));
+  window.addEventListener("openai:set_globals",event=>{
+    const globals=event.detail?.globals;
+    if(globals&&"widgetState" in globals)restore.forEach(apply=>apply(globals.widgetState));
+  });
+})();
+</script>

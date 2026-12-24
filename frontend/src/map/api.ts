@@ -1,7 +1,10 @@
+import { validatedData } from '../lib/api';
+import { validationMessages } from '../lib/workspace/api';
+
 export const MAP_REQUEST_TIMEOUT_MS = 15000;
 
-export interface JsonResult<T> {
-  data: T;
+interface JsonResult {
+  data: unknown;
   etag: string | null;
 }
 
@@ -16,10 +19,10 @@ export function apiUrl(
   return url.toString();
 }
 
-export async function fetchJson<T>(
+export async function fetchJson(
   url: string,
   options: RequestInit = {},
-): Promise<JsonResult<T> | null> {
+): Promise<JsonResult | null> {
   const timeout = new AbortController();
   const timer = window.setTimeout(
     () => timeout.abort(new Error('Map request timed out.')),
@@ -32,25 +35,17 @@ export async function fetchJson<T>(
     const headers = new Headers(options.headers);
     headers.set('Accept', 'application/json');
     const response = await fetch(url, { ...options, headers, signal });
-    if (response.status === 304) return null;
-    if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      try {
-        const payload: unknown = await response.json();
-        if (
-          payload &&
-          typeof payload === 'object' &&
-          'detail' in payload &&
-          typeof payload.detail === 'string'
-        ) {
-          message = payload.detail;
-        }
-      } catch (error) {
-        if (signal.aborted) throw signal.reason;
-      }
-      throw new Error(message);
+    signal.throwIfAborted();
+    if (response.status === 304) {
+      if (!headers.has('If-None-Match')) throw new Error('Unexpected unmodified map response.');
+      return null;
     }
-    const data: T = await response.json();
+    if (!response.ok) {
+      const error: unknown = await response.json().catch(() => undefined);
+      signal.throwIfAborted();
+      validatedData({ response, error }, validationMessages);
+    }
+    const data: unknown = await response.json();
     signal.throwIfAborted();
     return {
       data,

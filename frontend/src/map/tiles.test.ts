@@ -78,6 +78,67 @@ it('requests only a bounded viewport index and skips every unexplored image', as
   expect(new URL(requests[0]!.url).searchParams.get('zoom')).toBe('4');
 });
 
+it('releases unfinished tiles when the viewport changes before the first index', async () => {
+  const { layer: tiles } = layer();
+  map.panBy([1400, 0], { animate: false });
+  index.tiles = [];
+  await tiles.refresh(map);
+  expect(tiles.isLoading()).toBe(false);
+});
+
+it('stops pending images while inactive and resumes them even on a 304', async () => {
+  vi.useFakeTimers();
+  const { layer: tiles, health } = layer();
+  await tiles.refresh(map);
+  const stale = images[0]!;
+  tiles.cancelRefresh();
+  expect(stale.hasAttribute('src')).toBe(false);
+  stale.dispatchEvent(new Event('load'));
+  await vi.advanceTimersByTimeAsync(16000);
+  expect(stale.isConnected).toBe(false);
+  expect(health).not.toHaveBeenCalledWith(true);
+  unchanged = true;
+  await tiles.refresh(map);
+  expect(images).toHaveLength(2);
+  images[1]!.dispatchEvent(new Event('load'));
+  expect(tiles.isLoading()).toBe(false);
+});
+
+it('shares a pending request for the same viewport and cancels it on a pan', async () => {
+  const { layer: tiles } = layer();
+  const signals: AbortSignal[] = [];
+  vi.stubGlobal(
+    'fetch',
+    (_url: string, options: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        const signal = options.signal!;
+        signals.push(signal);
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }),
+  );
+  const first = tiles.refresh(map);
+  const same = tiles.refresh(map);
+  expect(signals).toHaveLength(1);
+  expect(signals[0]!.aborted).toBe(false);
+  map.panBy([1024, 0], { animate: false });
+  const moved = tiles.refresh(map);
+  expect(signals).toHaveLength(2);
+  expect(signals[0]!.aborted).toBe(true);
+  tiles.cancelRefresh();
+  await Promise.all([first, same, moved]);
+});
+
+it('keeps the padded viewport within the supported tile range', async () => {
+  const { layer: tiles } = layer();
+  const scale = world.scale * world.tile_size;
+  map.setView([-limits.maxTileIndex * scale, limits.minTileIndex * scale], 4, { animate: false });
+  index.tiles = [];
+  await tiles.refresh(map);
+  const params = new URL(requests.at(-1)!.url).searchParams;
+  expect(Number(params.get('min_x'))).toBe(limits.minTileIndex);
+  expect(Number(params.get('max_y'))).toBe(limits.maxTileIndex);
+});
+
 it('does not allocate or download tiles for unchanged indexes', async () => {
   const { layer: tiles } = layer();
   await tiles.refresh(map);

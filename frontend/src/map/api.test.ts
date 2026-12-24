@@ -58,7 +58,8 @@ describe('bounded JSON requests', () => {
     expect(vi.getTimerCount()).toBe(0);
     const json = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 304, json }));
-    expect(await fetchJson('/unchanged')).toBeNull();
+    await expect(fetchJson('/uncached')).rejects.toThrow('Unexpected unmodified');
+    expect(await fetchJson('/unchanged', { headers: { 'If-None-Match': '"known"' } })).toBeNull();
     expect(json).not.toHaveBeenCalled();
   });
 

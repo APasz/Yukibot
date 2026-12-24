@@ -1,7 +1,8 @@
+import limits from '../generated/map-limits.json';
 import type * as L from 'leaflet';
 import type { Coordinate, World } from './types';
 
-export function isCoordinate(value: unknown): value is Coordinate {
+function isCoordinate(value: unknown): value is Coordinate {
   return (
     value !== null &&
     typeof value === 'object' &&
@@ -16,8 +17,16 @@ export function isCoordinate(value: unknown): value is Coordinate {
   );
 }
 
-export function isBounds(value: unknown): value is [Coordinate, Coordinate] {
-  return Array.isArray(value) && value.length === 2 && value.every(isCoordinate);
+/** At native zoom one world unit corresponds to one tile pixel. */
+export function navigable(world: World, point: Coordinate): boolean {
+  const x = Math.floor(point.x / world.tile_size);
+  const y = Math.floor((world.north_positive ? -point.z : point.z) / world.tile_size);
+  return (
+    x >= limits.minTileIndex &&
+    x <= limits.maxTileIndex &&
+    y >= limits.minTileIndex &&
+    y <= limits.maxTileIndex
+  );
 }
 
 export const toLatLng = (world: World, point: Coordinate): L.LatLngTuple => [
@@ -49,15 +58,15 @@ export interface SavedView extends Coordinate {
   zoom: number;
 }
 
-export function readView(key: string, maximumZoom: number): SavedView | null {
+export function readView(key: string, world: World): SavedView | null {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (!isCoordinate(raw) || !('zoom' in raw)) return null;
+    if (!isCoordinate(raw) || !navigable(world, raw) || !('zoom' in raw)) return null;
     if (
       typeof raw.zoom !== 'number' ||
-      !Number.isFinite(raw.zoom) ||
+      !Number.isInteger(raw.zoom) ||
       raw.zoom < 0 ||
-      raw.zoom > maximumZoom
+      raw.zoom > world.zoom.max + world.zoom.extra
     )
       return null;
     return { x: raw.x, z: raw.z, zoom: raw.zoom };
@@ -72,4 +81,13 @@ export function writeView(key: string, view: SavedView): void {
   } catch {
     /* Storage can be disabled or full. */
   }
+}
+
+/** Keep the ruler at a readable 1, 2 or 5 times a power of ten. */
+export function scaleBar(world: World, zoom: number, maxWidth = 84) {
+  const pixelsPerMetre = world.scale * 2 ** zoom;
+  const capacity = maxWidth / pixelsPerMetre;
+  const unit = 10 ** Math.floor(Math.log10(capacity));
+  const metres = unit * (5 * unit <= capacity ? 5 : 2 * unit <= capacity ? 2 : 1);
+  return { metres, width: metres * pixelsPerMetre };
 }

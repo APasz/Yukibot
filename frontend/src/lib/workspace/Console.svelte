@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sizePanel, toggleFullscreen } from './panel';
   import { untrack } from 'svelte';
   import { validateConsoleOutput } from '../../generated/console-validator';
   import { api, validatedData } from '../api';
@@ -91,39 +92,8 @@
     if (limit && feed.rows.length > limit) feed = { ...feed, rows: feed.rows.slice(-limit) };
   });
 
-  function sizePanel(element: HTMLElement) {
-    function measure() {
-      if (element.offsetWidth && !expanded) {
-        const offset = element.getBoundingClientRect().top + window.scrollY;
-        element.style.setProperty('--console-top', Math.ceil(offset) + 'px');
-      }
-    }
-    const observer = new ResizeObserver(measure);
-    const workspace = element.closest('.app-workspace');
-    if (workspace)
-      for (const child of workspace.children) {
-        if (!child.contains(element)) observer.observe(child);
-      }
-    observer.observe(element);
-    window.addEventListener('resize', measure);
-    return {
-      destroy() {
-        observer.disconnect();
-        window.removeEventListener('resize', measure);
-      },
-    };
-  }
-
   async function fullscreen() {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else if (expanded) expanded = false;
-    else if (document.fullscreenEnabled && root) {
-      try {
-        await root.requestFullscreen();
-      } catch {
-        expanded = true;
-      }
-    } else expanded = true;
+    expanded = await toggleFullscreen(root, expanded);
   }
 </script>
 
@@ -146,7 +116,13 @@
 
 {#if catalog}
   {@const hasActions = catalog.actions.length > 0}
-  <section aria-label="Console" class="console" class:expanded bind:this={root} use:sizePanel>
+  <section
+    aria-label="Console"
+    class="console"
+    class:expanded
+    bind:this={root}
+    use:sizePanel={() => expanded}
+  >
     {#if prefs.warning}<div class="notice error" role="alert">{prefs.warning}</div>{/if}
     <ConsoleFeed
       logPath={logs ? path : undefined}
@@ -187,7 +163,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: min-content;
-    height: calc(100dvh - var(--console-top, 0px) - var(--layout-gap));
+    height: calc(100dvh - var(--panel-top, 0px) - var(--layout-gap));
     border: 1px solid var(--mod-border);
     background: var(--mod-card);
     resize: vertical;

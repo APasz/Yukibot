@@ -26,6 +26,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from nicegui.elements.link import Link
 from nicegui.elements.upload_files import FileUpload, SmallFileUpload
 from nicegui.props import Props
+from pydantic import JsonValue
 from starlette.responses import Response
 from starlette.types import Message
 from yarl import URL
@@ -151,8 +152,10 @@ from node_api.console import (
     NodeConsoleStdoutSnapshot,
 )
 from apps._config_models import (
-    ConfigEntry,
+    AppConfigFileKind,
+    ConfigAction,
     ConfigCatalogue,
+    ConfigEntry,
 )
 from node_api.files import (
     NodeSaveEntry,
@@ -492,11 +495,11 @@ class _FakeTabbedSectionUi:
 
 class ModWebTests(unittest.TestCase):
     def test_factorio_generation_edits_preserve_mod_fields_and_loaded_values(self) -> None:
-        generation = {
+        generation: dict[str, JsonValue] = {
             "property_expression_names": {"elevation": "old", "mod:noise": "custom"},
             "autoplace_controls": {"mod-ore": {"size": 2, "custom": [True, None]}},
         }
-        settings = {"pollution": {"enabled": True, "mod": {"radius": 4}}}
+        settings: dict[str, JsonValue] = {"pollution": {"enabled": True, "mod": {"radius": 4}}}
         snapshot = deepcopy((generation, settings))
         inputs = {
             key: SimpleNamespace(value="")
@@ -939,10 +942,10 @@ class ModWebTests(unittest.TestCase):
             relative_path=relative_path,
             root_id=root_id,
             root_label=root_label,
-            kind=kind,
-            actions=("read", "write"), disabled={},
+            kind=AppConfigFileKind(kind),
+            actions=(ConfigAction.READ, ConfigAction.WRITE), disabled={},
             size_bytes=size_bytes,
-            modified_at=modified_at + "Z",
+            modified_at=datetime.fromisoformat(modified_at + "Z"),
         )
 
     @staticmethod
@@ -1395,7 +1398,6 @@ class ModWebTests(unittest.TestCase):
             supports_chat=False,
             chat_url=None,
             map_url=None,
-            can_write_map_annotations=False,
             download_all_url="/mods/download",
             download_enabled_url="/mods/download?enabled_only=true",
             mod_download_urls={},
@@ -4721,11 +4723,9 @@ class ModWebTests(unittest.TestCase):
                 console_actions=None,
                 app_start_blocked=False,
             ),
-            can_write_map_annotations=True,
             chat_url="/mod-web/chat/minecraft_alpha",
         )
 
-        self.assertIsNone(model.map_api_url)
         self.assertEqual(model.map_url, "https://example.invalid/map")
         self.assertEqual(model.join_address, "play.example.test:25565")
         self.assertEqual(model.join_direct_ip_address, "203.0.113.10:25565")
@@ -13024,7 +13024,6 @@ class ModWebTests(unittest.TestCase):
             supports_chat=False,
             chat_url=None,
             map_url=None,
-            can_write_map_annotations=False,
             download_all_url="/mods/download",
             download_enabled_url="/mods/download?enabled_only=true",
             mod_download_urls={"alpha.jar": "/mods/download/alpha.jar"},
@@ -13102,7 +13101,6 @@ class ModWebTests(unittest.TestCase):
             supports_chat=False,
             chat_url=None,
             map_url=None,
-            can_write_map_annotations=False,
             download_all_url="/mods/download",
             download_enabled_url="/mods/download?enabled_only=true",
             mod_download_urls={"alpha.jar": "/mods/download/alpha.jar"},
@@ -17924,197 +17922,6 @@ class ModWebTests(unittest.TestCase):
         markup = "\n".join(ui.html_fragments)
         self.assertIn("Recipe book data is not available for this node yet.", markup)
         self.assertIn("read-only for non-sudo accounts", markup)
-
-    def test_page_tabs_include_map_when_same_origin_map_api_is_available(self) -> None:
-        service = ModWebService()
-        model = ModWebOverviewPageModel(
-            node_name="yuki",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="minecraft_alpha",
-                app_friendly="Minecraft Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-            console_actions=self._console_action_list(),
-            map_url="https://example.invalid/squaremap/?world=minecraft_overworld",
-            map_api_url="/api/node/apps/minecraft_alpha/map",
-            can_write_map_annotations=True,
-        )
-
-        tabs = service._page_tabs(model)
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["map", "console"])
-        map_tab = tabs[0]
-        self.assertIsNone(map_tab.badge_handler_name)
-        self.assertEqual(
-            service._page_section_badges(
-                model=model,
-                user=ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None),
-                tab=map_tab,
-            ),
-            (),
-        )
-
-    def test_map_client_assets_are_vendored_locally(self) -> None:
-        assets_html = ModWebService._map_client_assets_html()
-        stylesheet = ModWebService._map_client_stylesheet()
-        script = ModWebService._map_client_script()
-
-        self.assertNotIn("https://unpkg.com", assets_html)
-        self.assertIn("Leaflet", assets_html)
-        self.assertIn(".leaflet-container", stylesheet)
-        self.assertIn("window.modWebMap", script)
-        self.assertNotIn("<style>", stylesheet)
-        self.assertNotIn("<script>", script)
-
-    def test_render_map_section_places_controls_inside_shared_tab_toolbar(self) -> None:
-        class FakeHtmlElement:
-            def __init__(self) -> None:
-                self.class_names: list[str] = []
-
-            def classes(self, value: str) -> "FakeHtmlElement":
-                self.class_names.append(value)
-                return self
-
-        class FakeUi:
-            def __init__(self) -> None:
-                self.head_html: list[str] = []
-                self.html_fragments: list[str] = []
-                self.javascript_calls: list[tuple[str, float | None]] = []
-                self.html_elements: list[FakeHtmlElement] = []
-
-            def add_head_html(self, content: str) -> None:
-                self.head_html.append(content)
-
-            def html(self, content: str) -> FakeHtmlElement:
-                self.html_fragments.append(content)
-                element = FakeHtmlElement()
-                self.html_elements.append(element)
-                return element
-
-            def run_javascript(self, script: str, *, timeout: float | None = None) -> None:
-                self.javascript_calls.append((script, timeout))
-
-        service = ModWebService()
-        model = ModWebOverviewPageModel(
-            node_name="yuki",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="minecraft_alpha",
-                app_friendly="Minecraft Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-            console_actions=None,
-            map_url="https://example.invalid/squaremap/?world=minecraft_overworld",
-            map_api_url="/api/node/apps/minecraft_alpha/map",
-            can_write_map_annotations=True,
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        tab = ModWebAppTabDefinition.custom(
-            tab_id="map",
-            label="Map",
-            page_order=350,
-            app_card_order=150,
-            app_card_tone="purple",
-            render_handler_name="_render_map_section",
-        )
-        ui = FakeUi()
-
-        service._render_map_section(ui=cast(ModWebUi, cast(object, ui)), model=model, user=user, tab=tab)
-
-        self.assertEqual(len(ui.html_fragments), 1)
-        self.assertEqual(len(ui.html_elements), 1)
-        self.assertEqual(ui.html_elements[0].class_names, ["w-full"])
-        self.assertEqual(len(ui.head_html), 1)
-        self.assertIn("/mod-web/assets/map.css?v=", ui.head_html[0])
-        self.assertIn("/mod-web/assets/map.js?v=", ui.head_html[0])
-        self.assertNotIn("Leaflet", ui.head_html[0])
-        markup = ui.html_fragments[0]
-        self.assertIn("mod-tab-toolbar mod-tab-toolbar-surface mod-map-toolbar", markup)
-        self.assertNotIn("mod-map-toolbar-main", markup)
-        self.assertNotIn("mod-map-mode", markup)
-        self.assertEqual(markup.count("Loading map…"), 1)
-        self.assertNotIn("Loading map data", markup)
-        self.assertNotIn("Loading rendered map", markup)
-        self.assertIn('role="status" aria-live="polite">Loading map…</div>', markup)
-        self.assertIn(">Fit terrain</button>", markup)
-        self.assertNotIn('data-map-action="expand"', markup)
-        self.assertIn("mod-tab-toolbar-actions mod-map-toolbar-actions", markup)
-        self.assertNotIn("mod-map-toolset", markup)
-        self.assertIn('class="mod-map-toolbar-group mod-map-toolbar-group-dimension"', markup)
-        self.assertIn('class="mod-map-toolbar-group mod-map-toolbar-group-tools"', markup)
-        self.assertIn('class="mod-map-toolbar-pair mod-map-toolbar-pair-dimension"', markup)
-        self.assertIn('class="mod-map-toolbar-pair mod-map-toolbar-pair-tools"', markup)
-        self.assertIn("mod-toolbar-button mod-map-button", markup)
-        self.assertIn('class="mod-map-label-prompt"', markup)
-        self.assertIn('class="mod-map-canvas-frame"', markup)
-        self.assertIn('aria-label="Annotation label"', markup)
-        self.assertIn('data-map-action="cancel"', markup)
-        self.assertNotIn(">Pan</button>", markup)
-        self.assertIn('data-map-action="finish"', markup)
-        self.assertNotIn('id="mod-map-yuki-minecraft-alpha-finish"', markup)
-        self.assertNotIn('id="mod-map-yuki-minecraft-alpha-cancel"', markup)
-        self.assertIn('aria-label="Map world or save"', markup)
-        self.assertEqual(markup.count(">Refresh</button>"), 1)
-        self.assertEqual(markup.count(">Fit terrain</button>"), 1)
-
-        read_only_ui = FakeUi()
-        service._render_map_section(
-            ui=cast(ModWebUi, cast(object, read_only_ui)),
-            model=replace(model, can_write_map_annotations=False),
-            user=user,
-            tab=tab,
-        )
-        read_only_markup = read_only_ui.html_fragments[0]
-        self.assertEqual(read_only_markup.count(">Refresh</button>"), 1)
-        self.assertEqual(read_only_markup.count(">Fit terrain</button>"), 1)
-        self.assertNotIn(">Point</button>", read_only_markup)
-        self.assertNotIn(">Line</button>", read_only_markup)
-
-    def test_app_link_tabs_require_an_internal_map_provider(self) -> None:
-        service = ModWebService()
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=False,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/apps/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            map_url="https://example.invalid/squaremap/?world=minecraft_overworld",
-        )
-
-        tabs = service._app_link_tabs(app)
-
-        self.assertFalse(tabs)
-        tabs = service._app_link_tabs(replace(app, supports_map=True))
-        self.assertEqual([tab.tab_id for tab in tabs], ["map"])
 
     def test_page_tabs_include_blueprints_for_user_visible_satisfactory_pages(
         self,

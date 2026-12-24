@@ -126,6 +126,17 @@ class SevenDaysMap:
                 )
         return None
 
+    def root_is_current(self) -> bool:
+        """A moved directory can keep both the metadata and sample file stamps intact."""
+        selected = self.save / "map"
+        if selected != self.root and selected.resolve() != self.root:
+            return False
+        try:
+            info = self.root.lstat()
+        except FileNotFoundError:
+            return False
+        return (info.st_dev, info.st_ino) == self.root_identity
+
     def read_tile(self, *, zoom: int, tile_name: str) -> bytes:
         content, _ = self.read_tile_result(zoom=zoom, tile_name=tile_name)
         assert content is not None
@@ -388,6 +399,7 @@ class SevenDaysMapProvider:
                 if (
                     identity == self._identity and now < self._expires_at
                     and metadata_signature == self._metadata_signature and sample_signature == self._sample_signature
+                    and (self._map is None or self._map.root_is_current())
                 ):
                     return self._map
                 self._map = SevenDaysMap.load(save=save, world_id=world_id)

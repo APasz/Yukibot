@@ -68,9 +68,9 @@ const validators = {
   validateIdentifier: 'Identifier',
   validateMessageText: 'MessageText',
 };
-function definitionRefs(id, types) {
+function definitionRefs(id, types, path = '$defs') {
   return Object.fromEntries(
-    Object.entries(types).map(([name, type]) => [name, `${id}#/$defs/${type}`]),
+    Object.entries(types).map(([name, type]) => [name, `${id}#/${path}/${type}`]),
   );
 }
 const references = definitionRefs(schemaId, validators);
@@ -138,3 +138,19 @@ for (const [file, schema, validator, type, nested = {}] of [
     { [validator]: id, ...definitionRefs(id, nested) },
   );
 }
+
+const mapId = 'yukibot:map';
+const mapValidators = {
+  validateManifest: 'MapManifest',
+  validateWorldSettings: 'MapWorldSettings',
+  validatePlayers: 'MapPlayerList',
+  validateAnnotation: 'MapAnnotation',
+  validateAnnotations: 'MapAnnotationList',
+  validateTileIndex: 'MapTileIndexResponse',
+};
+ajv.addSchema({ components }, mapId);
+await writeValidators(
+  'map-validator',
+  mapValidators,
+  definitionRefs(mapId, mapValidators, 'components/schemas'),
+);

@@ -18,7 +18,6 @@ import aiohttp
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
-from starlette.requests import Request
 from starlette.responses import Response
 
 from _api_forms import MAX_JSON_FORM_BYTES
@@ -39,9 +38,9 @@ from node_api.request_auth import NodeRequestAuth
 from node_api.upload import NodeApiRequestBodyLimitMiddleware
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 from web_api.map_routes import create_map_router
-from web_dash.page_handlers import ModWebPageHandlersMixin
+from web_dash.workspace import workspace_tabs
 from web_dash.service import ModWebService
-from web_dash.types import ModWebAppTabContext, ModWebNodeLink
+from web_dash.types import ModWebNodeLink
 
 
 def _png(color: tuple[int, int, int, int] = (80, 120, 80, 255)) -> bytes:
@@ -126,6 +125,13 @@ def _node_map_api(app: SevenDays) -> FastAPI:
         map_annotation_creator_name=creator_name,
     )
     return api
+
+
+def browser_map(root: Path) -> tuple[FastAPI, str]:
+    """Expose a temporary rendered save through the real node routes for Chromium."""
+    app = _app(root)
+    _tiles(app)
+    return _node_map_api(app), f"/api/node/apps/{app.name}/map"
 
 
 def _portal_map_api(service: ModWebService) -> FastAPI:
@@ -338,14 +344,10 @@ def test_internal_map_capability_survives_node_transport_and_selects_tab() -> No
     )
     restored = NodeAppEntry.from_mapping(entry.to_mapping())
     assert restored.supports_map and restored.map_url is None
-    request = Request({"type": "http", "query_string": b"tab=map"})
-    assert ModWebPageHandlersMixin._requested_app_tab_id(
-        request=request, app_entry=restored, can_manage_app=False,
-    ) == "map"
-    context = ModWebAppTabContext(app_name=restored.name, app_scope="sevendays", supports_map=True)
-    tabs = ModWebService()._additional_app_tab_definitions(context=context, is_detail_page=True)
-    assert "map" in {tab.tab_id for tab in tabs}
-    assert not replace(restored, supports_map=False).supports_map
+    for level in (Power_Level.visitor, Power_Level.user):
+        assert "map" in {tab.id for tab in workspace_tabs(restored, level)}
+        external = replace(restored, supports_map=False, map_url="https://map.example")
+        assert "map" not in {tab.id for tab in workspace_tabs(external, level)}
 
 
 def test_public_links_do_not_advertise_map_support() -> None:
@@ -365,16 +367,16 @@ def test_concurrent_tile_requests_share_discovery_and_read_fresh_bytes(tmp_path:
     app = _app(tmp_path)
     root = _tiles(app)
     with patch.object(SevenDaysMap, "load", wraps=SevenDaysMap.load) as discover:
-        manifest = app.map_provider.manifest()
+        world = _world(app)
         with ThreadPoolExecutor(max_workers=8) as workers:
             responses = list(workers.map(
-                lambda _: app.map_provider.tile(manifest.initial_world_name, 4, "-2_-4.png"), range(64),
+                lambda _: app.map_provider.tile(world, 4, "-2_-4.png"), range(64),
             ))
         assert discover.call_count == 1
         assert all(response[0] == _png() for response in responses)
         replacement = _png((15, 50, 170, 255))
         (root / "4" / "-2" / "3.png").write_bytes(replacement)
-        assert app.map_provider.tile(manifest.initial_world_name, 4, "-2_-4.png")[0] == replacement
+        assert app.map_provider.tile(world, 4, "-2_-4.png")[0] == replacement
         assert discover.call_count == 2
 
 
@@ -439,6 +441,9 @@ def test_cached_map_cannot_follow_a_replaced_root_link(tmp_path: Path) -> None:
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="outside"):
         rendered.read_tile(zoom=4, tile_name="-2_-4.png")
+    assert app.map_provider.manifest().readiness is MapReadiness.WAITING_FOR_TILES
+    with pytest.raises(FileNotFoundError):
+        app.map_provider.validate_world(rendered.world_id)
 
 
 def test_tile_index_is_bounded_shared_and_reuses_validated_pngs(tmp_path: Path) -> None:

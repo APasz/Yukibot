@@ -50,7 +50,9 @@
         <a
           href={capability.href}
           onclick={(event) => navigate(event, capability)}
-          title={capability.popout_href ? 'Shift-click opens the chat popout.' : undefined}
+          title={capability.popout_href
+            ? `Shift-click opens the ${capability.label.toLowerCase()} popout.`
+            : undefined}
         >
           <Icon name={capabilityIcons.get(capability.id) ?? 'folder'} />{capability.label}
         </a>
