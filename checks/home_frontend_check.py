@@ -324,16 +324,17 @@ def test_legacy_utilities_keep_their_query(
 ) -> None:
     client, _ = home
     response = client.get(
-        "/mod-web?utility=discord_time&foo=bar", follow_redirects=False
+        "/mod-web?utility=unit_converter&foo=bar", follow_redirects=False
     )
     assert response.status_code == 303
     assert (
         response.headers["location"]
-        == "/mod-web/legacy-utilities?utility=discord_time&foo=bar"
+        == "/mod-web/legacy-utilities?utility=unit_converter&foo=bar"
     )
-    drinks = client.get("/mod-web?utility=standard_drinks&foo=bar", follow_redirects=False)
-    assert drinks.status_code == 303
-    assert drinks.headers["location"] == "/mod-web/settings?utility=standard_drinks&foo=bar"
+    for utility in ("standard_drinks", "currency", "discord_time"):
+        result = client.get(f"/mod-web?utility={utility}&foo=bar", follow_redirects=False)
+        assert result.status_code == 303
+        assert result.headers["location"] == f"/mod-web/settings?utility={utility}&foo=bar"
 
 
 def test_cache_round_trip_is_private_and_bound_to_the_api_origin(

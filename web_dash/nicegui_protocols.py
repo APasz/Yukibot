@@ -18,7 +18,6 @@ from .runtime_imports import (
     Html,
     Input,
     Label,
-    MutableMapping,
     ParamSpec,
     Protocol,
     ScrollArea,
@@ -80,16 +79,6 @@ class ModWebRefreshable(Protocol[RefreshableParams, RefreshableReturn]):
 class ModWebValueContainer(Protocol):
     @property
     def value(self) -> object: ...
-
-
-class ModWebValueSetter(ModWebValueContainer, Protocol):
-    _props: MutableMapping[str, object]
-
-    def set_value(self, value: object) -> None: ...
-
-    def props(self, *args: object, **kwargs: object) -> "ModWebValueSetter": ...
-
-    def classes(self, *args: object, **kwargs: object) -> "ModWebValueSetter": ...
 
 
 class ModWebEventArgumentsContainer(Protocol):
@@ -162,10 +151,6 @@ class ModWebUi(Protocol):
     def teleport(self, to: str) -> "Element": ...
 
     def input(self, *args: object, **kwargs: object) -> "Input": ...
-
-    def date(self, *args: object, **kwargs: object) -> ModWebValueSetter: ...
-
-    def time(self, *args: object, **kwargs: object) -> ModWebValueSetter: ...
 
     def textarea(self, *args: object, **kwargs: object) -> "Textarea": ...
 
@@ -279,7 +264,6 @@ __all__: tuple[str, ...] = (
     "ModWebRunnerUi",
     "ModWebUi",
     "ModWebValueContainer",
-    "ModWebValueSetter",
     "RefreshableFunction",
     "RefreshableParams",
     "RefreshableReturn",

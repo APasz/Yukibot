@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { getAbortSignal, untrack } from 'svelte';
+  import FieldError from './FieldError.svelte';
   import Icon from './Icon.svelte';
+  import { api, readSignal } from './api';
+  import { pause } from './async';
   import { observePopoverPosition } from './popover';
+  import { settingsData } from './user-settings-api';
   import type { UserSettingsTimezoneOption } from './user-settings';
 
   let {
@@ -9,20 +13,21 @@
     labelledby,
     describedby,
     value = $bindable(),
-    options,
-    status,
+    error,
+    unavailable = $bindable(false),
     disabled = false,
   }: {
     id: string;
     labelledby: string;
-    describedby: string;
+    describedby?: string;
     value: string;
-    options: readonly UserSettingsTimezoneOption[];
-    status: 'loading' | 'ready' | 'unavailable';
+    error?: string;
+    unavailable?: boolean;
     disabled?: boolean;
   } = $props();
 
   const ids = $props.id();
+  const errorId = `${ids}-error`;
   const listId = `${ids}-suggestions`;
   let control: HTMLDivElement;
   let input: HTMLInputElement;
@@ -30,7 +35,39 @@
   let open = $state(false);
   let side = $state<'north' | 'south'>('south');
   let activeIndex = $state(-1);
+  let pendingSelection: 'first' | 'last' | undefined;
+  let result = $state.raw<{
+    query: string;
+    options: UserSettingsTimezoneOption[];
+    minute: number;
+  }>();
+  const current = $derived(result?.query === value ? result : undefined);
+  const options = $derived(current?.options ?? []);
+  const status = $derived(current ? 'ready' : unavailable ? 'unavailable' : 'loading');
   const activeId = $derived(open && options[activeIndex] ? `${listId}-${activeIndex}` : undefined);
+
+  $effect(() => {
+    const query = value;
+    unavailable = false;
+    if (!open || current) return;
+    const signal = getAbortSignal();
+    async function search() {
+      await pause(180, signal);
+      if (signal.aborted) return;
+      try {
+        const matches = settingsData(
+          await api.GET('/api/user-settings/timezones', {
+            params: { query: { query } },
+            signal: readSignal(signal, 15000),
+          }),
+        );
+        if (!signal.aborted) result = { query, options: matches, minute: currentMinute() };
+      } catch {
+        if (!signal.aborted) unavailable = true;
+      }
+    }
+    void search();
+  });
 
   function position(): void {
     const viewport = window.visualViewport;
@@ -58,8 +95,14 @@
     popup.style.top = `${side === 'north' ? bounds.top - popup.getBoundingClientRect().height : bounds.bottom}px`;
   }
 
+  function currentMinute() {
+    return Math.floor(Date.now() / 60_000);
+  }
+
   function show(): void {
     if (disabled || open) return;
+    // Offset labels in the catalogue are current to the minute.
+    if (result && result.minute !== currentMinute()) result = undefined;
     activeIndex = -1;
     input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     popup.showPopover();
@@ -71,6 +114,7 @@
     if (open) popup.hidePopover();
     open = false;
     activeIndex = -1;
+    pendingSelection = undefined;
   }
 
   function select(option: UserSettingsTimezoneOption): void {
@@ -87,13 +131,16 @@
       case 'ArrowUp':
         event.preventDefault();
         show();
-        if (!event.altKey && options.length)
+        if (event.altKey) break;
+        if (options.length)
           activeIndex =
             event.key === 'ArrowDown'
               ? Math.min(activeIndex + 1, options.length - 1)
               : activeIndex < 0
                 ? options.length - 1
                 : Math.max(0, activeIndex - 1);
+        else if (status === 'loading')
+          pendingSelection = event.key === 'ArrowDown' ? 'first' : 'last';
         break;
       case 'Enter': {
         if (!open) return;
@@ -119,7 +166,10 @@
     options;
     status;
     untrack(() => {
-      activeIndex = -1;
+      if (pendingSelection && options.length)
+        activeIndex = pendingSelection === 'first' ? 0 : options.length - 1;
+      else activeIndex = -1;
+      if (status !== 'loading') pendingSelection = undefined;
       popup.scrollTop = 0;
       if (open) position();
     });
@@ -158,7 +208,8 @@
     type="text"
     role="combobox"
     aria-labelledby={labelledby}
-    aria-describedby={describedby}
+    aria-describedby={error ? errorId : describedby}
+    aria-invalid={!!error}
     aria-autocomplete="list"
     aria-controls={listId}
     aria-expanded={open}
@@ -173,6 +224,7 @@
     onclick={show}
     oninput={() => {
       activeIndex = -1;
+      pendingSelection = undefined;
       show();
     }}
     onkeydown={navigate}
@@ -180,6 +232,7 @@
       if (!(event.relatedTarget instanceof Node) || !control.contains(event.relatedTarget)) close();
     }}
   />
+  {#if error}<FieldError id={errorId} message={error} below={open && side === 'north'} />{/if}
   <button
     type="button"
     tabindex="-1"
@@ -206,7 +259,7 @@
   aria-label="Timezone suggestions"
   aria-busy={status === 'loading'}
 >
-  {#each options as option, index (option.value)}
+  {#each open ? options : [] as option, index (option.value)}
     <button
       id={`${listId}-${index}`}
       type="button"
@@ -244,6 +297,14 @@
     border: 0;
     background: transparent;
     color: var(--mod-muted);
+  }
+  :global(.field-cell) .timezone-control input {
+    border: 0;
+    padding-inline: 12px;
+    background: transparent;
+  }
+  :global(.field-cell) .timezone-control input:focus-visible:where(:not([aria-invalid='true'])) {
+    outline: none;
   }
   .timezone-control :global(.icon) {
     width: 14px;

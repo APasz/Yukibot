@@ -17,11 +17,11 @@ const units: readonly [Intl.RelativeTimeFormatUnit, number][] = [
   ['minute', 60],
 ];
 
-export function discordClock(use24Hour: boolean, locale?: string) {
+export function discordClock(use24Hour: boolean, locale?: string, timeZone?: string) {
   const time = clockFields(use24Hour);
   const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   const format = (options: Intl.DateTimeFormatOptions) =>
-    new Intl.DateTimeFormat(locale, options).format;
+    new Intl.DateTimeFormat(locale, { ...options, timeZone }).format;
   const formats = {
     t: format(time),
     T: format({ ...time, second: '2-digit' }),

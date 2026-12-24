@@ -1,5 +1,18 @@
 <script module lang="ts">
+  import { tick } from 'svelte';
+
   export const calculatorDebounceMs = 150;
+
+  /** A settings write temporarily disables the focused control. Respect focus moved meanwhile. */
+  export async function restoreFocus(control: Element | null) {
+    await tick();
+    if (
+      control instanceof HTMLElement &&
+      control.isConnected &&
+      document.activeElement === document.body
+    )
+      control.focus();
+  }
 </script>
 
 <script lang="ts">

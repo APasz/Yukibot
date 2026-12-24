@@ -13,6 +13,7 @@
   const calculators = {
     standard_drinks: () => import('./standard-drinks/StandardDrinksDialog.svelte'),
     currency: () => import('./currency/CurrencyDialog.svelte'),
+    discord_time: () => import('./discord-time/DiscordTimeDialog.svelte'),
   } satisfies Record<NonNullable<Utility['dialog']>, () => Promise<unknown>>;
 
   let accountNav = $state<HTMLElement>();
@@ -36,7 +37,7 @@
     pageTitle,
     notificationCenter,
     notificationContent,
-    onPinsSaved,
+    onSettingsSaved,
   }: {
     identity: Identity | null;
     deployment?: Deployment | null;
@@ -48,7 +49,7 @@
     pageTitle?: string;
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
-    onPinsSaved?: SettingsSaved;
+    onSettingsSaved?: SettingsSaved;
   } = $props();
   let avatarUri = $derived(identity?.avatar_uri);
   const center = $derived(notificationCenter ?? notificationsFor(identity?.user_id ?? null));
@@ -339,7 +340,7 @@
 </div>
 {#if activeDialog?.dialog}
   {#await calculators[activeDialog.dialog]() then { default: Calculator }}
-    <Calculator {onPinsSaved} onclose={() => (activeDialog = undefined)} />
+    <Calculator {onSettingsSaved} onclose={() => (activeDialog = undefined)} />
   {:catch}
     <Dialog title={activeDialog.label} onclose={() => (activeDialog = undefined)}>
       <p role="alert">Couldn’t load the calculator. Check your connection and reopen it.</p>

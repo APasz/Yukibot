@@ -16,6 +16,7 @@ from timezones import require_timezone, utc_offset_text
 
 MAX_TIME_INPUT_LENGTH = 96
 type TimeInputMode = Literal["exact", "relative"]
+type TimeInputKind = Literal["wall", "zoned", "epoch", "duration"]
 
 
 class TimestampStyle(StrEnum):
@@ -37,19 +38,18 @@ class TimestampStyle(StrEnum):
 class TimestampFormat:
     style: TimestampStyle
     label: str
-    pattern: str
 
 
 TIMESTAMP_FORMATS = (
-    TimestampFormat(TimestampStyle.SHORT_TIME, "Short Time", "HH:MM"),
-    TimestampFormat(TimestampStyle.LONG_TIME, "Long Time", "HH:MM:SS"),
-    TimestampFormat(TimestampStyle.SHORT_DATE, "Short Date", "DD/MM/YYYY"),
-    TimestampFormat(TimestampStyle.LONG_DATE, "Long Date", "Mon DD YYYY"),
-    TimestampFormat(TimestampStyle.DATE_TIME, "Long Date / Short Time", "Mon DD YYYY HH:MM"),
-    TimestampFormat(TimestampStyle.FULL_DATE_TIME, "Full Date / Short Time", "Day Mon DD YYYY HH:MM"),
-    TimestampFormat(TimestampStyle.SHORT_DATE_TIME, "Short Date / Short Time", "YYYY-MM-DD HH:MM"),
-    TimestampFormat(TimestampStyle.SHORT_DATE_MEDIUM_TIME, "Short Date / Medium Time", "YYYY-MM-DD HH:MM:SS"),
-    TimestampFormat(TimestampStyle.RELATIVE, "Relative Time", "in 2 hours"),
+    TimestampFormat(TimestampStyle.SHORT_TIME, "Short time"),
+    TimestampFormat(TimestampStyle.LONG_TIME, "Long time"),
+    TimestampFormat(TimestampStyle.SHORT_DATE, "Short date"),
+    TimestampFormat(TimestampStyle.LONG_DATE, "Long date"),
+    TimestampFormat(TimestampStyle.DATE_TIME, "Date & time"),
+    TimestampFormat(TimestampStyle.FULL_DATE_TIME, "Full date & time"),
+    TimestampFormat(TimestampStyle.SHORT_DATE_TIME, "Short date & time"),
+    TimestampFormat(TimestampStyle.SHORT_DATE_MEDIUM_TIME, "Date & seconds"),
+    TimestampFormat(TimestampStyle.RELATIVE, "Relative time"),
 )
 DISCORD_TIMESTAMP_RE = re.compile(rf"<t:(?P<unix>-?\d+)(?::(?P<style>[{''.join(TimestampStyle)}]))?>")
 
@@ -102,8 +102,8 @@ def _integer(text: str) -> int:
     return int(text.replace(",", "").replace("_", ""))
 
 
-def _absolute(value: str, default_zone: tzinfo) -> datetime:
-    """Parse a DMY, zoned clock, ISO date/time or Unix epoch, in that order."""
+def _absolute(value: str) -> datetime | int:
+    """Keep wall times naive until the caller supplies the default timezone."""
     dmy = _DMY.fullmatch(value)
     if match := dmy or _ZONED.fullmatch(value):
         if dmy:
@@ -115,7 +115,7 @@ def _absolute(value: str, default_zone: tzinfo) -> datetime:
                 raise ValueError("Specify one timezone for a clock followed by a date.")
         zone = match["tz"] or (None if dmy else match["zone"])
         wall = date.replace(hour=int(match["h"] or 0), minute=int(match["mi"] or 0), second=int(match["s"] or 0))
-        return _localise(wall, require_timezone(zone) if zone else default_zone)
+        return _localise(wall, require_timezone(zone)) if zone else wall
 
     # fromisoformat accepts any one-character separator, even a digit in an epoch.
     if iso := _ISO.fullmatch(value):
@@ -124,10 +124,9 @@ def _absolute(value: str, default_zone: tzinfo) -> datetime:
         except ValueError:
             pass  # An eight-digit number may still be an epoch.
         else:
-            zone = require_timezone(iso["tz"]) if iso["tz"] else default_zone
-            return _localise(wall, zone)
+            return _localise(wall, require_timezone(iso["tz"])) if iso["tz"] else wall
     if _EPOCH.fullmatch(value):
-        return (_UNIX_EPOCH + timedelta(seconds=_integer(value))).astimezone(default_zone)
+        return _integer(value)
     raise ValueError("Enter an exact date and time or Unix epoch.")
 
 
@@ -217,37 +216,80 @@ def round_wallclock(value: datetime, unit: RoundingUnit) -> datetime:
     return value if target == wall else _localise(target, zone)
 
 
-def calculate_time(
-    value: str, *, mode: TimeInputMode | Literal["auto"], timezone_name: str,
+@dataclass(frozen=True, slots=True)
+class ResolvedTime:
+    target: datetime
+    kind: TimeInputKind
+
+
+class InvalidDefaultTimezone(ValueError):
+    """The selected timezone is invalid, as distinct from a zone in the input text."""
+
+
+def _default_zone(zone: str | tzinfo) -> tzinfo:
+    if isinstance(zone, tzinfo):
+        return zone
+    try:
+        return require_timezone(zone)
+    except ValueError as error:
+        raise InvalidDefaultTimezone(str(error)) from error
+
+
+def resolve_time(
+    value: str, *, mode: TimeInputMode | Literal["auto"], zone: str | tzinfo,
     reference: datetime, rounding: RoundingUnit | None = None,
-) -> datetime:
-    """Resolve a timezone-aware target without consulting a clock or writing preferences."""
+) -> ResolvedTime:
+    """Classify the input once and consult the default zone only when needed."""
     text = value.strip()
-    if not text or len(value) > MAX_TIME_INPUT_LENGTH:
+    if len(value) > MAX_TIME_INPUT_LENGTH:
         raise ValueError(f"Enter a time of up to {MAX_TIME_INPUT_LENGTH} characters.")
     if reference.utcoffset() is None:
         raise ValueError("Expected a timezone-aware reference time.")
-    zone = require_timezone(timezone_name)
-    sign = -1 if text.startswith("-") else 1
-    unsigned = text[1:] if text.startswith(("-", "+")) else text
-    duration = unsigned.strip().lower()
-    if mode == "auto":
-        is_duration = _COLON_DURATION.fullmatch(duration) or _DURATION_TOKEN.match(duration)
-        mode = "relative" if is_duration and not _ISO.fullmatch(text) else "exact"
+    duration = ""
+    if mode != "exact":
+        unsigned = text[1:] if text.startswith(("-", "+")) else text
+        duration = unsigned.strip().lower()
+        if mode == "auto":
+            is_duration = _COLON_DURATION.fullmatch(duration) or _DURATION_TOKEN.match(duration)
+            mode = "relative" if is_duration and not _ISO.fullmatch(text) else "exact"
+    kind: TimeInputKind
     try:
-        if mode == "relative":
-            target = _relative(duration, sign, reference.astimezone(zone))
-        elif mode == "exact":
-            target = _absolute(text, zone)
+        if mode == "exact":
+            parsed = _absolute(text)
+            if isinstance(parsed, int):
+                kind = "epoch"
+                target = (_UNIX_EPOCH + timedelta(seconds=parsed)).astimezone(_default_zone(zone))
+            elif parsed.tzinfo is None:
+                kind = "wall"
+                target = _localise(parsed, _default_zone(zone))
+            else:
+                kind = "zoned"
+                target = parsed
+        elif mode == "relative":
+            kind = "duration"
+            sign = -1 if text.startswith("-") else 1
+            target = _relative(duration, sign, reference.astimezone(_default_zone(zone)))
         else:
             raise ValueError("Unknown time input mode.")
         if rounding is not None:
             target = round_wallclock(target, rounding)
         # Validate the UTC instant at the date limits and floor fractional seconds even before 1970.
         instant = target.astimezone(UTC)
-        return instant.replace(microsecond=0).astimezone(target.tzinfo) if instant.microsecond else target
+        if instant.microsecond:
+            target = instant.replace(microsecond=0).astimezone(target.tzinfo)
+        return ResolvedTime(target, kind)
     except (OverflowError, OSError) as error:
         raise ValueError(_RANGE_ERROR) from error
+
+
+def calculate_time(
+    value: str, *, mode: TimeInputMode | Literal["auto"], timezone_name: str,
+    reference: datetime, rounding: RoundingUnit | None = None,
+) -> datetime:
+    """Validate the command's timezone option even when the input supplies its own."""
+    return resolve_time(
+        value, mode=mode, zone=require_timezone(timezone_name), reference=reference, rounding=rounding,
+    ).target
 
 
 def _long_date(target: datetime) -> str:
@@ -257,7 +299,7 @@ def _long_date(target: datetime) -> str:
 def timestamp_preview(
     target: datetime, style: TimestampStyle, *, use_24_hour_time: bool, now_epoch: int,
 ) -> str:
-    """English preview for the legacy dialog and chat before the browser localises it."""
+    """English chat preview before the browser localises it."""
     if style is TimestampStyle.RELATIVE:
         delta = int(target.timestamp()) - now_epoch
         for size, unit in (

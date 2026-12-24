@@ -52,6 +52,11 @@ def test_command_and_exact_inputs_resolve_to_the_same_instant(value: str) -> Non
     assert calculate_time(value, mode="auto", timezone_name="Melbourne", reference=_START) == _START
 
 
+def test_command_rejects_an_invalid_zone_option_even_with_an_inline_offset() -> None:
+    with pytest.raises(ValueError, match="IANA"):
+        calculate_time("2026-10-03T09:00Z", mode="auto", timezone_name="Fake/City", reference=_START)
+
+
 def test_epoch_zero_negative_and_midnight() -> None:
     assert resolve("0").timestamp() == 0
     assert resolve("-1").timestamp() == -1

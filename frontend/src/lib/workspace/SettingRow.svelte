@@ -56,7 +56,7 @@
 
 <section
   data-setting={item.key}
-  class="setting"
+  class="setting validated-fields"
   class:changed
   data-editor={hints.editor}
   data-invalid={error ? '' : undefined}
@@ -269,25 +269,9 @@
   .setting:has(:global(.field-error)) .note[role='alert'] {
     display: none;
   }
-  .setting[data-invalid] .control > :global(.picker),
-  .setting :global(:is(input, textarea, select)[aria-invalid='true']) {
+  .setting[data-invalid] .control > :global(.picker) {
     outline: 2px solid var(--mod-negative);
     outline-offset: -2px;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .setting :global(:is(input, textarea)[aria-invalid='true']) {
-      animation: shake 240ms ease-out;
-    }
-  }
-  @keyframes shake {
-    20%,
-    60% {
-      transform: translateX(-3px);
-    }
-    40%,
-    80% {
-      transform: translateX(3px);
-    }
   }
   .details {
     display: grid;

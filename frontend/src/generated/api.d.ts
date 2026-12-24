@@ -2415,7 +2415,7 @@ export interface components {
              */
             new_tab: boolean;
             /** Dialog */
-            dialog?: ("standard_drinks" | "currency") | null;
+            dialog?: ("standard_drinks" | "currency" | "discord_time") | null;
         };
         /** CapacityEdit */
         CapacityEdit: {
@@ -3058,10 +3058,20 @@ export interface components {
              * Format: date-time
              */
             reference: string;
+            /**
+             * Reference Date
+             * Format: date
+             */
+            reference_date: string;
+            /** Next Midnight */
+            next_midnight: number | null;
             /** Local Time */
             local_time: string;
             /** Timezone Name */
             timezone_name: string;
+            /** Timezone Code */
+            timezone_code: string;
+            input_kind: components["schemas"]["TimeInputKind"];
             /** Epoch */
             epoch: number;
             /** Tokens */
@@ -6547,14 +6557,14 @@ export interface components {
             values: components["schemas"]["NodeThresholds"];
         };
         /** @enum {string} */
+        TimeInputKind: "wall" | "zoned" | "epoch" | "duration";
+        /** @enum {string} */
         TimeInputMode: "exact" | "relative";
         /** TimestampFormat */
         TimestampFormat: {
             style: components["schemas"]["TimestampStyle"];
             /** Label */
             label: string;
-            /** Pattern */
-            pattern: string;
         };
         /**
          * TimestampStyle

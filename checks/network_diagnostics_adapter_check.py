@@ -72,20 +72,18 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
     utilities = {link.label: link.href for link in account.utilities}
     icons = user_plate_action_icons_by_label()
     assert all(link.icon == icons[link.label] for link in account.utilities)
-    assert utilities["Discord Time"] == "/mod-web?utility=discord_time"
     assert utilities["Log out"] == "/auth/logout"
-    for label, dialog in (("Standard drinks", "standard_drinks"), ("Currency", "currency")):
+    for label, dialog in (("Standard drinks", "standard_drinks"), ("Currency", "currency"), ("Discord Time", "discord_time")):
         link = next(link for link in account.utilities if link.label == label)
         assert link.dialog == dialog and not link.new_tab
         assert link.href == f"/mod-web/settings?utility={dialog}"
-    assert next(link for link in account.utilities if link.label == "Discord Time").new_tab
     assert not next(link for link in account.utilities if link.label == "Log out").new_tab
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
     assert ("Mirrors" in utilities) == (level >= Power_Level.user)
 
 
 @pytest.mark.parametrize("requested", [
-    "discord_time", "settings", "standard_drinks", "currency", "log_out", "install_app", "unknown",
+    "unit_converter", "discord_time", "settings", "standard_drinks", "currency", "log_out", "install_app", "unknown",
 ])
 def test_standalone_utility_links_only_open_requested_panels(requested: str) -> None:
     service = ModWebService()
@@ -96,13 +94,12 @@ def test_standalone_utility_links_only_open_requested_panels(requested: str) -> 
         patch.object(config, "INDEV", False),
         patch.object(service, "_user_has_level", return_value=False),
         patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
-        patch.object(service, "_build_time_formatter_panel", return_value=opener),
-        patch.object(service, "_build_unit_converter_panel"),
+        patch.object(service, "_build_unit_converter_panel", return_value=opener),
     ):
         service._render_user_utility_launcher(
             ui=cast(ModWebRouteUi, browser_ui), user=user, requested_utility=requested
         )
-    if requested == "discord_time":
+    if requested == "unit_converter":
         browser_ui.timer.assert_called_once_with(0, opener, once=True)
     else:
         browser_ui.timer.assert_not_called()

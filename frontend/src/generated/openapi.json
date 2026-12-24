@@ -7501,7 +7501,8 @@
                 "type": "string",
                 "enum": [
                   "standard_drinks",
-                  "currency"
+                  "currency",
+                  "discord_time"
                 ]
               },
               {
@@ -9237,13 +9238,11 @@
           "value": {
             "type": "string",
             "maxLength": 96,
-            "minLength": 1,
             "title": "Value"
           },
           "timezone_name": {
             "type": "string",
             "maxLength": 128,
-            "minLength": 1,
             "title": "Timezone Name"
           },
           "rounding_unit": {
@@ -9285,6 +9284,22 @@
             "format": "date-time",
             "title": "Reference"
           },
+          "reference_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Reference Date"
+          },
+          "next_midnight": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Midnight"
+          },
           "local_time": {
             "type": "string",
             "title": "Local Time"
@@ -9292,6 +9307,13 @@
           "timezone_name": {
             "type": "string",
             "title": "Timezone Name"
+          },
+          "timezone_code": {
+            "type": "string",
+            "title": "Timezone Code"
+          },
+          "input_kind": {
+            "$ref": "#/components/schemas/TimeInputKind"
           },
           "epoch": {
             "type": "integer",
@@ -9311,8 +9333,12 @@
         "type": "object",
         "required": [
           "reference",
+          "reference_date",
+          "next_midnight",
           "local_time",
           "timezone_name",
+          "timezone_code",
+          "input_kind",
           "epoch",
           "tokens"
         ],
@@ -19743,6 +19769,15 @@
         ],
         "title": "ThresholdEdit"
       },
+      "TimeInputKind": {
+        "type": "string",
+        "enum": [
+          "wall",
+          "zoned",
+          "epoch",
+          "duration"
+        ]
+      },
       "TimeInputMode": {
         "type": "string",
         "enum": [
@@ -19758,17 +19793,12 @@
           "label": {
             "type": "string",
             "title": "Label"
-          },
-          "pattern": {
-            "type": "string",
-            "title": "Pattern"
           }
         },
         "type": "object",
         "required": [
           "style",
-          "label",
-          "pattern"
+          "label"
         ],
         "title": "TimestampFormat"
       },

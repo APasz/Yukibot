@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { observePopoverPosition, positionTooltip, showTooltip } from '../popover';
+  import { observePopoverPosition, positionTooltip, showTooltip } from './popover';
 
-  let { id, message }: { id: string; message: string } = $props();
+  let { id, message, below = false }: { id: string; message: string; below?: boolean } = $props();
   let hint: HTMLDivElement;
   let anchor = $state<HTMLElement>();
 
@@ -9,7 +9,7 @@
     const input = node.parentElement?.querySelector<HTMLElement>(
       `[aria-describedby~="${CSS.escape(id)}"]`,
     );
-    if (!input) throw new Error('Missing control for setting error ' + id);
+    if (!input) throw new Error('Missing control for field error ' + id);
     const trigger = input.closest<HTMLElement>('.selection-row') ?? input;
     const listeners = new AbortController();
     const { signal } = listeners;
@@ -43,12 +43,13 @@
   $effect(() => {
     const input = anchor;
     if (!input) return;
+    const preferBelow = below;
     const entry = hint.closest('.line')?.querySelector('.entry');
     return observePopoverPosition(hint, input, () => {
       // Stacked rows place Saved and Undo directly above the input.
       const stacked =
         entry && entry.getBoundingClientRect().bottom <= input.getBoundingClientRect().top;
-      positionTooltip(hint, input, !stacked);
+      positionTooltip(hint, input, !stacked && !preferBelow);
     });
   });
 </script>

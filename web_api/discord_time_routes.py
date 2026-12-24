@@ -1,10 +1,11 @@
 """Account defaults and stateless Discord timestamp calculations."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from _async_utils import run_blocking
@@ -12,11 +13,13 @@ from discord_time import (
     MAX_TIME_INPUT_LENGTH,
     ROUNDING_LABELS,
     TIMESTAMP_FORMATS,
+    InvalidDefaultTimezone,
     RoundingUnit,
+    TimeInputKind,
     TimeInputMode,
     TimestampFormat,
     TimestampStyle,
-    calculate_time,
+    resolve_time,
 )
 from timezones import MAX_TIMEZONE_LENGTH, timezone_name
 
@@ -34,8 +37,8 @@ class DiscordTimeConfiguration:
 
 class DiscordTimeRequest(BaseModel, extra="forbid", frozen=True):
     mode: TimeInputMode
-    value: Annotated[str, Field(min_length=1, max_length=MAX_TIME_INPUT_LENGTH)]
-    timezone_name: Annotated[str, Field(min_length=1, max_length=MAX_TIMEZONE_LENGTH)]
+    value: Annotated[str, Field(max_length=MAX_TIME_INPUT_LENGTH)]
+    timezone_name: Annotated[str, Field(max_length=MAX_TIMEZONE_LENGTH)]
     rounding_unit: RoundingUnit | None = None
     reference: AwareDatetime | None = None
 
@@ -51,8 +54,12 @@ class DiscordTimeRequest(BaseModel, extra="forbid", frozen=True):
 @dataclass(frozen=True, slots=True)
 class DiscordTimeResult:
     reference: datetime
+    reference_date: date
+    next_midnight: int | None
     local_time: str
     timezone_name: str
+    timezone_code: str
+    input_kind: TimeInputKind
     epoch: int
     tokens: dict[TimestampStyle, str]
 
@@ -76,18 +83,35 @@ def create_discord_time_router(backend: ProfileUtilityBackend | None = None) -> 
     async def calculate(payload: DiscordTimeRequest) -> DiscordTimeResult:
         reference = payload.reference or datetime.now(UTC)
         try:
-            target = calculate_time(
-                payload.value, mode=payload.mode, timezone_name=payload.timezone_name,
+            resolved = resolve_time(
+                payload.value, mode=payload.mode, zone=payload.timezone_name,
                 reference=reference, rounding=payload.rounding_unit,
             )
+            target = resolved.target
+            reference_date = reference.astimezone(target.tzinfo).date()
+            next_midnight = None
+            if reference_date < date.max:
+                tomorrow = reference_date + timedelta(days=1)
+                next_midnight = int(datetime.combine(tomorrow, time.min, tzinfo=target.tzinfo).timestamp())
+        except OverflowError as error:
+            raise HTTPException(422, "Reference is outside the supported date range.") from error
+        except InvalidDefaultTimezone as error:
+            raise RequestValidationError([
+                {"loc": ("body", "timezone_name"), "type": "value_error", "msg": str(error)},
+            ]) from error
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         epoch = int(target.timestamp())
+        name = timezone_name(target.tzinfo)
         return DiscordTimeResult(
             reference=reference,
+            reference_date=reference_date,
+            next_midnight=next_midnight,
             # The default serializer truncates historical IANA offsets containing seconds.
             local_time=target.isoformat(),
-            timezone_name=timezone_name(target.tzinfo),
+            timezone_name=name,
+            timezone_code=target.tzname() or name,
+            input_kind=resolved.kind,
             epoch=epoch,
             tokens={style: style.token(epoch) for style in TimestampStyle},
         )

@@ -1,6 +1,6 @@
 <script lang="ts">
   import SettingSlider from './SettingSlider.svelte';
-  import SettingError from './SettingError.svelte';
+  import FieldError from '../FieldError.svelte';
   import { untrack } from 'svelte';
   import { initialValue, type Setting, type EditValues } from './settings';
   import {
@@ -194,7 +194,7 @@
           oninput={(event) => override(enemy, event.currentTarget.valueAsNumber)}
         />%
         {#if inputError && errorId}
-          <SettingError id={errorId} message={inputError} />
+          <FieldError id={errorId} message={inputError} />
         {/if}
       </div>
       <div class="quick" role="group" aria-label={label}>

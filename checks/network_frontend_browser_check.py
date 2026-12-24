@@ -53,7 +53,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
         level_tone="red",
         utilities=(
             BrowserUtilityLink(
-                label="Discord Time", href="/mod-web?utility=discord_time", new_tab=True
+                label="Unit converter", href="/mod-web?utility=unit_converter", new_tab=True
             ),
         ),
     )
@@ -211,14 +211,14 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(page.get_by_text("Root", exact=True)).to_be_visible()
             expect(account.locator("img")).to_be_visible()
             page.get_by_label("Utilities", exact=True).click()
-            expect(page.get_by_role("link", name="Discord Time")).to_have_attribute(
-                "href", "/mod-web?utility=discord_time"
+            expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
+                "href", "/mod-web?utility=unit_converter"
             )
-            expect(page.get_by_role("link", name="Discord Time")).to_have_attribute(
+            expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
                 "target", "_blank"
             )
             page.keyboard.press("Escape")
-            expect(page.get_by_role("link", name="Discord Time")).not_to_be_visible()
+            expect(page.get_by_role("link", name="Unit converter")).not_to_be_visible()
             screenshot("empty")
 
             if monitored_app is None:

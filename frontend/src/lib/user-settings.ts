@@ -6,7 +6,10 @@ type Schemas = components['schemas'];
 export type UserSettings = Schemas['ModWebUserSettings-Output'];
 export type UserSettingsConfiguration = Schemas['UserSettingsConfiguration'];
 export type UserSettingsProfile = UserSettingsConfiguration['profile'];
-export type SettingsSaved = (previousRevision: string, profile: UserSettingsProfile) => void;
+export type SettingsSaved = (
+  previousRevision: string,
+  saved: Schemas['UserSettingsSaveResult'],
+) => void;
 export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
 export type UserSettingsTimezoneOption = Schemas['TimezoneSelectionOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';

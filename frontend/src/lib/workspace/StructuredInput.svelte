@@ -5,7 +5,7 @@
   import { nullSliderStop } from './settings';
   import { moveEndpoint, type Endpoints } from './ranges';
   import SettingSlider from './SettingSlider.svelte';
-  import SettingError from './SettingError.svelte';
+  import FieldError from '../FieldError.svelte';
   import {
     choiceText,
     fieldActive,
@@ -259,7 +259,7 @@
         {/each}
       {/if}
       {#if inputError}
-        <SettingError
+        <FieldError
           id={errorId}
           message={parentLabel ? parentLabel + ' · ' + inputError : inputError}
         />

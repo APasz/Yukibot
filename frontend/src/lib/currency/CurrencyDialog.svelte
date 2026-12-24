@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { getAbortSignal, tick } from 'svelte';
-  import CalculatorDialog, { calculatorDebounceMs } from '../CalculatorDialog.svelte';
+  import { getAbortSignal } from 'svelte';
+  import CalculatorDialog, { calculatorDebounceMs, restoreFocus } from '../CalculatorDialog.svelte';
   import Icon from '../Icon.svelte';
   import { api, ApiError, readSignal, requireData, validatedData } from '../api';
   import { pause } from '../async';
@@ -18,7 +18,8 @@
     type QuoteRequest,
   } from './model';
 
-  let { onclose, onPinsSaved }: { onclose: () => void; onPinsSaved?: SettingsSaved } = $props();
+  let { onclose, onSettingsSaved }: { onclose: () => void; onSettingsSaved?: SettingsSaved } =
+    $props();
 
   let config = $state.raw<Configuration>();
   let profile = $derived(config?.profile);
@@ -110,21 +111,20 @@
     pinOperation = code;
     pinFailure = undefined;
     try {
-      const saved = await saveSettings({
-        revision,
-        values: { ...values, pinned_currencies: togglePin(pins, code) },
-      });
+      const saved = await saveSettings(
+        {
+          revision,
+          values: { ...values, pinned_currencies: togglePin(pins, code) },
+        },
+        onSettingsSaved,
+      );
       profile = saved.profile;
-      onPinsSaved?.(revision, saved.profile);
     } catch (error) {
       pinFailure = error;
     } finally {
       pinOperation = undefined;
     }
-    // Disabling and moving a focused button can return focus to the document.
-    await tick();
-    if (!pinFailure && button.isConnected && document.activeElement === document.body)
-      button.focus();
+    if (!pinFailure) await restoreFocus(button);
   }
 
   async function retry() {

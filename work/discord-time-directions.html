@@ -1,0 +1,965 @@
+<div id="yk-time" class="viz-carousel viz-dotted-background" aria-label="Discord Time dialog designs">
+  <section data-variant="All formats" aria-label="All formats">
+    <div class="yt-stage">
+      <article class="yt-sheet yt-list" role="dialog" aria-label="Discord Time">
+        <div data-editor></div>
+        <div class="yt-rows" aria-label="Timestamp formats">
+          <div class="yt-line yt-legend">
+            <span>Format</span><span>Preview</span><span>Discord code</span>
+          </div>
+          <div data-formats></div>
+        </div>
+      </article>
+    </div>
+  </section>
+  <section data-variant="Calendar" aria-label="Calendar" hidden>
+    <div class="yt-stage">
+      <article class="yt-sheet yt-planner" role="dialog" aria-label="Discord Time">
+        <div class="yt-split">
+          <div class="yt-month" data-exact>
+            <div class="yt-month-top">
+              <button type="button" data-do="back" aria-label="Previous month" data-icon="back"></button>
+              <strong data-month aria-live="polite"></strong>
+              <button type="button" data-do="forward" aria-label="Next month" data-icon="forward"></button>
+            </div>
+            <div class="yt-week"><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span></div>
+            <div class="yt-days" role="group" aria-label="Day of month"></div>
+            <div class="yt-shortcuts">
+              <button type="button" data-do="now">Now</button>
+              <button type="button" data-do="today">Today</button>
+              <button type="button" data-do="tomorrow">Tomorrow</button>
+            </div>
+          </div>
+          <div class="yt-duration-picker" data-duration hidden>
+            <div data-slot="duration"></div>
+            <div class="yt-presets" role="group" aria-label="Duration presets"></div>
+            <div data-slot="round"></div>
+          </div>
+          <div class="yt-fields">
+            <div class="yt-picked" data-date-label></div>
+            <div data-exact>
+              <label class="yt-field">
+                <span>Time</span>
+                <input aria-label="Time" data-key="clock" inputmode="text" maxlength="8" autocomplete="off">
+              </label>
+              <div class="yt-shortcuts">
+                <button type="button" data-move="-60">−1 h</button>
+                <button type="button" data-move="-15">−15 m</button>
+                <button type="button" data-move="15">+15 m</button>
+                <button type="button" data-move="60">+1 h</button>
+              </div>
+            </div>
+            <div data-duration hidden>
+              <div class="yt-field yt-readout"><span>Target time</span><strong data-target></strong></div>
+              <div class="yt-shortcuts">
+                <button type="button" data-do="refresh"><i data-icon="refresh"></i>Start from now</button>
+              </div>
+            </div>
+            <div data-slot="zone"></div>
+            <label class="yt-field yt-style">
+              <span>Format</span>
+              <span class="yt-select"><select data-key="style" aria-label="Format"></select><i data-icon="down"></i></span>
+            </label>
+          </div>
+        </div>
+        <div data-issue hidden role="alert"></div>
+        <div class="yt-large-result">
+          <span>Discord preview</span><strong aria-live="polite" data-out></strong>
+        </div>
+        <div data-output></div>
+      </article>
+    </div>
+  </section>
+  <section data-variant="Message preview" aria-label="Message preview" hidden>
+    <div class="yt-stage">
+      <article class="yt-sheet yt-message" role="dialog" aria-label="Discord Time">
+        <div data-editor></div>
+        <div class="yt-band">
+          <h3>Format</h3>
+          <label class="yt-check"><input type="checkbox" data-key="pair">Include relative time</label>
+        </div>
+        <div class="yt-tiles" role="group" aria-label="Choose a timestamp format"></div>
+        <div class="yt-band yt-viewer">
+          <h3>Preview<span> in</span></h3>
+          <div class="yt-select"><select data-key="viewer" aria-label="Preview timezone"></select><i data-icon="down"></i></div>
+          <button type="button" data-do="hours" aria-label="Switch hour cycle"></button>
+        </div>
+        <div class="yt-chat">
+          <span class="yt-avatar" data-icon="snow"></span>
+          <div>
+            <div class="yt-author">Yuki <span>Discord</span></div>
+            <div class="yt-bubble" aria-live="polite"><mark data-out></mark><span data-suffix> (<mark data-relative></mark>)</span></div>
+          </div>
+        </div>
+        <div data-output></div>
+      </article>
+    </div>
+  </section>
+</div>
+<template id="yt-top">
+  <header class="yt-title">
+    <h2><i data-icon="clock"></i>Discord Time</h2>
+    <span class="yt-offset"></span>
+    <button type="button" aria-label="Reset" data-do="reset"><i data-icon="undo"></i><span>Reset</span></button>
+    <button type="button" aria-label="Close Discord Time" data-do="close" data-icon="close"></button>
+  </header>
+  <div class="yt-tabs" role="group" aria-label="Time input">
+    <button type="button" data-mode="exact"><i data-icon="calendar"></i>Exact time</button>
+    <button type="button" data-mode="duration"><i data-icon="timer"></i>Duration</button>
+  </div>
+</template>
+<template id="yt-editor">
+  <div class="yt-entry">
+    <div data-exact>
+      <div class="yt-field">
+        <label data-for="exact">Date &amp; time</label>
+        <div class="yt-date-text">
+          <input data-key="exact" autocomplete="off" spellcheck="false" maxlength="96" placeholder="DD/MM/YYYY HH:MM or epoch">
+          <button type="button" data-do="pick" aria-label="Choose a date" data-icon="calendar"></button>
+          <input data-key="picker" aria-label="Choose a date" type="date" hidden>
+        </div>
+      </div>
+    </div>
+    <div data-duration data-slot="duration" hidden></div>
+    <div data-duration data-slot="round" hidden></div>
+    <div data-slot="zone"></div>
+  </div>
+  <div class="yt-shortcuts" data-exact>
+    <button type="button" data-do="now">Now</button>
+    <button type="button" data-move="60">+1 hour</button>
+    <button type="button" data-move="1440">+1 day</button>
+    <button type="button" data-do="morning">Tomorrow 09:00</button>
+  </div>
+  <div class="yt-shortcuts" data-duration hidden></div>
+  <div data-issue hidden role="alert"></div>
+</template>
+<template id="yt-zone">
+  <label class="yt-field">
+    <span>Timezone</span>
+    <span class="yt-select"><select data-key="zone" aria-label="Timezone"></select><i data-icon="down"></i></span>
+  </label>
+</template>
+<template id="yt-duration">
+  <label class="yt-field">
+    <span>From now</span>
+    <input data-key="duration" spellcheck="false" autocomplete="off" maxlength="96" placeholder="2h 30m">
+  </label>
+</template>
+<template id="yt-round">
+  <label class="yt-field">
+    <span>Round to nearest</span>
+    <span class="yt-select"><select data-key="round" aria-label="Round to nearest">
+      <option value="S">Second</option><option value="MI">Minute</option><option value="H">Hour</option>
+      <option value="D">Day</option><option value="W">Week</option><option value="MO">Month</option><option value="Y">Year</option>
+    </select><i data-icon="down"></i></span>
+  </label>
+</template>
+<template id="yt-output">
+  <div class="yt-copybar">
+    <div><span>Discord code</span><code data-code></code></div>
+    <button type="button" data-do="copy"><i data-icon="copy"></i><span>Copy timestamp</span></button>
+  </div>
+</template>
+<style>
+#yk-time .yt-stage {
+  --yt-paper:light-dark(#ffffff,#08080a);
+  --yt-bar:light-dark(#f4f4f7,#101014);
+  --yt-line:light-dark(#dadbe2,#27272a);
+  --yt-strong:light-dark(#bebfc9,#3f3f46);
+  --yt-ink:light-dark(#191922,#f4f4f5);
+  --yt-muted:light-dark(#60616e,#a1a1aa);
+  --yt-success:light-dark(#14704f,#6ad5a6);
+  --yt-alert:light-dark(#a32632,#ffa2a2);
+  --yt-accent:#8b5cf6;
+  --yt-edge:1px solid var(--yt-line);
+  --yt-accent-ink:color-mix(in srgb,var(--yt-accent) 36%,var(--yt-ink));
+  --yt-active:color-mix(in srgb,var(--yt-accent) 22%,var(--yt-paper));
+  --yt-wash:color-mix(in srgb,var(--yt-accent) 9%,var(--yt-paper));
+  --yt-rim:color-mix(in srgb,var(--yt-accent) 70%,var(--yt-line));
+  --yt-pad:16px;
+  min-height:674px;padding:16px 10px;display:grid;place-items:center;grid-template-columns:minmax(0,1fr);
+  text-align:left;font:400 13px/1.5 Inter,ui-sans-serif,system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;letter-spacing:normal;color:var(--yt-ink);
+}
+#yk-time .yt-stage, #yk-time .yt-stage * {box-sizing:border-box;min-width:0}
+#yk-time .yt-stage [hidden] {display:none!important}
+#yk-time .yt-sheet {
+  container:yt / inline-size;width:min(100%,680px);background:var(--yt-paper);border:1px solid var(--yt-strong);
+  overflow-wrap:anywhere;isolation:isolate;
+}
+#yk-time .yt-stage :is(h2,h3,button,input,label,select,code,mark) {
+  color:inherit;background:transparent;margin:0;padding:0;font:inherit;letter-spacing:inherit;border:0;border-radius:0;
+}
+#yk-time .yt-stage button,#yk-time .yt-check {
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:42px;
+  font-size:12px;font-weight:650;text-align:center;line-height:1.35;
+}
+#yk-time .yt-stage button:disabled {cursor:default;opacity:.48}
+#yk-time .yt-stage button:hover:enabled {background:var(--yt-wash);color:var(--yt-accent-ink);box-shadow:inset 0 2px var(--yt-accent)}
+#yk-time .yt-stage :is(button,input,select):focus-visible {outline:2px solid var(--yt-accent);outline-offset:-2px}
+#yk-time .yt-stage i {display:inline-grid;flex:none;place-items:center}
+#yk-time .yt-stage svg {width:17px;height:17px;display:block;flex:none}
+#yk-time .yt-stage code,#yk-time .yt-stage .yt-letter {
+  font:500 12px/1.5 "Fira Code",ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;
+}
+#yk-time .yt-title,#yk-time .yt-band,#yk-time .yt-month-top,#yk-time .yt-picked {
+  display:flex;align-items:stretch;background:var(--yt-bar);border-bottom:var(--yt-edge);
+}
+#yk-time .yt-title h2 {
+  display:flex;align-items:center;gap:10px;padding:11px var(--yt-pad);font-weight:730;font-size:19px;line-height:1.5;
+}
+#yk-time .yt-title h2 svg {color:var(--yt-accent-ink);width:21px;height:21px}
+#yk-time .yt-title button {border-left:var(--yt-edge);min-width:45px;padding:0 13px}
+#yk-time .yt-title .yt-offset {
+  margin-left:auto;display:flex;align-items:center;color:var(--yt-muted);font-size:12px;gap:7px;padding-right:var(--yt-pad);
+}
+#yk-time .yt-title .yt-offset:not(:empty)::before {content:"";background:var(--yt-success);width:6px;height:6px}
+#yk-time .yt-tabs,#yk-time .yt-shortcuts {display:flex;align-items:stretch;border-bottom:var(--yt-edge)}
+#yk-time .yt-tabs button {flex:1;min-height:44px;text-transform:uppercase;font-size:11.5px;letter-spacing:.06em}
+#yk-time .yt-tabs button[aria-pressed=true] {
+  color:var(--yt-ink);background:var(--yt-active);box-shadow:inset 0 2px var(--yt-accent)
+}
+#yk-time .yt-tabs button[aria-pressed=true] svg {color:var(--yt-accent-ink)}
+#yk-time .yt-tabs button+button,#yk-time .yt-shortcuts button+button {border-left:var(--yt-edge)}
+#yk-time .yt-shortcuts button {min-height:38px;flex:1;padding:5px;color:var(--yt-accent-ink);font-weight:600}
+#yk-time .yt-shortcuts button[aria-pressed=true],#yk-time .yt-presets button[aria-pressed=true] {
+  color:var(--yt-accent-ink);background:var(--yt-wash);box-shadow:inset 0 -2px var(--yt-accent)
+}
+#yk-time .yt-entry {display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--yt-line);border-bottom:var(--yt-edge)}
+#yk-time .yt-sheet[data-mode=duration] .yt-entry {grid-template-columns:1fr 1fr 1.4fr}
+#yk-time .yt-stage .yt-field {display:grid;align-content:center;min-height:66px;background:var(--yt-paper)}
+#yk-time .yt-field:hover,#yk-time .yt-field:focus-within {background:var(--yt-bar)}
+#yk-time .yt-field>:first-child,#yk-time .yt-copybar div>span,#yk-time .yt-large-result>span {
+  padding:7px var(--yt-pad) 0;font-weight:600;font-size:12px;color:var(--yt-muted);
+}
+#yk-time .yt-date-text,#yk-time .yt-select {display:grid;align-items:center;position:relative}
+#yk-time .yt-date-text {grid-template-columns:minmax(0,1fr) 44px}
+#yk-time .yt-date-text button {color:var(--yt-muted)}
+#yk-time .yt-field :is(input,select),#yk-time .yt-select select,#yk-time .yt-field strong {
+  width:100%;display:block;min-height:40px;padding:6px var(--yt-pad) 8px;
+  font-size:14px;font-weight:500;color:var(--yt-ink);line-height:1.4;
+}
+#yk-time .yt-field input,#yk-time .yt-readout strong {font-size:18px;letter-spacing:-.02em;padding-right:2px}
+#yk-time .yt-select select {appearance:none;padding-right:34px;text-overflow:ellipsis}
+#yk-time .yt-select option {background:var(--yt-paper);color:var(--yt-ink)}
+#yk-time .yt-select i {position:absolute;pointer-events:none;inset-inline-end:var(--yt-pad);color:var(--yt-muted)}
+#yk-time .yt-select svg {width:15px}
+#yk-time .yt-stage [data-issue] {padding:10px var(--yt-pad);background:color-mix(in srgb,var(--yt-alert) 9%,var(--yt-paper));color:var(--yt-alert);border-bottom:var(--yt-edge)}
+#yk-time .yt-stage [data-issue] button {border:1px solid currentColor;padding:4px 9px;margin:6px 6px 0 0}
+#yk-time .yt-stage [data-key=picker] {grid-column:1;grid-row:1}
+#yk-time .yt-stage [data-do=pick] {grid-column:2;grid-row:1}
+#yk-time .yt-line {display:grid;grid-template-columns:34% minmax(0,1fr) 190px;align-items:stretch}
+#yk-time .yt-line+.yt-line {border-top:var(--yt-edge)}
+#yk-time .yt-legend {min-height:35px;background:var(--yt-bar);border-bottom:var(--yt-edge);align-items:center;color:var(--yt-muted);font-size:12px;font-weight:600}
+#yk-time .yt-legend span:first-child {padding-left:var(--yt-pad)}
+#yk-time .yt-legend span:last-child {padding-left:9px}
+#yk-time .yt-line .yt-fav {
+  display:grid;grid-template-columns:44px minmax(0,1fr) 34px;align-items:stretch;text-align:left;font-size:12.5px;
+  gap:0;min-height:43px;padding-right:5px;
+}
+#yk-time .yt-letter {display:grid;place-content:center;background:var(--yt-bar);color:var(--yt-muted)}
+#yk-time .yt-stage .yt-letter {font-weight:650;font-size:15px}
+#yk-time .yt-label {align-self:center;padding-left:11px}
+#yk-time .yt-line .yt-fav i {color:var(--yt-muted);opacity:.7}
+#yk-time .yt-line .yt-fav svg {width:14px;height:14px}
+#yk-time .yt-line:has([aria-pressed=true]) {background:var(--yt-wash)}
+#yk-time .yt-fav[aria-pressed=true] .yt-letter {background:var(--yt-active)}
+#yk-time .yt-fav[aria-pressed=true] :is(i,.yt-letter,.yt-label),
+#yk-time .yt-fav[aria-pressed=true]+.yt-send .yt-preview {color:var(--yt-accent-ink);opacity:1}
+#yk-time .yt-fav[aria-pressed=true] svg {fill:var(--yt-accent-ink)}
+#yk-time .yt-line .yt-send {
+  display:grid;grid-column:span 2;grid-template-columns:minmax(0,1fr) 146px 44px;
+  gap:0;text-align:left;min-height:43px;font-weight:500;font-size:13px;
+}
+#yk-time .yt-send code {color:var(--yt-muted);padding-left:9px;font-size:12px}
+#yk-time .yt-send i {color:var(--yt-muted)}
+#yk-time .yt-stage .yt-send:hover :is(i,code) {color:var(--yt-accent-ink)}
+#yk-time .yt-send .yt-preview {padding-block:7px;line-height:1.4}
+#yk-time .yt-minimal .yt-line {grid-template-columns:36% minmax(0,1fr) 44px}
+#yk-time .yt-minimal .yt-line .yt-send {grid-template-columns:minmax(0,1fr) 44px}
+#yk-time .yt-minimal .yt-line code,#yk-time .yt-minimal .yt-legend span:last-child {display:none}
+#yk-time .yt-line button[data-success] :is(code,i),#yk-time .yt-copybar button[data-success] {color:var(--yt-success)}
+#yk-time .yt-split {display:grid;grid-template-columns:minmax(0,1.17fr) minmax(0,1fr);border-bottom:var(--yt-edge)}
+#yk-time .yt-month,#yk-time .yt-duration-picker {display:flex;flex-direction:column;border-right:var(--yt-edge)}
+#yk-time .yt-month-top,#yk-time .yt-picked {align-items:center;font-size:13px;min-height:46px;justify-content:space-between}
+#yk-time .yt-month-top button {width:44px;min-height:45px}
+#yk-time .yt-picked {padding:8px var(--yt-pad);font-weight:650;color:var(--yt-accent-ink)}
+#yk-time .yt-week,#yk-time .yt-days {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding-inline:12px;text-align:center}
+#yk-time .yt-week {padding-block:12px 4px;font-size:11.5px;font-weight:600;color:var(--yt-muted)}
+#yk-time .yt-days {flex:1;grid-template-rows:repeat(6,1fr);padding-bottom:10px}
+#yk-time .yt-days button {min-height:34px;font-size:13px;position:relative;font-weight:500}
+#yk-time .yt-days button.yt-other {color:var(--yt-muted);font-weight:400}
+#yk-time .yt-days button[aria-current=date]::after {position:absolute;content:"";bottom:2px;width:5px;height:3px;background:var(--yt-accent)}
+#yk-time .yt-days button[aria-pressed=true],#yk-time .yt-tiles button[aria-pressed=true] {
+  background:var(--yt-active);box-shadow:inset 0 0 0 1px var(--yt-accent);color:var(--yt-accent-ink);font-weight:750;
+}
+#yk-time .yt-month .yt-shortcuts {border:0;border-top:var(--yt-edge)}
+#yk-time .yt-fields {display:grid;grid-template-rows:auto 1.2fr 1fr 1fr}
+#yk-time .yt-fields>.yt-picked {grid-row:1}
+#yk-time .yt-fields :is([data-exact],[data-duration]) {display:grid;grid-template-rows:1fr auto}
+#yk-time .yt-fields .yt-field {height:100%}
+#yk-time .yt-fields .yt-style {border-top:var(--yt-edge)}
+#yk-time .yt-fields .yt-shortcuts {border-top:var(--yt-edge)}
+#yk-time .yt-fields :is(input,strong) {font-size:23px;font-weight:600}
+#yk-time .yt-presets {display:grid;grid-template-columns:repeat(2,1fr);gap:1px;flex:1;background:var(--yt-line);border-block:var(--yt-edge)}
+#yk-time .yt-presets button {background:var(--yt-paper);color:var(--yt-accent-ink);font-size:14px}
+#yk-time .yt-large-result {display:grid;background:var(--yt-wash);gap:4px;padding:6px 0 15px}
+#yk-time .yt-large-result strong {color:var(--yt-accent-ink);font-size:20px;padding-inline:var(--yt-pad);letter-spacing:-.02em}
+#yk-time .yt-copybar {display:flex;border-top:var(--yt-edge);align-items:stretch;background:var(--yt-bar)}
+#yk-time .yt-copybar div {flex:1;padding-bottom:11px;display:grid;align-content:center;gap:4px}
+#yk-time .yt-copybar code {font-size:14px;padding-inline:var(--yt-pad);white-space:normal;overflow-wrap:anywhere}
+#yk-time .yt-copybar button {
+  background:var(--yt-active);color:var(--yt-accent-ink);border-left:1px solid var(--yt-rim);padding:12px 20px;font-size:13px;
+}
+#yk-time .yt-copybar button span {white-space:nowrap}
+#yk-time .yt-band h3 {padding:12px var(--yt-pad);margin-right:auto;font-size:14px;font-weight:700;align-self:center}
+#yk-time .yt-band .yt-check {padding:0 var(--yt-pad);border-left:var(--yt-edge);font-size:12px;font-weight:550;gap:9px}
+#yk-time .yt-check input {accent-color:var(--yt-accent);width:16px;height:16px}
+#yk-time .yt-tiles {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--yt-line);border-bottom:var(--yt-edge)}
+#yk-time .yt-tiles button {display:grid;grid-template-columns:42px 1fr;min-height:51px;text-align:left;padding-right:8px;gap:0;background:var(--yt-paper)}
+#yk-time .yt-tiles button .yt-letter {align-self:stretch;color:var(--yt-muted)}
+#yk-time .yt-tiles button[aria-pressed=true] .yt-letter {background:var(--yt-rim);color:light-dark(#151022,#fff)}
+#yk-time .yt-viewer .yt-select {border-inline:var(--yt-edge);max-width:60%}
+#yk-time .yt-viewer button {min-width:60px;padding-inline:12px}
+#yk-time .yt-viewer select {font-size:12.5px;height:100%;font-weight:600}
+#yk-time .yt-chat {display:flex;gap:12px;align-items:flex-start;padding:18px var(--yt-pad) 20px}
+#yk-time .yt-avatar {width:40px;height:40px;display:grid;place-items:center;flex:none;background:var(--yt-active);color:var(--yt-accent-ink)}
+#yk-time .yt-avatar svg {width:27px;height:27px}
+#yk-time .yt-author {display:flex;align-items:baseline;gap:10px;color:var(--yt-accent-ink);font-weight:700;font-size:14px}
+#yk-time .yt-author span {color:var(--yt-muted);font-size:11px;font-weight:500}
+#yk-time .yt-bubble {margin-top:3px;font-size:15px;line-height:1.8}
+#yk-time .yt-bubble mark {background:color-mix(in srgb,var(--yt-ink) 11%,var(--yt-paper));padding:2px 4px;box-decoration-break:clone}
+#yk-time .yt-stage .yt-reopen {min-height:46px;padding:8px 18px;background:var(--yt-bar);border:1px solid var(--yt-strong);font-size:14px}
+#yk-time .yt-feedback {padding:9px var(--yt-pad);background:var(--yt-wash);border-top:var(--yt-edge);font-size:12px}
+#yk-time .yt-feedback input {display:block;width:100%;padding:5px 0;font-family:monospace}
+#yk-time .yt-feedback.yt-copied {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;border:0}
+@container yt (max-width:630px) {
+  #yk-time .yt-sheet>* {--yt-pad:12px}
+  #yk-time .yt-line {grid-template-columns:39% 1fr 44px}
+  #yk-time .yt-line .yt-send {grid-template-columns:minmax(0,1fr) 44px}
+  #yk-time .yt-send code,#yk-time .yt-legend span:last-child {display:none}
+  #yk-time .yt-line .yt-fav {grid-template-columns:35px minmax(0,1fr) 30px}
+  #yk-time .yt-label {padding-left:8px}
+  #yk-time .yt-date-text input {font-size:15px}
+  #yk-time .yt-week,#yk-time .yt-days {padding-inline:5px}
+  #yk-time .yt-copybar code {font-size:13px}
+  #yk-time .yt-tiles button {grid-template-columns:32px minmax(0,1fr)}
+}
+@container yt (max-width:505px) {
+  #yk-time .yt-sheet>* {--yt-pad:10px}
+  #yk-time .yt-title h2 {font-size:16px;gap:6px}
+  #yk-time .yt-title h2 svg {width:17px}
+  #yk-time .yt-title button {min-width:44px;padding:0 8px}
+  #yk-time .yt-title .yt-offset {font-size:10.5px;gap:5px}
+  #yk-time .yt-title button span {display:none}
+  #yk-time .yt-entry,#yk-time .yt-split {grid-template-columns:minmax(0,1fr)}
+  #yk-time .yt-sheet[data-mode=duration] .yt-entry {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #yk-time .yt-entry [data-slot=zone] {grid-column:1/-1}
+  #yk-time .yt-stage .yt-field {min-height:58px}
+  #yk-time .yt-field :is(input,select) {padding-block:4px}
+  #yk-time .yt-date-text input {font-size:17px}
+  #yk-time .yt-split .yt-fields {grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto}
+  #yk-time .yt-month,#yk-time .yt-duration-picker {border:0;border-bottom:var(--yt-edge)}
+  #yk-time .yt-month .yt-days {grid-template-rows:repeat(6,auto)}
+  #yk-time .yt-picked {display:none}
+  #yk-time .yt-fields :is([data-exact],[data-duration]) {grid-column:1/-1;grid-template-columns:34% minmax(0,1fr);grid-template-rows:auto;border-bottom:var(--yt-edge)}
+  #yk-time .yt-fields .yt-shortcuts {border:0;border-left:var(--yt-edge)}
+  #yk-time .yt-fields .yt-style {border:0;border-left:var(--yt-edge)}
+  #yk-time .yt-fields :is(input,strong) {font-size:18px}
+  #yk-time .yt-fields select {font-size:13px}
+  #yk-time .yt-large-result strong {font-size:16px}
+  #yk-time .yt-shortcuts button {font-size:11.5px}
+  #yk-time .yt-line {grid-template-columns:40% 1fr 38px}
+  #yk-time .yt-line .yt-fav {grid-template-columns:28px minmax(0,1fr);padding-right:9px}
+  #yk-time .yt-line .yt-fav {position:relative}
+  #yk-time .yt-line .yt-fav i {display:none}
+  #yk-time .yt-line .yt-fav[aria-pressed=true] i {display:grid;position:absolute;left:9px;bottom:3px}
+  #yk-time .yt-line .yt-fav[aria-pressed=true] svg {width:10px;height:10px}
+  #yk-time .yt-line .yt-fav[aria-pressed=true] .yt-letter {padding-bottom:9px}
+  #yk-time .yt-line .yt-fav[aria-pressed=true] .yt-letter {box-shadow:inset 3px 0 var(--yt-accent)}
+  #yk-time .yt-line .yt-send {grid-template-columns:minmax(0,1fr) 38px}
+  #yk-time .yt-line .yt-send,#yk-time .yt-line .yt-fav {font-size:12px}
+  #yk-time .yt-tiles {grid-template-columns:1fr 1fr}
+  #yk-time .yt-tiles button:last-child {grid-column:1/-1}
+  #yk-time .yt-tiles button {min-height:44px}
+  #yk-time .yt-copybar button {padding-inline:12px}
+  #yk-time .yt-message .yt-copybar code {display:block;font-size:12px}
+  #yk-time .yt-viewer select {padding-left:9px}
+  #yk-time .yt-band h3 {font-size:12px}
+  #yk-time .yt-viewer .yt-select {width:50%}
+  #yk-time .yt-viewer h3 span {display:none}
+  #yk-time .yt-copybar button {white-space:nowrap}
+  #yk-time .yt-minimal .yt-line {grid-template-columns:40% 1fr 38px}
+  #yk-time .yt-minimal .yt-line .yt-send {grid-template-columns:minmax(0,1fr) 38px}
+}
+@container yt (max-width:380px) {
+  #yk-time .yt-title .yt-offset {display:none}
+  #yk-time .yt-title h2 {margin-right:auto}
+  #yk-time .yt-tiles button {grid-template-columns:23px minmax(0,1fr);padding-right:4px}
+  #yk-time .yt-copybar button {width:106px;padding-inline:6px;font-size:12px}
+  #yk-time .yt-fields .yt-shortcuts button {font-size:10.5px;padding-inline:2px}
+  #yk-time .yt-avatar {width:32px;height:32px}
+  #yk-time .yt-bubble {font-size:13px}
+  #yk-time .yt-tabs button {font-size:11px}
+}
+@media(max-width:535px) {#yk-time .yt-stage {padding:10px 4px;min-height:784px}}
+@media(pointer:coarse) {
+  #yk-time .yt-stage button,#yk-time .yt-stage :is(input:not([type=checkbox]),select) {min-height:44px}
+  #yk-time .yt-stage :is(input:not([type=checkbox]),select) {font-size:16px}
+  #yk-time .yt-stage {min-height:704px}
+}
+@media(pointer:coarse) and (max-width:535px) {#yk-time .yt-stage {min-height:820px}}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('yk-time');
+  const clone = id => document.getElementById('yt-' + id).content.cloneNode(true);
+  const paths = {
+    clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 6v6l4 2',
+    timer:'M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M9 2h6 M12 2v4 M18 8l2-2 M12 14l3-4',
+    calendar:'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4 M8 14h1 M12 14h1 M8 17h1',
+    copy:'M9 9h12v12H9z M15 9V3H3v12h6',
+    star:'M12 3l3 6 6 1-4.5 4.5 1 6.5-5.5-3-5.5 3 1-6.5L3 10l6-1z',
+    undo:'M9 4 3 10l6 6 M3 10h10a7 7 0 0 1 7 7v3',
+    check:'m5 12 4 4L19 6', close:'m6 6 12 12 M6 18 18 6',
+    refresh:'M20 8a8 8 0 0 0-14-2L3 9 M3 4v5h5 M4 16a8 8 0 0 0 14 2l3-3 M21 20v-5h-5',
+    back:'m15 6-6 6 6 6', forward:'m9 6 6 6-6 6', down:'m6 9 6 6 6-6',
+    snow:'M12 2v20M3.3 7l17.4 10M3.3 17l17.4-10M9 4l3 3 3-3M9 20l3-3 3 3M4 11l4-1-1-4m10 12-1-4 4-1M4 13l4 1-1 4M17 6l-1 4 4 1'
+  };
+  function symbol(name) {
+    return '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[name] + '"/></svg>';
+  }
+  const formats = [
+    ['t','Short time'],['T','Long time'],['d','Short date'],['D','Long date'],
+    ['f','Date & time'],['F','Full date & time'],['s','Short date & time'],
+    ['S','Date & seconds'],['R','Relative time']
+  ];
+  const zones = ['Australia/Melbourne','Australia/Sydney','Australia/Adelaide','Australia/Perth','Europe/Helsinki',
+    'Europe/London','Europe/Zurich','America/New_York','America/Los_Angeles','Asia/Kathmandu','Asia/Tokyo','Pacific/Auckland','UTC'];
+  const minute = 60000, day = 86400000;
+  const pad = n => String(n).padStart(2,'0');
+  const dateKey = value => new Date(value).toISOString().slice(0,10);
+  const dateText = value => dateKey(value).split('-').reverse().join('/');
+  const clockText = value => new Date(value).toISOString().slice(11,16);
+  const dayStart = value => Math.floor(value / day) * day;
+  const tomorrow = () => dayStart(wallAt(Date.now(),zones[0])) + day;
+  const city = zone => zone.split('/').at(-1).replaceAll('_',' ');
+  const formatters = new Map();
+  function format(zone, options) {
+    const key = zone + JSON.stringify(options);
+    if (!formatters.has(key)) formatters.set(key,new Intl.DateTimeFormat('en-AU',{timeZone:zone,...options}));
+    return formatters.get(key);
+  }
+  function zoneLabel(epoch, zone, kind) {
+    return format(zone,{timeZoneName:kind}).formatToParts(epoch).find(p => p.type === 'timeZoneName').value;
+  }
+  function offsetAt(epoch,zone) {
+    const parts = zoneLabel(epoch,zone,'longOffset').match(/([+-])(\d+):(\d+)/);
+    return parts ? (parts[1] === '-' ? -1 : 1) * (+parts[2] * 60 + +parts[3]) : 0;
+  }
+  function offsetText(offset) {
+    return (offset < 0 ? '−' : '+') + pad(Math.floor(Math.abs(offset)/60)) + ':' + pad(Math.abs(offset)%60);
+  }
+  function wallAt(epoch,zone) {return epoch + offsetAt(epoch,zone) * minute}
+  function resolveWall(wall,zone,choice) {
+    const offsets = [...new Set([offsetAt(wall-day,zone),offsetAt(wall+day,zone)])]
+      .filter(offset => offsetAt(wall-offset*minute,zone) === offset);
+    if (!offsets.length) throw new Error('This time does not exist in ' + city(zone) + '. Choose a different time.');
+    if (offsets.length > 1 && !offsets.includes(choice)) {
+      const error = new Error('This time occurs twice in ' + city(zone) + '. Choose a UTC offset.');
+      error.offsets = offsets;
+      throw error;
+    }
+    return wall - (offsets.includes(choice) ? choice : offsets[0])*minute;
+  }
+  const relative = new Intl.RelativeTimeFormat('en-AU',{numeric:'auto'});
+  function preview(epoch,zone,style,military) {
+    if (style === 'R') {
+      const delta = Math.round((epoch-Date.now())/1000);
+      const [size,unit] = [[31536000,'year'],[2592000,'month'],[86400,'day'],[3600,'hour'],[60,'minute'],[1,'second']]
+        .find(([size]) => Math.abs(delta)>=size) ?? [1,'second'];
+      return relative.format(Math.round(delta/size),unit);
+    }
+    const dateStyle = {d:'short',D:'long',f:'long',F:'full',s:'short',S:'short'}[style];
+    const timeStyle = {t:'short',T:'medium',f:'short',F:'short',s:'short',S:'medium'}[style];
+    return format(zone,{dateStyle,timeStyle,hourCycle:military?'h23':'h12'}).format(epoch);
+  }
+  function exactTime(s) {
+    const value = s.exact.trim();
+    if (/^[+-]?\d{1,12}$/.test(value)) return Number(value)*1000;
+    const iso = value.replace(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b/,(_,d,m,y) =>
+      (y.length === 2 ? '20'+y : y)+'-'+pad(m)+'-'+pad(d));
+    const input = iso.match(/^(\d{4}-\d\d-\d\d)(?:[ T](\d{1,2}:\d\d(?::\d\d)?)(Z|[+-]\d\d:?\d\d)?)?$/i);
+    if (!input) throw new Error('Enter a date and time, such as 26/12/2026 19:30, or a Unix timestamp.');
+    const text = input[1] + 'T' + (input[2] || '00:00').replace(/^(\d):/,'0$1:');
+    const wall = Date.parse(text+'Z');
+    if (!Number.isFinite(wall) || dateKey(wall)!==input[1]) throw new Error('Choose a valid date and time.');
+    if (input[3]) return Date.parse(text+input[3]);
+    return resolveWall(wall,s.zone,s.offset);
+  }
+  function rounded(epoch,s) {
+    if (s.round==='S') return Math.round(epoch/1000)*1000;
+    const wall = wallAt(epoch,s.zone);
+    const d = new Date(wall);
+    let length = {MI:minute,H:60*minute,D:day,W:day*7}[s.round];
+    let start = Math.floor(wall/length)*length;
+    if (s.round==='W') start = dayStart(wall)-(d.getUTCDay()+6)%7*day;
+    if (s.round==='Y'||s.round==='MO') {
+      const y = d.getUTCFullYear(), m = s.round==='Y'?0:d.getUTCMonth();
+      start = Date.UTC(y,m,1);
+      length = Date.UTC(y,m+(s.round==='Y'?12:1),1)-start;
+    }
+    const target = wall-start>=length/2 ? start+length : start;
+    return target === wall ? epoch : resolveWall(target,s.zone,s.offset);
+  }
+  function durationTime(s) {
+    const text = s.duration.trim().toLowerCase();
+    const sign = text.startsWith('-') ? -1 : 1;
+    const value = text.replace(/^[+-]/,'').trim();
+    let days=0, seconds=0, months=0;
+    if (/^\d+(:\d+){1,2}$/.test(value)) {
+      const [h,m,sec=0] = value.split(':').map(Number);
+      seconds = h*3600+m*60+sec;
+    } else {
+      const tokens = [...value.matchAll(/(\d+)\s*(mo|[ywdhms])\s*/g)];
+      if (tokens.map(t=>t[0]).join('') !== value) throw new Error('Use a duration such as 1h 30m, 2d or 1:30.');
+      for (const [,n,u] of tokens) {
+        if (u==='mo'||u==='y') months += +n*(u==='y'?12:1);
+        else if (u==='w'||u==='d') days += +n*(u==='w'?7:1);
+        else seconds += +n*({h:3600,m:60,s:1}[u]);
+      }
+    }
+    if (!seconds&&!days&&!months) throw new Error('Enter a non-zero duration.');
+    let start = s.anchor;
+    if (days||months) {
+      const wall = new Date(wallAt(start,s.zone));
+      const originalDay = wall.getUTCDate();
+      wall.setUTCDate(1);
+      wall.setUTCMonth(wall.getUTCMonth()+sign*months);
+      const last = new Date(Date.UTC(wall.getUTCFullYear(),wall.getUTCMonth()+1,0)).getUTCDate();
+      wall.setUTCDate(Math.min(last,originalDay)+sign*days);
+      start = resolveWall(wall.getTime(),s.zone,s.offset);
+    }
+    return rounded(start+sign*seconds*1000,s);
+  }
+  const instances = new Map();
+  function persist() {
+    const privateContent = Object.fromEntries([...instances].map(([id,app])=>[id,app.read()]));
+    window.openai?.setWidgetState?.({privateContent,modelContent:null})?.catch(()=>{});
+  }
+  function create(stage,index) {
+    const article = stage.querySelector('article');
+    const list = article.classList.contains('yt-list');
+    const planner = article.classList.contains('yt-planner');
+    const message = article.classList.contains('yt-message');
+    const get = selector => article.querySelector(selector);
+    const all = selector => [...article.querySelectorAll(selector)];
+    const key = name => get('[data-key="'+name+'"]');
+    const text = (selector,value) => {const el = get(selector); if (el && el.textContent !== value) el.textContent=value};
+    const defaults = () => ({
+      mode:message?'duration':'exact', exact:dateText(tomorrow())+' 18:30', zone:zones[0], duration:'3h',
+      round:'MI',anchor:Date.now(),offset:null,style:list?'s':'F',viewer:'Europe/London',pair:true
+    });
+    let state = defaults();
+    let epoch,month,noticeTimer;
+    let compact=false;
+    const design = {accent:'#8b5cf6',military:true,codes:true,width:680};
+    const copyLabel = () => pairing()?'Copy both':compact?'Copy':'Copy timestamp';
+    article.prepend(clone('top'));
+    get('[data-editor]')?.append(clone('editor'));
+    get('[data-output]')?.append(clone('output'));
+    for (const slot of all('[data-slot]')) slot.append(clone(slot.dataset.slot));
+    for (const el of all('[data-icon]')) el.innerHTML = symbol(el.dataset.icon);
+    if (key('exact')) {
+      key('exact').id = 'yt-exact-'+index;
+      get('[data-for=exact]').htmlFor = key('exact').id;
+    }
+    const shortcut = get('.yt-shortcuts[data-duration],.yt-presets');
+    for (const [value,label] of [['15m','15 min'],['30m','30 min'],['1h','1 hour'],['3h','3 hours'],['1d','1 day'],['1w','1 week']]) {
+      if (!planner && ['15m','1w'].includes(value)) continue;
+      const button = document.createElement('button');
+      button.type='button';
+      button.dataset.preset=value;
+      button.textContent=label;
+      shortcut.append(button);
+    }
+    for (const zone of zones) {
+      key('zone').add(new Option(zone,zone));
+      key('viewer')?.add(new Option(city(zone),zone));
+    }
+    const rows = new Map();
+    const cells = new Map();
+    for (const [code,label] of formats) {
+      const face = '<span class="yt-letter">'+code+'</span><span class="yt-label">'+label+'</span>';
+      if (list) {
+        const row = document.createElement('div');
+        row.className='yt-line';
+        row.innerHTML='<button type="button" class="yt-fav" data-style="'+code+'">'+face+'<i>'+symbol('star')+'</i></button>'+
+          '<button type="button" class="yt-send" data-copy="'+code+'"><span class="yt-preview"></span><code></code><i>'+symbol('copy')+'</i></button>';
+        rows.set(code,row);
+        get('[data-formats]').append(row);
+      } else if (message) {
+        const tile = document.createElement('button');
+        tile.type = 'button';
+        tile.dataset.style = code;
+        tile.innerHTML = face;
+        get('.yt-tiles').append(tile);
+      } else key('style').add(new Option(code+'  ·  '+label,code));
+    }
+    if (planner) {
+      for (let i=0;i<42;i++) {
+        const button = document.createElement('button');
+        button.type='button';
+        get('.yt-days').append(button);
+        cells.set(i,button);
+      }
+    }
+    const reopen = document.createElement('button');
+    reopen.className='yt-reopen cursor-interaction';
+    reopen.type='button';
+    reopen.hidden = true;
+    reopen.innerHTML=symbol('clock')+'Discord Time';
+    stage.append(reopen);
+    const feedback = document.createElement('div');
+    feedback.className='yt-feedback';
+    feedback.setAttribute('role','status');
+    feedback.hidden=true;
+    article.append(feedback);
+    for (const link of all('button,select,.yt-check')) link.classList.add('cursor-interaction');
+    function defaultsForDay(wall) {
+      state.exact = dateText(wall)+' '+clockText(wall);
+      state.offset=null;
+      month=undefined;
+    }
+    function setInstant(ms) {
+      const wall = wallAt(ms,state.zone);
+      defaultsForDay(wall);
+      state.exact += ':'+pad(new Date(wall).getUTCSeconds());
+      state.offset=offsetAt(ms,state.zone);
+    }
+    function currentWall() {
+      return wallAt(Number.isFinite(epoch)?epoch:Date.now(),state.zone);
+    }
+    function renderMonth(wall) {
+      const selected = dayStart(wall);
+      if (month === undefined) month = Date.parse(dateKey(selected).slice(0,7)+'-01T00:00Z');
+      const first = month - ((new Date(month).getUTCDay()+6)%7)*day;
+      const today = dayStart(wallAt(Date.now(),state.zone));
+      text('[data-month]',format('UTC',{month:'long',year:'numeric'}).format(month));
+      for (const [i,button] of cells) {
+        const stamp = first+i*day;
+        const d = new Date(stamp);
+        button.textContent=d.getUTCDate();
+        button.dataset.day=stamp;
+        button.classList.toggle('yt-other',d.getUTCMonth()!==new Date(month).getUTCMonth());
+        button.setAttribute('aria-pressed',stamp===selected);
+        button.setAttribute('aria-label',format('UTC',{dateStyle:'full'}).format(stamp));
+        if (stamp===today) button.setAttribute('aria-current','date');
+        else button.removeAttribute('aria-current');
+      }
+    }
+    function token(style) {return '<t:'+Math.floor(epoch/1000)+':'+style+'>'}
+    function pairing() {return message && state.pair && state.style!=='R'}
+    function result() {return token(state.style)+(pairing()?' ('+token('R')+')':'')}
+    function fitLabels() {
+      if (article.clientWidth===0) return;
+      compact=article.clientWidth<508;
+      const zoneSelect=key('zone');
+      for (const option of zoneSelect.options) {
+        option.textContent=compact&&planner?city(option.value):option.value;
+      }
+      if (planner) {
+        const short=['Time','Time + sec','Date','Long date','Date & time','Full date','Date + time','With sec','Relative'];
+        for (const [i,option] of [...key('style').options].entries()) {
+          option.textContent=option.value+' · '+(compact?short[i]:formats[i][1]);
+        }
+      }
+      if (message) {
+        for (const option of key('viewer').options) {
+          const off=offsetAt(epoch??Date.now(),option.value);
+          option.textContent=city(option.value)+(compact?'':' · UTC'+offsetText(off));
+        }
+      }
+      if (!list) text('[data-do=copy] span',copyLabel());
+    }
+    function update() {
+      const issue = get('[data-issue]');
+      issue.hidden = true;
+      const exact = state.mode==='exact';
+      article.dataset.mode=state.mode;
+      for (const el of all('[data-exact]')) el.hidden=!exact;
+      for (const el of all('[data-duration]')) el.hidden=exact;
+      for (const button of all('button[data-mode]')) button.setAttribute('aria-pressed',button.dataset.mode===state.mode);
+      for (const button of all('[data-preset]')) button.setAttribute('aria-pressed',button.dataset.preset===state.duration);
+      for (const name of ['exact','zone','style','round','viewer','duration']) {
+        const input=key(name);
+        if (input && input.value!==state[name]) input.value=state[name];
+      }
+      try {
+        epoch = exact?exactTime(state):durationTime(state);
+        if (!Number.isFinite(epoch) || epoch < -62135596800000 || epoch > 253402300799999) throw new Error('Choose another date.');
+      } catch (error) {
+        epoch=undefined;
+        issue.textContent=error instanceof RangeError?'Choose a valid date.':error.message;
+        issue.hidden=false;
+        if (error.offsets) {
+          issue.append(document.createElement('br'));
+          for (const offset of error.offsets) {
+            const option = document.createElement('button');
+            option.type='button';
+            option.className='cursor-interaction';
+            option.dataset.offset=offset;
+            option.textContent='UTC'+offsetText(offset);
+            issue.append(option);
+          }
+        }
+      }
+      const valid = Number.isFinite(epoch);
+      const wall = currentWall();
+      const zone = state.zone;
+      const title = valid ? zoneLabel(epoch,zone,'short') : '';
+      const diff = valid ? offsetAt(epoch,zone) : 0;
+      text('.yt-offset',valid ? (title.startsWith('GMT')||zone==='UTC'?'':title+' · ')+'UTC'+offsetText(diff) : '');
+      if (planner) {
+        text('[data-date-label]',valid?format('UTC',{weekday:'short',day:'numeric',month:'long',year:'numeric'}).format(wall):'Check the time');
+        text('[data-target]',valid?clockText(wall):'—');
+        if (exact) {
+          renderMonth(wall);
+          if (document.activeElement!==key('clock')) key('clock').value=state.exact.split(' ')[1] || clockText(wall);
+        }
+      }
+      const display=(style,z=zone) => valid?preview(epoch,z,style,design.military):'—';
+      for (const button of all('[data-style]')) {
+        const style = button.dataset.style;
+        const active = state.style===style;
+        button.setAttribute('aria-pressed',active);
+        if (list) {
+          const label = formats.find(([code])=>code===style)[1];
+          const hint=active ? label+' · Default format' : 'Use '+label.toLowerCase()+' as default';
+          button.setAttribute('aria-label',hint);
+          button.dataset.tooltip=hint;
+          const row = rows.get(style);
+          const copy = row.querySelector('[data-copy]');
+          copy.setAttribute('aria-label','Copy '+label.toLowerCase()+' · '+display(style));
+          copy.disabled=!valid;
+          row.querySelector('.yt-preview').textContent=display(style);
+          row.querySelector('code').textContent=valid?token(style):'—';
+        }
+      }
+      if (message) {
+        key('pair').disabled=state.style==='R';
+        key('pair').checked=pairing();
+        get('[data-suffix]').hidden=!pairing();
+        text('[data-relative]',display('R'));
+        text('[data-do=hours]',design.military?'24 h':'12 h');
+      }
+      if (!list) {
+        text('[data-out]',display(state.style,message?state.viewer:zone));
+        text('[data-code]',valid?result():'—');
+        get('[data-do=copy]').disabled=!valid;
+        fitLabels();
+      }
+    }
+    function clearCopy() {
+      clearTimeout(noticeTimer);
+      for (const el of all('[data-success]')) {
+        el.removeAttribute('data-success');
+        el.querySelector('i').innerHTML=symbol('copy');
+        const label=el.querySelector('span:not(.yt-preview)');
+        if (label) label.textContent=copyLabel();
+      }
+      feedback.hidden=true;
+    }
+    function edit() {
+      clearCopy();
+      update();
+      persist();
+    }
+    async function copyCode(button,value) {
+      clearCopy();
+      const icon=button.querySelector('i');
+      try {
+        await navigator.clipboard.writeText(value);
+      } catch {
+        feedback.classList.remove('yt-copied');
+        const field=document.createElement('input');
+        field.value=value;
+        field.readOnly=true;
+        field.setAttribute('aria-label','Discord code to copy');
+        feedback.replaceChildren(field);
+        feedback.hidden=false;
+        field.focus();
+        field.select();
+        let success=false;
+        try {success=document.execCommand('copy')} catch {}
+        if (!success) {
+          feedback.prepend('Select and copy the code');
+          return;
+        }
+        feedback.hidden=true;
+        button.focus({preventScroll:true});
+      }
+      icon.innerHTML=symbol('check');
+      button.dataset.success='true';
+      const label=button.querySelector('span:not(.yt-preview)');
+      if (label) label.textContent='Copied';
+      feedback.textContent='Copied '+value;
+      feedback.classList.add('yt-copied');
+      feedback.hidden=false;
+      noticeTimer=setTimeout(clearCopy,1500);
+    }
+    function hidePicker() {
+      if (key('picker')) {
+        key('picker').hidden=true;
+        key('exact').hidden=false;
+      }
+    }
+    article.addEventListener('input',event=>{
+      const input=event.target;
+      const name=input.dataset.key;
+      if (!name || name==='picker') return;
+      if (['exact','duration','clock','zone','round'].includes(name)) state.offset=null;
+      if (name==='clock') {
+        state.exact=state.exact.split(' ')[0]+' '+input.value;
+      } else if (name==='pair') state.pair=input.checked;
+      else state[name]=input.value;
+      if (name==='duration') state.anchor=Date.now();
+      if (name==='exact'||name==='zone') month=undefined;
+      edit();
+    });
+    key('picker')?.addEventListener('change',event=>{
+      const date=event.target.valueAsNumber;
+      if (Number.isFinite(date)) {
+        const wall=currentWall();
+        defaultsForDay(date+wall-dayStart(wall));
+        hidePicker();
+        edit();
+      }
+    });
+    article.addEventListener('click',event=>{
+      const button=event.target.closest('button');
+      if (!button) return;
+      const action=button.dataset.do;
+      const {preset,mode,style,move,offset}=button.dataset;
+      const wall=currentWall();
+      const today=dayStart(wallAt(Date.now(),state.zone));
+      if (button.dataset.copy || action==='copy') {
+        if (Number.isFinite(epoch)) copyCode(button,button.dataset.copy?token(button.dataset.copy):result());
+        return;
+      }
+      if (action==='pick') {
+        if (!key('picker').hidden) {
+          hidePicker();
+          key('exact').focus();
+          return;
+        }
+        const picker=key('picker');
+        key('exact').hidden=true;
+        picker.hidden=false;
+        picker.value=dateKey(wall);
+        picker.focus();
+        try {picker.showPicker()} catch {}
+        return;
+      }
+      hidePicker();
+      if (action==='close') {
+        article.hidden=true;
+        reopen.hidden=false;
+        reopen.focus({preventScroll:true});
+        return;
+      }
+      if (action==='reset') {
+        state=defaults();
+        month=undefined;
+      }
+      if (mode) {
+        state.mode=mode;
+        state.offset=null;
+        month=undefined;
+      }
+      if (style) state.style=style;
+      if (offset!==undefined) state.offset=Number(offset);
+      if (preset || action==='refresh') {
+        if (preset) state.duration=preset;
+        state.anchor=Date.now();
+        state.offset=null;
+      }
+      if (action==='now') setInstant(Date.now());
+      if (action==='morning') defaultsForDay(today+day+540*minute);
+      if (action==='hours') design.military=!design.military;
+      if (move) defaultsForDay(wall+Number(move)*minute);
+      if (action==='forward'||action==='back') {
+        const d=new Date(month);
+        d.setUTCMonth(d.getUTCMonth()+(action==='forward'?1:-1));
+        month=d.getTime();
+        renderMonth(wall);
+        return;
+      }
+      if (button.dataset.day || action==='today' || action==='tomorrow') {
+        const start=button.dataset.day ? Number(button.dataset.day) : today+(action==='tomorrow'?day:0);
+        defaultsForDay(start+(wall-dayStart(wall)));
+      }
+      edit();
+    });
+    article.addEventListener('keydown',event=>{
+      if (event.key==='Escape') {
+        if (key('picker')&&!key('picker').hidden) hidePicker();
+        else get('[data-do=close]').click();
+      }
+      if (event.target.dataset.mode && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        const other = get(event.target.dataset.mode==='exact'?'[data-mode=duration]':'[data-mode=exact]');
+        other.focus();
+        other.click();
+      }
+    });
+    reopen.addEventListener('click',()=>{
+      reopen.hidden=true;
+      article.hidden=false;
+      update();
+      get('button[aria-pressed=true]').focus({preventScroll:true});
+    });
+    function applyDesign() {
+      stage.style.setProperty('--yt-accent',design.accent);
+      article.style.maxWidth=design.width+'px';
+      article.classList.toggle('yt-minimal',!design.codes);
+      update();
+    }
+    function restore(saved) {
+      const base=defaults();
+      if (saved && typeof saved==='object') {
+        for (const k of ['exact','duration']) if (typeof saved[k]==='string') base[k]=saved[k].slice(0,96);
+        for (const k of ['zone','viewer']) if (zones.includes(saved[k])) base[k]=saved[k];
+        if (formats.some(([code])=>code===saved.style)) base.style=saved.style;
+        if (['S','MI','H','D','W','MO','Y'].includes(saved.round)) base.round=saved.round;
+        if (['exact','duration'].includes(saved.mode)) base.mode=saved.mode;
+        if (typeof saved.pair==='boolean') base.pair=saved.pair;
+        if (typeof saved.military==='boolean') design.military=saved.military;
+        if (Number.isFinite(saved.anchor)&&Math.abs(saved.anchor)<253402300799999) base.anchor=saved.anchor;
+        if (Number.isInteger(saved.offset)) base.offset=saved.offset;
+      }
+      state=base;
+      month=undefined;
+      applyDesign();
+    }
+    const name=stage.parentElement.dataset.variant;
+    instances.set(name,{read:()=>({...state,military:design.military}),restore});
+    restore(window.openai?.widgetState?.privateContent?.[name]);
+    if (!list) new ResizeObserver(fitLabels).observe(article);
+    if (globalThis.Tweak) {
+      const tweak=new Tweak({container:article,onChange:applyDesign});
+      tweak.addColorPicker(design,'accent',{label:'Accent',reference:'--yt-accent'});
+      tweak.addSlider(design,'width',{label:'Dialog width',min:320,max:680,step:20,unit:'px'});
+      if (!message) tweak.addToggle(design,'military',{label:'24-hour preview'});
+      if (list) tweak.addToggle(design,'codes',{label:'Show Discord codes'});
+    }
+  }
+  root.querySelectorAll('.yt-stage').forEach(create);
+  window.addEventListener('openai:set_globals',event=>{
+    const globals=event.detail?.globals;
+    if (globals && 'widgetState' in globals) {
+      for (const [name,app] of instances) app.restore(globals.widgetState?.privateContent?.[name]);
+    }
+  });
+})();
+</script>

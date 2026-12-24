@@ -31,7 +31,7 @@
     type ScalarEdit,
   } from './ranges';
   import SettingRow from './SettingRow.svelte';
-  import SettingError from './SettingError.svelte';
+  import FieldError from '../FieldError.svelte';
   import SettingSlider from './SettingSlider.svelte';
   import SettingChoices from './SettingChoices.svelte';
 
@@ -203,7 +203,7 @@
           onblur={() => (original = undefined)}
           oninput={(event) => setEndpoint(index, event.currentTarget.value)}
         />
-        {#if issue}<SettingError id={endpointId} message={issue} />{/if}
+        {#if issue}<FieldError id={endpointId} message={issue} />{/if}
         {#if index === 0}
           <SettingSlider
             label={item.label}
@@ -297,7 +297,7 @@
       {/if}
     </div>
   {/if}
-  {#if error && typeof value !== 'object'}<SettingError id={errorId} message={error} />{/if}
+  {#if error && typeof value !== 'object'}<FieldError id={errorId} message={error} />{/if}
   {#if unitId}<span id={unitId} hidden>{item.input_unit}</span>{/if}
   {#if namedStops || duration}
     <small class:concealed={!!error}>{caption || ''}</small>

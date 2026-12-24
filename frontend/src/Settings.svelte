@@ -18,8 +18,7 @@
     type SettingsSection,
     type UserSettings,
     type UserSettingsConfiguration,
-    type UserSettingsProfile,
-    type UserSettingsTimezoneOption,
+    type SettingsSaved,
   } from './lib/user-settings';
 
   let configuration = $state.raw<UserSettingsConfiguration | null>(null);
@@ -36,26 +35,30 @@
   let expired = $state(false);
   let saveBarHeight = $state(0);
   let appearanceResetRevision = $state(0);
-  let timezoneResult = $state.raw<{
-    query: string;
-    options: UserSettingsTimezoneOption[];
-    error: boolean;
-  } | null>(null);
-  let timezoneController: AbortController | null = null;
-  const currentTimezones = $derived(
-    timezoneResult?.query === draft?.timestamp.timezone_name ? timezoneResult : null,
-  );
+  let suggestionsUnavailable = $state(false);
   const expiredSessionMessage = 'Sign in in another tab to save. Your draft is kept.';
   const dirty = $derived(
     configuration !== null && draft !== null && !settingsEqual(draft, configuration.profile.values),
   );
 
-  function pinsSaved(previousRevision: string, profile: UserSettingsProfile): void {
-    // Only advance this draft when the dialog started from the same saved preferences.
-    if (!configuration || !draft || configuration.profile.revision !== previousRevision) return;
-    configuration = { ...configuration, profile };
+  const settingsSaved: SettingsSaved = (previousRevision, { profile, identity }) => {
+    if (!configuration || !draft || identity.user_id !== configuration.identity.user_id) return;
+    if (configuration.profile.revision !== previousRevision) {
+      // The utility reloaded newer settings. Never rebase unrelated edits onto an unseen revision.
+      if (dirty || saving || loading) return;
+      configuration = { ...configuration, profile, identity };
+      draft = structuredClone(profile.values);
+      appearanceResetRevision += 1;
+      return;
+    }
+    const { timestamp } = profile.values;
+    if (draft.timestamp.timezone_name === configuration.profile.values.timestamp.timezone_name)
+      draft.timestamp.timezone_name = timestamp.timezone_name;
+    draft.timestamp.style = timestamp.style;
+    draft.timestamp.rounding_unit = timestamp.rounding_unit;
+    configuration = { ...configuration, profile, identity };
     draft.pinned_currencies = [...profile.values.pinned_currencies];
-  }
+  };
 
   async function load(): Promise<void> {
     if (saving || (configuration && !conflicted)) return;
@@ -83,39 +86,7 @@
     }
   }
 
-  async function loadTimezones(query: string): Promise<void> {
-    timezoneController?.abort();
-    const controller = new AbortController();
-    timezoneController = controller;
-    try {
-      const options = settingsData(
-        await api.GET('/api/user-settings/timezones', {
-          params: { query: { query } },
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-        }),
-      );
-      if (!controller.signal.aborted) {
-        timezoneResult = { query, options, error: false };
-      }
-    } catch {
-      if (!controller.signal.aborted) timezoneResult = { query, options: [], error: true };
-    }
-  }
-
-  $effect(() => {
-    if (!draft) return;
-    const query = draft.timestamp.timezone_name;
-    const timer = window.setTimeout(() => void loadTimezones(query), 180);
-    return () => {
-      window.clearTimeout(timer);
-      timezoneController?.abort();
-    };
-  });
-
-  onMount(() => {
-    void load();
-    return () => timezoneController?.abort();
-  });
+  onMount(() => void load());
 
   function discard(): void {
     if (!configuration || saving) return;
@@ -172,7 +143,7 @@
   identity={configuration?.identity ?? null}
   currentPage={USER_SETTINGS_PATH}
   pageTitle="Settings"
-  onPinsSaved={pinsSaved}
+  onSettingsSaved={settingsSaved}
 >
   <div class="settings-page" style:--save-bar-height={`${saveBarHeight}px`}>
     {#if !configuration}
@@ -330,7 +301,7 @@
                   <div class="regional-label timezone-heading">
                     <label id="settings-timezone-label" for="settings-timezone">Timezone</label>
                     <span class="hint" id="timezone-hint"
-                      >{currentTimezones?.error
+                      >{suggestionsUnavailable
                         ? 'Suggestions unavailable. Enter a timezone.'
                         : 'City, abbreviation or UTC offset.'}</span
                     >
@@ -340,12 +311,7 @@
                     labelledby="settings-timezone-label"
                     describedby="timezone-hint"
                     bind:value={draft.timestamp.timezone_name}
-                    options={currentTimezones?.options ?? []}
-                    status={!currentTimezones
-                      ? 'loading'
-                      : currentTimezones.error
-                        ? 'unavailable'
-                        : 'ready'}
+                    bind:unavailable={suggestionsUnavailable}
                     disabled={saving || loading}
                   />
                 </div>

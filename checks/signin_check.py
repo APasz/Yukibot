@@ -490,10 +490,10 @@ def test_signed_in_requests_keep_the_protected_page(dashboard: SignInFixture) ->
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))
     client.cookies.set(_SESSION_COOKIE_NAME, session.session_id)
     assert client.get(LEGACY_UTILITIES_PATH, follow_redirects=False).json() == {"reached": True}
-    assert client.get(f"{LEGACY_UTILITIES_PATH}?utility=discord_time", follow_redirects=False).json() == {"reached": True}
+    assert client.get(f"{LEGACY_UTILITIES_PATH}?utility=unit_converter", follow_redirects=False).json() == {"reached": True}
 
 
-@pytest.mark.parametrize("utility", ["standard_drinks", "currency", "settings"])
+@pytest.mark.parametrize("utility", ["standard_drinks", "currency", "discord_time", "settings"])
 def test_migrated_bookmarks_bypass_the_legacy_page(dashboard: SignInFixture, utility: str) -> None:
     client, service = dashboard
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))

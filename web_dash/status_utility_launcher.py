@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, cast
 
@@ -19,7 +19,7 @@ from .ui_helpers import ModWebUiHelpersMixin
 from .user_plate import available_user_plate_actions
 
 
-type _UtilityAction = Callable[[], Awaitable[None] | None]
+type _UtilityAction = Callable[[], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,8 +33,6 @@ class _UtilityActionSpec:
 
 
 class _UtilityPanelBuilder(Protocol):
-    def _build_time_formatter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
-
     def _build_unit_converter_panel(self, *, ui: ModWebUi) -> _UtilityAction: ...
 
 
@@ -101,7 +99,6 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                 )
             )
         panel_actions: dict[ModWebUserPlateAction, _UtilityAction] = {
-            ModWebUserPlateAction.DISCORD_TIME: panels._build_time_formatter_panel(ui=ui, user=user),
             ModWebUserPlateAction.UNIT_CONVERTER: panels._build_unit_converter_panel(ui=ui),
         }
         for spec in available_user_plate_actions(
@@ -120,9 +117,11 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                 )
             )
 
-        def _action_handler(action: _UtilityAction) -> Callable[[object], Awaitable[None] | None]:
-            def _on_click(_: object) -> Awaitable[None] | None:
-                return action()
+        def _action_handler(action: _UtilityAction, close: Callable[[], object] | None = None) -> Callable[[object], None]:
+            def _on_click(_: object) -> None:
+                if close is not None:
+                    close()
+                action()
 
             return _on_click
 
@@ -168,21 +167,13 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
             return
 
         with ui.dialog() as utility_dialog:
-
-            def _dialog_action_handler(action: _UtilityAction) -> Callable[[object], Awaitable[None] | None]:
-                def _on_click(_: object) -> Awaitable[None] | None:
-                    utility_dialog.close()
-                    return action()
-
-                return _on_click
-
             with ui.card().classes("mod-card mod-dialog-card"):
                 with ui.column().classes("w-full gap-2 p-4"):
                     ui.label("Tray Tools").classes("text-lg font-black mod-title-small")
                     for action_spec in action_specs:
                         button = ui.button(
                             action_spec.label,
-                            on_click=_dialog_action_handler(action_spec.action),
+                            on_click=_action_handler(action_spec.action, utility_dialog.close),
                         ).classes(
                             "mod-list-button secondary w-full"
                         )

@@ -205,7 +205,8 @@
             {
               "enum": [
                 "standard_drinks",
-                "currency"
+                "currency",
+                "discord_time"
               ],
               "type": "string"
             },

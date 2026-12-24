@@ -658,8 +658,28 @@ main {
   outline-offset: -2px;
 }
 .field-cell > :focus-visible,
-.field-cell > .control-group > input:focus-visible {
+.field-cell > :where(.control-group) > input:focus-visible,
+.validated-fields .field-cell:has([aria-invalid='true']:focus-visible) {
   outline: none;
+}
+.validated-fields :is(input, textarea, select)[aria-invalid='true'] {
+  outline: 2px solid var(--mod-negative);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .validated-fields :is(input, textarea)[aria-invalid='true'] {
+    animation: shake 240ms ease-out;
+  }
+}
+@keyframes shake {
+  20%,
+  60% {
+    transform: translateX(-3px);
+  }
+  40%,
+  80% {
+    transform: translateX(3px);
+  }
 }
 .selection-row {
   --selection-checked-weight: 700;
