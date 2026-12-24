@@ -10,7 +10,7 @@ from user_preferences import (
     UserSettingsRevision,
 )
 
-from .browser import BrowserIdentity, BrowserUtilityIcon
+from .browser_contracts import BrowserIdentity, BrowserUtilityIcon
 
 
 class UserSettingsModel(BaseModel):
@@ -52,10 +52,3 @@ class UserSettingsSaveResult(UserSettingsModel):
     profile: UserSettingsProfile
     identity: BrowserIdentity
     changed: bool
-
-
-class UserSettingsTimezoneOption(UserSettingsModel):
-    value: str
-    timezone_code: str
-    offset_text: str
-    location_text: str | None

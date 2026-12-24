@@ -61,6 +61,7 @@ from chat_hub import (
     ChatReferenceKind,
 )
 from config import Singleton
+from discord_time import TimestampStyle
 from identity import Name_Cache, NameResolutionResult, NameResolutionStatus
 from relay_notices import (
     RelayNotice,
@@ -435,7 +436,7 @@ class Distils:
             links.append(link)
             files.append(pointer)
 
-        expire = cls.util.nice_time(config.UPLOAD_CLEAR_TIME)
+        expire = TimestampStyle.DATE_TIME.token(int(time.time() + config.UPLOAD_CLEAR_TIME.total_seconds()))
         size = sum(File_Utils.pointer_size(path) for path in files)
         return f"`{base_name}` {Utilities.humanise_bytes(size)} expires {expire}\n" + "\n".join(links)
 

@@ -27,6 +27,7 @@ from .browser_contracts import (
 from .status_content import http_error_configuration, status_svg_markup
 from .status_models import StatusPageConfiguration, StatusPageDocument, StatusPageLink
 from .status_pages import status_page_response
+from .user_settings_models import UserSettingsProfile
 
 BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
 CONFIGS_PREFIX = "/api/workspace/{node_name}/{app_name}/configs"
@@ -51,6 +52,7 @@ _UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
 MAX_BROWSER_JSON_BYTES = MAX_JSON_FORM_BYTES
 SIGN_IN_PATH = "/auth/signin"
 CURRENCY_PREFIX = "/api/currency"
+DISCORD_TIME_PREFIX = "/api/discord-time"
 STANDARD_DRINKS_PREFIX = "/api/standard-drinks"
 USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({
@@ -78,6 +80,10 @@ class BrowserFormRoute(PrivateFormRoute):
 
 class UtilityBackend(Protocol):
     def authorize_utility(self, request: Request) -> object: ...
+
+
+class ProfileUtilityBackend(UtilityBackend, Protocol):
+    def utility_profile(self, request: Request) -> UserSettingsProfile: ...
 
 
 def calculation_access(backend: UtilityBackend | None) -> Callable[[Request], Awaitable[None]]:
@@ -144,7 +150,7 @@ class BrowserBodyLimitMiddleware:
             raise TypeError("ASGI request path must be a string.")
         if method == "POST":
             if path == "/api/network/reports" or path.startswith(
-                ("/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/", CURRENCY_PREFIX + "/")
+                ("/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/", CURRENCY_PREFIX + "/", DISCORD_TIME_PREFIX + "/")
             ):
                 return True
             if any(pattern.fullmatch(path) for pattern in _UPLOAD_PATHS):

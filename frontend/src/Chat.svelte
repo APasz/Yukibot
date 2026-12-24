@@ -7,8 +7,8 @@
   import { provideRecovery, useRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import { appSegments } from './lib/pages';
+  import { discordClock } from './lib/time';
   import {
-    chatClock,
     chatSnapshot,
     appendSent,
     type Configuration,
@@ -55,7 +55,7 @@
   let actionError = $state<string | null>(null);
   const recovery = inline ? useRecovery() : provideRecovery(() => config?.identity.user_id ?? null);
   const use24Hour = $derived(config?.use_24_hour_time);
-  const clock = $derived(use24Hour === undefined ? null : chatClock(use24Hour));
+  const clock = $derived(use24Hour === undefined ? null : discordClock(use24Hour));
   let connection = $state<'checking' | 'connecting' | 'live'>('checking');
   let sending = $state(false);
   let text = $state('');

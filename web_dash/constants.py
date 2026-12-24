@@ -95,7 +95,6 @@ _CHAT_MARKUP_DISCORD_MENTION_RE: Pattern[str] = re.compile(
 )
 _CHAT_MARKUP_DISCORD_CHANNEL_RE: Pattern[str] = re.compile(r"<#(?P<channel_id>\d+)>")
 _CHAT_MARKUP_DISCORD_ROLE_RE: Pattern[str] = re.compile(r"<@&(?P<role_id>\d+)>")
-_CHAT_MARKUP_DISCORD_TIMESTAMP_RE: Pattern[str] = re.compile(r"<t:(?P<unix>\d+)(?::(?P<style>[tTdDfFR]))?>")
 _CHAT_MARKUP_HEADER_RE: Pattern[str] = re.compile(r"^(?P<level>#{1,3}) (?P<content>.+)$")
 _CHAT_MARKUP_ORDERED_LIST_RE: Pattern[str] = re.compile(r"^(?P<indent> *)(?P<number>\d+)\. (?P<content>.+)$")
 _CHAT_MARKUP_SUBTEXT_RE: Pattern[str] = re.compile(r"^-# (?P<content>.+)$")
@@ -120,7 +119,6 @@ __all__: tuple[str, ...] = (
     "_CHAT_MARKUP_DISCORD_MENTION_RE",
     "_CHAT_MARKUP_DISCORD_CHANNEL_RE",
     "_CHAT_MARKUP_DISCORD_ROLE_RE",
-    "_CHAT_MARKUP_DISCORD_TIMESTAMP_RE",
     "_CHAT_MARKUP_ESCAPE_RE",
     "_CHAT_MARKUP_HEADER_RE",
     "_CHAT_MARKUP_INLINE_CODE_RE",

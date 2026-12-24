@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Annotated, Protocol
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, BeforeValidator, Field
@@ -11,15 +11,11 @@ from _async_utils import run_blocking
 from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH, CurrencyAmount, format_currency_amount, parse_currency_amount
 from currency_definitions import CURRENCY_DEFINITIONS, Currency, default_currency
 
-from .browser import CURRENCY_PREFIX, BrowserFormRoute, UtilityBackend, calculation_access
+from .browser import CURRENCY_PREFIX, BrowserFormRoute, ProfileUtilityBackend, calculation_access
 from .user_settings_models import UserSettingsProfile
 
 if TYPE_CHECKING:
     from currency_conversion import CurrencyConversionBatch
-
-
-class CurrencyBackend(UtilityBackend, Protocol):
-    def utility_profile(self, request: Request) -> UserSettingsProfile: ...
 
 
 def _parse_amount(value: object) -> CurrencyAmount:
@@ -106,7 +102,7 @@ def _comparison(source: Currency, parsed: CurrencyAmount, batch: CurrencyConvers
     )
 
 
-def create_currency_router(backend: CurrencyBackend | None = None) -> APIRouter:
+def create_currency_router(backend: ProfileUtilityBackend | None = None) -> APIRouter:
     router = APIRouter(prefix=CURRENCY_PREFIX, tags=["currency"], route_class=BrowserFormRoute)
     access = Depends(calculation_access(backend))
 

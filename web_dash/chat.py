@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from fastapi import HTTPException
 
+from discord_time import DISCORD_TIMESTAMP_RE, TimestampStyle, timestamp_preview
 from chat_contracts import CHAT_HEARTBEAT_SECONDS, CHAT_HISTORY_LIMIT, ChatMediaPreviewKind
 from _async_utils import run_blocking
 from web_api.chat_models import (
@@ -36,7 +38,6 @@ from .constants import (
     _CHAT_MARKUP_DISCORD_CHANNEL_RE,
     _CHAT_MARKUP_DISCORD_MENTION_RE,
     _CHAT_MARKUP_DISCORD_ROLE_RE,
-    _CHAT_MARKUP_DISCORD_TIMESTAMP_RE,
     _CHAT_MARKUP_ESCAPE_RE,
     _CHAT_MARKUP_HEADER_RE,
     _CHAT_MARKUP_INLINE_CODE_RE,
@@ -982,7 +983,7 @@ class ModWebChatMixin(ModWebServiceSupport):
                 return match.group(0)
             return cls._chat_markup_store_fragment(placeholders, markup)
 
-        return _CHAT_MARKUP_DISCORD_TIMESTAMP_RE.sub(replace_timestamp, text), placeholders
+        return DISCORD_TIMESTAMP_RE.sub(replace_timestamp, text), placeholders
 
     @staticmethod
     def _split_chat_trailing_url_punctuation(url: str) -> tuple[str, str]:
@@ -996,34 +997,19 @@ class ModWebChatMixin(ModWebServiceSupport):
             trimmed_url = trimmed_url[:-1]
         return trimmed_url, "".join(reversed(trailing_characters))
 
-    @classmethod
-    def _client_local_time_markup(cls, *, unix_timestamp: int, style: str) -> str:
+    @staticmethod
+    def _client_local_time_markup(*, unix_timestamp: int, style: str) -> str:
         safe_style = escape(style, quote=True)
-        fallback_text = escape(cls._discord_timestamp_fallback_text(unix_timestamp=unix_timestamp, style=style))
-        iso_datetime = escape(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(unix_timestamp)), quote=True)
+        target = datetime.fromtimestamp(unix_timestamp, UTC)
+        fallback = timestamp_preview(target, TimestampStyle(style), use_24_hour_time=True, now_epoch=int(time.time()))
+        fallback_text = escape(fallback if style == TimestampStyle.RELATIVE else f"{fallback} UTC")
+        iso_datetime = target.isoformat().replace("+00:00", "Z")
         return (
             '<time class="mod-chat-client-time"'
             f' datetime="{iso_datetime}"'
             f' data-mod-chat-unix="{unix_timestamp}"'
             f' data-mod-chat-time-style="{safe_style}">{fallback_text}</time>'
         )
-
-    @classmethod
-    def _discord_timestamp_fallback_text(cls, *, unix_timestamp: int, style: str) -> str:
-        if style == "R":
-            return cls._discord_relative_timestamp_text(unix_timestamp=unix_timestamp)
-        timestamp = time.gmtime(unix_timestamp)
-        if style == "t":
-            return time.strftime("%H:%M UTC", timestamp)
-        if style == "T":
-            return time.strftime("%H:%M:%S UTC", timestamp)
-        if style == "d":
-            return time.strftime("%Y-%m-%d UTC", timestamp)
-        if style == "D":
-            return time.strftime("%B %d, %Y UTC", timestamp)
-        if style == "F":
-            return time.strftime("%A, %B %d, %Y %H:%M UTC", timestamp)
-        return time.strftime("%B %d, %Y %H:%M UTC", timestamp)
 
     @classmethod
     def _chat_markup_segments(cls, text: str, placeholders: Mapping[str, str]) -> tuple[str, ...]:
@@ -1552,27 +1538,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         if isinstance(role_name, str) and role_name.strip():
             return role_name
         return None
-
-    @staticmethod
-    def _discord_relative_timestamp_text(*, unix_timestamp: int) -> str:
-        delta_seconds = unix_timestamp - int(time.time())
-        absolute_delta_seconds = abs(delta_seconds)
-        if absolute_delta_seconds < 60:
-            amount = absolute_delta_seconds
-            unit = "second"
-        elif absolute_delta_seconds < 3600:
-            amount = absolute_delta_seconds // 60
-            unit = "minute"
-        elif absolute_delta_seconds < 86400:
-            amount = absolute_delta_seconds // 3600
-            unit = "hour"
-        else:
-            amount = absolute_delta_seconds // 86400
-            unit = "day"
-        suffix = "" if amount == 1 else "s"
-        if delta_seconds >= 0:
-            return f"in {amount} {unit}{suffix}"
-        return f"{amount} {unit}{suffix} ago"
 
     def _discord_guild_has_multiple_room_channels(self, room_id: str, *, guild_id: int | None) -> bool:
         if guild_id is None:

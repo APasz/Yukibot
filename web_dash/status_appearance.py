@@ -6,11 +6,11 @@ from typing import Final
 
 from mod_web_theme import DEFAULT_MOD_WEB_THEME
 from user_appearance import appearance_css_variables, resolved_appearance_colors
+from user_preferences import ModWebAppearanceSettings
 
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import ModWebUser, json
 from .service_base import ModWebServiceSupport
-from .user_settings import ModWebAppearanceSettings
 
 _USER_ACCENT_STYLE_ELEMENT_ID = "mod-web-user-accent-style"
 _TOOLTIP_PLACEMENT_CONTROLLER_KEY = "modWebTooltipPlacement"

@@ -19,6 +19,9 @@ from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH
 from currency_conversion import reference_rates
 from currency_fallback import CurrencyPair, FallbackRate
 from currency_rates import CurrencyRateProvider, CurrencyRateSnapshot, ReferenceRates
+from discord_time import RoundingUnit, TimestampStyle
+from user_preferences import ModWebTimestampSettings, ModWebUserSettings
+from user_settings_store import ModWebUserSettingsStore
 
 
 @pytest.mark.parametrize(
@@ -310,3 +313,44 @@ def test_currency_command_warns_on_old_rates_and_gives_ambiguity_hint() -> None:
         message = _convert("USD")
         assert "Frankfurter" in message and "45 days old" in message
         assert "1234" in _convert("USD", value="1,234AUD")
+
+
+@pytest.mark.parametrize(("zone", "style", "rounding", "expected"), [
+    (None, None, None, "<t:60:F>"),
+    ("UTC", "s", "S", "<t:36031:s>"),
+    ("UTC", None, None, "<t:36060:F>"),
+])
+def test_time_command_inherits_account_settings_unless_overridden(
+    zone: str | None, style: str | None, rounding: str | None, expected: str,
+) -> None:
+    command = object.__new__(misc.CMD_TimeFormat)
+    command.time = "1970-01-01T10:00:31"
+    command.zone, command.output, command.rounding = zone, style, rounding
+    settings = ModWebUserSettings(
+        timestamp=ModWebTimestampSettings(
+            timezone_name="UTC+10:00", style=TimestampStyle.FULL_DATE_TIME, rounding_unit=RoundingUnit.MINUTE,
+        ),
+    )
+    store = Mock(spec=ModWebUserSettingsStore, get=Mock(return_value=settings))
+    ctx = Mock(spec=lightbulb.Context, user=Mock(id=42), respond=AsyncMock(), defer=AsyncMock())
+    acl = Mock(spec=Access_Control, perm_check=AsyncMock())
+    asyncio.run(misc.CMD_TimeFormat.invoke(command, ctx, acl, store))
+    if zone is not None and style is not None and rounding is not None:
+        store.get.assert_not_called()
+    else:
+        store.get.assert_called_once_with(user_id=42, refresh=True)
+    store.set.assert_not_called()
+    ctx.respond.assert_awaited_once_with(expected)
+
+
+def test_time_command_reports_unavailable_preferences_without_guessing_defaults() -> None:
+    command = object.__new__(misc.CMD_TimeFormat)
+    command.time = "1h"
+    command.zone = command.output = command.rounding = None
+    store = Mock(spec=ModWebUserSettingsStore, get=Mock(side_effect=OSError("private authority URL")))
+    ctx = Mock(spec=lightbulb.Context, user=Mock(id=42), respond=AsyncMock(), defer=AsyncMock())
+    acl = Mock(spec=Access_Control, perm_check=AsyncMock())
+    asyncio.run(misc.CMD_TimeFormat.invoke(command, ctx, acl, store))
+    ctx.defer.assert_awaited_once()
+    ctx.respond.assert_awaited_once_with("Could not load your timestamp preferences. Try again later or specify all options.")
+    store.set.assert_not_called()

@@ -81,6 +81,7 @@ from restart_state import (
 )
 from restart_targets import RestartTarget
 from web_dash.service import ModWebService
+from user_settings_store import ModWebUserSettingsStore
 
 log: Logger = logging.getLogger("system")
 
@@ -549,6 +550,7 @@ def _run() -> None:
         f"token={'set' if config.DATA_AUTHORITY_TOKEN else 'missing'}"
     )
 
+    authority_service.upgrade_user_settings()
     bot = hikari.GatewayBot(
         token=config.env_req("BOT_TOKEN"),
         intents=hikari.Intents.ALL_UNPRIVILEGED | hikari.Intents.ALL_PRIVILEGED,
@@ -662,6 +664,7 @@ def _run() -> None:
         voice_tts.set_music_duck_handler(music.duck_tts_playback)
     registry.register_value(DC_Relay, dc_relay)
     registry.register_value(Utilities, utilities)
+    registry.register_value(ModWebUserSettingsStore, ModWebUserSettingsStore())
     registry.register_value(File_Utils, File_Utils())
     registry.register_value(Name_Cache, name_cache)
     registry.register_value(AliasEditorService, alias_editor)

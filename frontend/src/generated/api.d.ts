@@ -706,6 +706,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/discord-time/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["discord_time_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discord-time/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calculate */
+        post: operations["calculate_discord_time"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/config": {
         parameters: {
             query?: never;
@@ -2994,6 +3028,47 @@ export interface components {
          * @enum {string}
          */
         DiscordServiceState: "starting" | "commands_ready" | "ready" | "degraded" | "gateway_degraded" | "failed";
+        /** DiscordTimeConfiguration */
+        DiscordTimeConfiguration: {
+            profile: components["schemas"]["UserSettingsProfile-Output"];
+            /** Formats */
+            formats: components["schemas"]["TimestampFormat"][];
+            /** Rounding Units */
+            rounding_units: {
+                [key: string]: string;
+            };
+            /** Max Input Length */
+            max_input_length: number;
+        };
+        /** DiscordTimeRequest */
+        DiscordTimeRequest: {
+            mode: components["schemas"]["TimeInputMode"];
+            /** Value */
+            value: string;
+            /** Timezone Name */
+            timezone_name: string;
+            rounding_unit?: components["schemas"]["RoundingUnit"] | null;
+            /** Reference */
+            reference?: string | null;
+        };
+        /** DiscordTimeResult */
+        DiscordTimeResult: {
+            /**
+             * Reference
+             * Format: date-time
+             */
+            reference: string;
+            /** Local Time */
+            local_time: string;
+            /** Timezone Name */
+            timezone_name: string;
+            /** Epoch */
+            epoch: number;
+            /** Tokens */
+            tokens: {
+                [key: string]: string;
+            };
+        };
         /** DiskChoice */
         DiskChoice: {
             /** Mount */
@@ -4160,16 +4235,10 @@ export interface components {
              * @default UTC
              */
             timezone_name: string;
-            /**
-             * Format Template
-             * @default <t:{}:s>
-             */
-            format_template: string;
-            /**
-             * Rounding Unit
-             * @default S
-             */
-            rounding_unit: string;
+            /** @default s */
+            style: components["schemas"]["TimestampStyle"];
+            /** @default S */
+            rounding_unit: components["schemas"]["RoundingUnit"];
         };
         /**
          * ModWebTimestampSettings
@@ -4181,16 +4250,10 @@ export interface components {
              * @default UTC
              */
             timezone_name: string;
-            /**
-             * Format Template
-             * @default <t:{}:s>
-             */
-            format_template: string;
-            /**
-             * Rounding Unit
-             * @default S
-             */
-            rounding_unit: string;
+            /** @default s */
+            style: components["schemas"]["TimestampStyle"];
+            /** @default S */
+            rounding_unit: components["schemas"]["RoundingUnit"];
         };
         /**
          * ModWebUserPlateAction
@@ -4266,7 +4329,7 @@ export interface components {
             /**
              * @default {
              *       "timezone_name": "UTC",
-             *       "format_template": "<t:{}:s>",
+             *       "style": "s",
              *       "rounding_unit": "S"
              *     }
              */
@@ -4310,7 +4373,7 @@ export interface components {
             /**
              * @default {
              *       "timezone_name": "UTC",
-             *       "format_template": "<t:{}:s>",
+             *       "style": "s",
              *       "rounding_unit": "S"
              *     }
              */
@@ -5692,6 +5755,11 @@ export interface components {
          */
         RestartTarget: "bot" | "voice" | "system";
         /**
+         * RoundingUnit
+         * @enum {string}
+         */
+        RoundingUnit: "Y" | "MO" | "W" | "D" | "H" | "MI" | "S";
+        /**
          * SaveAction
          * @enum {string}
          */
@@ -6478,6 +6546,35 @@ export interface components {
             section: "thresholds";
             values: components["schemas"]["NodeThresholds"];
         };
+        /** @enum {string} */
+        TimeInputMode: "exact" | "relative";
+        /** TimestampFormat */
+        TimestampFormat: {
+            style: components["schemas"]["TimestampStyle"];
+            /** Label */
+            label: string;
+            /** Pattern */
+            pattern: string;
+        };
+        /**
+         * TimestampStyle
+         * @enum {string}
+         */
+        TimestampStyle: "t" | "T" | "d" | "D" | "f" | "F" | "s" | "S" | "R";
+        /**
+         * TimezoneSelectionOption
+         * @description One timezone choice rendered by the timestamp picker.
+         */
+        TimezoneSelectionOption: {
+            /** Value */
+            value: string;
+            /** Timezone Code */
+            timezone_code: string;
+            /** Offset Text */
+            offset_text: string;
+            /** Location Text */
+            location_text: string | null;
+        };
         /**
          * TuplePosition
          * @description Position is the identity. Labels may repeat or be omitted.
@@ -6601,17 +6698,6 @@ export interface components {
             identity: components["schemas"]["BrowserIdentity"];
             /** Changed */
             changed: boolean;
-        };
-        /** UserSettingsTimezoneOption */
-        UserSettingsTimezoneOption: {
-            /** Value */
-            value: string;
-            /** Timezone Code */
-            timezone_code: string;
-            /** Offset Text */
-            offset_text: string;
-            /** Location Text */
-            location_text: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -7888,7 +7974,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserSettingsTimezoneOption"][];
+                    "application/json": components["schemas"]["TimezoneSelectionOption"][];
                 };
             };
             /** @description Validation Error */
@@ -8028,6 +8114,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discord_time_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscordTimeConfiguration"];
+                };
+            };
+        };
+    };
+    calculate_discord_time: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscordTimeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscordTimeResult"];
                 };
             };
             /** @description Validation Error */

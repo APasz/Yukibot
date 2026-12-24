@@ -9,7 +9,6 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from enum import StrEnum
 from pathlib import Path
 from threading import Lock
 from time import time
@@ -25,36 +24,28 @@ from _discord import Distils
 from _file import atomic_write_files
 from _json_data import decode_json
 from _security import Access_Control
-from _utils import Utilities
 from currency_amounts import format_currency_amount, parse_currency_input
 from currency_conversion import convert_currency
 from currency_definitions import Currency
 from currency_rates import CurrencyRateProvider
+from discord_time import MAX_TIME_INPUT_LENGTH, TIMESTAMP_FORMATS, RoundingUnit, TimestampStyle, calculate_time
 from standard_drinks import format_standard_drink_range, standard_drink_conversion, standard_drink_units
+from timezones import (
+    FIXED_TIMEZONE_MINUTES,
+    MAX_TIMEZONE_LENGTH,
+    POPULAR_TIMEZONES,
+    require_timezone,
+    timezone_offset_label,
+    utc_offset_text,
+)
+from user_preferences import DEFAULT_USER_SETTINGS
+from user_settings_store import ModWebUserSettingsStore
 
 log = logging.getLogger(__name__)
 
 group_misc = lightbulb.Group("misc", "Misc commands")
 MAX_INLINE_LEN = 1800
 
-
-class TZ_LOCS(StrEnum):
-    MELBOURNE = "Australia/Melbourne"
-    LONDON = "Europe/London"
-    ZURICH = "Europe/Zurich"
-    HELSINKI = "Europe/Helsinki"
-
-
-USER_TZ = {
-    375547210760454145: TZ_LOCS.MELBOURNE,
-    1286408555615883275: TZ_LOCS.LONDON,
-    365865021215080448: TZ_LOCS.ZURICH,
-    1238890673709781017: TZ_LOCS.HELSINKI,
-    966684377985732618: TZ_LOCS.LONDON,
-    1340971786942025781: TZ_LOCS.MELBOURNE,
-    792857784508219404: TZ_LOCS.MELBOURNE,
-    1449629470615928872: TZ_LOCS.MELBOURNE,
-}
 
 COMMON_OFFSET_LOCATIONS = {
     "UTC-12:00": "Baker Island",
@@ -98,17 +89,12 @@ COMMON_OFFSET_LOCATIONS = {
 }
 
 
-def _user_tz_name(user_id: hikari.Snowflakeish) -> str | None:
-    tz_loc = USER_TZ.get(int(user_id))
-    return str(tz_loc) if tz_loc else None
-
-
 def _fixed_timezone_choices() -> dict[str, str]:
-    choices = {"+00:00": "UTC"}
-    for minutes in Utilities.FIXED_TIMEZONE_MINUTES:
-        value = Utilities.timezone_offset_label(minutes)
+    choices: dict[str, str] = {}
+    for minutes in FIXED_TIMEZONE_MINUTES:
+        value = timezone_offset_label(minutes)
         location = COMMON_OFFSET_LOCATIONS.get(value, "")
-        choices[f"{value.removeprefix('UTC')} {location}".rstrip()] = value
+        choices[f"{value.removeprefix('UTC')} {location}".rstrip()] = value if minutes else "UTC"
     return choices
 
 
@@ -117,17 +103,12 @@ _FIXED_TIMEZONE_CHOICES = _fixed_timezone_choices()
 
 async def ac_timezones(ctx: lightbulb.AutocompleteContext[str]) -> None:
     choices: dict[str, str] = {}
-    user_tz = _user_tz_name(ctx.interaction.user.id)
-    special = sorted(set(USER_TZ.values()), key=lambda name: (name != user_tz, name))
     # Named zones follow daylight saving, so only fixed offsets can be precomputed.
     now = datetime.now(timezone.utc)
-    for name in special:
-        zone = Utilities.parse_timezone(name)
-        if zone is None:
-            continue
-        label = Utilities.utc_offset_text(now.astimezone(zone))
+    for name in POPULAR_TIMEZONES:
+        label = utc_offset_text(now.astimezone(require_timezone(name)))
         city = name.rsplit("/", 1)[-1].replace("_", " ")
-        choices[f"{label} {city}"] = str(name)
+        choices[f"{label} {city}"] = name
     choices.update(_FIXED_TIMEZONE_CHOICES)
 
     await Distils.ac_focused(ctx, choices.items())
@@ -766,60 +747,57 @@ class CMD_TimeFormat(
     name="time",
     description="Generate a timestamp label",
 ):
-    formats = dict(Utilities.DISCORD_TIMESTAMP_FORMATS)
-    rounds = Utilities.TIMESTAMP_ROUNDING_UNITS
-
     time = lightbulb.string(
         "time",
         "Relative, epoch, ISO, DMY, or zone time+date (e.g. 2h, 07/02/26 01:00)",
         min_length=1,
-        max_length=96,
+        max_length=MAX_TIME_INPUT_LENGTH,
     )
     zone = lightbulb.string(
         "timezone",
         "Timezone for inputs without tz. Supports UTC offsets or IANA names (e.g. Europe/London)",
         autocomplete=ac_timezones,
+        max_length=MAX_TIMEZONE_LENGTH,
         default=None,
     )
     output = lightbulb.string(
         "format",
         "Which format to use",
-        choices=[lightbulb.Choice(name, val) for name, val in formats.items()],
-        default=formats["Short Date / Short Time"],
+        choices=[lightbulb.Choice(item.label, item.style.value) for item in TIMESTAMP_FORMATS],
+        default=None,
     )
     rounding = lightbulb.string(
         "round",
         "Round to closest Year, Month, Week, Day, Hour, Minute, or Second",
-        choices=lightbulb.utils.to_choices(rounds),
-        default="S",
+        choices=lightbulb.utils.to_choices([unit.value for unit in RoundingUnit]),
+        default=None,
     )
 
     @lightbulb.invoke
-    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control, utils: Utilities) -> None:
+    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control, settings: ModWebUserSettingsStore) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
-        log.info(
-            "Misc.TimeFormat; time=%s tz=%s round=%s fmt=%s user=%s",
-            self.time,
-            self.zone,
-            self.rounding,
-            self.output,
-            ctx.user.display_name,
-        )
-
-        zone_raw = self.zone or _user_tz_name(ctx.user.id) or "UTC"
-        tz = utils.parse_timezone(zone_raw)
-        if tz is None:
-            raise ValueError(f"Unknown timezone: {zone_raw}")
-
-        ts = utils.parse_time(self.time, tz=tz)
-        if ts is None:
-            raise ValueError("Unknown time input")
-
-        rounded = utils.round_wallclock(ts, self.rounding)
-        rounded_utc = rounded.astimezone(timezone.utc)
-        epoch = int(rounded_utc.timestamp())
-        txt = self.output.format(epoch)
-        await ctx.respond(txt)
+        reference = datetime.now(timezone.utc)
+        defaults = DEFAULT_USER_SETTINGS.timestamp
+        if self.zone is None or self.output is None or self.rounding is None:
+            await ctx.defer()
+            try:
+                profile = await run_blocking(settings.get, user_id=int(ctx.user.id), refresh=True)
+            except (OSError, ValueError, RuntimeError):
+                log.exception("Could not load timestamp preferences for user %s", ctx.user.id)
+                await ctx.respond("Could not load your timestamp preferences. Try again later or specify all options.")
+                return
+            defaults = profile.timestamp
+        try:
+            style = TimestampStyle(self.output) if self.output is not None else defaults.style
+            rounding = RoundingUnit(self.rounding) if self.rounding is not None else defaults.rounding_unit
+            target = calculate_time(
+                self.time, mode="auto", timezone_name=self.zone if self.zone is not None else defaults.timezone_name,
+                reference=reference, rounding=rounding,
+            )
+        except ValueError as error:
+            await ctx.respond(str(error))
+            return
+        await ctx.respond(style.token(int(target.timestamp())))
 
 
 # AiviA APasz

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from _async_utils import run_blocking
+from timezones import MAX_TIMEZONE_LENGTH, TimezoneSelectionOption
 
 from .browser import (
     FRONTEND_ROOT,
@@ -20,7 +21,6 @@ from .user_settings_models import (
     UserSettingsConfiguration,
     UserSettingsProfile,
     UserSettingsSaveResult,
-    UserSettingsTimezoneOption,
 )
 
 
@@ -29,7 +29,7 @@ class UserSettingsBackend(UtilityBackend, Protocol):
     async def save_browser_user_settings(
         self, request: Request, payload: UserSettingsProfile
     ) -> UserSettingsSaveResult: ...
-    def user_settings_timezones(self, request: Request, query: str) -> tuple[UserSettingsTimezoneOption, ...]: ...
+    def user_settings_timezones(self, request: Request, query: str) -> tuple[TimezoneSelectionOption, ...]: ...
 
 
 def create_user_settings_router(
@@ -66,8 +66,8 @@ def create_user_settings_router(
     @router.get("/api/user-settings/timezones", operation_id="user_settings_timezones")
     async def timezones(
         request: Request,
-        query: Annotated[str, Query(max_length=128)] = "",
-    ) -> tuple[UserSettingsTimezoneOption, ...]:
+        query: Annotated[str, Query(max_length=MAX_TIMEZONE_LENGTH)] = "",
+    ) -> tuple[TimezoneSelectionOption, ...]:
         return await run_blocking(service().user_settings_timezones, request, query)
 
     return router

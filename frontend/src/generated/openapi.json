@@ -1566,7 +1566,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/UserSettingsTimezoneOption"
+                    "$ref": "#/components/schemas/TimezoneSelectionOption"
                   },
                   "title": "Response User Settings Timezones"
                 }
@@ -1735,6 +1735,68 @@
                 "schema": {
                   "type": "string",
                   "title": "Response Currency Backup Quote"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/discord-time/config": {
+      "get": {
+        "tags": [
+          "discord-time"
+        ],
+        "summary": "Configuration",
+        "operationId": "discord_time_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscordTimeConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/discord-time/calculate": {
+      "post": {
+        "tags": [
+          "discord-time"
+        ],
+        "summary": "Calculate",
+        "operationId": "calculate_discord_time",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscordTimeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscordTimeResult"
                 }
               }
             }
@@ -9131,6 +9193,131 @@
         "title": "DiscordServiceState",
         "description": "Discord command and gateway readiness reported by a bot node."
       },
+      "DiscordTimeConfiguration": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/UserSettingsProfile-Output"
+          },
+          "formats": {
+            "items": {
+              "$ref": "#/components/schemas/TimestampFormat"
+            },
+            "type": "array",
+            "title": "Formats"
+          },
+          "rounding_units": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/RoundingUnit"
+            },
+            "type": "object",
+            "title": "Rounding Units"
+          },
+          "max_input_length": {
+            "type": "integer",
+            "title": "Max Input Length"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "formats",
+          "rounding_units",
+          "max_input_length"
+        ],
+        "title": "DiscordTimeConfiguration"
+      },
+      "DiscordTimeRequest": {
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/TimeInputMode"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Value"
+          },
+          "timezone_name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Timezone Name"
+          },
+          "rounding_unit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoundingUnit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "value",
+          "timezone_name"
+        ],
+        "title": "DiscordTimeRequest"
+      },
+      "DiscordTimeResult": {
+        "properties": {
+          "reference": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reference"
+          },
+          "local_time": {
+            "type": "string",
+            "title": "Local Time"
+          },
+          "timezone_name": {
+            "type": "string",
+            "title": "Timezone Name"
+          },
+          "epoch": {
+            "type": "integer",
+            "title": "Epoch"
+          },
+          "tokens": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/TimestampStyle"
+            },
+            "type": "object",
+            "title": "Tokens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reference",
+          "local_time",
+          "timezone_name",
+          "epoch",
+          "tokens"
+        ],
+        "title": "DiscordTimeResult"
+      },
       "DiskChoice": {
         "properties": {
           "mount": {
@@ -12727,14 +12914,12 @@
             "title": "Timezone Name",
             "default": "UTC"
           },
-          "format_template": {
-            "type": "string",
-            "title": "Format Template",
-            "default": "<t:{}:s>"
+          "style": {
+            "$ref": "#/components/schemas/TimestampStyle",
+            "default": "s"
           },
           "rounding_unit": {
-            "type": "string",
-            "title": "Rounding Unit",
+            "$ref": "#/components/schemas/RoundingUnit",
             "default": "S"
           }
         },
@@ -12750,14 +12935,12 @@
             "title": "Timezone Name",
             "default": "UTC"
           },
-          "format_template": {
-            "type": "string",
-            "title": "Format Template",
-            "default": "<t:{}:s>"
+          "style": {
+            "$ref": "#/components/schemas/TimestampStyle",
+            "default": "s"
           },
           "rounding_unit": {
-            "type": "string",
-            "title": "Rounding Unit",
+            "$ref": "#/components/schemas/RoundingUnit",
             "default": "S"
           }
         },
@@ -12765,7 +12948,7 @@
         "type": "object",
         "required": [
           "timezone_name",
-          "format_template",
+          "style",
           "rounding_unit"
         ],
         "title": "ModWebTimestampSettings",
@@ -12869,7 +13052,7 @@
             "$ref": "#/components/schemas/ModWebTimestampSettings-Input",
             "default": {
               "timezone_name": "UTC",
-              "format_template": "<t:{}:s>",
+              "style": "s",
               "rounding_unit": "S"
             }
           },
@@ -12927,7 +13110,7 @@
             "$ref": "#/components/schemas/ModWebTimestampSettings-Output",
             "default": {
               "timezone_name": "UTC",
-              "format_template": "<t:{}:s>",
+              "style": "s",
               "rounding_unit": "S"
             }
           },
@@ -17235,6 +17418,19 @@
         ],
         "title": "RestartTarget"
       },
+      "RoundingUnit": {
+        "type": "string",
+        "enum": [
+          "Y",
+          "MO",
+          "W",
+          "D",
+          "H",
+          "MI",
+          "S"
+        ],
+        "title": "RoundingUnit"
+      },
       "SaveAction": {
         "type": "string",
         "enum": [
@@ -19547,6 +19743,86 @@
         ],
         "title": "ThresholdEdit"
       },
+      "TimeInputMode": {
+        "type": "string",
+        "enum": [
+          "exact",
+          "relative"
+        ]
+      },
+      "TimestampFormat": {
+        "properties": {
+          "style": {
+            "$ref": "#/components/schemas/TimestampStyle"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "pattern": {
+            "type": "string",
+            "title": "Pattern"
+          }
+        },
+        "type": "object",
+        "required": [
+          "style",
+          "label",
+          "pattern"
+        ],
+        "title": "TimestampFormat"
+      },
+      "TimestampStyle": {
+        "type": "string",
+        "enum": [
+          "t",
+          "T",
+          "d",
+          "D",
+          "f",
+          "F",
+          "s",
+          "S",
+          "R"
+        ],
+        "title": "TimestampStyle"
+      },
+      "TimezoneSelectionOption": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "timezone_code": {
+            "type": "string",
+            "title": "Timezone Code"
+          },
+          "offset_text": {
+            "type": "string",
+            "title": "Offset Text"
+          },
+          "location_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "timezone_code",
+          "offset_text",
+          "location_text"
+        ],
+        "title": "TimezoneSelectionOption",
+        "description": "One timezone choice rendered by the timestamp picker."
+      },
       "TuplePosition": {
         "properties": {
           "label": {
@@ -19947,42 +20223,6 @@
           "changed"
         ],
         "title": "UserSettingsSaveResult"
-      },
-      "UserSettingsTimezoneOption": {
-        "properties": {
-          "value": {
-            "type": "string",
-            "title": "Value"
-          },
-          "timezone_code": {
-            "type": "string",
-            "title": "Timezone Code"
-          },
-          "offset_text": {
-            "type": "string",
-            "title": "Offset Text"
-          },
-          "location_text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Location Text"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "value",
-          "timezone_code",
-          "offset_text",
-          "location_text"
-        ],
-        "title": "UserSettingsTimezoneOption"
       },
       "ValidationError": {
         "properties": {

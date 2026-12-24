@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol, cast
 
@@ -10,16 +10,16 @@ from nicegui.element import Element
 
 import config
 from mod_web_auth import ModWebUser
+from user_preferences import ModWebUserPlateAction
 
 from .nicegui_protocols import ModWebUi
 from .status_support import _USER_HEADER_ICON_BUTTON_CLASSES, ModWebStatusFeatureSupport
 from .types import ModWebNotificationTrayItemKind
 from .ui_helpers import ModWebUiHelpersMixin
 from .user_plate import available_user_plate_actions
-from .user_settings import ModWebUserPlateAction
 
 
-type _UtilityAction = Callable[[], None]
+type _UtilityAction = Callable[[], Awaitable[None] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,9 +120,9 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                 )
             )
 
-        def _action_handler(action: _UtilityAction) -> Callable[[object], None]:
-            def _on_click(_: object) -> None:
-                action()
+        def _action_handler(action: _UtilityAction) -> Callable[[object], Awaitable[None] | None]:
+            def _on_click(_: object) -> Awaitable[None] | None:
+                return action()
 
             return _on_click
 
@@ -169,10 +169,10 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
 
         with ui.dialog() as utility_dialog:
 
-            def _dialog_action_handler(action: _UtilityAction) -> Callable[[object], None]:
-                def _on_click(_: object) -> None:
-                    action()
+            def _dialog_action_handler(action: _UtilityAction) -> Callable[[object], Awaitable[None] | None]:
+                def _on_click(_: object) -> Awaitable[None] | None:
                     utility_dialog.close()
+                    return action()
 
                 return _on_click
 

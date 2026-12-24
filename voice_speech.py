@@ -30,6 +30,7 @@ from cmd_voice_common import (
     resolve_voice_text_rule_key,
     truncate_voice_text,
 )
+from discord_time import DISCORD_TIMESTAMP_RE
 from voice_links import (
     parse_voice_link_url,
     render_voice_link_template,
@@ -37,7 +38,6 @@ from voice_links import (
     voice_link_host_candidates,
 )
 
-DISCORD_TIMESTAMP_RE = re.compile(r"<t:\d+(?::[A-Za-z])?>")
 DISCORD_HEADING_RE = re.compile(r"^(#{1,3}|-#)\s+(.*\S)\s*$", re.MULTILINE)
 DISCORD_CODE_BLOCK_RE = re.compile(r"```(?:[^\s`]+\n)?(.*?)```", re.DOTALL)
 DISCORD_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")

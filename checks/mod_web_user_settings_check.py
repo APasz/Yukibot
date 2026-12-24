@@ -16,8 +16,9 @@ from unittest.mock import patch
 
 import authority_service
 import config
-from user_preferences import DEFAULT_USER_SETTINGS, UserSettingsConflictError, user_settings_revision
-from web_dash.user_settings import (
+from discord_time import RoundingUnit, TimestampStyle
+from user_preferences import (
+    DEFAULT_USER_SETTINGS,
     ModWebAppearanceSettings,
     ModWebChatSettings,
     ModWebColorScheme,
@@ -25,8 +26,10 @@ from web_dash.user_settings import (
     ModWebUserPlateAction,
     ModWebUserPlateSettings,
     ModWebUserSettings,
-    ModWebUserSettingsStore,
+    UserSettingsConflictError,
+    user_settings_revision,
 )
+from user_settings_store import ModWebUserSettingsStore
 
 
 class ModWebUserSettingsStoreTests(unittest.TestCase):
@@ -57,8 +60,8 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                 ),
                 timestamp=ModWebTimestampSettings(
                     timezone_name="Australia/Melbourne",
-                    format_template="<t:{}:F>",
-                    rounding_unit="MI",
+                    style=TimestampStyle.FULL_DATE_TIME,
+                    rounding_unit=RoundingUnit.MINUTE,
                 ),
                 country=config.Country.AUSTRALIA,
                 pinned_currencies=(config.Currency.JPY, config.Currency.USD),
@@ -68,7 +71,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                 self.assertEqual(store.get(user_id=42), ModWebUserSettings())
                 self.assertTrue(store.set(user_id=42, settings=settings))
                 self.assertFalse(store.set(user_id=42, settings=settings))
-                with patch("web_dash.user_settings.ModWebUserSettings", wraps=ModWebUserSettings) as settings_model:
+                with patch("user_settings_store.ModWebUserSettings", wraps=ModWebUserSettings) as settings_model:
                     self.assertIs(store.get(user_id=42), settings)
                     settings_model.assert_not_called()
                 restored = ModWebUserSettingsStore(path).get(user_id=42)
@@ -76,7 +79,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
             payload = json.loads(path.read_text(encoding="utf-8"))
 
         self.assertEqual(restored, settings)
-        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["version"], 2)
         self.assertEqual(payload["users"]["42"]["appearance"]["primary_color_hex"], "#22C55E")
         self.assertEqual(payload["users"]["42"]["appearance"]["positive_color_hex"], "#16A34A")
         self.assertEqual(payload["users"]["42"]["appearance"]["warning_color_hex"], "#FACC15")
@@ -94,7 +97,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
             payload["users"]["42"]["timestamp"],
             {
                 "timezone_name": "Australia/Melbourne",
-                "format_template": "<t:{}:F>",
+                "style": "F",
                 "rounding_unit": "MI",
             },
         )
@@ -138,10 +141,10 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
     def test_timestamp_settings_reject_invalid_preferences(self) -> None:
         with self.assertRaisesRegex(ValueError, "timezone"):
             ModWebTimestampSettings(timezone_name="Not/A/Timezone")
-        with self.assertRaisesRegex(ValueError, "format"):
-            ModWebTimestampSettings(format_template="not a Discord timestamp")
+        with self.assertRaisesRegex(ValueError, "style"):
+            ModWebTimestampSettings.model_validate({"style": "not a Discord timestamp"})
         with self.assertRaisesRegex(ValueError, "rounding"):
-            ModWebTimestampSettings(rounding_unit="quarter")
+            ModWebTimestampSettings.model_validate({"rounding_unit": "quarter"})
 
     def test_timestamp_settings_normalise_timezone_aliases(self) -> None:
         self.assertEqual(ModWebTimestampSettings().timezone_name, "UTC")
@@ -168,7 +171,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
 
         with (
             patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
-            patch.object(authority_service, "load_authority_json", return_value={"version": 1, "users": {}}),
+            patch.object(authority_service, "load_remote_user_settings", return_value={}),
             patch.object(authority_service, "mutate_remote_user_settings", return_value=response_payload) as mutate,
         ):
             self.assertTrue(store.set(user_id=42, settings=settings))
@@ -194,6 +197,32 @@ def test_stores_merge_other_users_and_check_revisions_against_persisted_state(tm
         restored = ModWebUserSettingsStore(path)
         assert restored.get(user_id=99).country is config.Country.AUSTRALIA
         assert restored.get(user_id=42).country is config.Country.JAPAN
+
+
+def test_local_refresh_skips_unchanged_files_and_detects_replacement_and_removal(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    store = ModWebUserSettingsStore(path)
+    with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
+        path.write_text('{"version":2,"users":{"42":{"country":"AU"}}}')
+        assert store.get(user_id=42).country is config.Country.AUSTRALIA
+        with patch("user_settings_store.read_json_object", side_effect=AssertionError):
+            assert store.get(user_id=42, refresh=True).country is config.Country.AUSTRALIA
+        other = tmp_path / "new.json"
+        other.write_text('{"version":2,"users":{"42":{"country":"JP"}}}')
+        other.replace(path)
+        assert store.get(user_id=42, refresh=True).country is config.Country.JAPAN
+        path.unlink()
+        assert store.get(user_id=42, refresh=True) == DEFAULT_USER_SETTINGS
+
+
+def test_unvalidated_model_copies_cannot_corrupt_saved_settings(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    store = ModWebUserSettingsStore(path)
+    bad_zone = DEFAULT_USER_SETTINGS.timestamp.model_copy(update={"timezone_name": "Unknown/City"})
+    with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
+        with pytest.raises(ValueError, match="timezone"):
+            store.set(user_id=42, settings=DEFAULT_USER_SETTINGS.model_copy(update={"timestamp": bad_zone}))
+        assert not path.exists()
 
 
 def test_only_one_concurrent_save_can_use_a_revision(tmp_path: Path) -> None:
@@ -288,11 +317,11 @@ def test_remote_conflicts_invalidate_cached_settings_without_masking_the_conflic
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
         patch.object(
             authority_service,
-            "load_authority_json",
+            "load_remote_user_settings",
             side_effect=[
                 {},
                 OSError("Authority unavailable"),
-                {"version": 1, "users": {"42": latest.model_dump(mode="json")}},
+                {42: latest},
             ],
         ) as load,
         patch.object(authority_service, "mutate_remote_user_settings", side_effect=UserSettingsConflictError),
@@ -314,7 +343,7 @@ def test_checked_remote_save_uses_its_revision_without_loading_a_stale_snapshot(
     requested = ModWebUserSettings(country=config.Country.AUSTRALIA, pinned_currencies=(config.Currency.JPY,))
     with (
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
-        patch.object(authority_service, "load_authority_json") as load,
+        patch.object(authority_service, "load_remote_user_settings") as load,
         patch.object(authority_service, "mutate_remote_user_settings", return_value={42: requested}),
     ):
         assert store.set(user_id=42, settings=requested, expected_revision=user_settings_revision(42, DEFAULT_USER_SETTINGS))

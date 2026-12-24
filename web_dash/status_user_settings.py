@@ -9,12 +9,14 @@ from fastapi import HTTPException, Request
 import config
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Power_Level
-from _utils import Utilities
 from country import Country
 from mod_web_auth import ModWebUser
+from timezones import TimezoneSelectionOption, timezone_selection_options
 from user_appearance import APPEARANCE_COLOR_SPECS, default_appearance_colors
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
+    ModWebUserPlateAction,
+    ModWebUserSettings,
     UserSettingsAuthorityUpgradeRequiredError,
     UserSettingsConflictError,
     user_settings_revision,
@@ -26,12 +28,10 @@ from web_api.user_settings_models import (
     UserSettingsCountryOption,
     UserSettingsProfile,
     UserSettingsSaveResult,
-    UserSettingsTimezoneOption,
 )
 
 from .service_base import ModWebServiceSupport
 from .user_plate import user_plate_action_spec
-from .user_settings import ModWebUserPlateAction, ModWebUserSettings
 
 
 def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsProfile:
@@ -113,15 +113,6 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
             changed=changed,
         )
 
-    def user_settings_timezones(self, request: Request, query: str) -> tuple[UserSettingsTimezoneOption, ...]:
+    def user_settings_timezones(self, request: Request, query: str) -> tuple[TimezoneSelectionOption, ...]:
         self.authorize_utility(request)
-        options = Utilities.timezone_selection_options(query)
-        return tuple(
-            UserSettingsTimezoneOption(
-                value=option.value,
-                timezone_code=option.timezone_code,
-                offset_text=option.offset_text,
-                location_text=option.location_text,
-            )
-            for option in options
-        )
+        return timezone_selection_options(query)

@@ -6,9 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from _security import Power_Level
+from user_preferences import ModWebUserPlateAction
 from web_api.browser import BROWSER_UTILITY_DIALOGS, USER_SETTINGS_PATH, BrowserUtilityDialog, BrowserUtilityIcon
-
-from .user_settings import ModWebUserPlateAction
 
 
 @dataclass(frozen=True, slots=True)

@@ -20,7 +20,7 @@ const defaults: UserSettings = {
   },
   user_plate: { visible_actions: ['settings'], icon_only: false },
   web_chat: { use_24_hour_time: true },
-  timestamp: { timezone_name: 'UTC', format_template: '<t:{}:s>', rounding_unit: 'S' },
+  timestamp: { timezone_name: 'UTC', style: 's', rounding_unit: 'S' },
   country: null,
   pinned_currencies: [],
 };
@@ -37,7 +37,7 @@ function editedSettings(): UserSettings {
   values.web_chat.use_24_hour_time = false;
   values.timestamp = {
     timezone_name: 'Australia/Melbourne',
-    format_template: '<t:{}:F>',
+    style: 'F',
     rounding_unit: 'MI',
   };
   values.country = 'AU';
@@ -57,7 +57,7 @@ describe('settings drafts', () => {
     const regional = resetSettingsSection(original, defaults, 'regional');
     expect(regional.timestamp).toEqual({
       timezone_name: 'UTC',
-      format_template: '<t:{}:F>',
+      style: 'F',
       rounding_unit: 'MI',
     });
     expect(regional.country).toBeNull();

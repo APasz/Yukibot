@@ -18,19 +18,20 @@ import identity
 from _security import Power_Level
 from checks.name_cache_check import isolated_name_cache
 from mod_web_auth import ModWebUser
-from user_preferences import UserSettingsAuthorityUpgradeRequiredError
+from discord_time import RoundingUnit, TimestampStyle
+from user_preferences import (
+    ModWebTimestampSettings,
+    ModWebUserPlateAction,
+    ModWebUserSettings,
+    UserSettingsAuthorityUpgradeRequiredError,
+)
+from user_settings_store import ModWebUserSettingsStore
 from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
 from web_api.home_routes import create_home_router
 from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
 from web_api.user_settings_routes import create_user_settings_router
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.service import ModWebService
-from web_dash.user_settings import (
-    ModWebTimestampSettings,
-    ModWebUserPlateAction,
-    ModWebUserSettings,
-    ModWebUserSettingsStore,
-)
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
@@ -79,7 +80,7 @@ def settings(tmp_path: Path) -> Iterator[SettingsFixture]:
         store.set(
             user_id=42,
             settings=ModWebUserSettings(
-                timestamp=ModWebTimestampSettings(format_template="<t:{}:F>", rounding_unit="MI"),
+                timestamp=ModWebTimestampSettings(style=TimestampStyle.FULL_DATE_TIME, rounding_unit=RoundingUnit.MINUTE),
             ),
         )
         yield client, store, service, assets
@@ -178,8 +179,8 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert saved.user_plate.icon_only
     assert saved.timestamp == ModWebTimestampSettings(
         timezone_name="Australia/Melbourne",
-        format_template="<t:{}:F>",
-        rounding_unit="MI",
+        style=TimestampStyle.FULL_DATE_TIME,
+        rounding_unit=RoundingUnit.MINUTE,
     )
     assert response.json()["identity"]["css_variables"]["--mod-accent"] == "#22C55E"
     assert response.json()["identity"]["css_variables"]["--mod-info"] == "#60A5FA"
@@ -199,7 +200,7 @@ def test_stale_save_and_invalid_forms_do_not_write_partial_settings(
     original = configuration(settings).profile
     for field, value in [
         ("timezone_name", "Not/A/Timezone"),
-        ("format_template", "invalid"),
+        ("style", "invalid"),
     ]:
         payload = original.model_dump(mode="json")
         payload["values"]["timestamp"][field] = value
@@ -958,7 +959,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-info')") == "#60A5FA"
-            assert store.get(user_id=42).timestamp.format_template == "<t:{}:F>"
+            assert store.get(user_id=42).timestamp.style == "F"
             about_link = page.get_by_label("Pinned actions").get_by_role(
                 "link", name="About", exact=True, include_hidden=True,
             )

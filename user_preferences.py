@@ -12,9 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from country import Country
 from currency_definitions import Currency
+from discord_time import RoundingUnit, TimestampStyle
+from timezones import require_timezone, timezone_name
 
 _HEX_COLOR_PATTERN = re.compile(r"#[0-9a-fA-F]{6}$")
-USER_SETTINGS_SCHEMA_VERSION = 1
+USER_SETTINGS_SCHEMA_VERSION = 2
+_LEGACY_TIMESTAMP_STYLES = {f"<t:{{}}:{style}>": style for style in TimestampStyle}
 type UserSettingsRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 type AppSettingsPageSize = Literal[8, 16, 32, "all"]
 
@@ -115,8 +118,8 @@ class ModWebTimestampSettings(_UserSettingsModel):
     """Saved time preferences and Discord-timestamp defaults for the dashboard."""
 
     timezone_name: str = "UTC"
-    format_template: str = "<t:{}:s>"
-    rounding_unit: str = "S"
+    style: TimestampStyle = TimestampStyle.SHORT_DATE_TIME
+    rounding_unit: RoundingUnit = RoundingUnit.SECOND
 
     @field_validator("timezone_name", mode="before")
     @classmethod
@@ -128,30 +131,7 @@ class ModWebTimestampSettings(_UserSettingsModel):
         normalized = value.strip()
         if not normalized:
             return "UTC"
-        from _utils import Utilities
-
-        normalised_timezone = Utilities.normalise_timezone_name(normalized)
-        if normalised_timezone is None:
-            raise ValueError("Timestamp timezone must be a supported IANA name or UTC offset.")
-        return normalised_timezone
-
-    @field_validator("format_template")
-    @classmethod
-    def _validate_format_template(cls, value: str) -> str:
-        from _utils import Utilities
-
-        if value not in dict(Utilities.DISCORD_TIMESTAMP_FORMATS).values():
-            raise ValueError("Timestamp format must be a supported Discord timestamp format.")
-        return value
-
-    @field_validator("rounding_unit")
-    @classmethod
-    def _validate_rounding_unit(cls, value: str) -> str:
-        from _utils import Utilities
-
-        if value not in Utilities.TIMESTAMP_ROUNDING_UNITS:
-            raise ValueError("Timestamp rounding must be a supported unit.")
-        return value
+        return timezone_name(require_timezone(normalized))
 
 
 class ModWebUserSettings(_UserSettingsModel):
@@ -200,7 +180,7 @@ def parse_user_settings_payload(payload: Mapping[str, object]) -> dict[int, ModW
     users = payload.get("users")
     if isinstance(version, bool) or not isinstance(version, int):
         raise ValueError("User settings payload version must be an integer.")
-    if version != USER_SETTINGS_SCHEMA_VERSION:
+    if version not in (1, USER_SETTINGS_SCHEMA_VERSION):
         raise ValueError(f"Unsupported user settings payload version: {version}.")
     if not isinstance(users, Mapping):
         raise ValueError("User settings payload users must be an object.")
@@ -214,6 +194,15 @@ def parse_user_settings_payload(payload: Mapping[str, object]) -> dict[int, ModW
             raise ValueError("User settings payload user ids must use canonical decimal strings.")
         if not isinstance(raw_settings, Mapping):
             raise ValueError(f"User settings for {user_id} must be an object.")
+        if version == 1:
+            timestamp = raw_settings.get("timestamp")
+            if isinstance(timestamp, Mapping) and "format_template" in timestamp:
+                legacy = dict(timestamp)
+                template = legacy.pop("format_template")
+                style = _LEGACY_TIMESTAMP_STYLES.get(template) if isinstance(template, str) else None
+                if style is None or "style" in legacy:
+                    raise ValueError(f"Invalid legacy timestamp format for user {user_id}.")
+                raw_settings = {**raw_settings, "timestamp": {**legacy, "style": style}}
         parsed[user_id] = ModWebUserSettings.model_validate(raw_settings)
     return parsed
 

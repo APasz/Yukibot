@@ -8,7 +8,7 @@ export type UserSettingsConfiguration = Schemas['UserSettingsConfiguration'];
 export type UserSettingsProfile = UserSettingsConfiguration['profile'];
 export type SettingsSaved = (previousRevision: string, profile: UserSettingsProfile) => void;
 export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
-export type UserSettingsTimezoneOption = Schemas['UserSettingsTimezoneOption'];
+export type UserSettingsTimezoneOption = Schemas['TimezoneSelectionOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';
 export type AppSettingsPageSize = Schemas['AppSettingsPageSize'];
 
@@ -29,7 +29,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     left.pinned_currencies.every((code, index) => code === right.pinned_currencies[index]) &&
     left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&
     left.timestamp.timezone_name === right.timestamp.timezone_name &&
-    left.timestamp.format_template === right.timestamp.format_template &&
+    left.timestamp.style === right.timestamp.style &&
     left.timestamp.rounding_unit === right.timestamp.rounding_unit &&
     Object.entries(left.appearance).every(
       ([key, value]) => value === right.appearance[key as keyof UserSettings['appearance']],

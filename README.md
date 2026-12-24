@@ -297,6 +297,18 @@ Yuki is always the data authority. It reads and writes `users.json` and `discord
 
 Sister bots also push a typed bot-metadata snapshot to Yuki through the same authority API. The current snapshot includes per-bot OAuth overrides, and the payload is structured to grow into other sections later such as apps, mods, or feature flags.
 
+### Discord Time
+
+The dashboard and `/misc time` share [timestamp calculations](discord_time.py) and [timezone lookup](timezones.py). The command uses the account's saved timezone, format and rounding unless overridden. A zone or offset in the input applies to that calculation alone. The legacy dialog rounds relative targets and leaves exact inputs at whole-second precision.
+
+Use an epoch in seconds, an ISO date and time, `25/12/26 09:00`, or `Australia/Melbourne 09:00 2026-12-25`. A valid eight-digit date such as `20261225` takes precedence over an epoch. Add a leading plus sign to read the same digits as seconds.
+
+For durations, years, months, weeks and days follow the local calendar. Hours, minutes and seconds measure elapsed time. Across daylight saving, `1d` keeps the local hour while `24h` always adds 24 hours. Skipped local times are rejected. For a repeated time, supply one of the two offsets shown in the error.
+
+On first startup with the new code, Yuki upgrades `user_settings.json` to version 2 under the settings lock. This converts timestamp templates to style codes and seeds the old command timezones only where the timezone field is absent. Stored UTC values are preserved. Remote profiles never run the upgrade.
+
+Authenticated guests can load `GET /api/discord-time/config` for their revisioned profile, formats, rounding options and input limit. Use `GET /api/user-settings/timezones` for suggestions. Send `mode` (`exact` or `relative`), `value`, `timezone_name` and optional `rounding_unit` to `POST /api/discord-time/calculate`. The response includes local time, effective timezone, Unix seconds and all nine tokens. Reuse the returned `reference` when adjusting a duration's rounding. Changing format requires no calculation. Save preferences separately through `PUT /api/user-settings`.
+
 ### Currency
 
 Open **Currency** from Utilities or a pinned header action on any Svelte page. The bookmark `/mod-web?utility=currency` opens it over Settings. The dialog starts with one unit of the saved country’s currency, falling back to AUD. Pin a row to move it to the top. Pins start empty and save immediately to your account, newest first. Choosing a pinned currency as the source hides its row until you switch back. **Reset** restores the starting amount and source and keeps your pins.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing.connection import Connection
@@ -14,7 +15,7 @@ import pytest
 
 import authority_service
 import config
-from user_preferences import DEFAULT_USER_SETTINGS, ModWebUserSettings
+from user_preferences import DEFAULT_USER_SETTINGS, ModWebUserSettings, user_settings_revision
 from _authority import read_pending
 
 
@@ -224,3 +225,90 @@ def test_invalid_settings_document_does_not_replace_the_cache(tmp_path: Path) ->
     ):
         authority_service.mutate_remote_user_settings(user_id=42, settings=DEFAULT_USER_SETTINGS)
     cache.assert_not_called()
+
+
+def test_settings_refresh_preserves_last_good_cache_and_uses_fresh_data_on_write_error(tmp_path: Path) -> None:
+    client = Mock()
+    local = tmp_path / "snapshot.json"
+    cache = tmp_path / "user_settings.json"
+    original = '{"version":2,"users":{"42":{"timestamp":{"style":"F"}}}}'
+    cache.write_text(original)
+    with (
+        patch.object(config, "DATA_AUTHORITY_CACHE_DIR", tmp_path),
+        patch.object(authority_service, "authority_client", return_value=client),
+    ):
+        client.get_json.return_value = {"data": {"version": 2, "users": {"42": {"timestamp": {"style": "?"}}}}}
+        with pytest.raises(ValueError, match="style"):
+            authority_service.load_remote_user_settings(local)
+        assert cache.read_text() == original
+        client.get_json.side_effect = TimeoutError("offline")
+        assert authority_service.load_remote_user_settings(local)[42].timestamp.style == "F"
+        client.get_json.side_effect = None
+        client.get_json.return_value = {"data": {"version": 2, "users": {"42": {}}}}
+        with patch.object(authority_service, "write_json_object", side_effect=OSError("disk full")):
+            assert authority_service.load_remote_user_settings(local)[42] == DEFAULT_USER_SETTINGS
+
+
+def test_missing_account_only_confirms_an_unchanged_default(tmp_path: Path) -> None:
+    client = Mock()
+    client.post_json.return_value = {"data": {"version": 2, "users": {}}}
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch.object(config, "DATA_AUTHORITY_CACHE_DIR", tmp_path),
+        patch.object(authority_service, "authority_client", return_value=client),
+    ):
+        with pytest.raises(RuntimeError, match="did not match"):
+            authority_service.mutate_remote_user_settings(
+                user_id=42, settings=DEFAULT_USER_SETTINGS, expected_revision="a" * 64,
+            )
+        assert authority_service.mutate_remote_user_settings(
+            user_id=42, settings=DEFAULT_USER_SETTINGS, expected_revision=user_settings_revision(42, DEFAULT_USER_SETTINGS),
+        ) == {}
+
+
+def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text("""{"version":1,"users":{
+        "10":{"timestamp":{"format_template":"<t:{}:F>","rounding_unit":"MI"},"country":"AU"},
+        "11":{"timestamp":{"timezone_name":"UTC"}},
+        "12":{"timestamp":{"timezone_name":"Asia/Tokyo"}},
+        "13":{"web_chat":{"use_24_hour_time":false}},
+        "14":{"timestamp":{"format_template":"<t:{}:S>"}}
+    }}""")
+    legacy = {10: "Australia/Melbourne", 11: "Europe/London", 12: "Europe/Zurich", 13: "Europe/Helsinki", 15: "Europe/London"}
+    with (
+        patch.object(config, "USER_SETTINGS", path),
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
+        patch.object(authority_service, "_LEGACY_TIMEZONES", legacy),
+    ):
+        authority_service.upgrade_user_settings()
+        saved = json.loads(path.read_text())
+        assert saved["version"] == 2
+        users = saved["users"]
+        assert users["10"]["timestamp"] == {"timezone_name": "Australia/Melbourne", "style": "F", "rounding_unit": "MI"}
+        assert users["10"]["country"] == "AU"
+        assert users["11"]["timestamp"]["timezone_name"] == "UTC"
+        assert users["12"]["timestamp"]["timezone_name"] == "Asia/Tokyo"
+        assert users["13"]["timestamp"]["timezone_name"] == "Europe/Helsinki"
+        assert users["13"]["web_chat"]["use_24_hour_time"] is False
+        assert users["14"]["timestamp"]["style"] == "S"
+        assert users["14"]["timestamp"]["timezone_name"] == "UTC"
+        assert users["15"]["timestamp"]["timezone_name"] == "Europe/London"
+        del users["15"]
+        path.write_text(json.dumps(saved))
+        with patch.object(authority_service, "write_json_object") as write:
+            authority_service.upgrade_user_settings()
+            write.assert_not_called()
+
+
+def test_timestamp_upgrade_rejects_invalid_records_and_never_writes_on_remote_profiles(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    original = '{"version":1,"users":{"10":{"timestamp":{"format_template":"<t:{}:Q>"}}}}'
+    path.write_text(original)
+    with patch.object(config, "USER_SETTINGS", path):
+        with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE):
+            authority_service.upgrade_user_settings()
+        with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
+            with pytest.raises(ValueError, match="legacy timestamp format"):
+                authority_service.upgrade_user_settings()
+    assert path.read_text() == original

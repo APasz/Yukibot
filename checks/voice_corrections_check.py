@@ -841,7 +841,8 @@ class VoiceCorrectionTests(unittest.TestCase):
     def test_discord_timestamp_becomes_time_code(self) -> None:
         runtime = _CorrectionRuntime(catalog=TextCorrectionCatalog())
 
-        self.assertEqual(runtime._normalise_for_speech("<t:1777333938:S>").render(), "time code")
+        for token in ("<t:1777333938:S>", "<t:-1:s>", "<t:0>"):
+            self.assertEqual(runtime._normalise_for_speech(token).render(), "time code")
 
     def test_discord_markdown_labels_are_spoken(self) -> None:
         runtime = _CorrectionRuntime(catalog=TextCorrectionCatalog())

@@ -175,11 +175,23 @@ class AuthorityServer:
         write_json_object(path=config.FILE_USERS, payload=data)
         return web.json_response(data={"ok": True, "data": data})
 
+    @staticmethod
+    def _read_user_settings() -> dict[str, object]:
+        try:
+            return read_json_object(path=config.USER_SETTINGS)
+        except FileNotFoundError:
+            return {}
+
+    @staticmethod
+    def _validated_settings(data: Mapping[str, object]) -> dict[int, ModWebUserSettings]:
+        try:
+            return parse_user_settings_payload(data)
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+
     async def _handle_user_settings(self, request: web.Request) -> web.Response:
         del request
-        data: dict[str, object] = (
-            read_json_object(path=config.USER_SETTINGS) if config.USER_SETTINGS.exists() else {}
-        )
+        data = await run_blocking(self._read_user_settings)
         return web.json_response(data={"data": data})
 
     async def _handle_user_settings_replace(self, request: web.Request) -> web.Response:
@@ -191,9 +203,17 @@ class AuthorityServer:
             raise asyncio.CancelledError
         return web.json_response(data={"ok": True, "data": data})
 
-    @staticmethod
-    def _replace_user_settings(data: dict[str, object]) -> None:
+    @classmethod
+    def _replace_user_settings(cls, data: Mapping[str, object]) -> None:
+        if not data:
+            raise web.HTTPBadRequest(text="Expected a versioned user settings document.")
+        cls._validated_settings(data)
         with authority_service.user_settings_transaction(config.USER_SETTINGS):
+            if (
+                data["version"] != USER_SETTINGS_SCHEMA_VERSION
+                and cls._read_user_settings().get("version") == USER_SETTINGS_SCHEMA_VERSION
+            ):
+                raise web.HTTPBadRequest(text="Cannot downgrade the user settings schema.")
             write_json_object(path=config.USER_SETTINGS, payload=data)
 
     async def _handle_user_settings_mutate_checked(self, request: web.Request) -> web.Response:
@@ -207,8 +227,8 @@ class AuthorityServer:
             raise asyncio.CancelledError
         return web.json_response(data={"ok": True, "data": task.result()})
 
-    @staticmethod
-    def _mutate_user_settings(payload: dict[str, object], *, check_revision: bool) -> dict[str, object]:
+    @classmethod
+    def _mutate_user_settings(cls, payload: dict[str, object], *, check_revision: bool) -> dict[str, object]:
         try:
             user_id = validate_user_settings_user_id(payload.get("user_id"))
         except ValueError as error:
@@ -222,13 +242,10 @@ class AuthorityServer:
                 raise web.HTTPBadRequest(text=str(error)) from error
 
         with authority_service.user_settings_transaction(config.USER_SETTINGS):
-            existing = read_json_object(path=config.USER_SETTINGS) if config.USER_SETTINGS.exists() else {}
+            existing = cls._read_user_settings()
             data: dict[str, object]
             if requested is not None:
-                try:
-                    saved = parse_user_settings_payload(existing)
-                except ValueError as error:
-                    raise web.HTTPBadRequest(text=str(error)) from error
+                saved = cls._validated_settings(existing)
                 expected_revision = payload.get("expected_revision")
                 if not isinstance(expected_revision, str):
                     raise web.HTTPBadRequest(text="payload.expected_revision must be a string")
@@ -243,12 +260,10 @@ class AuthorityServer:
                     write_json_object(path=config.USER_SETTINGS, payload=data)
                 return data
 
-            raw_version = existing.get("version", USER_SETTINGS_SCHEMA_VERSION)
-            if isinstance(raw_version, bool) or not isinstance(raw_version, int):
-                raise web.HTTPBadRequest(text="Stored user settings version must be an integer")
             users = _json_object(existing.get("users", {}), label="Stored user settings users")
             users[str(user_id)] = settings
-            data = {"version": raw_version, "users": users}
+            data = {**(existing or {"version": USER_SETTINGS_SCHEMA_VERSION}), "users": users}
+            cls._validated_settings(data)
             write_json_object(path=config.USER_SETTINGS, payload=data)
         return data
 

@@ -2,71 +2,101 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from collections.abc import Awaitable, Callable
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from typing import Literal, cast
 
-from _utils import Utilities
+from nicegui.elements.dialog import Dialog
+
+from _async_utils import run_blocking, run_blocking_owned
+from discord_time import (
+    MAX_TIME_INPUT_LENGTH,
+    ROUNDING_LABELS,
+    TIMESTAMP_FORMATS,
+    RoundingUnit,
+    TimeInputMode,
+    TimestampStyle,
+    calculate_time,
+    timestamp_preview,
+)
 from mod_web_auth import ModWebUser
+from timezones import parse_timezone, require_timezone, timezone_name
+from user_preferences import ModWebTimestampSettings, user_settings_revision
 
 from .constants import log
 from .nicegui_protocols import ModWebUi, _value_as_text
 from .status_timezone import ModWebStatusTimezoneMixin
-from .user_settings import ModWebTimestampSettings
-from user_preferences import user_settings_revision
 
-_TIMESTAMP_ROUNDING_LABELS: dict[str, str] = {
-    "Y": "Year",
-    "MO": "Month",
-    "W": "Week",
-    "D": "Day",
-    "H": "Hour",
-    "MI": "Minute",
-    "S": "Second",
-}
-_TimestampInputMode = Literal["exact", "relative"]
+
+type _TimestampField = Literal["style", "timezone_name", "rounding_unit"]
 
 
 class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
-    def _build_time_formatter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> Callable[[], None]:
+    def _build_time_formatter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> Callable[[], Awaitable[None]]:
         format_options: dict[str, str] = {
-            template: f"{label} · {Utilities.DISCORD_TIMESTAMP_STYLE_REPRESENTATIONS[template[-2]]}"
-            for label, template in Utilities.DISCORD_TIMESTAMP_FORMATS
+            item.style.value: f"{item.label} · {item.pattern}" for item in TIMESTAMP_FORMATS
         }
 
-        def _show_time_formatter_panel() -> None:
-            current_settings = self._backend.user_settings_for(user_id=user.discord_id)
-            active_mode: _TimestampInputMode = "exact"
+        @cache
+        def _dialogs() -> tuple[Dialog, Dialog]:
+            # NiceGUI retains each dialog on the page even after it is dismissed.
+            formatter, picker = ui.dialog(), ui.dialog()
+
+            def _clear_dialogs() -> None:
+                formatter.clear()
+                picker.clear()
+
+            formatter.on("hide", _clear_dialogs)
+            return formatter, picker
+
+        save_lock = asyncio.Lock()
+
+        async def _show_time_formatter_panel() -> None:
+            try:
+                async with save_lock:
+                    current_settings = await run_blocking(
+                        self._backend.user_settings_for, user_id=user.discord_id, refresh=True,
+                    )
+            except Exception:
+                log.exception("Could not load timestamp preferences for user %s", user.discord_id)
+                ui.notify("Could not load your timestamp preferences. Try again later.", type="warning")
+                return
+            time_dialog, date_time_picker_dialog = _dialogs()
+            if time_dialog.value:
+                return
+            active_mode: TimeInputMode = "exact"
+            reference = datetime.now(UTC)
 
             def _handle_mode_change(event: object) -> None:
                 nonlocal active_mode
                 next_mode = _value_as_text(event)
                 if next_mode not in {"exact", "relative"}:
                     return
-                active_mode = cast(_TimestampInputMode, next_mode)
+                active_mode = cast(TimeInputMode, next_mode)
                 _update_timestamp()
 
-            def _handle_timezone_picker_change(_: str) -> None:
-                _handle_timezone_change()
+            async def _commit_timezone(value: str) -> None:
+                if parse_timezone(value) is not None:
+                    await _save_timestamp_preferences("timezone_name", value)
 
-            def _exact_preset_handler(value: str) -> Callable[[object], None]:
+            def _preset_handler(mode: TimeInputMode, value: str) -> Callable[[object], None]:
                 def _on_click(_: object) -> None:
-                    _apply_exact_preset(value)
-
-                return _on_click
-
-            def _relative_preset_handler(value: str) -> Callable[[object], None]:
-                def _on_click(_: object) -> None:
-                    _apply_relative_preset(value)
+                    if mode == "relative":
+                        relative_time_input.set_value(value)
+                        _handle_duration_change()
+                    else:
+                        _apply_exact_preset(value)
 
                 return _on_click
 
             def _apply_date_time_picker_handler(_: object) -> None:
                 _apply_date_time_picker()
 
-            with ui.dialog() as time_dialog:
+            with time_dialog:
                 with ui.card().classes(
                     "mod-card mod-dialog-card mod-app-details-dialog-card mod-timestamp-dialog-card"
                 ):
@@ -80,7 +110,7 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                             ui.tabs(value="exact", on_change=_handle_mode_change)
                             .classes("mod-section-tabs")
                             .props(
-                                "dense inline-label active-color=primary indicator-color=primary aria-label=Timestamp input mode"
+                                "dense inline-label active-color=primary indicator-color=primary aria-label='Timestamp input mode'"
                             )
                         ) as timestamp_mode_tabs:
                             exact_tab = ui.tab("exact", label="Exact time", icon="event")
@@ -95,6 +125,7 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                         ui.input("Date & time")
                                         .props(
                                             "filled square dense stack-label hide-bottom-space inputmode=text "
+                                            f"maxlength={MAX_TIME_INPUT_LENGTH} "
                                             "placeholder='e.g. 06/02/26 14:30 · epoch'"
                                         )
                                         .classes(
@@ -103,26 +134,26 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                     )
                                     with exact_time_input.add_slot("append"):
                                         date_time_picker_button = ui.button("", color=None).props(
-                                            "icon=event flat dense aria-label=Choose date and time"
+                                            "icon=event flat dense aria-label='Choose date and time'"
                                         )
-                                    timezone_picker = self._build_timezone_picker(
+                                    timezone_input = self._build_timezone_picker(
                                         ui=ui,
                                         value=current_settings.timestamp.timezone_name,
                                         field_classes=(
                                             "mod-app-details-field mod-config-input mod-timestamp-input w-full min-w-0"
                                         ),
-                                        on_change=_handle_timezone_picker_change,
+                                        on_input=lambda: _update_timestamp(),
+                                        on_commit=_commit_timezone,
                                     )
-                                    timezone_input = timezone_picker.input
                                 ui.label(
-                                    "The timezone is used only when the date and time does not include one."
+                                    "An explicit offset overrides your timezone for this calculation only."
                                 ).classes("mod-stat-label text-xs")
                                 with ui.row().classes("w-full gap-2 flex-wrap"):
-                                    ui.button("Now", on_click=_exact_preset_handler("now")).classes(
+                                    ui.button("Now", on_click=_preset_handler("exact", "now")).classes(
                                         "mod-list-button secondary"
                                     )
                                     ui.button(
-                                        "Tomorrow 9:00", on_click=_exact_preset_handler("tomorrow")
+                                        "Tomorrow 9:00", on_click=_preset_handler("exact", "tomorrow")
                                     ).classes("mod-list-button secondary")
                             with ui.tab_panel(relative_tab).classes("w-full mod-app-details-section"):
                                 ui.label("Use a duration from now, such as 2h, 3d, 1w, or 1:30.").classes(
@@ -133,6 +164,7 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                         ui.input("In")
                                         .props(
                                             "filled square dense stack-label hide-bottom-space inputmode=text "
+                                            f"maxlength={MAX_TIME_INPUT_LENGTH} "
                                             "placeholder='2h, 3d, or 1w2d'"
                                         )
                                         .classes(
@@ -141,8 +173,8 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                     )
                                     rounding_input = (
                                         ui.select(
-                                            _TIMESTAMP_ROUNDING_LABELS,
-                                            value=current_settings.timestamp.rounding_unit,
+                                            {unit.value: label for unit, label in ROUNDING_LABELS.items()},
+                                            value=current_settings.timestamp.rounding_unit.value,
                                             label="Round target to nearest",
                                         )
                                         .props(
@@ -157,10 +189,10 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                     for label, value in (("+1 hour", "1h"), ("+1 day", "1d"), ("+1 week", "1w")):
                                         ui.button(
                                             label,
-                                            on_click=_relative_preset_handler(value),
+                                            on_click=_preset_handler("relative", value),
                                         ).classes("mod-list-button secondary")
                         format_input = (
-                            ui.select(format_options, value=current_settings.timestamp.format_template, label="Format")
+                            ui.select(format_options, value=current_settings.timestamp.style.value, label="Format")
                             .props(
                                 "filled square dense stack-label hide-bottom-space color=accent options-dark "
                                 "popup-content-class=mod-setting-menu"
@@ -187,10 +219,10 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                         )
                         with result_input.add_slot("append"):
                             copy_timestamp_button = ui.button("", color=None).props(
-                                "icon=content_copy flat dense aria-label=Copy timestamp"
+                                "icon=content_copy flat dense aria-label='Copy timestamp'"
                             )
                         result_preview = ui.label("Enter a time to generate a timestamp.").classes("mod-stat-label")
-                        with ui.dialog() as date_time_picker_dialog:
+                        with date_time_picker_dialog:
                             with ui.card().classes("mod-card mod-dialog-card mod-timestamp-picker-dialog-card"):
                                 with ui.column().classes("w-full gap-3"):
                                     ui.label("Choose date and time").classes("text-lg font-black mod-title-small")
@@ -214,247 +246,127 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                             "Use date and time", on_click=_apply_date_time_picker_handler
                                         ).classes("mod-list-button")
 
-                        def _save_timestamp_preferences(*, notify: bool = False) -> bool:
-                            nonlocal current_settings
-                            try:
-                                timestamp_settings = ModWebTimestampSettings(
-                                    timezone_name=_value_as_text(timezone_input),
-                                    format_template=_value_as_text(format_input),
-                                    rounding_unit=_value_as_text(rounding_input),
-                                )
-                                latest_settings = self._backend.user_settings_for(user_id=user.discord_id)
-                                next_settings = latest_settings.model_copy(update={"timestamp": timestamp_settings})
-                                changed = self._backend.save_user_settings(
-                                    user_id=user.discord_id,
-                                    settings=next_settings,
-                                    expected_revision=user_settings_revision(user.discord_id, latest_settings),
-                                )
-                            except (TypeError, ValueError) as xcp:
-                                result_preview.set_text(str(xcp))
-                                return False
-                            except Exception as xcp:
-                                log.warning(
-                                    "Timestamp preference update failed: user=%s error=%s", user.discord_id, xcp
-                                )
-                                result_preview.set_text(f"Timestamp preferences were not saved: {xcp}")
-                                return False
-                            current_settings = next_settings
-                            if notify and changed:
-                                ui.notify("Timestamp preferences saved.", type="positive")
-                            return True
-
-                        def _discord_preview_text(
-                            *, timestamp: datetime, format_template: str, use_24_hour_time: bool
-                        ) -> str:
-                            style = format_template[-2]
-                            hour_24 = timestamp.strftime("%H")
-                            hour_12 = timestamp.strftime("%I").lstrip("0") or "12"
-                            short_time = (
-                                f"{hour_24}:{timestamp:%M}"
-                                if use_24_hour_time
-                                else f"{hour_12}:{timestamp:%M} {timestamp:%p}"
-                            )
-                            long_time = (
-                                f"{short_time}:{timestamp:%S}"
-                                if use_24_hour_time
-                                else f"{hour_12}:{timestamp:%M:%S} {timestamp:%p}"
-                            )
-                            short_date = timestamp.strftime("%d/%m/%Y")
-                            long_date = f"{timestamp:%B} {timestamp.day}, {timestamp.year}"
-                            full_date = f"{timestamp:%A}, {long_date}"
-                            if style == "t":
-                                return short_time
-                            if style == "T":
-                                return long_time
-                            if style == "d":
-                                return short_date
-                            if style == "D":
-                                return long_date
-                            if style == "f":
-                                return f"{long_date} {short_time}"
-                            if style == "F":
-                                return f"{full_date} {short_time}"
-                            if style == "s":
-                                return f"{timestamp:%Y-%m-%d} {short_time}"
-                            if style == "S":
-                                return f"{timestamp:%Y-%m-%d} {long_time}"
-                            relative_seconds = int((timestamp - datetime.now(timezone.utc)).total_seconds())
-                            unit, divisor = (
-                                ("day", 86_400)
-                                if abs(relative_seconds) >= 86_400
-                                else ("hour", 3_600)
-                                if abs(relative_seconds) >= 3_600
-                                else ("minute", 60)
-                                if abs(relative_seconds) >= 60
-                                else ("second", 1)
-                            )
-                            amount = max(1, abs(relative_seconds) // divisor)
-                            return f"{amount} {unit}{'' if amount == 1 else 's'} {'from now' if relative_seconds >= 0 else 'ago'}"
-
-                        def _timezone_name_from_timestamp(timestamp: datetime, *, fallback: str) -> str:
-                            timezone_key = getattr(timestamp.tzinfo, "key", None)
-                            if isinstance(timezone_key, str):
-                                normalized_timezone = Utilities.normalise_timezone_name(timezone_key)
-                                if normalized_timezone is not None:
-                                    return normalized_timezone
-                            offset = timestamp.utcoffset()
-                            if offset is None:
-                                return fallback
-                            total_minutes = int(offset.total_seconds() // 60)
-                            sign = "+" if total_minutes >= 0 else "-"
-                            hours, minutes = divmod(abs(total_minutes), 60)
-                            return f"UTC{sign}{hours:02d}:{minutes:02d}"
-
-                        def _sync_timezone_from_exact_timestamp(
-                            *, timestamp: datetime, parsed_timezone: tzinfo
-                        ) -> None:
-                            if timestamp.tzinfo == parsed_timezone:
-                                return
-                            timezone_picker.set_timezone(
-                                _timezone_name_from_timestamp(
-                                    timestamp,
-                                    fallback=_value_as_text(timezone_input),
-                                )
-                            )
-                            _save_timestamp_preferences()
-
-                        def _open_date_time_picker(_: object | None = None) -> None:
-                            timezone_name = _value_as_text(timezone_input)
-                            parsed_timezone = Utilities.parse_timezone(timezone_name)
-                            if parsed_timezone is None:
-                                result_preview.set_text(f"Unknown timezone: {timezone_name.strip() or 'blank'}")
-                                return
-                            parsed_time = Utilities.parse_exact_time(
-                                _value_as_text(exact_time_input), tz=parsed_timezone
-                            )
-                            selected_time = datetime.now(parsed_timezone) if parsed_time is None else parsed_time
-                            date_picker.set_value(selected_time.date().isoformat())
-                            time_picker.set_value(selected_time.strftime("%H:%M"))
-                            date_time_picker_dialog.open()
-
-                        def _apply_date_time_picker() -> None:
-                            try:
-                                selected_date = date.fromisoformat(_value_as_text(date_picker))
-                                selected_time = datetime.strptime(_value_as_text(time_picker), "%H:%M").time()
-                            except ValueError:
-                                result_preview.set_text("Choose a valid date and time.")
-                                return
-                            exact_time_input.set_value(
-                                datetime.combine(selected_date, selected_time).isoformat(timespec="minutes")
-                            )
-                            date_time_picker_dialog.close()
-                            _update_timestamp()
-
-                        def _update_timestamp(_: object | None = None) -> None:
-                            try:
-                                format_template = _value_as_text(format_input)
-                                if format_template not in format_options:
-                                    raise ValueError("Choose a timestamp format.")
-                                if active_mode == "exact":
-                                    timezone_name = _value_as_text(timezone_input).strip()
-                                    parsed_timezone = Utilities.parse_timezone(timezone_name)
-                                    if parsed_timezone is None:
-                                        raise ValueError(f"Unknown timezone: {timezone_name or 'blank'}")
-                                    timestamp = Utilities.parse_exact_time(
-                                        _value_as_text(exact_time_input), tz=parsed_timezone
-                                    )
-                                    if timestamp is None:
-                                        raise ValueError("Enter an exact date and time.")
-                                    _sync_timezone_from_exact_timestamp(
-                                        timestamp=timestamp,
-                                        parsed_timezone=parsed_timezone,
-                                    )
-                                else:
-                                    timestamp = Utilities.parse_relative_time(
-                                        _value_as_text(relative_time_input), tz=timezone.utc
-                                    )
-                                    if timestamp is None:
-                                        raise ValueError("Enter a relative duration, such as 2h or 1w2d.")
-                                    timestamp = Utilities.round_wallclock(timestamp, _value_as_text(rounding_input))
-                            except (TypeError, ValueError) as xcp:
-                                result_input.set_value("")
-                                result_preview.set_text(str(xcp))
-                                return
-                            rounded_utc = timestamp.astimezone(timezone.utc)
-                            epoch = int(rounded_utc.timestamp())
-                            result_input.set_value(format_template.format(epoch))
-                            result_preview.set_text(
-                                "24h: "
-                                f"{
-                                    _discord_preview_text(
-                                        timestamp=rounded_utc,
-                                        format_template=format_template,
-                                        use_24_hour_time=True,
-                                    )
-                                }"
-                                "  |  12h: "
-                                f"{
-                                    _discord_preview_text(
-                                        timestamp=rounded_utc,
-                                        format_template=format_template,
-                                        use_24_hour_time=False,
-                                    )
-                                }"
-                            )
-
-                        def _update_timestamp_preferences(event: object | None = None) -> None:
-                            _update_timestamp(event)
-                            _save_timestamp_preferences()
-
-                        def _handle_timezone_change() -> None:
-                            if active_mode == "exact":
-                                _update_timestamp()
-                            if Utilities.normalise_timezone_name(_value_as_text(timezone_input)) is not None:
-                                _save_timestamp_preferences()
-
-                        def _apply_exact_preset(value: str) -> None:
-                            if value == "now":
-                                parsed_timezone = Utilities.parse_timezone(_value_as_text(timezone_input))
-                                if parsed_timezone is None:
-                                    result_preview.set_text("Choose a valid timezone before using this preset.")
-                                    return
-                                exact_time_input.set_value(datetime.now(parsed_timezone).strftime("%Y-%m-%dT%H:%M:%S"))
-                            elif value == "tomorrow":
-                                parsed_timezone = Utilities.parse_timezone(_value_as_text(timezone_input))
-                                if parsed_timezone is None:
-                                    result_preview.set_text("Choose a valid timezone before using this preset.")
-                                    return
-                                tomorrow = (datetime.now(parsed_timezone) + timedelta(days=1)).replace(
-                                    hour=9,
-                                    minute=0,
-                                    second=0,
-                                    microsecond=0,
-                                )
-                                exact_time_input.set_value(tomorrow.strftime("%Y-%m-%dT%H:%M"))
-                            else:
-                                raise ValueError(f"Unknown timestamp preset: {value}")
-                            _update_timestamp()
-
-                        def _apply_relative_preset(value: str) -> None:
-                            relative_time_input.set_value(value)
-                            _update_timestamp()
-
-                        async def _copy_timestamp(_: object | None = None) -> None:
-                            timestamp_token = _value_as_text(result_input)
-                            if not timestamp_token:
-                                ui.notify("Generate a timestamp before copying it.", type="warning")
-                                return
-                            script_result = ui.run_javascript(
-                                f"return navigator.clipboard.writeText({json.dumps(timestamp_token)});",
-                                timeout=1.0,
-                            )
-                            if inspect.isawaitable(script_result):
-                                await cast(Awaitable[object], script_result)
-                            ui.notify("Timestamp copied.", type="positive")
-
-                        exact_time_input.on("update:value", _update_timestamp)
-                        relative_time_input.on("update:value", _update_timestamp)
-                        copy_timestamp_button.on("click", _copy_timestamp)
-                        date_time_picker_button.on("click", _open_date_time_picker)
-                        for control in (format_input, rounding_input):
-                            control.on("update:model-value", _update_timestamp_preferences)
                         with ui.row().classes("w-full justify-end mod-app-details-actions"):
                             ui.button("Close", on_click=time_dialog.close).classes("mod-list-button secondary")
-                time_dialog.open()
+
+            def _save_preference(field: _TimestampField, value: str) -> None:
+                latest = self._backend.user_settings_for(user_id=user.discord_id)
+                updated = ModWebTimestampSettings.model_validate({**latest.timestamp.model_dump(), field: value})
+                if latest.timestamp != updated:
+                    self._backend.save_user_settings(
+                        user_id=user.discord_id,
+                        settings=latest.model_copy(update={"timestamp": updated}),
+                        expected_revision=user_settings_revision(user.discord_id, latest),
+                    )
+
+            async def _save_timestamp_preferences(field: _TimestampField, value: str) -> None:
+                try:
+                    async with save_lock:
+                        await run_blocking_owned(_save_preference, field, value)
+                except Exception as error:
+                    log.warning("Timestamp preference update failed: user=%s error=%s", user.discord_id, error)
+                    ui.notify("Timestamp preferences could not be saved. Reopen the dialog to reload them.", type="warning")
+
+            def _open_date_time_picker(_: object | None = None) -> None:
+                zone = parse_timezone(_value_as_text(timezone_input))
+                if zone is None:
+                    result_preview.set_text("Choose a valid timezone before opening the picker.")
+                    return
+                selected_time = datetime.now(zone)
+                try:
+                    selected_time = calculate_time(
+                        _value_as_text(exact_time_input), mode="exact", timezone_name=timezone_name(zone),
+                        reference=reference,
+                    ).astimezone(zone)
+                except (ValueError, OverflowError):
+                    # The picker is also a way to replace incomplete text.
+                    pass
+                date_picker.set_value(selected_time.date().isoformat())
+                time_picker.set_value(selected_time.strftime("%H:%M"))
+                date_time_picker_dialog.open()
+
+            def _apply_date_time_picker() -> None:
+                try:
+                    selected_date = date.fromisoformat(_value_as_text(date_picker))
+                    selected_time = datetime.strptime(_value_as_text(time_picker), "%H:%M").time()
+                except ValueError:
+                    result_preview.set_text("Choose a valid date and time.")
+                    return
+                exact_time_input.set_value(
+                    datetime.combine(selected_date, selected_time).isoformat(timespec="minutes")
+                )
+                date_time_picker_dialog.close()
+                _update_timestamp()
+
+            def _update_timestamp(_: object | None = None) -> None:
+                relative = active_mode == "relative"
+                try:
+                    style = TimestampStyle(_value_as_text(format_input))
+                    target = calculate_time(
+                        _value_as_text(relative_time_input if relative else exact_time_input),
+                        mode=active_mode,
+                        timezone_name=_value_as_text(timezone_input),
+                        reference=reference,
+                        rounding=RoundingUnit(_value_as_text(rounding_input)) if relative else None,
+                    )
+                except ValueError as error:
+                    result_input.set_value("")
+                    result_preview.set_text(str(error))
+                    return
+                result_input.set_value(style.token(int(target.timestamp())))
+                now_epoch = int(datetime.now(UTC).timestamp())
+                military = timestamp_preview(target, style, use_24_hour_time=True, now_epoch=now_epoch)
+                standard = timestamp_preview(target, style, use_24_hour_time=False, now_epoch=now_epoch)
+                preview = military if military == standard else f"24h: {military}  |  12h: {standard}"
+                result_preview.set_text(f"{timezone_name(target.tzinfo)} · {preview}")
+
+            def _handle_duration_change(_: object | None = None) -> None:
+                nonlocal reference
+                reference = datetime.now(UTC)
+                _update_timestamp()
+
+            def _handle_format_change(_: object) -> Awaitable[None]:
+                _update_timestamp()
+                return _save_timestamp_preferences("style", _value_as_text(format_input))
+
+            def _handle_rounding_change(_: object) -> Awaitable[None]:
+                _update_timestamp()
+                return _save_timestamp_preferences("rounding_unit", _value_as_text(rounding_input))
+
+            def _apply_exact_preset(value: str) -> None:
+                try:
+                    now = datetime.now(require_timezone(_value_as_text(timezone_input)))
+                except ValueError as error:
+                    result_preview.set_text(str(error))
+                    return
+                if value == "now":
+                    exact_time_input.set_value(now.isoformat(timespec="seconds"))
+                elif value == "tomorrow":
+                    tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=0)
+                    exact_time_input.set_value(tomorrow.strftime("%Y-%m-%dT%H:%M"))
+                else:
+                    raise ValueError(f"Unknown timestamp preset: {value}")
+                _update_timestamp()
+
+            async def _copy_timestamp(_: object | None = None) -> None:
+                timestamp_token = _value_as_text(result_input)
+                if not timestamp_token:
+                    ui.notify("Generate a timestamp before copying it.", type="warning")
+                    return
+                script_result = ui.run_javascript(
+                    f"return navigator.clipboard.writeText({json.dumps(timestamp_token)});",
+                    timeout=1.0,
+                )
+                if inspect.isawaitable(script_result):
+                    await cast(Awaitable[object], script_result)
+                ui.notify("Timestamp copied.", type="positive")
+
+            exact_time_input.on("update:value", _update_timestamp)
+            relative_time_input.on("update:value", _handle_duration_change)
+            copy_timestamp_button.on("click", _copy_timestamp)
+            date_time_picker_button.on("click", _open_date_time_picker)
+            format_input.on("update:model-value", _handle_format_change)
+            rounding_input.on("update:model-value", _handle_rounding_change)
+            time_dialog.open()
 
         return _show_time_formatter_panel

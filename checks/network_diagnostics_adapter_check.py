@@ -45,7 +45,7 @@ from web_dash.remote_node_monitor import (
 )
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
-from web_dash.user_settings import ModWebUserSettings
+from user_preferences import ModWebUserSettings
 from web_dash.user_plate import user_plate_action_icons_by_label
 
 

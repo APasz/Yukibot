@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import config
+from user_preferences import ModWebUserSettings
+from user_settings_store import ModWebUserSettingsStore
 
 from .client_pack_drafts import ClientPackDraftStore
 from .constants import log
@@ -28,7 +30,6 @@ from .types import (
     ModWebNotificationTrayItemState,
     _ModWebNotificationTrayItem,
 )
-from .user_settings import ModWebUserSettings, ModWebUserSettingsStore
 from .utils import _http_exception
 
 _USER_TRANSFER_LIMIT = 3

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -111,7 +111,6 @@ from .types import (
     _ModWebStatusPageConfig,
 )
 from .ui_helpers import ModWebUiHelpersMixin
-from .user_settings import ModWebAppearanceSettings, ModWebChatSettings, ModWebTimestampSettings, ModWebUserSettings
 
 if TYPE_CHECKING:
     from nicegui.elements.button import Button
@@ -170,20 +169,16 @@ __all__ = (
     "MaintenanceNotice",
     "MaintenanceStage",
     "Mapping",
-    "ModWebAppearanceSettings",
-    "ModWebChatSettings",
     "ModWebNodeStatus",
     "ModWebNotificationTrayItemKind",
     "ModWebNotificationTrayItemState",
     "ModWebServiceSupport",
     "ModWebSessionPersistence",
     "ModWebStatusFeatureSupport",
-    "ModWebTimestampSettings",
     "ModWebUi",
     "ModWebUiHelpersMixin",
     "ModWebUser",
     "ModWebUserAppearanceMixin",
-    "ModWebUserSettings",
     "ModWebValueContainer",
     "Path",
     "PlayerSessionAction",
@@ -241,7 +236,6 @@ __all__ = (
     "run_blocking",
     "timedelta",
     "timezone",
-    "tzinfo",
     "unit_categories",
     "unit_definition",
     "units_for_category",

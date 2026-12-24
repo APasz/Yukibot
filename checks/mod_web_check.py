@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import unittest
 from calendar import Day
@@ -298,12 +299,12 @@ from web_dash.types import (
 )
 from web_dash.ui_helpers import distinct_status_detail
 from web_dash.user_plate import user_plate_action_options
-from web_dash.user_settings import (
+from user_settings_store import ModWebUserSettingsStore
+from user_preferences import (
     ModWebAppearanceSettings,
     ModWebUserPlateAction,
     ModWebUserPlateSettings,
     ModWebUserSettings,
-    ModWebUserSettingsStore,
 )
 
 if TYPE_CHECKING:
@@ -19176,10 +19177,10 @@ class ModWebTests(unittest.TestCase):
         class FakeDialog(FakeContainer):
             def __init__(self) -> None:
                 super().__init__()
-                self.opened = False
+                self.value = False
 
             def open(self) -> None:
-                self.opened = True
+                self.value = True
 
             def close(self) -> None:
                 return None
@@ -19188,7 +19189,7 @@ class ModWebTests(unittest.TestCase):
             def __init__(self, text: str) -> None:
                 super().__init__()
                 self.text = text
-                self.on_click: Callable[[object | None], None] | None = None
+                self.on_click: Callable[[object | None], object] | None = None
 
             def set_enabled(self, enabled: bool) -> None:
                 del enabled
@@ -19215,10 +19216,13 @@ class ModWebTests(unittest.TestCase):
 
             def trigger(self, event: str, value: object) -> None:
                 self.value = value
-                self.handlers[event](SimpleNamespace(args=value))
+                result = self.handlers[event](SimpleNamespace(args=value))
+                if inspect.isawaitable(result):
+                    asyncio.run(result)
 
         class FakeUi:
             def __init__(self) -> None:
+                self.change_tab: Callable[[object], None] = Mock()
                 self.menu_items: list[FakeButton] = []
                 self.buttons: list[FakeButton] = []
                 self.icons: list[str] = []
@@ -19312,7 +19316,8 @@ class ModWebTests(unittest.TestCase):
                 return table
 
             def tabs(self, *args: object, **kwargs: object) -> FakeContainer:
-                del args, kwargs
+                del args
+                self.change_tab = cast(Callable[[object], None], kwargs["on_change"])
                 return FakeContainer()
 
             def tab(self, *args: object, **kwargs: object) -> FakeContainer:
@@ -19455,8 +19460,10 @@ class ModWebTests(unittest.TestCase):
         time_item = next(item for item in ui.menu_items if item.text == "Discord Time")
         if time_item.on_click is None:
             raise AssertionError("Time menu item is missing a click handler.")
-        time_item.on_click(None)
-        self.assertTrue(ui.dialogs[0].opened)
+        show_dialog = time_item.on_click(None)
+        assert inspect.isawaitable(show_dialog)
+        asyncio.run(show_dialog)
+        self.assertTrue(ui.dialogs[0].value)
         self.assertTrue(
             {"Now", "Tomorrow 9:00", "+1 hour", "+1 day", "+1 week", "Close"}.issubset(
                 {button.text for button in ui.buttons}
@@ -19476,10 +19483,36 @@ class ModWebTests(unittest.TestCase):
             "country": config.Country.JAPAN,
         })
         settings_getter.return_value = newer_settings
+        save = cast(Mock, service._backend.save_user_settings)
+        timezone_input.trigger("update:value", "UTC+1")
         timezone_input.trigger("update:value", "Australia/Melbourne")
-        saved_settings = cast(Mock, service._backend.save_user_settings).call_args.kwargs["settings"]
+        save.assert_not_called()
+        timezone_input.trigger("change", "Australia/Melbourne")
+        save.assert_called_once()
+        saved_settings = save.call_args.kwargs["settings"]
         self.assertEqual(saved_settings.appearance, newer_settings.appearance)
         self.assertEqual(saved_settings.country, config.Country.JAPAN)
+        settings_getter.return_value = saved_settings
+        save.reset_mock()
+        time_input.trigger("update:value", "2026-12-25T09:00")
+        self.assertIn(
+            "Australia/Melbourne · 24h: 2026-12-25 09:00  |  12h: 2026-12-25 9:00 AM",
+            [label.text for label in ui.labels],
+        )
+        time_input.trigger("update:value", "2026-12-25T09:00+11:00")
+        self.assertEqual(timezone_input.value, "Australia/Melbourne")
+        save.assert_not_called()
+        ui.change_tab(SimpleNamespace(value="relative"))
+        with patch("web_dash.status_timestamp.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            ui.inputs[-2].trigger("update:value", "1h")
+            self.assertEqual(time_result_input.value, "<t:1767229200:s>")
+            clock.now.return_value = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+            ui.selects[-1].trigger("update:model-value", "F")
+            self.assertEqual(time_result_input.value, "<t:1767229200:F>")
+        self.assertEqual(save.call_args.kwargs["settings"].timestamp.timezone_name, "Australia/Melbourne")
+        ui.inputs[-2].trigger("update:value", "_")
+        self.assertEqual(time_result_input.value, "")
         timezone_input.trigger("update:value", "mel")
         self.assertIn(
             "Australia/Melbourne · Victoria",
@@ -19489,7 +19522,7 @@ class ModWebTests(unittest.TestCase):
         if unit_converter_item.on_click is None:
             raise AssertionError("Unit converter menu item is missing a click handler.")
         unit_converter_item.on_click(None)
-        self.assertTrue(ui.dialogs[-1].opened)
+        self.assertTrue(ui.dialogs[-1].value)
         self.assertEqual(ui.tables[-1].columns[2]["summary"], "1 m · Metre")
         self.assertEqual(ui.tables[-1].rows[0]["unit"], "Centimetre (cm)")
         metre_row = next(row for row in ui.tables[-1].rows if row["unit"] == "Metre (m)")

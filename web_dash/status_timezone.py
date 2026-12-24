@@ -2,21 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 
 from nicegui.elements.input import Input
 
-from _utils import Utilities
+from timezones import MAX_TIMEZONE_LENGTH, timezone_selection_options
 
 from .nicegui_protocols import ModWebUi, _value_as_text
 from .status_support import ModWebStatusFeatureSupport
-
-
-@dataclass(slots=True)
-class _TimezonePicker:
-    input: Input
-    set_timezone: Callable[[str], None]
 
 
 class ModWebStatusTimezoneMixin(ModWebStatusFeatureSupport):
@@ -26,29 +19,35 @@ class ModWebStatusTimezoneMixin(ModWebStatusFeatureSupport):
         ui: ModWebUi,
         value: str,
         field_classes: str,
-        on_change: Callable[[str], None] | None = None,
-    ) -> _TimezonePicker:
+        on_input: Callable[[], None],
+        on_commit: Callable[[str], Awaitable[None]],
+    ) -> Input:
         search_query = ""
         menu_open = False
         with ui.element("div").classes("mod-timezone-picker w-full min-w-0"):
             timezone_input = (
                 ui.input("Timezone", value=value)
-                .props("filled square dense stack-label hide-bottom-space inputmode=text")
+                .props(f"filled square dense stack-label hide-bottom-space inputmode=text maxlength={MAX_TIMEZONE_LENGTH}")
                 .classes(field_classes)
             )
             with timezone_input.add_slot("append"):
-                menu_button = ui.button("").props("icon=arrow_drop_down flat dense aria-label=Timezone options")
+                menu_button = ui.button("").props("icon=arrow_drop_down flat dense aria-label='Timezone options'")
             options_container = ui.column().classes(
                 "mod-setting-menu mod-timezone-menu mod-timezone-options w-full gap-1 p-1"
             )
             options_container.set_visibility(False)
 
         def _render_options() -> None:
-            timezone_options = Utilities.timezone_selection_options(search_query)
+            timezone_options = timezone_selection_options(search_query)
 
-            def _option_handler(timezone_name: str) -> Callable[[object], None]:
-                def _on_click(_: object) -> None:
-                    _select_timezone(timezone_name)
+            def _option_handler(timezone_name: str) -> Callable[[object], Awaitable[None]]:
+                def _on_click(_: object) -> Awaitable[None]:
+                    nonlocal search_query
+                    search_query = ""
+                    timezone_input.set_value(timezone_name)
+                    _set_menu_open(False)
+                    on_input()
+                    return on_commit(timezone_name)
 
                 return _on_click
 
@@ -77,30 +76,22 @@ class ModWebStatusTimezoneMixin(ModWebStatusFeatureSupport):
             menu_open = is_open
             options_container.set_visibility(is_open)
 
-        def _set_timezone(timezone_name: str) -> None:
-            nonlocal search_query
-            search_query = ""
-            timezone_input.set_value(timezone_name)
-            _render_options()
-
-        def _select_timezone(timezone_name: str) -> None:
-            _set_timezone(timezone_name)
-            _set_menu_open(False)
-            if on_change is not None:
-                on_change(timezone_name)
-
         def _handle_input(_: object | None = None) -> None:
             nonlocal search_query
             search_query = _value_as_text(timezone_input)
             _render_options()
             _set_menu_open(True)
-            if on_change is not None:
-                on_change(search_query)
+            on_input()
+
+        def _commit_input(_: object) -> Awaitable[None]:
+            return on_commit(_value_as_text(timezone_input))
 
         def _toggle_menu(_: object | None = None) -> None:
+            if not menu_open:
+                _render_options()
             _set_menu_open(not menu_open)
 
         timezone_input.on("update:value", _handle_input)
+        timezone_input.on("change", _commit_input)
         menu_button.on("click", _toggle_menu)
-        _render_options()
-        return _TimezonePicker(input=timezone_input, set_timezone=_set_timezone)
+        return timezone_input

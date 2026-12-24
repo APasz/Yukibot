@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { appendSent, chatClock, chatSnapshot, type Message, type Snapshot } from './chat';
+import { discordClock } from './time';
+import { appendSent, chatSnapshot, type Message, type Snapshot } from './chat';
 
 function message(id: string, grouped = false): Message {
   return {
@@ -49,16 +50,20 @@ describe('chat timestamps', () => {
   const afternoon = new Date(2026, 4, 1, 13, 45, 32).getTime();
 
   it('uses the account hour cycle for headers and inline timestamps', () => {
-    const standard = chatClock(false, 'en-US');
-    const military = chatClock(true, 'en-US');
+    const standard = discordClock(false, 'en-US');
+    const military = discordClock(true, 'en-US');
     expect(standard.message(afternoon)).toMatch(/1:45:32\sPM/);
     expect(standard.timestamp(afternoon, 't')).toMatch(/1:45\sPM/);
     expect(military.message(afternoon)).toBe('13:45:32');
+    expect(military.timestamp(new Date(2026, 8, 1).getTime(), 'f')).toContain('September');
     expect(military.timestamp(afternoon, 'F')).toContain('13:45');
+    expect(military.timestamp(afternoon, 's')).toContain('13:45');
+    expect(military.timestamp(afternoon, 's')).not.toContain('13:45:32');
+    expect(standard.timestamp(afternoon, 'S')).toMatch(/1:45:32\sPM/);
   });
 
   it('updates relative labels without changing absolute timestamps', () => {
-    const clock = chatClock(true, 'en-US');
+    const clock = discordClock(true, 'en-US');
     expect(clock.timestamp(afternoon, 'R', afternoon - 60_000)).toBe('in 1 minute');
     expect(clock.timestamp(afternoon, 'R', afternoon + 120_000)).toBe('2 minutes ago');
     expect(clock.timestamp(afternoon, 'T', afternoon + 120_000)).toBe(clock.message(afternoon));

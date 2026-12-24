@@ -168,6 +168,18 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthorityServerUserSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_writes_cannot_break_or_downgrade_migrated_settings(self) -> None:
+        with TemporaryDirectory() as tmp, patch.object(config, "USER_SETTINGS", Path(tmp) / "settings.json"):
+            original = '{"version":2,"users":{"42":{"timestamp":{"style":"F"}}}}'
+            config.USER_SETTINGS.write_text(original)
+            invalid = {"timestamp": {"format_template": "<t:{}:F>"}}
+            for data in ({}, {"version": 1, "users": {}}, {"version": 2, "users": {"42": invalid}}):
+                with self.subTest(data=data), self.assertRaises(web.HTTPBadRequest):
+                    AuthorityServer._replace_user_settings(data)
+            with self.assertRaises(web.HTTPBadRequest):
+                AuthorityServer._mutate_user_settings({"user_id": 42, "settings": invalid}, check_revision=False)
+            self.assertEqual(config.USER_SETTINGS.read_text(), original)
+
     async def test_user_settings_replace_round_trips_through_authority(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "user_settings.json"

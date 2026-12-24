@@ -13,10 +13,14 @@ import config
 from file_locking import exclusive_file_lock
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
+    USER_SETTINGS_SCHEMA_VERSION,
+    ModWebTimestampSettings,
     ModWebUserSettings,
     UserSettingsAuthorityUpgradeRequiredError,
     UserSettingsConflictError,
     parse_user_settings_payload,
+    serialize_user_settings_payload,
+    user_settings_revision,
     validate_user_settings_user_id,
 )
 from _authority import (
@@ -39,6 +43,40 @@ USER_SETTINGS_LOCK: RLock = threading.RLock()
 def user_settings_transaction(path: Path) -> Generator[None]:
     with USER_SETTINGS_LOCK, exclusive_file_lock(path.with_name(f".{path.name}.lock")):
         yield
+
+
+# Used only to upgrade the old /misc time defaults on the settings authority.
+_LEGACY_TIMEZONES = {
+    375547210760454145: "Australia/Melbourne",
+    1286408555615883275: "Europe/London",
+    365865021215080448: "Europe/Zurich",
+    1238890673709781017: "Europe/Helsinki",
+    966684377985732618: "Europe/London",
+    1340971786942025781: "Australia/Melbourne",
+    792857784508219404: "Australia/Melbourne",
+    1449629470615928872: "Australia/Melbourne",
+}
+
+
+def upgrade_user_settings() -> None:
+    """Upgrade the authority once, preserving every explicitly stored timezone."""
+    if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.LOCAL:
+        return
+    path = config.USER_SETTINGS
+    with user_settings_transaction(path):
+        payload = read_json_object(path) if path.exists() else {}
+        users = parse_user_settings_payload(payload)
+        if payload.get("version") == USER_SETTINGS_SCHEMA_VERSION:
+            return
+        for user_id, zone in _LEGACY_TIMEZONES.items():
+            settings = users.get(user_id, DEFAULT_USER_SETTINGS)
+            current = settings.timestamp
+            if "timezone_name" not in current.model_fields_set:
+                seeded = ModWebTimestampSettings(
+                    timezone_name=zone, style=current.style, rounding_unit=current.rounding_unit,
+                )
+                users[user_id] = settings.model_copy(update={"timestamp": seeded})
+        write_json_object(path=path, payload=serialize_user_settings_payload(users))
 
 
 def authority_client() -> AuthorityClient | None:
@@ -74,11 +112,15 @@ def authority_pending_names_path() -> Path:
     return config.DATA_AUTHORITY_CACHE_DIR / "discord_names.pending.jsonl"
 
 
-def fetch_remote_resource(resource: AuthorityResource) -> dict[str, object]:
+def _fetch_remote_payload(resource: AuthorityResource) -> dict[str, object]:
     client = authority_client()
     if client is None:
         raise RuntimeError("Remote authority client is not configured")
-    payload = response_data(client.get_json(f"/authority/{resource.value}"))
+    return response_data(client.get_json(f"/authority/{resource.value}"))
+
+
+def fetch_remote_resource(resource: AuthorityResource) -> dict[str, object]:
+    payload = _fetch_remote_payload(resource)
     write_json_object(authority_cache_path(resource), payload)
     return payload
 
@@ -110,22 +152,37 @@ def load_authority_json(
     if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.LOCAL:
         return read_json_object(local_path)
 
-    cache_path = authority_cache_path(resource)
     try:
         return fetch_remote_resource(resource)
     except Exception as xcp:
-        if cache_path.exists():
-            log.warning(
-                f"Authority {resource.value} refresh failed; using cache {cache_path}: {xcp}"
-            )
-            return read_json_object(cache_path)
-        if local_path.exists():
-            log.warning(
-                f"Authority {resource.value} refresh failed and no cache was found; "
-                f"using local snapshot {local_path}: {xcp}"
-            )
-            return read_json_object(local_path)
-        raise
+        return _fallback_snapshot(resource, local_path, xcp)
+
+
+def _fallback_snapshot(resource: AuthorityResource, local_path: Path, error: Exception) -> dict[str, object]:
+    for path in (authority_cache_path(resource), local_path):
+        if path.exists():
+            log.warning("Authority %s refresh failed. Using snapshot %s: %s", resource.value, path, error)
+            return read_json_object(path)
+    raise error
+
+
+def _cache_user_settings(data: Mapping[str, object]) -> None:
+    try:
+        write_json_object(authority_cache_path(AuthorityResource.USER_SETTINGS), data)
+    except OSError:
+        log.warning("Could not update the local user settings cache.", exc_info=True)
+
+
+def load_remote_user_settings(local_path: Path) -> dict[int, ModWebUserSettings]:
+    """Validate fresh settings before replacing the last usable offline snapshot."""
+    resource = AuthorityResource.USER_SETTINGS
+    try:
+        data = _fetch_remote_payload(resource)
+    except OSError as error:
+        return parse_user_settings_payload(_fallback_snapshot(resource, local_path, error))
+    settings = parse_user_settings_payload(data)
+    _cache_user_settings(data)
+    return settings
 
 
 def save_authority_json(
@@ -181,12 +238,10 @@ def mutate_remote_user_settings(
         raise
     data = response_data(response)
     saved = parse_user_settings_payload(data)
-    if saved.get(user_id, DEFAULT_USER_SETTINGS) != settings:
+    unchanged_default = settings == DEFAULT_USER_SETTINGS and expected_revision == user_settings_revision(user_id, settings)
+    if saved.get(user_id) != settings and not (unchanged_default and user_id not in saved):
         raise RuntimeError("Saved user settings did not match the requested values.")
-    try:
-        write_json_object(authority_cache_path(AuthorityResource.USER_SETTINGS), data)
-    except OSError:
-        log.warning("Settings were saved to the authority, but updating the local cache failed.", exc_info=True)
+    _cache_user_settings(data)
     return saved
 
 
