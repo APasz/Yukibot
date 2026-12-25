@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Receive, Scope, Send
 
+from apps._names import NAMES_DOWNLOAD_ROUTE
 from computercraft_mirror import COMPUTERCRAFT_MIRROR_INSTALLER
 from mirror_models import MirrorError, MirrorRevisionUnavailable
 from font_assets import font_assets
@@ -32,6 +33,7 @@ from web_api.unit_routes import create_unit_router
 from web_api.map_routes import create_map_router
 from web_api.update_routes import create_update_router
 from web_api.blueprint_routes import create_blueprint_router
+from web_api.name_routes import create_name_router
 from web_api.save_routes import create_save_router
 from web_api.mod_routes import create_mod_router
 from web_api.workspace_routes import create_workspace_router
@@ -54,6 +56,7 @@ from .assets import CacheableTextAsset, cacheable_text_asset
 from .app_properties import ModWebPropertiesMixin
 from .app_configs import ModWebConfigsMixin
 from .app_maps import ModWebMapsMixin
+from .app_names import ModWebNamesMixin
 from .app_saves import ModWebSavesMixin
 from .app_mods import ModWebModsMixin
 from .chat import ModWebChatMixin
@@ -140,7 +143,7 @@ class _ModWebGZipMiddleware(GZipMiddleware):
     @classmethod
     def _should_skip_compression(cls, path: str) -> bool:
         # Resumable archives use byte offsets in the original ZIP on both hops.
-        if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith("/mods/archive"):
+        if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith(("/mods/archive", NAMES_DOWNLOAD_ROUTE)):
             return True
         if path.startswith(("/api/node/", "/api/workspace/")) and "/map/worlds/" in path and "/tiles/" in path:
             return True
@@ -169,6 +172,7 @@ class ModWebRoutesMixin(
     ModWebPropertiesMixin,
     ModWebConfigsMixin,
     ModWebMapsMixin,
+    ModWebNamesMixin,
     ModWebSavesMixin,
     ModWebModsMixin,
 ):
@@ -248,6 +252,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_map_router(self))
         nicegui_app.include_router(create_update_router(self))
         nicegui_app.include_router(create_blueprint_router(self))
+        nicegui_app.include_router(create_name_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
@@ -709,21 +714,11 @@ class ModWebRoutesMixin(
                 scopes=mod_download_scopes(pack_purpose),
             )
 
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/names/download")
+        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}{NAMES_DOWNLOAD_ROUTE}")
         async def _proxy_names_download(
             node_name: str, app_name: str, request: Request,
         ) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=self._mod_download_required_level(None))
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/names/download",
-                request=request,
-                timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
-                user=user,
-                scopes=(NodeApiScope.MODS_DOWNLOAD,),
-            )
+            return await self.download_names(request, node_name, app_name)
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/configs")
         async def _proxy_configs(node_name: str, app_name: str, request: Request) -> dict[str, object]:

@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from _async_utils import run_blocking
 from apps._app import App
-from apps._names import NameGroup, name_groups_from_mapping
+from apps._names import NAMES_ROUTE, NameGroupEntry, NodeNameGroups
 from apps.factorio.node_api import NodeFactorioGenerationState
 from apps._blueprint_models import BLUEPRINTS_ROUTE, NodeBlueprintList
 from apps.sevendays.node_api import SANDBOX_OPTIONS_ROUTE, NodeSevenDaysSandboxOptionsState
@@ -40,7 +40,7 @@ class NodeAppAccess(Protocol):
     async def console_actions(self) -> NodeConsoleActionList: ...
     async def factorio_generation(self) -> NodeFactorioGenerationState: ...
     async def factorio_mod_settings(self) -> NodeFactorioModSettings: ...
-    async def names(self) -> tuple[NameGroup, ...] | None: ...
+    async def names(self) -> tuple[NameGroupEntry, ...] | None: ...
 
 
 class NodeJsonReader(Protocol):
@@ -66,8 +66,8 @@ class LocalNodeAppAccess:
             return self._api.build_property_entry(self._app)
         return self._api.build_app_entry(self._app)
 
-    async def names(self) -> tuple[NameGroup, ...] | None:
-        return await self._api.app_games.name_groups(self._app)
+    async def names(self) -> tuple[NameGroupEntry, ...] | None:
+        return await self._api.names.groups(self._app)
 
     async def mods(self) -> NodeModList:
         return await self._api.build_mod_list(self._app)
@@ -160,8 +160,8 @@ class HttpNodeAppAccess:
             await self._read("/mods", NodeApiScope.MODS_READ)
         )
 
-    async def names(self) -> tuple[NameGroup, ...] | None:
-        return name_groups_from_mapping(await self._read("/names", NodeApiScope.CONFIGS_READ))
+    async def names(self) -> tuple[NameGroupEntry, ...] | None:
+        return NodeNameGroups.model_validate(await self._read(NAMES_ROUTE, NodeApiScope.CONFIGS_READ)).groups
 
     async def runtime(self) -> NodeAppRuntimeSummary:
         return NodeAppRuntimeSummary.from_mapping(

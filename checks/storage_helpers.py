@@ -1,7 +1,7 @@
 """Local game storage with real node routes and a controllable actor."""
 
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import DEFAULT, Mock, patch
@@ -14,6 +14,7 @@ import config
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import App
+from apps._names import NameGroup
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft_Config
 from apps.satisfactory import Satisfactory
@@ -30,14 +31,30 @@ from node_api.storage_routes import register_storage_routes
 from node_api.upload import NodeApiRequestBodyLimitMiddleware
 
 
+def name_group(
+    group_id: str, label: str, names: tuple[str, ...] = (), *, revision: str = "a" * 64,
+    supports_commas: bool = True, allow_empty: bool = True, restart_required: bool = False,
+) -> NameGroup:
+    return NameGroup(
+        group_id=group_id, label=label, names=names, revision=revision, source_path="Config/names.txt",
+        supports_commas=supports_commas, allow_empty=allow_empty, restart_required=restart_required,
+    )
+
+
 @contextmanager
-def concurrent_edit(path: Path, content: bytes) -> Generator[None]:
-    """Change one source after the caller read it but before publishing any files."""
+def during_staging(change: Callable[[], object]) -> Generator[None]:
+    """Change a source after it has been read but before publication."""
     def change_on_disk(*_: object) -> object:
-        path.write_bytes(content)
+        change()
         return DEFAULT
 
     with patch.object(_file, "_stage_file_bytes", wraps=_file._stage_file_bytes, side_effect=change_on_disk):
+        yield
+
+
+@contextmanager
+def concurrent_edit(path: Path, content: bytes) -> Generator[None]:
+    with during_staging(lambda: path.write_bytes(content)):
         yield
     assert path.read_bytes() == content
     assert not list(path.parent.glob(".yukibot-*.tmp"))
@@ -70,10 +87,15 @@ def blueprint_game(path: Path) -> Satisfactory:
     return app
 
 
-@contextmanager
-def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]:
+def manager_for(app: App) -> App_Manager:
     manager = object.__new__(App_Manager)
     manager.apps = {app.name: app}
+    return manager
+
+
+@contextmanager
+def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]:
+    manager = manager_for(app)
     acl = Mock(spec=Access_Control, _guests_enabled=True, level_of=Mock(return_value=Power_Level.sudo))
     acl.can = Access_Control.can.__get__(acl)
     acl.perm_check = Access_Control.perm_check.__get__(acl)

@@ -102,6 +102,8 @@ from .console import (
 from .console_routes import register_console_routes
 from .core_routes import register_core_routes
 from .downloads import NodeDownloadStore
+from .name_routes import register_name_routes
+from .names import NodeNameService
 from .map_routes import register_map_routes
 from .mod_routes import register_mod_routes
 from .node_routes import register_node_management_routes
@@ -352,7 +354,10 @@ class NodeApiService:
             require_acl=self._require_acl,
             http_exception=_http_exception,
             traffic_log=traffic_log,
-            invalidate_client_pack_content=self._invalidate_client_pack_content,
+        )
+        self.names = NodeNameService(
+            node_name=lambda: self.node_name, manager=self._require_manager, acl=self._require_acl,
+            invalidate=self._invalidate_client_pack_content,
             client_pack_lock=self._client_packs._client_pack_lock,
         )
         self._factorio = factorio_node_api.FactorioNodeApiService(
@@ -617,7 +622,6 @@ class NodeApiService:
             games=self.app_games,
             mutations=self._app_mutations,
             realtime=self.realtime,
-            downloads=self._downloads,
             api_prefix=_NODE_API_PREFIX,
             http_exception=_http_exception,
             traffic_log=traffic_log,
@@ -653,6 +657,10 @@ class NodeApiService:
             downloads=downloads,
         )
 
+        register_name_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, names=self.names,
+            downloads=downloads, api_prefix=_NODE_API_PREFIX,
+        )
         register_config_routes(
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, configs=self.configs,
             downloads=downloads, api_prefix=_NODE_API_PREFIX,

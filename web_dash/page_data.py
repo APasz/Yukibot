@@ -14,7 +14,7 @@ from node_api.files import NodeSaveList
 from node_api.mod import NodeModList
 from node_api.settings import NodeSettingList
 
-from apps._names import NameGroup
+from apps._names import NameGroupEntry
 from .types import (
     ModWebBasePageModel,
     ModWebMinecraftItemRegistrySummary,
@@ -37,7 +37,7 @@ class AppPageData:
     runtime_summary: NodeAppRuntimeSummary | None = None
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
-    name_groups: tuple[NameGroup, ...] | None = None
+    name_groups: tuple[NameGroupEntry, ...] | None = None
     factorio_generation: NodeFactorioGenerationState | None = None
     factorio_mod_settings: NodeFactorioModSettings | None = None
     load_warnings: tuple[ModWebPageLoadWarning, ...] = ()

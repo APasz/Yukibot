@@ -157,6 +157,16 @@ Conflicting ownership records set `ownership_conflict` on the affected file. Fil
 
 Storage requires file hard links and directory symlinks. The node serialises changes and recovers interrupted operations at setup or before the next write. Keep independent backups for disk failures.
 
+## Names API
+
+The [Portal routes](../web_api/name_routes.py) use `/api/workspace/{node_name}/{app_name}/names`. The workspace tab is pending. The node advertises `supports_names` when an enabled mod matches a [registered provider](../apps/_name_files.py).
+
+- `GET` returns `can_read`, `can_write`, `groups` and an optional `download_filename`. A viewer without config read access receives an empty list. Each loaded group has its own revision and editing rules. A group with `load_error` has no editable contents. HTTP 404 means the provider is unavailable.
+- `PUT /{group_id}` requires config write access. Submit the full ordered `names` list and its `expected_revision`. Repeated entries have weight. Replace just this draft with the returned names and revision, including when the response carries a client-pack tracking `warning`. HTTP 409 means the saved names changed. Keep the draft for review.
+- `GET /download` uses mod download access independently of editor permissions. For 7 Days to Die it serves a resumable ZIP of saved native files. Extract it into the client's Mods directory with matching mods installed. Minecraft has no name archive.
+
+Villager Names and Rebirth Light convert commas within an entry to spaces. Rebirth Light shares one XML file across four groups. Each group requires at least one name when saving. If an external edit empties a group, the editor still opens it for repair and the ZIP includes the saved XML unchanged. Eko accepts commas and reserves lines starting with `#` for comments. Read the [group rules](../apps/_names.py) from each response so the editor can support new providers without matching mod IDs.
+
 ## Mods
 
 The [Mods panel](src/lib/workspace/mods/Mods.svelte) loads on first use and opens at `?tab=mods` for instances with a mod catalogue. It uses the App Settings row count as its initial page size. Tables and copied lists default to source order. Search, filtering and sorting run locally. Selection spans pages and **Select page** only changes the visible page. Expand a row to see descriptions, notes, filenames, project links and permitted actions. Downloads and Workshop links stay on the right, including on phones.

@@ -20,7 +20,7 @@ from pydantic import (
 from pydantic_core import core_schema
 
 from _security import Power_Level
-from apps._node_api import power_level
+from apps._node_api import node_sequence, power_level
 
 
 class MappingContract(Protocol):
@@ -34,12 +34,6 @@ def _nonblank(value: str) -> str:
     if not value.strip():
         raise ValueError("Value must contain non-whitespace characters.")
     return value
-
-
-def _sequence(value: object, *, error: str = "Value must be a list or tuple.") -> list[object] | tuple[object, ...]:
-    if not isinstance(value, list | tuple):
-        raise ValueError(error)
-    return cast(list[object] | tuple[object, ...], value)
 
 
 def mapping_object(value: object, *, error: str = "Value must be an object.") -> Mapping[str, object]:
@@ -57,7 +51,7 @@ def optional_record[T: MappingContract](model: type[T], value: object, *, error:
 def parse_records[T: MappingContract](
     model: type[T], value: object, *, error: str, item_error: str | None = None,
 ) -> tuple[T, ...]:
-    records = _sequence(value, error=error)
+    records = node_sequence(value, error=error)
     entry_error = item_error or error
     return tuple(model.from_mapping(mapping_object(item, error=entry_error)) for item in records)
 
@@ -99,7 +93,7 @@ def _power_level_name(value: Power_Level) -> str:
 
 type NodeString = Annotated[str, Field(strict=True, min_length=1)]
 type NodeNonBlankString = Annotated[NodeString, AfterValidator(_nonblank)]
-type NodeTuple[T] = Annotated[tuple[T, ...], BeforeValidator(_sequence)]
+type NodeTuple[T] = Annotated[tuple[T, ...], BeforeValidator(node_sequence)]
 type NodeRecords[T] = Annotated[NodeTuple[T], WrapSerializer(_record_list)]
 type NodeMapping[T: MappingContract] = Annotated[T, GetPydanticSchema(_mapping_schema)]
 type NodeJsonModel[T: BaseModel] = Annotated[

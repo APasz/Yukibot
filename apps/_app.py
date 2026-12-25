@@ -375,6 +375,7 @@ class App(Generic[ConfigT], ABC):
     relay_notice_progress_supported: bool = False
     rcon_requires_online_players_default: bool = False
     _instance_config_change_handler: Callable[["App"], None] | None = None
+    _name_changes_pending_persistence: bool = False
     lifecycle_started_at: datetime | None = None
     runtime_fault: AppRuntimeFault | None = None
     _unexpected_stop_exit_code: int | None = None
@@ -764,9 +765,9 @@ class App(Generic[ConfigT], ABC):
         self._instance_config_change_handler = handler
 
     def persist_instance_config_overrides(self) -> None:
-        if self._instance_config_change_handler is None:
-            return
-        self._instance_config_change_handler(self)
+        if self._instance_config_change_handler is not None:
+            self._instance_config_change_handler(self)
+        self._name_changes_pending_persistence = False
 
     def publish_client_pack(
         self,
@@ -860,10 +861,15 @@ class App(Generic[ConfigT], ABC):
                 group_id=group.group_id, label=group.label, original_revision=original_revision,
             )
         updated_changes = tuple(sorted(changes.values(), key=lambda change: change.label.casefold()))
-        if updated_changes == self.cfg.client_pack_name_changes and self.cfg.client_pack_content_dirty:
+        if (
+            updated_changes == self.cfg.client_pack_name_changes and self.cfg.client_pack_content_dirty
+            and not self._name_changes_pending_persistence
+        ):
             return
         self.cfg.client_pack_name_changes = updated_changes
         self.cfg.client_pack_content_dirty = True
+        # A failed write must retain the original revision and retry on the next edit to the same pool.
+        self._name_changes_pending_persistence = True
         self.persist_instance_config_overrides()
 
     def verify_published_client_pack(self) -> None:

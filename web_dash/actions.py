@@ -14,7 +14,6 @@ from apps._config import (
 )
 from apps._mod_catalog import ModAction, ModReference, ModSourceKind
 from apps.minecraft import MinecraftRecipeMutation
-from apps._names import NameGroup
 
 from node_api.mod import MetadataJobStatus
 from node_api.app_state import NodeAppMutationRequest
@@ -108,27 +107,6 @@ def _launcher_provider_selection_payload(
 
 
 class ModWebActionsMixin(ModWebServiceSupport):
-    async def _save_name_group(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        group: NameGroup,
-        names: tuple[str, ...],
-        user: ModWebUser,
-    ) -> NameGroup:
-        self._require_user_level(user=user, required_level=model.config_write_level)
-        node = self._remote_node_link(model.node_name)
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/names/{quote(group.group_id, safe='')}",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="PUT",
-            json_payload={"names": list(names), "expected_revision": group.revision},
-        )
-        return NameGroup.from_mapping(payload)
-
     @staticmethod
     def _mod_update_cache_key(
         *,

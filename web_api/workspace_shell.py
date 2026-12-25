@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from apps._console_hints import ConsoleHints
 from apps._install_types import AppInstallProfile
+from apps._names import NameGroups
 from apps._property_models import AppPropertyValues
 from apps._setting_metadata import SettingHints, SettingSourceLabel
 from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, SettingCondition, StructuredSettings
@@ -216,6 +217,13 @@ class ConsoleConfiguration(WorkspaceModel):
 class ConsoleCommand(WorkspaceModel):
     value: str | None = None
     action_key: str = Field(min_length=1)
+
+
+class WorkspaceNames(WorkspaceModel):
+    groups: NameGroups
+    can_read: bool
+    can_write: bool
+    download_filename: str | None
 
 
 class WorkspaceSandbox(WorkspaceModel):

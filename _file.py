@@ -198,11 +198,13 @@ def has_linked_component(root: Path, target: Path) -> bool:
     return False
 
 
-def atomic_create_bytes(pointer: Path, contents: bytes) -> None:
+def atomic_create_bytes(pointer: Path, contents: bytes, *, before_create: Callable[[], None] | None = None) -> None:
     """Publish a complete new file without replacing a competing writer's file."""
     pointer = _atomic_io_path(pointer)
     temporary = _stage_file_bytes(pointer, contents, None)
     try:
+        if before_create is not None:
+            before_create()
         pointer.hardlink_to(temporary)
     finally:
         temporary.unlink(missing_ok=True)

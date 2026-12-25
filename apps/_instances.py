@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Literal, cast, overload
 
 import config
@@ -12,6 +13,9 @@ from apps._setting_metadata import SettingsConflictError
 
 type JsonObject = dict[str, object]
 type JsonMapping = Mapping[str, object]
+
+# Each app has its own publication lock, but siblings share the same instances.json.
+_INSTANCE_UPDATE_LOCK = Lock()
 
 
 def as_json_mapping(value: object) -> JsonMapping | None:
@@ -125,17 +129,18 @@ class AppInstanceStore:
     def update(
         self, instance_key: str, updates: JsonMapping, *, remove: tuple[str, ...] = ()
     ) -> bool:
-        raw = self.read()
-        current = self.instance(instance_key, payload=raw)
-        next_payload = dict(current)
-        for key in remove:
-            next_payload.pop(key, None)
-        next_payload.update(updates)
-        if next_payload == current:
-            return False
-        raw[instance_key] = next_payload
-        self.write(raw)
-        return True
+        with _INSTANCE_UPDATE_LOCK:
+            raw = self.read()
+            current = self.instance(instance_key, payload=raw)
+            next_payload = dict(current)
+            for key in remove:
+                next_payload.pop(key, None)
+            next_payload.update(updates)
+            if next_payload == current:
+                return False
+            raw[instance_key] = next_payload
+            self.write(raw)
+            return True
 
     def replace(self, instance_key: str, payload: JsonMapping) -> None:
         raw = self.read()

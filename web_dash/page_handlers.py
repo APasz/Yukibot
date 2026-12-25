@@ -3,6 +3,7 @@ from __future__ import annotations
 from _async_utils import run_blocking
 
 from apps._mod_catalog import ModAction, ModSourceKind
+from apps._name_files import NAMES_EDITOR_APP_SCOPES
 from node_api.route_contracts import NODE_DISCORD_SERVICE_STATE_HEADER, DiscordServiceState
 from web_api.status_content import exception_detail_text
 from web_api.status_models import StatusRecoveryState
@@ -11,7 +12,6 @@ from .constants import (
     _REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT,
     log,
 )
-from .names import NAMES_EDITOR_APP_SCOPES
 from .nicegui_protocols import ModWebUi
 from .node_access import HttpNodeAppAccess
 from .page_data import AppPageData

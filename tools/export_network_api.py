@@ -32,6 +32,7 @@ from web_api.unit_routes import create_unit_router  # noqa: E402
 from web_api.map_routes import create_map_router  # noqa: E402
 from web_api.update_routes import create_update_router  # noqa: E402
 from web_api.blueprint_routes import create_blueprint_router  # noqa: E402
+from web_api.name_routes import create_name_router  # noqa: E402
 from web_api.save_routes import create_save_router  # noqa: E402
 from web_api.chat_routes import create_chat_router  # noqa: E402
 from web_api.chat_models import ChatSnapshot  # noqa: E402
@@ -130,6 +131,7 @@ def main() -> None:
     application.include_router(create_config_router())
     application.include_router(create_update_router())
     application.include_router(create_blueprint_router())
+    application.include_router(create_name_router())
     application.include_router(create_save_router())
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)

@@ -23,6 +23,7 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from web_dash.app_page_names import render_names_editor
 from apps._names import NameGroup
+from checks.storage_helpers import name_group
 from web_dash.names import NameGroupEditorState, parse_names
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.page_data import AppPageData
@@ -45,7 +46,7 @@ def test_parse_names_accepts_mixed_separators_and_preserves_duplicates() -> None
 
 def test_unicode_names_round_trip_without_rejecting_formatting_characters() -> None:
     names = ("👩‍🚀", "Mary\u00a0Jane", "雪")
-    group = NameGroup("general", "General", names)
+    group = name_group("general", "General", names)
     state = NameGroupEditorState(group)
     state.set_raw_text("👩‍🚀,Mary\u00a0Jane\u2028雪\u2029")
     assert state.names == names
@@ -58,11 +59,11 @@ def test_unicode_names_round_trip_without_rejecting_formatting_characters() -> N
 @pytest.mark.parametrize("names", [("",), (" Bob",), ("Alice\nBob",)])
 def test_group_rejects_invalid_names(names: tuple[str, ...]) -> None:
     with pytest.raises(ValueError):
-        NameGroup("tier-1", "Tier 1", names)
+        name_group("tier-1", "Tier 1", names)
 
 
 def test_deletion_targets_selected_occurrences_and_raw_changes_clear_selection() -> None:
-    state = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice", "Bob", "Alice")))
+    state = NameGroupEditorState(name_group("tier-1", "Tier 1", ("Alice", "Bob", "Alice")))
     state.select({2})
     state.delete_selected()
     assert state.names == ("Alice", "Bob")
@@ -70,14 +71,16 @@ def test_deletion_targets_selected_occurrences_and_raw_changes_clear_selection()
     state.select({0})
     state.set_raw_text("Alice,Bob,Charlie")
     assert state.selected_indices == set()
+    state.delete_selected()
+    assert state.raw_text == "Alice,Bob,Charlie"
     assert state.names == ("Alice", "Bob", "Charlie")
     with pytest.raises(ValueError, match="no longer"):
         state.select({3})
 
 
 def test_each_group_saves_and_reverts_independently() -> None:
-    first = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice",)))
-    second = NameGroupEditorState(NameGroup("tier-2", "Tier 2", ("Bob",)))
+    first = NameGroupEditorState(name_group("tier-1", "Tier 1", ("Alice",)))
+    second = NameGroupEditorState(name_group("tier-2", "Tier 2", ("Bob",)))
     first.add_name(" Charlie ")
     second.set_raw_text("Bob,Dave")
     first.save()
@@ -94,11 +97,13 @@ def test_each_group_saves_and_reverts_independently() -> None:
 
 
 def test_invalid_draft_cannot_replace_saved_names() -> None:
-    state = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice",)))
+    state = NameGroupEditorState(name_group("tier-1", "Tier 1", ("Alice",)))
     with pytest.raises(ValueError, match="line breaks"):
         state.add_name("Bob\nCharlie")
     state.set_raw_text("Bo\x00b")
     assert state.dirty
+    state.delete_selected()
+    assert state.raw_text == "Bo\x00b"
     state.select(set())
     with pytest.raises(ValueError, match="control characters"):
         state.save()
@@ -108,7 +113,7 @@ def test_invalid_draft_cannot_replace_saved_names() -> None:
 
 
 def test_required_group_rejects_an_empty_draft() -> None:
-    state = NameGroupEditorState(NameGroup("required", "Required", ("Alice",), allow_empty=False))
+    state = NameGroupEditorState(name_group("required", "Required", ("Alice",), allow_empty=False))
     state.set_raw_text("")
     with pytest.raises(ValueError, match="requires at least one name"):
         state.save()
@@ -123,7 +128,7 @@ def test_stale_save_click_rechecks_the_current_draft(text: str, persisted: bool)
             save = AsyncMock()
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui),
-                groups=(NameGroup("required", "Required", ("Alice",), allow_empty=False),),
+                groups=(name_group("required", "Required", ("Alice",), allow_empty=False),),
                 can_write=True,
                 on_save=save if persisted else None,
             )
@@ -146,7 +151,7 @@ def test_stale_save_click_rechecks_the_current_draft(text: str, persisted: bool)
 
 
 def test_bulk_selection_parses_the_draft_once_and_preserves_unselected_names() -> None:
-    state = NameGroupEditorState(NameGroup("many", "Many"))
+    state = NameGroupEditorState(name_group("many", "Many"))
     names = tuple(f"Name {index}" for index in range(2000))
     with patch("web_dash.names.parse_names", wraps=parse_names) as parser:
         state.set_raw_text(",".join(names))
@@ -185,7 +190,7 @@ def test_names_tab_and_direct_link_are_available_for_initial_game_scopes(scope: 
     assert (requested == "names") is available
 
 
-@pytest.mark.parametrize("groups", [None, (), (NameGroup("general", "General"),)])
+@pytest.mark.parametrize("groups", [None, (), (name_group("general", "General"),)])
 def test_names_tab_requires_a_provider_and_handles_unsupported_direct_links(
     groups: tuple[NameGroup, ...] | None,
 ) -> None:
@@ -226,7 +231,7 @@ def test_names_direct_link_and_tab_use_the_same_scope_resolution(app_name: str, 
 def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is_current: bool) -> None:
     service = ModWebService()
     context = page_context(ui=_cast_mod_web_route_ui(ui))
-    groups = (NameGroup("general", "General", ("Alice",)),)
+    groups = (name_group("general", "General", ("Alice",)),)
     node = ModWebNodeLink(
         node_name="test-node",
         label="Test node",
@@ -263,7 +268,7 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is
         patch.object(
             service,
             "_remote_json_async",
-            new=AsyncMock(return_value={"groups": [group.to_mapping() for group in groups]}),
+            new=AsyncMock(return_value={"groups": [group.model_dump(mode="json") for group in groups]}),
         ) as remote_io,
         patch.object(service, "_user_has_level", return_value=True),
     ):
@@ -286,14 +291,15 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is
 def test_successful_names_saves_invalidate_the_mods_tab_only_when_the_revision_changes(saved_revision: str) -> None:
     service = ModWebService()
     context = page_context(ui=_cast_mod_web_route_ui(ui))
-    group = NameGroup("eko:custom", "Eko names", ("Alice",), revision="a" * 64)
+    group = name_group("eko:custom", "Eko names", ("Alice",), revision="a" * 64)
     model = replace(context.model, name_groups=(group,))
     tab = next(tab for tab in service._page_tabs(model) if tab.tab_id == "names")
-    saved = replace(group, revision=saved_revision)
+    saved = group.model_copy(update={"revision": saved_revision})
     on_saved = Mock()
     with (
         patch.object(service, "_user_has_level", return_value=True),
-        patch.object(service, "_save_name_group", new=AsyncMock(return_value=saved)),
+        patch.object(service, "_remote_node_link"),
+        patch("web_dash.app_page_names.write_name_group", new=AsyncMock(return_value=saved)),
         patch("web_dash.app_page_names.render_names_editor") as render,
     ):
         service._render_page_section(
@@ -309,7 +315,7 @@ def test_successful_names_saves_invalidate_the_mods_tab_only_when_the_revision_c
 def test_loading_mods_after_names_refreshes_the_client_pack_state(is_current: bool) -> None:
     service = ModWebService()
     context = page_context(ui=_cast_mod_web_route_ui(ui))
-    groups = (NameGroup("eko:custom", "Eko names", ("Alice",)),)
+    groups = (name_group("eko:custom", "Eko names", ("Alice",)),)
     model = replace(context.model, name_groups=groups)
     model = replace(model, tabs=service._page_tabs(model))
     node = ModWebNodeLink(
@@ -364,7 +370,7 @@ def test_names_deep_link_loads_groups_or_falls_back_to_loaded_mods(supports_name
         supports_configs=False,
         supports_names=supports_names,
     )
-    groups = (NameGroup("eko:custom", "Eko names", ("Alice",)),)
+    groups = (name_group("eko:custom", "Eko names", ("Alice",)),)
     mods = replace(context.model.mods, app_name=entry.name, app_friendly=entry.friendly)
     remote_mods = AsyncMock(return_value=mods)
     render_page = Mock()
@@ -382,7 +388,7 @@ def test_names_deep_link_loads_groups_or_falls_back_to_loaded_mods(supports_name
         patch.object(
             service,
             "_remote_json_async",
-            new=AsyncMock(return_value={"groups": [group.to_mapping() for group in groups]}),
+            new=AsyncMock(return_value={"groups": [group.model_dump(mode="json") for group in groups]}),
         ) as names_io,
     ):
         asyncio.run(
@@ -408,7 +414,7 @@ def test_real_controls_share_the_raw_draft_and_save_only_their_group() -> None:
         with native_ui_client() as client:
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui),
-                groups=(NameGroup("tier-1", "Tier 1", ("Alice",)), NameGroup("tier-2", "Tier 2", ("Bob",))),
+                groups=(name_group("tier-1", "Tier 1", ("Alice",)), name_group("tier-2", "Tier 2", ("Bob",))),
                 can_write=True,
             )
             raw_editors = [element for element in client.elements.values() if isinstance(element, Textarea)]
@@ -449,7 +455,7 @@ def test_enter_submission_waits_for_composition_and_ignores_key_repeat() -> None
     async def key_handler() -> str:
         with native_ui_client() as client:
             render_names_editor(
-                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General"),), can_write=True
+                ui=_cast_mod_web_route_ui(ui), groups=(name_group("general", "General"),), can_write=True
             )
             name_input = next(
                 element
@@ -491,7 +497,7 @@ def test_raw_edits_defer_chip_updates_until_the_list_is_visible() -> None:
     async def check() -> None:
         with native_ui_client() as client:
             render_names_editor(
-                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=True
+                ui=_cast_mod_web_route_ui(ui), groups=(name_group("general", "General", ("Alice",)),), can_write=True
             )
             tabs = next(element for element in client.elements.values() if isinstance(element, Tabs))
             raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
@@ -512,7 +518,7 @@ def test_switching_views_does_not_push_stale_raw_text() -> None:
     async def check() -> None:
         with native_ui_client() as client:
             render_names_editor(
-                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=True
+                ui=_cast_mod_web_route_ui(ui), groups=(name_group("general", "General", ("Alice",)),), can_write=True
             )
             raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
             tabs = next(e for e in client.elements.values() if isinstance(e, Tabs))
@@ -528,7 +534,7 @@ def test_stale_chip_cannot_select_a_different_duplicate_after_list_changes() -> 
         with native_ui_client() as client:
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui),
-                groups=(NameGroup("general", "General", ("Alice", "Alice", "Bob")),),
+                groups=(name_group("general", "General", ("Alice", "Alice", "Bob")),),
                 can_write=True,
             )
             stale = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"][1]
@@ -555,7 +561,7 @@ def test_filter_preserves_selection_and_targets_duplicate_occurrences() -> None:
         with native_ui_client() as client:
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui),
-                groups=(NameGroup("general", "General", ("Alice", "Bob", "Alice")),),
+                groups=(name_group("general", "General", ("Alice", "Bob", "Alice")),),
                 can_write=True,
             )
             filter_input = next(
@@ -592,7 +598,7 @@ def test_sort_changes_only_display_order_and_keeps_selection() -> None:
         with native_ui_client() as client:
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui),
-                groups=(NameGroup("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
+                groups=(name_group("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
                 can_write=True,
             )
             sort = next(
@@ -628,7 +634,7 @@ def test_sort_changes_only_display_order_and_keeps_selection() -> None:
 def test_duplicates_sort_preserves_occurrences_and_combines_with_search(can_write: bool) -> None:
     async def check() -> None:
         with native_ui_client() as client:
-            group = NameGroup(
+            group = name_group(
                 "general", "General", ("Charlie", "Alice", "Bob", "Charlie", "Alice", "alice", "雪", "雪")
             )
             render_names_editor(ui=_cast_mod_web_route_ui(ui), groups=(group,), can_write=can_write)
@@ -675,7 +681,7 @@ def test_duplicates_sort_tracks_edits_and_hidden_selection() -> None:
         with native_ui_client() as client:
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui),
-                groups=(NameGroup("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
+                groups=(name_group("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
                 can_write=True,
             )
             sort = next(
@@ -714,7 +720,7 @@ def test_read_only_editor_controls_and_missing_group_validation() -> None:
     async def check() -> None:
         with native_ui_client() as client:
             render_names_editor(
-                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=False
+                ui=_cast_mod_web_route_ui(ui), groups=(name_group("general", "General", ("Alice",)),), can_write=False
             )
             assert all(not element.enabled for element in client.elements.values() if isinstance(element, Button))
             assert all(
@@ -779,7 +785,7 @@ def test_names_uses_the_shared_empty_state(groups: tuple[NameGroup, ...] | None,
 def test_names_section_uses_config_permissions_for_read_only_access() -> None:
     service = ModWebService()
     context = page_context(ui=_cast_mod_web_route_ui(ui))
-    model = replace(context.model, name_groups=(NameGroup("general", "General", ("Alice",)),))
+    model = replace(context.model, name_groups=(name_group("general", "General", ("Alice",)),))
     tab = next(tab for tab in service._resolved_page_tabs(model) if tab.tab_id == "names")
 
     async def check() -> None:
@@ -811,7 +817,7 @@ def test_names_download_uses_app_capability_and_works_without_config_access(scop
     app_name = "sevendays_alpha" if scope is None else "game alpha"
     model = replace(
         context.model, node_name="test node", app_name=app_name, app_scope=scope,
-        name_groups=(NameGroup("eko:custom", "Eko", ("Saved",)),) if can_read else (),
+        name_groups=(name_group("eko:custom", "Eko", ("Saved",)),) if can_read else (),
     )
     tab = next(tab for tab in service._resolved_page_tabs(model) if tab.tab_id == "names")
 
@@ -845,10 +851,10 @@ def test_names_download_uses_app_capability_and_works_without_config_access(scop
 def test_client_names_instructions_apply_to_both_editor_and_save_feedback(restart_required: bool) -> None:
     async def check() -> None:
         with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            group = NameGroup("eko:custom", "Eko", ("Saved",), restart_required=restart_required)
+            group = name_group("eko:custom", "Eko", ("Saved",), restart_required=restart_required)
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui), groups=(group,), can_write=True,
-                on_save=AsyncMock(return_value=replace(group, names=("Changed",))),
+                on_save=AsyncMock(return_value=group.model_copy(update={"names": ("Changed",)})),
                 client_installation_required=True,
             )
             instructions = next(

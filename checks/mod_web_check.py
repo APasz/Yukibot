@@ -111,7 +111,7 @@ from chat_hub import (
     ChatReferenceKind,
 )
 from checks.mod_page_helpers import mod_entry, mod_list, page_context
-from apps._names import NameGroup
+from checks.storage_helpers import name_group
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
 from deployment_metadata import DeploymentMetadata
 from web_dash.browser import browser_deployment
@@ -16757,7 +16757,7 @@ class ModWebTests(unittest.TestCase):
             context = page_context(cast(ModWebUi, cast(object, ui)))
             model = replace(
                 context.model, supports_configs=True,
-                name_groups=(NameGroup("eko:custom", "Eko names", ("Alice",)),),
+                name_groups=(name_group("eko:custom", "Eko names", ("Alice",)),),
             )
             tabs = service._page_tabs(model)
             names_saved: Callable[[], None] | None = None

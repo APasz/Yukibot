@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import csv
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from io import StringIO
 
 from apps._names import NameGroup, validate_name
 
-NAMES_EDITOR_APP_SCOPES: frozenset[str] = frozenset({"minecraft", "sevendays"})
 _LINE_BREAKS = "\r\n\u2028\u2029"
 _NAME_DELIMITERS = "," + _LINE_BREAKS
 _NAME_DELIMITER = re.compile(f"[{_NAME_DELIMITERS}]")
@@ -102,11 +101,7 @@ class NameGroupEditorState:
     @property
     def save_error(self) -> str | None:
         """Return the validation error that would prevent persisting this draft."""
-        if self.validation_error is not None:
-            return self.validation_error
-        if not self._names and not self.group.allow_empty:
-            return "This mod requires at least one name in this group."
-        return None
+        return self.validation_error or self.group.count_error(self._names)
 
     def set_raw_text(self, text: str) -> None:
         if text != self.raw_text:
@@ -139,6 +134,8 @@ class NameGroupEditorState:
         self.selected_indices = indices.copy()
 
     def delete_selected(self) -> None:
+        if not self.selected_indices:
+            return
         self.select(self.selected_indices)
         self._replace_names(tuple(name for index, name in enumerate(self.names) if index not in self.selected_indices))
 
@@ -148,7 +145,7 @@ class NameGroupEditorState:
             raise ValueError("The saved name group does not match this editor.")
         if (error := self.save_error) is not None:
             raise ValueError(error)
-        self.group = replace(self.group, names=self.names) if group is None else group
+        self.group = self.group.model_copy(update={"names": self.names}) if group is None else group
         self._replace_names(self.group.names)
 
     def revert(self) -> None:

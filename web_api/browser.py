@@ -38,13 +38,13 @@ MOD_SETTINGS_UPLOAD = "/mod-settings/upload"
 MODS_PREFIX = "/api/workspace/{node_name}/{app_name}/mods"
 SAVES_PREFIX = "/api/workspace/{node_name}/{app_name}/saves"
 WORKSPACE_UPLOAD_SUFFIX = "/upload"
-_BINARY_FILE: dict[str, object] = {"type": "string", "format": "binary"}
+BINARY_FILE: dict[str, object] = {"type": "string", "format": "binary"}
 
 
 def _upload_schema(*, max_files: int | None = None) -> dict[str, object]:
-    upload: dict[str, object] = _BINARY_FILE
+    upload: dict[str, object] = BINARY_FILE
     if max_files != 1:
-        upload = {"type": "array", "items": _BINARY_FILE}
+        upload = {"type": "array", "items": BINARY_FILE}
         if max_files is not None:
             upload.update(minItems=1, maxItems=max_files)
     schema = {"type": "object", "required": ["upload"], "properties": {"upload": upload}}

@@ -11,9 +11,13 @@ from nicegui.element import Element
 from nicegui.elements.button import Button
 from nicegui.events import ValueChangeEventArguments
 
-from apps._config import mod_capabilities_for_scope
-from apps._names import NameGroup, name_list_archive_filename
+from apps._mod_models import mod_capabilities_for_scope
+from apps._names import (
+    NAMES_DOWNLOAD_ROUTE, NameGroup, NameGroupEntry, NameGroupError, NodeNameGroupUpdate, name_list_archive_filename,
+    unique_name_groups,
+)
 
+from .app_names import write_name_group
 from .constants import _SAME_ORIGIN_NODE_PROXY_BASE
 from .names import NameGroupEditorState
 from .nicegui_protocols import ModWebUi
@@ -52,15 +56,13 @@ def _name_apply_message(group: NameGroup, *, client_installation_required: bool)
 def render_names_editor(
     *,
     ui: ModWebUi,
-    groups: tuple[NameGroup, ...],
+    groups: tuple[NameGroupEntry, ...],
     can_write: bool,
     on_save: NameGroupSave | None = None,
     client_installation_required: bool = False,
 ) -> None:
     """Keep each draft independent, accepting changes only after persistence succeeds."""
-    group_ids = [group.group_id for group in groups]
-    if len(group_ids) != len(set(group_ids)):
-        raise ValueError("Name group ids must be unique.")
+    unique_name_groups(groups)
 
     if not groups:
         raise ValueError("The Names editor requires at least one supported name group.")
@@ -76,7 +78,7 @@ def render_names_editor(
     with ui.column().classes("mod-names-groups w-full gap-4"):
         first_group = True
         for group in groups:
-            if group.load_error is not None:
+            if isinstance(group, NameGroupError):
                 with ui.card().classes("mod-card mod-names-group w-full"):
                     ui.label(group.label).classes("mod-title text-lg")
                     ui.label(f"Could not load names: {group.load_error}").classes("text-negative text-sm")
@@ -259,7 +261,10 @@ def _render_name_group(
             state.save(saved)
             raw_editor.set_value(state.raw_text)
             message = _name_apply_message(saved, client_installation_required=client_installation_required)
-            ui.notify(f"{saved.label} saved. {message}", type="positive")
+            if saved.warning:
+                ui.notify(f"{saved.warning} {message}", type="warning")
+            else:
+                ui.notify(f"{saved.label} saved. {message}", type="positive")
         except Exception as xcp:
             ui.notify(f"Could not save names: {xcp}", type="negative")
         finally:
@@ -374,7 +379,8 @@ def _render_name_group(
                 empty_label = ui.label("").classes("mod-subtitle text-sm")
             with ui.tab_panel(raw_tab).classes("p-0"):
                 ui.label(
-                    "Separate names with commas or line breaks. Quote names containing commas; double any quotes inside them. Blank entries are ignored."
+                    "Separate names with commas or line breaks. Quote names containing commas and double any quotes "
+                    "inside them. Blank entries are ignored."
                 ).classes("mod-subtitle text-sm")
                 raw_editor = (
                     ui.textarea("Names", value=state.raw_text, on_change=raw_changed)
@@ -412,7 +418,7 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
                     model=model,
                     url=(
                         f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(model.node_name, safe='')}"
-                        f"/apps/{quote(model.app_name, safe='')}/names/download"
+                        f"/apps/{quote(model.app_name, safe='')}{NAMES_DOWNLOAD_ROUTE}"
                     ),
                     message=f"Preparing name files for {model.app_friendly}.",
                     filenames=(name_list_archive_filename(model.app_name),),
@@ -450,7 +456,10 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
             return
 
         async def save_group(group: NameGroup, names: tuple[str, ...]) -> NameGroup:
-            saved = await self._save_name_group(model=model, group=group, names=names, user=user)
+            saved = await write_name_group(
+                self, self._remote_node_link(model.node_name), model.app_name, user, group.group_id,
+                NodeNameGroupUpdate(names=names, expected_revision=group.revision), required_level=model.config_write_level,
+            )
             if on_saved is not None and saved.revision != group.revision:
                 on_saved()
             return saved

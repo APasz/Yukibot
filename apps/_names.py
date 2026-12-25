@@ -1,19 +1,19 @@
-"""Name pools shared by mod adapters, the node API, and the dashboard."""
-
-from __future__ import annotations
+"""Shared name pool definitions and contracts for the node and Portal."""
 
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Annotated, cast
+from typing import Annotated, Final
 
-from pydantic import Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, FailFast, Field, StrictBool, StrictStr
 
-from apps._node_api import optional_string, required_bool, required_string, required_text, string_tuple
+from apps._node_api import node_sequence
 
+NAMES_ROUTE: Final = "/names"
+NAMES_DOWNLOAD_SUFFIX: Final = "/download"
+NAMES_DOWNLOAD_ROUTE: Final = NAMES_ROUTE + NAMES_DOWNLOAD_SUFFIX
 _INVALID_TEXT_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029]")
 
 type NameRevision = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
+type NameGroupId = Annotated[str, Field(strict=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9_:-]*$")]
 
 
 def name_list_archive_filename(app_name: str) -> str:
@@ -28,65 +28,82 @@ def validate_name(name: str) -> str:
     return name
 
 
-@dataclass(frozen=True, slots=True)
-class NameGroup:
-    group_id: str
-    label: str
-    names: tuple[str, ...] = ()
-    source_path: str = ""
-    revision: str = ""
-    supports_commas: bool = True
-    allow_empty: bool = True
-    restart_required: bool = False
-    load_error: str | None = None
+type NameText = Annotated[StrictStr, AfterValidator(validate_name)]
+type NameList = Annotated[tuple[NameText, ...], FailFast(), BeforeValidator(node_sequence)]
 
-    def __post_init__(self) -> None:
-        for value in (self.group_id, self.label):
-            validate_name(value)
-        for name in self.names:
+
+class _NameModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class NameGroupSpec(_NameModel):
+    """Provider rules shared by native file handling and editor clients."""
+
+    group_id: NameGroupId
+    label: NameText
+    supports_commas: StrictBool
+    allow_empty: StrictBool
+    restart_required: StrictBool
+    comment_prefix: NameText | None = None
+    forbidden_characters: StrictStr = ""
+
+    def count_error(self, names: tuple[str, ...]) -> str | None:
+        return None if names or self.allow_empty else "This mod requires at least one name in this group."
+
+    def normalize(self, names: tuple[str, ...]) -> tuple[str, ...]:
+        """Validate native constraints and copy the list only if a name changes."""
+        if error := self.count_error(names):
+            raise ValueError(error)
+        normalized: list[str] | None = None
+        for index, name in enumerate(names):
             validate_name(name)
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NameGroup:
-        return cls(
-            group_id=required_string(payload, "group_id"),
-            label=required_string(payload, "label"),
-            names=string_tuple(payload, "names"),
-            source_path=required_text(payload, "source_path"),
-            revision=required_text(payload, "revision"),
-            supports_commas=required_bool(payload, "supports_commas"),
-            allow_empty=required_bool(payload, "allow_empty"),
-            restart_required=required_bool(payload, "restart_required"),
-            load_error=optional_string(payload, "load_error"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "group_id": self.group_id,
-            "label": self.label,
-            "names": list(self.names),
-            "source_path": self.source_path,
-            "revision": self.revision,
-            "supports_commas": self.supports_commas,
-            "allow_empty": self.allow_empty,
-            "restart_required": self.restart_required,
-            "load_error": self.load_error,
-        }
+            if not self.supports_commas and "," in name:
+                if normalized is None:
+                    normalized = list(names)
+                # Splitting keeps long runs of whitespace linear even when no comma follows them.
+                name = validate_name(" ".join(part.strip() for part in name.split(",")).strip())
+                normalized[index] = name
+            if self.comment_prefix and name.startswith(self.comment_prefix):
+                raise ValueError(f"Names starting with {self.comment_prefix} are treated as comments.")
+            if self.forbidden_characters and any(char in name for char in self.forbidden_characters):
+                raise ValueError("This name contains a character forbidden by the XML file.")
+        return names if normalized is None else tuple(normalized)
 
 
-def name_groups_from_mapping(payload: Mapping[str, object]) -> tuple[NameGroup, ...] | None:
-    if "groups" not in payload:
-        raise ValueError("Name group response is missing groups.")
-    raw_groups = payload.get("groups")
-    if raw_groups is None:
-        return None
-    if isinstance(raw_groups, str) or not isinstance(raw_groups, Sequence):
-        raise ValueError("Name groups must be a list.")
-    groups: list[NameGroup] = []
-    for item in cast(Sequence[object], raw_groups):
-        if not isinstance(item, Mapping):
-            raise ValueError("Name groups must contain objects.")
-        groups.append(NameGroup.from_mapping(cast(Mapping[str, object], item)))
+class NameGroup(NameGroupSpec):
+    """One loaded pool. Repeated names and their order are significant."""
+
+    source_path: NameText
+    names: NameList
+    revision: NameRevision
+    warning: NameText | None = None
+
+
+class NameGroupError(_NameModel):
+    group_id: NameGroupId
+    label: NameText
+    source_path: NameText
+    load_error: StrictStr = Field(min_length=1)
+
+
+type NameGroupEntry = NameGroup | NameGroupError
+
+
+def unique_name_groups(groups: tuple[NameGroupEntry, ...]) -> tuple[NameGroupEntry, ...]:
     if len({group.group_id for group in groups}) != len(groups):
         raise ValueError("Name group ids must be unique.")
-    return tuple(groups)
+    return groups
+
+
+type NameGroups = Annotated[
+    tuple[NameGroupEntry, ...], FailFast(), BeforeValidator(node_sequence), AfterValidator(unique_name_groups),
+]
+
+
+class NodeNameGroups(_NameModel):
+    groups: NameGroups | None
+
+
+class NodeNameGroupUpdate(_NameModel):
+    names: NameList
+    expected_revision: NameRevision

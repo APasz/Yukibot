@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from dataclasses import replace
 import os
 from pathlib import Path
 import socket
@@ -130,12 +129,13 @@ def _serve_preview(port: int) -> None:
     from nicegui import app, ui
 
     from apps._names import NameGroup
+    from checks.storage_helpers import name_group
     from mod_web_theme import DEFAULT_MOD_WEB_THEME
     from web_dash.app_page_names import render_names_editor
     from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 
     saved_names: tuple[str, ...] = ()
-    initial = NameGroup("general", "General", ("Alice", "Bob", "Alice"))
+    initial = name_group("general", "General", ("Alice", "Bob", "Alice"))
 
     @app.get("/saved")
     def snapshot() -> list[str]:
@@ -145,7 +145,7 @@ def _serve_preview(port: int) -> None:
         nonlocal saved_names
         await asyncio.sleep(0)
         saved_names = names
-        return replace(group, names=names)
+        return group.model_copy(update={"names": names})
 
     @ui.page("/")
     def preview() -> None:

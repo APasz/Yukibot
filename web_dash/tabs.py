@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .names import NAMES_EDITOR_APP_SCOPES
+from apps._name_files import NAMES_EDITOR_APP_SCOPES
 from .runtime_imports import replace
 from .service_base import ModWebServiceSupport
 from .types import (

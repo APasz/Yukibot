@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, TypeAlias, cast
 
 if TYPE_CHECKING:
     from _security import Power_Level
@@ -16,6 +16,12 @@ JsonValue: TypeAlias = JsonScalar | Sequence["JsonValue"] | Mapping[str, "JsonVa
 class NodeModUploadSource:
     source_path: Path
     upload_name: str
+
+
+def node_sequence(value: object, *, error: str = "Value must be a list or tuple.") -> list[object] | tuple[object, ...]:
+    if not isinstance(value, list | tuple):
+        raise ValueError(error)
+    return cast(list[object] | tuple[object, ...], value)
 
 
 def required_string(payload: Mapping[str, object], key: str) -> str:

@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import MappingProxyType
 from unittest.mock import Mock
 
@@ -29,6 +31,20 @@ def test_updates_preserve_unknown_fields_and_other_instances(
         "beta": {"enabled": False},
     }
     assert not store.update("alpha", {"friendly_name": "New name"})
+
+
+def test_concurrent_client_pack_updates_preserve_every_instance(store: AppInstanceStore) -> None:
+    keys = tuple(f"server_{index}" for index in range(8))
+    store.write({key: {} for key in keys})
+    ready = Barrier(len(keys), timeout=5)
+
+    def mark_dirty(key: str) -> bool:
+        ready.wait()
+        return AppInstanceStore(store.path).update(key, {"client_pack_content_dirty": True})
+
+    with ThreadPoolExecutor(max_workers=len(keys)) as workers:
+        assert all(workers.map(mark_dirty, keys))
+    assert store.read() == {key: {"client_pack_content_dirty": True} for key in keys}
 
 
 def test_duplicate_add_and_missing_update_leave_file_unchanged(
@@ -63,7 +79,9 @@ def test_invalid_enabled_state_is_rejected_before_writing(
 ) -> None:
     original = store.path.read_bytes()
     with pytest.raises(TypeError, match="boolean"):
-        set_instance_enabled(instances_path=store.path, instance_key="alpha", enabled=1)  # type: ignore[arg-type]
+        set_instance_enabled(
+            instances_path=store.path, instance_key="alpha", enabled=1,  # pyright: ignore[reportArgumentType]
+        )
     assert store.path.read_bytes() == original
 
 

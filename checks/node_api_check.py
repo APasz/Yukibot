@@ -89,7 +89,8 @@ from apps._logs import LOG_PREVIEW_BYTES
 from apps._mod import Mod, Mod_Manager
 from apps._platform import LINUX_X86_64
 from apps._name_files import load_name_groups
-from apps._names import NameGroup
+from apps._names import NameGroup, NodeNameGroupUpdate
+from checks.storage_helpers import manager_for, name_group
 from apps._mod_catalog import (
     LocalModSource,
     ModAction,
@@ -211,7 +212,6 @@ from node_api.chat import (
     NodeWebChatRequest,
 )
 from node_api.client_pack import NodeClientPackService
-from node_api.names import NodeNameGroupUpdate
 from node_api.console import (
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
@@ -6938,14 +6938,16 @@ class NodeApiTests(unittest.TestCase):
             app.cfg.client_pack_published_mods = (snapshot,)
             app.cfg.client_pack_published_hash = "a" * 64
             service = NodeApiService()
+            service.set_manager(manager_for(app))
             acl = Mock(spec=Access_Control)
             acl.perm_check = AsyncMock()
             service.set_acl(acl)
             groups = load_name_groups(app)
             assert groups is not None
             group = groups[0]
+            assert isinstance(group, NameGroup)
 
-            saved = asyncio.run(service.app_games.update_name_group(
+            saved = asyncio.run(service.names.save(
                 app=app,
                 group_id=group.group_id,
                 update=NodeNameGroupUpdate(names=("Alice", "Bob"), expected_revision=group.revision),
@@ -6974,10 +6976,10 @@ class NodeApiTests(unittest.TestCase):
             return app
 
         app = load_app()
-        first = NameGroup("rebirth:RandomNamesGroup1", "Rebirth Light · Zombies", revision="b" * 64)
-        second = NameGroup("rebirth:RandomNamesGroup2", "Rebirth Light · Feral", revision="d" * 64)
+        first = name_group("rebirth:RandomNamesGroup1", "Rebirth Light · Zombies", revision="b" * 64)
+        second = name_group("rebirth:RandomNamesGroup2", "Rebirth Light · Feral", revision="d" * 64)
         app.record_client_pack_name_change(first, previous_revision="a" * 64)
-        app.record_client_pack_name_change(replace(first, revision="c" * 64), previous_revision=first.revision)
+        app.record_client_pack_name_change(first.model_copy(update={"revision": "c" * 64}), previous_revision=first.revision)
         app.record_client_pack_name_change(second, previous_revision="e" * 64)
 
         restored = App_Config.model_validate({**app.cfg.model_dump(), **persisted_overrides[-1]})
@@ -6991,15 +6993,29 @@ class NodeApiTests(unittest.TestCase):
                 service.automated_changelog(app),
                 f"Updated names lists:\n- {second.label}\n- {first.label}",
             )
-        app.record_client_pack_name_change(replace(first, revision="a" * 64), previous_revision="c" * 64)
+        app.record_client_pack_name_change(first.model_copy(update={"revision": "a" * 64}), previous_revision="c" * 64)
         self.assertEqual(tuple(change.group_id for change in app.cfg.client_pack_name_changes), (second.group_id,))
-        app.record_client_pack_name_change(replace(second, revision="e" * 64), previous_revision=second.revision)
+        app.record_client_pack_name_change(second.model_copy(update={"revision": "e" * 64}), previous_revision=second.revision)
         self.assertEqual(app.cfg.client_pack_name_changes, ())
         self.assertEqual(persisted_overrides[-1]["client_pack_name_changes"], [])
 
+    def test_failed_name_tracking_retries_on_the_next_edit_to_the_same_group(self) -> None:
+        app = _build_app(Mock())
+        persist = Mock(side_effect=[OSError("Disk full"), None])
+        app.set_instance_config_change_handler(persist)
+        group = name_group("eko:custom", "Eko names", revision="b" * 64)
+        with self.assertRaises(OSError):
+            app.record_client_pack_name_change(group, previous_revision="a" * 64)
+        for revision in ("c" * 64, "d" * 64):
+            previous = group.revision
+            group = group.model_copy(update={"revision": revision})
+            app.record_client_pack_name_change(group, previous_revision=previous)
+        self.assertEqual(persist.call_count, 2)
+        self.assertEqual(app.cfg.client_pack_name_changes[0].original_revision, "a" * 64)
+
     def test_unchanged_names_and_rejected_publications_preserve_pending_entries(self) -> None:
         app = _build_app(Mock())
-        group = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+        group = name_group("eko:custom", "Eko names", revision="b" * 64)
         with patch.object(app, "persist_instance_config_overrides") as persist:
             app.record_client_pack_name_change(group, previous_revision=group.revision)
             persist.assert_not_called()
@@ -7012,7 +7028,7 @@ class NodeApiTests(unittest.TestCase):
 
     def test_names_changelog_is_appended_to_automated_mod_changes(self) -> None:
         app = _build_app(Mock())
-        group = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+        group = name_group("eko:custom", "Eko names", revision="b" * 64)
         app.record_client_pack_name_change(group, previous_revision="a" * 64)
         snapshot = ClientPackModSnapshot(name="alpha.jar", friendly="Alpha", version="2.0")
         service = NodeApiService()._client_packs
@@ -7053,7 +7069,7 @@ class NodeApiTests(unittest.TestCase):
         app.cfg.client_pack_published_hash = "a" * 64
         app.cfg.client_pack_published_version = "2026-07-03"
         app.cfg.client_pack_published_changelog = "Previous release."
-        group = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+        group = name_group("eko:custom", "Eko names", revision="b" * 64)
         app.record_client_pack_name_change(group, previous_revision="a" * 64)
         original_config = app.cfg
         original_state = app.cfg.model_dump()
@@ -7069,7 +7085,7 @@ class NodeApiTests(unittest.TestCase):
     def test_matching_content_hash_does_not_clear_pending_names_changes(self) -> None:
         app = _build_app(Mock())
         app.cfg.client_pack_published_hash = "a" * 64
-        app.record_client_pack_name_change(NameGroup("eko:custom", "Eko names", revision="b" * 64), previous_revision="a" * 64)
+        app.record_client_pack_name_change(name_group("eko:custom", "Eko names", revision="b" * 64), previous_revision="a" * 64)
         changes = app.cfg.client_pack_name_changes
         app.record_client_pack_content_hash(app.cfg.client_pack_published_hash)
         self.assertTrue(app.cfg.client_pack_content_dirty)
@@ -7079,11 +7095,12 @@ class NodeApiTests(unittest.TestCase):
         async def exercise() -> None:
             app = _build_app(Mock(reload_mods=AsyncMock()))
             service = NodeApiService()
+            service.set_manager(manager_for(app))
             acl = Mock(spec=Access_Control)
             acl.perm_check = AsyncMock()
             service.set_acl(acl)
             preflight_started, finish_publication = asyncio.Event(), asyncio.Event()
-            saved = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+            saved = name_group("eko:custom", "Eko names", revision="b" * 64)
 
             async def preflight(**_kwargs: object) -> None:
                 preflight_started.set()
@@ -7094,7 +7111,7 @@ class NodeApiTests(unittest.TestCase):
                 patch.object(service._client_packs, "content_hash", new=AsyncMock(return_value="a" * 64)),
                 patch.object(service._client_packs, "default_mod_snapshots", return_value=()),
                 patch.object(service._client_packs, "_preflight_curseforge_client_pack", new=preflight),
-                patch("node_api.app_game_service.save_name_group", return_value=saved) as save,
+                patch("node_api.names.save_name_group", return_value=saved) as save,
             ):
                 publishing = asyncio.create_task(service.publish_client_pack_config(
                     app=app, update=NodeClientPackPublishRequest(changelog="Initial release."), actor_user_id=42,
@@ -7102,7 +7119,7 @@ class NodeApiTests(unittest.TestCase):
                 saving: asyncio.Task[NameGroup] | None = None
                 try:
                     await asyncio.wait_for(preflight_started.wait(), timeout=2)
-                    saving = asyncio.create_task(service.app_games.update_name_group(
+                    saving = asyncio.create_task(service.names.save(
                         app=app, group_id=saved.group_id,
                         update=NodeNameGroupUpdate(names=("New",), expected_revision="a" * 64), actor_user_id=42,
                     ))
@@ -7121,7 +7138,7 @@ class NodeApiTests(unittest.TestCase):
 
     def test_publication_reports_a_validation_error_if_automatic_names_notes_exceed_the_limit(self) -> None:
         app = _build_app(Mock(reload_mods=AsyncMock()))
-        app.record_client_pack_name_change(NameGroup("eko:custom", "Eko names", revision="b" * 64), previous_revision="a" * 64)
+        app.record_client_pack_name_change(name_group("eko:custom", "Eko names", revision="b" * 64), previous_revision="a" * 64)
         service = NodeApiService()
         acl = Mock(spec=Access_Control)
         acl.perm_check = AsyncMock()

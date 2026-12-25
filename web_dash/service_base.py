@@ -18,7 +18,6 @@ from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
 from apps._mod_catalog import ModSourceKind
-from apps._names import NameGroup
 
 from .app_control_contracts import AppMutationHandler, LoadingButtonHandler
 from .backend import ModWebDashboardBackend
@@ -888,9 +887,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_add_gmod_workshop_client_content"]
     ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_save_name_group"]) -> Callable[..., Awaitable[NameGroup]]: ...
 
     @overload
     def __getattr__(

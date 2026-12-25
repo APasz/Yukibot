@@ -6056,6 +6056,191 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/names": {
+      "get": {
+        "tags": [
+          "names"
+        ],
+        "summary": "Catalogue",
+        "operationId": "workspace_names",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNames"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/names/{group_id}": {
+      "put": {
+        "tags": [
+          "names"
+        ],
+        "summary": "Save",
+        "operationId": "workspace_save_name_group",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_:-]*$",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeNameGroupUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGroup"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/names/download": {
+      "get": {
+        "tags": [
+          "names"
+        ],
+        "summary": "Download",
+        "operationId": "workspace_download_names",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "description": "Partial Content"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
       "get": {
         "tags": [
@@ -14174,6 +14359,136 @@
         ],
         "title": "MonitorSnapshot"
       },
+      "NameGroup": {
+        "properties": {
+          "group_id": {
+            "$ref": "#/components/schemas/NameGroupId"
+          },
+          "label": {
+            "$ref": "#/components/schemas/NameText"
+          },
+          "supports_commas": {
+            "type": "boolean",
+            "title": "Supports Commas"
+          },
+          "allow_empty": {
+            "type": "boolean",
+            "title": "Allow Empty"
+          },
+          "restart_required": {
+            "type": "boolean",
+            "title": "Restart Required"
+          },
+          "comment_prefix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NameText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forbidden_characters": {
+            "type": "string",
+            "title": "Forbidden Characters",
+            "default": ""
+          },
+          "source_path": {
+            "$ref": "#/components/schemas/NameText"
+          },
+          "names": {
+            "$ref": "#/components/schemas/NameList"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/NameRevision"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NameText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group_id",
+          "label",
+          "supports_commas",
+          "allow_empty",
+          "restart_required",
+          "source_path",
+          "names",
+          "revision"
+        ],
+        "title": "NameGroup",
+        "description": "One loaded pool. Repeated names and their order are significant."
+      },
+      "NameGroupEntry": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/NameGroup"
+          },
+          {
+            "$ref": "#/components/schemas/NameGroupError"
+          }
+        ]
+      },
+      "NameGroupError": {
+        "properties": {
+          "group_id": {
+            "$ref": "#/components/schemas/NameGroupId"
+          },
+          "label": {
+            "$ref": "#/components/schemas/NameText"
+          },
+          "source_path": {
+            "$ref": "#/components/schemas/NameText"
+          },
+          "load_error": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Load Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group_id",
+          "label",
+          "source_path",
+          "load_error"
+        ],
+        "title": "NameGroupError"
+      },
+      "NameGroupId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_:-]*$"
+      },
+      "NameGroups": {
+        "items": {
+          "$ref": "#/components/schemas/NameGroupEntry"
+        },
+        "type": "array"
+      },
+      "NameList": {
+        "items": {
+          "$ref": "#/components/schemas/NameText"
+        },
+        "type": "array"
+      },
+      "NameRevision": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "NameText": {
+        "type": "string"
+      },
       "NetworkAppContext": {
         "properties": {
           "app": {
@@ -16087,6 +16402,23 @@
           "names"
         ],
         "title": "NodeModUploadSelection"
+      },
+      "NodeNameGroupUpdate": {
+        "properties": {
+          "names": {
+            "$ref": "#/components/schemas/NameList"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/NameRevision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "names",
+          "expected_revision"
+        ],
+        "title": "NodeNameGroupUpdate"
       },
       "NodeRestartRecord": {
         "properties": {
@@ -21663,6 +21995,41 @@
           "compact"
         ],
         "title": "WorkspaceMode"
+      },
+      "WorkspaceNames": {
+        "properties": {
+          "groups": {
+            "$ref": "#/components/schemas/NameGroups"
+          },
+          "can_read": {
+            "type": "boolean",
+            "title": "Can Read"
+          },
+          "can_write": {
+            "type": "boolean",
+            "title": "Can Write"
+          },
+          "download_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Filename"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "groups",
+          "can_read",
+          "can_write",
+          "download_filename"
+        ],
+        "title": "WorkspaceNames"
       },
       "WorkspacePoints": {
         "properties": {

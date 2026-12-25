@@ -1919,6 +1919,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalogue */
+        get: operations["workspace_names"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/names/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save */
+        put: operations["workspace_save_name_group"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/names/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download */
+        get: operations["workspace_download_names"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
         parameters: {
             query?: never;
@@ -4673,6 +4724,44 @@ export interface components {
             /** Deployed At */
             deployed_at: number | null;
         };
+        /**
+         * NameGroup
+         * @description One loaded pool. Repeated names and their order are significant.
+         */
+        NameGroup: {
+            group_id: components["schemas"]["NameGroupId"];
+            label: components["schemas"]["NameText"];
+            /** Supports Commas */
+            supports_commas: boolean;
+            /** Allow Empty */
+            allow_empty: boolean;
+            /** Restart Required */
+            restart_required: boolean;
+            comment_prefix?: components["schemas"]["NameText"] | null;
+            /**
+             * Forbidden Characters
+             * @default
+             */
+            forbidden_characters: string;
+            source_path: components["schemas"]["NameText"];
+            names: components["schemas"]["NameList"];
+            revision: components["schemas"]["NameRevision"];
+            warning?: components["schemas"]["NameText"] | null;
+        };
+        NameGroupEntry: components["schemas"]["NameGroup"] | components["schemas"]["NameGroupError"];
+        /** NameGroupError */
+        NameGroupError: {
+            group_id: components["schemas"]["NameGroupId"];
+            label: components["schemas"]["NameText"];
+            source_path: components["schemas"]["NameText"];
+            /** Load Error */
+            load_error: string;
+        };
+        NameGroupId: string;
+        NameGroups: components["schemas"]["NameGroupEntry"][];
+        NameList: components["schemas"]["NameText"][];
+        NameRevision: string;
+        NameText: string;
         /** NetworkAppContext */
         NetworkAppContext: {
             app: components["schemas"]["NetworkMonitoredApp"];
@@ -5305,6 +5394,11 @@ export interface components {
              * @default []
              */
             replace_names: string[];
+        };
+        /** NodeNameGroupUpdate */
+        NodeNameGroupUpdate: {
+            names: components["schemas"]["NameList"];
+            expected_revision: components["schemas"]["NameRevision"];
         };
         /** NodeRestartRecord */
         NodeRestartRecord: {
@@ -7203,6 +7297,16 @@ export interface components {
          * @enum {string}
          */
         WorkspaceMode: "auto" | "library" | "compact";
+        /** WorkspaceNames */
+        WorkspaceNames: {
+            groups: components["schemas"]["NameGroups"];
+            /** Can Read */
+            can_read: boolean;
+            /** Can Write */
+            can_write: boolean;
+            /** Download Filename */
+            download_filename: string | null;
+        };
         /** WorkspacePoints */
         WorkspacePoints: {
             /** Running */
@@ -11108,6 +11212,116 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeBlueprintMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceNames"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_save_name_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeNameGroupUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGroup"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_download_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description Partial Content */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             /** @description Validation Error */
