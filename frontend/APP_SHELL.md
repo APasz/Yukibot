@@ -46,6 +46,14 @@ Choose **Point** and place it, or choose **Line** and add vertices before pressi
 
 Run `pnpm --dir frontend test src/map` for client regressions. After building, run `BOT_PROFILE=yuki YUKIBOT_BROWSER_CHECKS=1 uv run pytest checks/workspace_browser_check.py -k workspace_map` to exercise the compiled panel against a temporary rendered save.
 
+## 7 Days to Die Sandbox API
+
+The [workspace routes](../web_api/workspace_routes.py) use the node’s `supports_sevendays_sandbox_options` capability from game 3.0 b259 onwards. All paths below are relative to `/api/workspace/{node_name}/{app_name}`.
+
+- Visitors can read `GET /sandbox` while the game is running or stopped. A null `snapshot` means no capture is available. Show `load_error` when present. A snapshot with an empty `options` array is a completed reply and retains its timestamp.
+- For a manual refresh, send the returned `refresh` command to `POST /console` when the command is available and the server is running. This requires User access. Success acknowledges the request. The [node](../node_api/sandbox_routes.py) publishes a new `generated_at` only after receiving and saving the complete reply.
+- Users can read the configured code with `GET /sandbox/code`. Check `can_edit` and `settings_pending` before sending `code` and the unchanged `revision` to `POST /sandbox/code`. Resolve Settings drafts first. HTTP 412 means the revision changed. Reload the saved value and review the draft before trying again. Saving leaves the running game and last capture untouched.
+
 ## Configs
 
 The [Configs panel](src/lib/workspace/configs/Configs.svelte) loads on first use at `?tab=configs`. **Files** groups game and mod sources. Search matches source labels and relative paths and opens matching branches. Press Enter to open the first available file in the visible tree. Clearing the search restores the previous tree. A lone file opens in **Edit** when there are no other folder actions.

@@ -14,7 +14,6 @@ from _audit import audit_log
 from apps._name_files import build_name_list_archive, load_name_groups, save_name_group
 from apps._names import NameGroup, name_list_archive_filename
 import apps.minecraft.node_api as minecraft_node_api
-import apps.sevendays.node_api as sevendays_node_api
 from _security import Access_Control, Power_Level
 from apps._app import App
 from apps.minecraft import Minecraft, MinecraftRecipeMutation
@@ -24,8 +23,6 @@ from apps.minecraft.node_api import (
     NodeMinecraftRecipeMutationResult,
     NodeMinecraftRecipeWorkspaceState,
 )
-from apps.sevendays import SevenDays
-from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from .route_contracts import HttpExceptionFactory
 from .names import NodeNameGroupUpdate
 
@@ -123,15 +120,6 @@ class NodeAppGameService:
                 404, f"App {app.name!r} does not expose Minecraft recipe data."
             )
         return minecraft_node_api.build_minecraft_recipe_workspace_state(app)
-
-    def build_sevendays_sandbox_options_state(
-        self, app: App
-    ) -> NodeSevenDaysSandboxOptionsState:
-        if not isinstance(app, SevenDays):
-            raise self._http_exception(
-                404, f"App {app.name!r} does not expose 7D2D sandbox options."
-            )
-        return sevendays_node_api.build_sevendays_sandbox_options_state(app)
 
     def build_minecraft_item_icon_response(
         self,

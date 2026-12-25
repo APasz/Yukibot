@@ -12,6 +12,7 @@ from apps._property_models import AppPropertyValues
 from apps._setting_metadata import SettingHints, SettingSourceLabel
 from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, SettingCondition, StructuredSettings
 from apps._update_models import UpdateProgress
+from apps._sandbox_models import SevenDaysSandboxOptionsSnapshot
 from mod_web_theme import BadgeTone
 from user_preferences import AppSettingsPageSize, WorkspaceMode
 
@@ -213,6 +214,12 @@ class ConsoleConfiguration(WorkspaceModel):
 class ConsoleCommand(WorkspaceModel):
     value: str | None = None
     action_key: str = Field(min_length=1)
+
+
+class WorkspaceSandbox(WorkspaceModel):
+    snapshot: SevenDaysSandboxOptionsSnapshot | None
+    load_error: str | None
+    refresh: ConsoleCommand | None
 
 
 class ConsoleConnection(StrEnum):

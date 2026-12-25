@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qsl, unquote
 
+from _async_utils import run_blocking
 from _errors import require_type
 from _json_data import decode_json
 from web_api.browser import SIGN_IN_PATH, safe_next_path
@@ -28,7 +29,7 @@ from apps.minecraft import (
     MinecraftShapelessRecipe,
     MinecraftStonecuttingRecipe,
 )
-from apps.sevendays import SevenDays, SevenDaysSandboxOptionsSnapshot
+from apps.sevendays.node_api import has_sandbox
 
 from .constants import (
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
@@ -128,8 +129,6 @@ from .types import (
     ModWebOverviewPageModel,
     ModWebPageLoadWarning,
     ModWebPageModel,
-    ModWebSevenDaysSandboxOptionEntry,
-    ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
 )
 from .utils import _http_exception, _is_executor_shutdown_error
@@ -499,56 +498,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             generated_at_epoch_ms=item_registry.generated_at_epoch_ms,
         )
 
-    @staticmethod
-    def _sevendays_sandbox_options_summary_from_snapshot(
-        *,
-        data_path: str,
-        file_exists: bool,
-        snapshot: SevenDaysSandboxOptionsSnapshot,
-    ) -> ModWebSevenDaysSandboxOptionsSummary:
-        return ModWebSevenDaysSandboxOptionsSummary(
-            data_path=data_path,
-            file_exists=file_exists,
-            generated_at=snapshot.generated_at,
-            sandbox_code=snapshot.sandbox_code,
-            app_version=snapshot.app_version,
-            options=tuple(
-                ModWebSevenDaysSandboxOptionEntry(
-                    section=option.section,
-                    key=option.key,
-                    value_index=option.value_index,
-                    value_label=option.value_label,
-                    default_index=option.default_index,
-                    default_label=option.default_label,
-                )
-                for option in snapshot.options
-            ),
-        )
-
-    def _sevendays_sandbox_options_summary(self, app: App) -> ModWebSevenDaysSandboxOptionsSummary | None:
-        if not isinstance(app, SevenDays) or not app.supports_sevendays_sandbox_options:
-            return None
-        data_path = ".yukibot/sandbox_options.json"
-        if not app.sandbox_options_file_exists:
-            return ModWebSevenDaysSandboxOptionsSummary(
-                data_path=data_path,
-                file_exists=False,
-                app_version=None if app.cfg.version is None else app.cfg.version.display_value,
-            )
-        try:
-            snapshot = app.load_sandbox_options_snapshot()
-        except Exception as xcp:
-            return ModWebSevenDaysSandboxOptionsSummary(
-                data_path=data_path,
-                file_exists=app.sandbox_options_file_exists,
-                load_error=str(xcp) or type(xcp).__name__,
-            )
-        return self._sevendays_sandbox_options_summary_from_snapshot(
-            data_path=data_path,
-            file_exists=app.sandbox_options_file_exists,
-            snapshot=snapshot,
-        )
-
     async def _build_local_app_page_data(self, app: App, *, user: ModWebUser) -> AppPageData:
         can_manage_app: bool = self._user_has_level(user, Power_Level.user)
         access: NodeAppAccess = LocalNodeAppAccess(api=self._node_api, app=app, actor_user_id=user.discord_id)
@@ -636,7 +585,9 @@ class ModWebModelsMixin(ModWebServiceSupport):
             app_stats = await access.runtime()
         minecraft_recipes = self._minecraft_recipe_summary(app)
         minecraft_item_registry = self._minecraft_item_registry_summary(app)
-        sevendays_sandbox_options = self._sevendays_sandbox_options_summary(app)
+        sevendays_sandbox_options = (
+            await run_blocking(NodeSevenDaysSandboxOptionsState.read, app) if has_sandbox(app) else None
+        )
         name_groups = () if app_entry.supports_names else None
         if app_entry.supports_names and self._user_has_level(user, config_read_level):
             try:
@@ -1212,54 +1163,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 generated_at_epoch_ms=item_registry.generated_at_epoch_ms,
             )
         return recipe_summary, item_registry_summary
-
-    async def _remote_sevendays_sandbox_options_summary_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-    ) -> ModWebSevenDaysSandboxOptionsSummary:
-        default_data_path = ".yukibot/sandbox_options.json"
-        try:
-            payload = await self._remote_json_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/sevendays/sandbox-options",
-                scopes=(NodeApiScope.MODS_READ,),
-                user=user,
-            )
-            state = NodeSevenDaysSandboxOptionsState.from_mapping(payload)
-        except Exception as xcp:
-            return ModWebSevenDaysSandboxOptionsSummary(
-                data_path=default_data_path,
-                file_exists=True,
-                load_error=str(xcp) or type(xcp).__name__,
-            )
-
-        if state.load_error is not None:
-            return ModWebSevenDaysSandboxOptionsSummary(
-                data_path=state.data_path,
-                file_exists=state.file_exists,
-                load_error=state.load_error,
-            )
-        if state.payload is None:
-            return ModWebSevenDaysSandboxOptionsSummary(
-                data_path=state.data_path,
-                file_exists=state.file_exists,
-            )
-        try:
-            snapshot = SevenDaysSandboxOptionsSnapshot.from_mapping(dict(cast(dict[str, object], state.payload)))
-        except Exception as xcp:
-            return ModWebSevenDaysSandboxOptionsSummary(
-                data_path=state.data_path,
-                file_exists=state.file_exists,
-                load_error=str(xcp) or type(xcp).__name__,
-            )
-        return self._sevendays_sandbox_options_summary_from_snapshot(
-            data_path=state.data_path,
-            file_exists=state.file_exists,
-            snapshot=snapshot,
-        )
 
     async def _remote_mod_uploads_async(
         self,

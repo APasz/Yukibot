@@ -15,9 +15,11 @@ from _security import Access_Control, Power_Level
 from apps._app import App
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft_Config
+from apps.sevendays import SevenDays
 from checks.workspace_shell_check import USER
 from node_api.config_routes import register_config_routes
 from node_api.request_auth import NodeRequestContext
+from node_api.sandbox_routes import register_sandbox_routes
 from node_api.save_routes import register_save_routes
 from node_api.service import NodeApiService, traffic_log
 from node_api.storage_routes import register_storage_routes
@@ -67,6 +69,11 @@ def workspace(app: App) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, configs=node.configs,
         downloads=node._downloads, api_prefix="/api/node",
     )
+    if isinstance(app, SevenDays):
+        register_sandbox_routes(
+            api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, operations=node._app_operations,
+            api_prefix="/api/node",
+        )
     if isinstance(app, Factorio):
         register_storage_routes(
             api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, storage=node.storage,

@@ -8,7 +8,7 @@ A. [x] Set the Map, Blueprints, Names and Sandbox flags in build_property_entry.
 B. [x] Test Map with the actual properties-only response.
 
 2. Move these features to Svelte
-A. [ ] 7D2D Sandbox viewer.
+A. [ ] 7D2D Sandbox tab with saved options and manual refresh. Move the Sandbox Code editor out of Settings.
 B. [ ] Satisfactory blueprint list, paired uploads and deletion.
 C. [ ] Minecraft and 7D2D name editors. Include 7D2D downloads.
 D. [ ] Factorio world generation, map exchange and running-world sync.

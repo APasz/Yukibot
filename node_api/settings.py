@@ -7,6 +7,7 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic.config import ConfigDict
 
 from _security import Access_Control, Power_Level
+from node_auth import NodeApiScope
 from apps._instances import as_json_mapping
 from apps._setting_metadata import DEFAULT_HINTS, SETTING_SOURCE_LABEL, SettingHints, numeric_bounds, validate_input_unit
 from apps._setting_models import NodeSettingChoice as NodeSettingChoice, NodeSettingForcedState as NodeSettingForcedState
@@ -24,6 +25,11 @@ from apps._node_api import (
 
 
 _CONDITIONS = TypeAdapter(tuple[SettingCondition, ...])
+
+
+def settings_scopes(*, write: bool) -> tuple[NodeApiScope, ...]:
+    """Settings editors return the saved values, so writes also require read access."""
+    return (NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE) if write else (NodeApiScope.SETTINGS_READ,)
 
 
 class NodeSettingWriteRequest(BaseModel):

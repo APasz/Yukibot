@@ -13,10 +13,13 @@ from fastapi import HTTPException, Request, Response
 
 from _async_utils import run_blocking
 from _security import LOG_ACCESS, MAP_READ_ACCESS, Access_Control, Power_Level
+from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
 from apps._update_models import ReleaseRefresh, UpdateCatalogue, UpdateCommand, UpdateStarted
 from apps._logs import LogListing, LogPreview
+from apps.sevendays.node_api import SANDBOX_CODE_ROUTE
+from apps.sevendays.sandbox import SANDBOX_ACTION, SANDBOX_REFRESH_LEVEL
 from node_auth import NodeApiScope
 from node_api.logs import LogArchive, LogId
 from mod_web_auth import ModWebUser
@@ -29,7 +32,7 @@ from node_api.app_state import (
     required_app_mutation_level,
 )
 from node_api.realtime_service import NodeRealtimeService
-from node_api.settings import NodeSettingList
+from node_api.settings import NodeSettingList, settings_scopes
 from node_api.system import NodeSystemSummary
 from web_api.home_models import HomeAvailability, UpdateProgress
 from web_api.workspace_shell import (
@@ -42,6 +45,7 @@ from web_api.workspace_shell import (
     ConsoleResult,
     SettingReveal,
     WorkspacePoints,
+    WorkspaceSandbox,
     WorkspaceSection,
     WorkspaceShell,
     WorkspaceSnapshot,
@@ -52,6 +56,7 @@ from .app_control_contracts import RuntimeState
 from .app_properties import node_request, title_font_style
 from .constants import CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
 from .links import mod_web_node_app_path, mod_web_node_chat_path
+from .node_access import HttpNodeAppAccess
 from .node_transport import NodeHttpError
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
@@ -424,6 +429,28 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
             )
 
+    async def workspace_sandbox(self, request: Request, node_name: str, app_name: str) -> WorkspaceSandbox:
+        user, node = await self.workspace_access(request, node_name)
+        with node_request():
+            state = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).sandbox()
+        can_refresh = self._user_has_level(user, SANDBOX_REFRESH_LEVEL)
+        return WorkspaceSandbox(
+            snapshot=state.payload, load_error=state.load_error,
+            refresh=ConsoleCommand(action_key=SANDBOX_ACTION) if can_refresh else None,
+        )
+
+    async def sandbox_code(
+        self, request: Request, node_name: str, app_name: str, edit: SandboxCodeEdit | None = None,
+    ) -> SandboxCodeSettings:
+        user, node = await self.workspace_access(request, node_name, level=_CONTROL_LEVEL)
+        with node_request():
+            payload = await self._remote_json_async(
+                node=node, user=user, app_name=app_name, path=f"/apps/{quote(app_name, safe='')}{SANDBOX_CODE_ROUTE}",
+                scopes=settings_scopes(write=edit is not None), method="GET" if edit is None else "POST",
+                json_payload=edit.model_dump() if edit is not None else None,
+            )
+            return SandboxCodeSettings.model_validate(payload)
+
     async def _settings_access(
         self, request: Request, node_name: str, app_name: str,
     ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
@@ -455,7 +482,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 payload = await self._remote_json_async(
                     node=node, user=user, app_name=entry.name, method="POST",
                     path=f"/apps/{quote(entry.name, safe='')}/settings",
-                    scopes=(NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE),
+                    scopes=settings_scopes(write=True),
                     json_payload=edit.model_dump(exclude_unset=True),
                 )
                 listing = NodeSettingList.from_mapping(payload)

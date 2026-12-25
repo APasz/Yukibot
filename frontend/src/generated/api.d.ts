@@ -1047,6 +1047,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sandbox */
+        get: operations["workspace_sandbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/sandbox/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sandbox Code */
+        get: operations["workspace_sandbox_code"];
+        put?: never;
+        /** Save Sandbox Code */
+        post: operations["save_sandbox_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/settings": {
         parameters: {
             query?: never;
@@ -5819,6 +5854,27 @@ export interface components {
          * @enum {string}
          */
         RoundingUnit: "Y" | "MO" | "W" | "D" | "H" | "MI" | "S";
+        /** SandboxCodeEdit */
+        SandboxCodeEdit: {
+            /** Revision */
+            revision: string;
+            /** Code */
+            code: string;
+        };
+        /**
+         * SandboxCodeSettings
+         * @description The saved code, independent of the last complete console reply.
+         */
+        SandboxCodeSettings: {
+            /** Revision */
+            revision: string;
+            /** Code */
+            code: string;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Settings Pending */
+            settings_pending: boolean;
+        };
         /**
          * SaveAction
          * @enum {string}
@@ -6212,6 +6268,40 @@ export interface components {
                 [key: string]: string;
             };
             structured?: components["schemas"]["StructuredEdits"] | null;
+        };
+        /** SevenDaysSandboxOption */
+        SevenDaysSandboxOption: {
+            /** Section */
+            section: string;
+            /** Key */
+            key: string;
+            /** Value Index */
+            value_index: number;
+            /** Value Label */
+            value_label: string;
+            /** Default Index */
+            default_index: number;
+            /** Default Label */
+            default_label: string;
+        };
+        /** SevenDaysSandboxOptionsSnapshot */
+        SevenDaysSandboxOptionsSnapshot: {
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Sandbox Code */
+            sandbox_code?: string | null;
+            /** App Version */
+            app_version?: string | null;
+            /** Options */
+            options: components["schemas"]["SevenDaysSandboxOption"][];
         };
         /**
          * SiblingCondition
@@ -6995,6 +7085,13 @@ export interface components {
             activity: components["schemas"]["WorkspaceActivity"][];
             start_stop: components["schemas"]["WorkspaceControl"] | null;
             kill: components["schemas"]["WorkspaceControl"] | null;
+        };
+        /** WorkspaceSandbox */
+        WorkspaceSandbox: {
+            snapshot: components["schemas"]["SevenDaysSandboxOptionsSnapshot"] | null;
+            /** Load Error */
+            load_error: string | null;
+            refresh: components["schemas"]["ConsoleCommand"] | null;
         };
         /**
          * WorkspaceSection
@@ -8940,6 +9037,115 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceShell"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_sandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceSandbox"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_sandbox_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCodeSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_sandbox_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxCodeEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCodeSettings"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsBadRequest"];
                 };
             };
             /** @description Validation Error */

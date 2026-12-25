@@ -129,21 +129,6 @@ def register_app_routes(
         app = resolve_app(app_name)
         return (await build_cached_runtime_summary(app)).to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/sevendays/sandbox-options")
-    async def _sevendays_sandbox_options(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API 7D2D sandbox options request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
-        app = resolve_app(app_name)
-        return games.build_sevendays_sandbox_options_state(app).to_mapping()
-
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/minecraft/recipes")
     async def _minecraft_recipe_workspace(
         app_name: str,

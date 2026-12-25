@@ -46,6 +46,7 @@ from .runtime_imports import (
     NodeModUpdateCheckResult,
     NodeSaveList,
     NodeSettingList,
+    NodeSevenDaysSandboxOptionsState,
     NodeSystemSummary,
     Power_Level,
     Protocol,
@@ -283,44 +284,6 @@ class ModWebMinecraftItemRegistrySummary:
         if self.load_error is not None:
             load_error = self.load_error.strip()
             object.__setattr__(self, "load_error", load_error or None)
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebSevenDaysSandboxOptionEntry:
-    section: str
-    key: str
-    value_index: int
-    value_label: str
-    default_index: int
-    default_label: str
-
-    def __post_init__(self) -> None:
-        for field_name in ("section", "key", "value_label", "default_label"):
-            value: object = getattr(self, field_name, None)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"7D2D sandbox option {field_name} must be a non-empty string.")
-            object.__setattr__(self, field_name, value.strip())
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebSevenDaysSandboxOptionsSummary:
-    data_path: str
-    file_exists: bool
-    generated_at: str | None = None
-    sandbox_code: str | None = None
-    app_version: str | None = None
-    options: tuple[ModWebSevenDaysSandboxOptionEntry, ...] = ()
-    load_error: str | None = None
-
-    def __post_init__(self) -> None:
-        data_path = self.data_path.strip()
-        if not data_path:
-            raise ValueError("7D2D sandbox options summaries require a data path.")
-        object.__setattr__(self, "data_path", data_path)
-        object.__setattr__(self, "generated_at", self.generated_at.strip() if self.generated_at else None)
-        object.__setattr__(self, "sandbox_code", self.sandbox_code.strip() if self.sandbox_code else None)
-        object.__setattr__(self, "app_version", self.app_version.strip() if self.app_version else None)
-        object.__setattr__(self, "load_error", self.load_error.strip() if self.load_error else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -659,7 +622,7 @@ class ModWebBasePageModel:
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = field(default=None, kw_only=True)
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = field(default=None, kw_only=True)
     minecraft_item_icon_api_url: str | None = field(default=None, kw_only=True)
-    sevendays_sandbox_options: ModWebSevenDaysSandboxOptionsSummary | None = field(default=None, kw_only=True)
+    sevendays_sandbox_options: NodeSevenDaysSandboxOptionsState | None = field(default=None, kw_only=True)
     name_groups: tuple[NameGroup, ...] | None = field(default=None, kw_only=True)
     factorio_generation: NodeFactorioGenerationState | None = field(default=None, kw_only=True)
     factorio_mod_settings: NodeFactorioModSettings | None = field(default=None, kw_only=True)
@@ -763,7 +726,6 @@ class ModWebAppSectionKind(Enum):
 @dataclass(frozen=True, slots=True)
 class ModWebAppTabContext:
     app_name: str
-    app_version: str | None = None
     app_scope: str | None = None
     enabled_mod_names: tuple[str, ...] = ()
     supports_blueprints: bool = False
@@ -909,8 +871,6 @@ __all__: tuple[str, ...] = (
     "ModWebSearchOption",
     "RemoteNodeCircuitOpenError",
     "RemoteNodeCircuitState",
-    "ModWebSevenDaysSandboxOptionEntry",
-    "ModWebSevenDaysSandboxOptionsSummary",
     "ModWebSettingControlKind",
     "ModWebTitleStat",
     "ModWebTitleStatLine",

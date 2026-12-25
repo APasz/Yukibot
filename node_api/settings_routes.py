@@ -13,7 +13,7 @@ from apps._setting_models import SettingReferencePage, SettingReferenceQuery, Se
 from apps._app import App
 from .app_operations import NodeAppOperationsService
 from .route_contracts import NodeAuthenticatedRouteService
-from .settings import NodeSettingMutationResult, NodeSettingWriteRequest
+from .settings import NodeSettingMutationResult, NodeSettingWriteRequest, settings_scopes
 from node_auth import NodeApiScope
 
 
@@ -60,7 +60,7 @@ def register_settings_routes(
     ) -> dict[str, object]:
         context = auth.require_access(
             request, access_token, app_name=app_name,
-            scopes=(NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE),
+            scopes=settings_scopes(write=True),
         )
         result = await operations.edit_settings(
             app=resolve_app(app_name), actor_user_id=auth.require_actor(context).require_actor_user_id(), edit=payload,

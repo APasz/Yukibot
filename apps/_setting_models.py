@@ -94,12 +94,15 @@ class SettingCondition(BaseModel):
         return self
 
 
+SettingsRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class SettingsEdit(BaseModel):
     """Save changed inputs together, or explicitly reload the caller's settings from disk."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    revision: SettingsRevision
     action: Literal["save", "reload"]
     values: dict[str, str] = Field(repr=False)
     structured: StructuredEdits | None = Field(default=None, repr=False)

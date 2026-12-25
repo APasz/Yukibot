@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -45,8 +46,6 @@ from apps.sevendays import (
     SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS,
     SevenDays,
     SevenDaysAdminAddRequest,
-    SevenDaysSandboxOption,
-    SevenDaysSandboxOptionsSnapshot,
     _candidate_sevendays_logs,
     _discover_sevendays_runtime_log,
     _ensure_managed_serverconfig,
@@ -59,6 +58,7 @@ from apps.sevendays import (
     parse_admin_add_value,
     parse_gamestat_value,
 )
+from apps._sandbox_models import SevenDaysSandboxOption, SevenDaysSandboxOptionsSnapshot
 from apps._save_models import TerrainImport
 from apps.sevendays.horde import VagrantStormSnapshot, vagrant_storms_disable_vanilla
 from apps.sevendays.platform_config import SevenDaysPlatformConfig
@@ -1451,7 +1451,7 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertTrue(app.supports_sevendays_sandbox_options)
-            self.assertFalse(app.sandbox_options_file_exists)
+            self.assertFalse(app.sandbox_options_path.is_file())
 
     async def test_sandbox_options_matcher_persists_parsed_stdout_dump(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -1521,16 +1521,17 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
             snapshot = snapshots[-1]
             self.assertIsNone(snapshot.sandbox_code)
             self.assertEqual(snapshot.options, ())
-            self.assertEqual(SevenDaysSandboxOptionsSnapshot.from_mapping(snapshot.to_mapping()), snapshot)
+            self.assertEqual(SevenDaysSandboxOptionsSnapshot.model_validate_json(snapshot.model_dump_json()), snapshot)
 
     async def test_sandbox_options_header_always_starts_a_new_dump(self) -> None:
         matcher, snapshots = self._sandbox_matcher()
         await matcher.match_sandbox_options("Sandbox Code: AACK")
-        for _ in range(2):
+        for expected_code in ("AACK", None):
             await matcher.match_sandbox_options("Sandbox Options:")
             await matcher.match_sandbox_options("Option BloodMoonWarning: 0/None (default: 1/Morning)")
             await matcher.match_sandbox_options("Day 42, 12:00")
             self.assertEqual(len(snapshots[-1].options), 1)
+            self.assertEqual(snapshots[-1].sandbox_code, expected_code)
 
     async def test_invalid_sandbox_dumps_do_not_replace_the_saved_snapshot(self) -> None:
         matcher, snapshots = self._sandbox_matcher()
@@ -1590,9 +1591,9 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
             release_first.set()
             await asyncio.gather(*writes, return_exceptions=True)
 
-    def test_sandbox_options_snapshot_round_trips_mapping(self) -> None:
+    def test_sandbox_options_snapshot_round_trips_json(self) -> None:
         snapshot = SevenDaysSandboxOptionsSnapshot(
-            generated_at="2026-06-26T10:17:36",
+            schema_version=1, generated_at=datetime(2026, 6, 26, 10, 17, 36),
             sandbox_code="AACK",
             app_version="3.0:259",
             options=(
@@ -1607,7 +1608,7 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        parsed = SevenDaysSandboxOptionsSnapshot.from_mapping(snapshot.to_mapping())
+        parsed = SevenDaysSandboxOptionsSnapshot.model_validate_json(snapshot.model_dump_json())
 
         self.assertEqual(parsed, snapshot)
 
@@ -2489,10 +2490,10 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             await self._reply(clock, "GameStat.SandboxCode = AACK")
             await self._reply(clock, "Sandbox Code: AACK")
             await self._reply(clock, "Sandbox Options:")
-            self.assertTrue(clock.app._matchers._sandbox_options_active)
+            self.assertTrue(clock.app._matchers.sandbox.active)
             players.app._relay.reader = asyncio.StreamReader()
             await players._sync_response_reader()
-            self.assertFalse(clock.app._matchers._sandbox_options_active)
+            self.assertFalse(clock.app._matchers.sandbox.active)
             self.assertTrue(clock._stats_refresh_requested.is_set())
             await self._reply(clock, "Day 42, 12:00")
             self.assertIsNone(clock._sandbox_warning_hour)
@@ -2529,7 +2530,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
                     await matcher(line)
         self.assertIsNone(await clock.get())
         self.assertEqual(clock.stats, {})
-        self.assertFalse(app._matchers._sandbox_options_active)
+        self.assertFalse(app._matchers.sandbox.active)
 
     async def test_invalid_sandbox_reply_does_not_publish_a_default_warning(self) -> None:
         clock = self._clock()

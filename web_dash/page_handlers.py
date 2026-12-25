@@ -31,6 +31,7 @@ from .runtime_imports import (
     NodeModSummary,
     NodeSaveList,
     NodeSettingList,
+    NodeSevenDaysSandboxOptionsState,
     NodeSystemSummary,
     Power_Level,
     Request,
@@ -51,7 +52,6 @@ from .types import (
     ModWebNodeStatus,
     ModWebPageLoadWarning,
     ModWebPageModel,
-    ModWebSevenDaysSandboxOptionsSummary,
 )
 from .utils import _resolve_app_scope
 
@@ -417,11 +417,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 minecraft_item_registry=item_registry,
             )
         elif normalized_tab_id == "sandbox":
-            sandbox_options = await self._remote_sevendays_sandbox_options_summary_async(
-                node,
-                app_name,
-                user,
-            )
+            sandbox_options = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).sandbox()
             loaded_model = replace(loaded_model, sevendays_sandbox_options=sandbox_options)
         elif normalized_tab_id == "names" and self._user_has_level(user, model.config_read_level):
             groups = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).names()
@@ -617,7 +613,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         app_name,
                         user,
                     )
-                sevendays_sandbox_options: ModWebSevenDaysSandboxOptionsSummary | None = None
+                sevendays_sandbox_options: NodeSevenDaysSandboxOptionsState | None = None
                 name_groups = () if app_entry.supports_names else None
                 if (
                     app_entry.supports_names
@@ -634,18 +630,14 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                             reader=self, node=node, app_name=app_name, user=user
                         ).names(),
                     )
-                if resolved_app_scope == "sevendays" and active_tab_id == "sandbox":
-                    sevendays_sandbox_options = await self._remote_sevendays_sandbox_options_summary_async(
-                        node,
-                        app_name,
-                        user,
-                    )
-                elif app_entry.supports_sevendays_sandbox_options:
-                    sevendays_sandbox_options = ModWebSevenDaysSandboxOptionsSummary(
-                        data_path=".yukibot/sandbox_options.json",
-                        file_exists=False,
-                        app_version=mods.app_stats.version if mods.app_stats is not None else None,
-                    )
+                if app_entry.supports_sevendays_sandbox_options:
+                    sevendays_sandbox_options = NodeSevenDaysSandboxOptionsState(file_exists=False)
+                    if active_tab_id == "sandbox":
+                        sevendays_sandbox_options = await self._safe_remote_optional_page_section(
+                            node=node, app_name=app_name, section_label="Sandbox", fallback=sevendays_sandbox_options,
+                            load_warnings=load_warnings,
+                            operation=HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).sandbox,
+                        )
                 model = self._mods_page_model(
                     node=node,
                     page_data=AppPageData(

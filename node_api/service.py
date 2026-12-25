@@ -52,7 +52,7 @@ from apps.satisfactory.node_api import (
     NodeBlueprintList,
     NodeBlueprintMutationResult,
 )
-from apps.sevendays import SevenDays
+from apps.sevendays.node_api import has_sandbox
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_auth import NodeApiScope
 from web_api.network_bandwidth import NetworkBandwidthService
@@ -118,6 +118,7 @@ from .settings import (
     NodeSettingMutationResult,
     NodeSettingsActionResult,
 )
+from .sandbox_routes import register_sandbox_routes
 from .settings_routes import register_settings_routes
 from .profile_routes import register_profile_routes
 from .config_routes import register_config_routes
@@ -694,6 +695,11 @@ class NodeApiService:
             traffic_log=traffic_log,
         )
 
+        register_sandbox_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app,
+            operations=self._app_operations, api_prefix=_NODE_API_PREFIX,
+        )
+
         register_profile_routes(
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app,
             operations=self._app_operations, api_prefix=_NODE_API_PREFIX,
@@ -800,7 +806,7 @@ class NodeApiService:
             supports_map=app.supports_map,
             supports_blueprints=app.supports_blueprints,
             supports_names=supports_name_groups(app),
-            supports_sevendays_sandbox_options=isinstance(app, SevenDays) and app.supports_sevendays_sandbox_options,
+            supports_sevendays_sandbox_options=has_sandbox(app),
             supports_saves=app.supports_save_files,
             supports_configs=bool(configs.roots),
             supports_settings=app.supports_settings,

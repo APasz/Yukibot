@@ -167,12 +167,7 @@ from apps.satisfactory.node_api import NodeBlueprintList, NodeBlueprintMutationR
 from apps.sevendays import (
     Players as SevenDaysPlayers,
 )
-from apps.sevendays import (
-    SevenDays,
-    SevenDaysSandboxOption,
-    SevenDaysSandboxOptionsSnapshot,
-)
-from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
+from apps.sevendays import SevenDays
 from chat_hub import (
     ChatAuthor,
     ChatAuthorKind,
@@ -1501,57 +1496,6 @@ class NodeApiTests(unittest.TestCase):
             cast(dict[str, object], workspace_state.item_registry.payload).get("block_item_ids"),
             ["minecraft:stone"],
         )
-
-    def test_build_sevendays_sandbox_options_state_reads_persisted_dataset(
-        self,
-    ) -> None:
-        with TemporaryDirectory() as temp_dir:
-            directory = Path(temp_dir)
-            app = object.__new__(SevenDays)
-            app.name = "sevendays_alpha"
-            app.directory = directory
-            app.save_sandbox_options_snapshot(
-                SevenDaysSandboxOptionsSnapshot(
-                    generated_at="2026-06-26T10:17:36",
-                    sandbox_code="AACK",
-                    app_version="3.0:259",
-                    options=(
-                        SevenDaysSandboxOption(
-                            section="General",
-                            key="BlockDamage",
-                            value_index=10,
-                            value_label="200%",
-                            default_index=7,
-                            default_label="100%",
-                        ),
-                    ),
-                )
-            )
-
-            state = NodeApiService().app_games.build_sevendays_sandbox_options_state(cast(App, app))
-
-        self.assertEqual(state.data_path, ".yukibot/sandbox_options.json")
-        self.assertTrue(state.file_exists)
-        self.assertIsNotNone(state.payload)
-        assert state.payload is not None
-        self.assertEqual(state.payload["sandbox_code"], "AACK")
-
-    def test_node_sevendays_sandbox_options_state_round_trips_mapping(self) -> None:
-        state = NodeSevenDaysSandboxOptionsState(
-            data_path=".yukibot/sandbox_options.json",
-            file_exists=True,
-            payload={
-                "schema_version": 1,
-                "generated_at": "2026-06-26T10:17:36",
-                "sandbox_code": "AACK",
-                "app_version": "3.0:259",
-                "options": (),
-            },
-        )
-
-        parsed = NodeSevenDaysSandboxOptionsState.from_mapping(state.to_mapping())
-
-        self.assertEqual(parsed, state)
 
     def test_build_minecraft_item_icon_response_returns_png_file_when_icon_exists(
         self,

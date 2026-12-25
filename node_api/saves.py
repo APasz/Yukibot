@@ -477,6 +477,6 @@ class NodeSaveService:
                 key = inventory.policy.setting_key
                 if key is None or entry.selection is None:
                     raise HTTPException(409, "This save cannot be selected.")
-                await self._operations.select_save(app, actor, key, entry.selection)
+                await self._operations.save_single_setting(app, actor, key, entry.selection)
             else:
                 await app.delete_reviewed_save_async(entry)

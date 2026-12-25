@@ -2,7 +2,6 @@ import ast
 import asyncio
 import contextlib
 import hashlib
-import json
 import logging
 import math
 import re
@@ -31,7 +30,6 @@ from _discord import (
     render_plain_reference_prefix,
 )
 from _file import File_Utils, FileStamp, atomic_write_files, file_stamp, require_free_disk_space
-from _json_data import decode_json
 from _security import Power_Level
 from apps._map_models import MapCoordinate, MapReadiness
 from apps._logs import LogPattern, LogSource
@@ -63,7 +61,6 @@ from apps._config_syntax import ConfigSyntax, parse_config_xml
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
-from apps._instances import as_json_object
 from apps._mod import Mod
 from apps._registry import AppRegistration
 from apps._save_files import (
@@ -72,6 +69,7 @@ from apps._save_files import (
     AppSaveRootMode,
     describe_app_save_path,
 )
+from apps._sandbox_models import SevenDaysSandboxOptionsSnapshot
 from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints, SettingValidationError
 from apps._setting_models import SettingCondition
 from apps._settings import (
@@ -162,6 +160,16 @@ from apps.sevendays.profiles import (
 )
 from apps._spawn_models import SpawnAbundanceKey, SpawnPoolRule, SpawnPoolsField
 from apps._structured_settings import SettingChange
+from apps.sevendays.sandbox import (
+    SANDBOX_ACTION,
+    SANDBOX_CODE_KEY,
+    SANDBOX_COMMANDS,
+    SANDBOX_MIN_VERSION,
+    SANDBOX_OPTIONS_PATH,
+    SANDBOX_REFRESH_LEVEL,
+    SandboxDump,
+    supports_sandbox,
+)
 from apps.sevendays.spawn_abundance import (
     DEFAULT_ABUNDANCE,
     SPAWN_ABUNDANCE_KEYS,
@@ -354,24 +362,9 @@ _SEVENDAYS_GAME_STAT_RE: Pattern[str] = re.compile(
 _SEVENDAYS_TRANSIENT_RE: Pattern[str] = re.compile(r"GMSG: Player '(.+?)' (joined|left) the game", re.IGNORECASE)
 _SEVENDAYS_DEATH_RE: Pattern[str] = re.compile(r"GMSG: Player '(?P<player>.+?)' died\b", re.IGNORECASE)
 _SEVENDAYS_CHAT_RE: Pattern[str] = re.compile(r"Chat.*?:\s*'(.*?)':\s*(.+)", re.IGNORECASE)
-_SEVENDAYS_SANDBOX_CODE_RE: Pattern[str] = re.compile(r"\bSandbox Code:\s*(?P<code>\S*)\s*$", re.IGNORECASE)
-_SEVENDAYS_SANDBOX_OPTIONS_RE: Pattern[str] = re.compile(r"\bSandbox Options:\s*$", re.IGNORECASE)
-_SEVENDAYS_SANDBOX_SECTION_RE: Pattern[str] = re.compile(r"\*\*\*\s*(?P<section>[^*]+?)\s*\*\*\*")
-_SEVENDAYS_SANDBOX_OPTION_RE: Pattern[str] = re.compile(
-    r"\bOption\s+(?P<key>[^:]+):\s*"
-    r"(?P<value_index>-?\d+)/(?P<value_label>.*?)\s+"
-    r"\(default:\s*(?P<default_index>-?\d+)/(?P<default_label>.*?)\)\s*$",
-    re.IGNORECASE,
-)
 _SEVENDAYS_RUNTIME_LOG_DISCOVERY_TIMEOUT_SECONDS: float = 10.0
 _SEVENDAYS_RUNTIME_LOG_DISCOVERY_POLL_SECONDS: float = 0.25
 _SEVENDAYS_MANAGED_USERDATA_FOLDER: str = "userdata"
-_SEVENDAYS_YUKIBOT_DATA_RELATIVE_PATH: Path = Path(".yukibot")
-_SEVENDAYS_SANDBOX_OPTIONS_FILE_NAME: str = "sandbox_options.json"
-_SEVENDAYS_SANDBOX_OPTIONS_SCHEMA_VERSION: int = 1
-_SEVENDAYS_SANDBOX_OPTIONS_MIN_VERSION: AppVersion = AppVersion(main="3.0", build=259)
-_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS: Final[tuple[str, ...]] = ("getsandboxoptions", "gettime")
-_SEVENDAYS_SANDBOX_INVALID_CODE: Final[str] = "- Invalid code -"
 _SEVENDAYS_STARTUP_SANDBOX_OPTIONS_DELAY_SECONDS: float = 5.0
 _SEVENDAYS_STARTUP_SANDBOX_OPTIONS_MAX_ATTEMPTS = 6
 _SEVENDAYS_DEFAULT_SERVER_PORT: int = 26900
@@ -382,122 +375,6 @@ STEAM_UPDATE_PRESET: Final[SteamUpdatePreset] = SteamUpdatePreset(
     app_id=STEAM_APP_ID,
     default_selected_branch="public",
 )
-
-
-def _required_mapping_text(payload: dict[str, object], key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{key} must be a non-empty string")
-    return value.strip()
-
-
-def _optional_mapping_text(payload: dict[str, object], key: str) -> str | None:
-    value = payload.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{key} must be a string")
-    return value.strip() or None
-
-
-def _required_mapping_int(payload: dict[str, object], key: str) -> int:
-    value = payload.get(key)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{key} must be an integer")
-    return value
-
-
-def _sevendays_version_supports_sandbox_options(app_version: AppVersion | None) -> bool:
-    return app_version is not None and app_version.is_at_least(_SEVENDAYS_SANDBOX_OPTIONS_MIN_VERSION)
-
-
-def _json_object(raw_value: object, *, label: str) -> dict[str, object]:
-    payload = as_json_object(raw_value)
-    if payload is None:
-        raise ValueError(f"{label} must be a JSON object")
-    return payload
-
-
-@dataclass(frozen=True, slots=True)
-class SevenDaysSandboxOption:
-    section: str
-    key: str
-    value_index: int
-    value_label: str
-    default_index: int
-    default_label: str
-
-    def __post_init__(self) -> None:
-        for field_name in ("section", "key", "value_label", "default_label"):
-            value = cast(object, getattr(self, field_name))
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"Sandbox option {field_name} must be a non-empty string")
-            object.__setattr__(self, field_name, value.strip())
-
-    @classmethod
-    def from_mapping(cls, payload: dict[str, object]) -> "SevenDaysSandboxOption":
-        return cls(
-            section=_required_mapping_text(payload, "section"),
-            key=_required_mapping_text(payload, "key"),
-            value_index=_required_mapping_int(payload, "value_index"),
-            value_label=_required_mapping_text(payload, "value_label"),
-            default_index=_required_mapping_int(payload, "default_index"),
-            default_label=_required_mapping_text(payload, "default_label"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "section": self.section,
-            "key": self.key,
-            "value_index": self.value_index,
-            "value_label": self.value_label,
-            "default_index": self.default_index,
-            "default_label": self.default_label,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class SevenDaysSandboxOptionsSnapshot:
-    generated_at: str
-    options: tuple[SevenDaysSandboxOption, ...]
-    sandbox_code: str | None = None
-    app_version: str | None = None
-    schema_version: int = _SEVENDAYS_SANDBOX_OPTIONS_SCHEMA_VERSION
-
-    def __post_init__(self) -> None:
-        if self.schema_version != _SEVENDAYS_SANDBOX_OPTIONS_SCHEMA_VERSION:
-            raise ValueError("Unsupported 7D2D sandbox options schema version")
-        if not self.generated_at.strip():
-            raise ValueError("Sandbox options snapshot requires a generated timestamp")
-        object.__setattr__(self, "generated_at", self.generated_at.strip())
-        object.__setattr__(self, "sandbox_code", self.sandbox_code.strip() if self.sandbox_code else None)
-        object.__setattr__(self, "app_version", self.app_version.strip() if self.app_version else None)
-
-    @classmethod
-    def from_mapping(cls, payload: dict[str, object]) -> "SevenDaysSandboxOptionsSnapshot":
-        schema_version = _required_mapping_int(payload, "schema_version")
-        raw_options = payload.get("options")
-        if not isinstance(raw_options, list | tuple):
-            raise ValueError("Sandbox options snapshot options must be a sequence")
-        options: list[SevenDaysSandboxOption] = []
-        for raw_option in cast(Sequence[object], raw_options):
-            options.append(SevenDaysSandboxOption.from_mapping(_json_object(raw_option, label="Sandbox option")))
-        return cls(
-            schema_version=schema_version,
-            generated_at=_required_mapping_text(payload, "generated_at"),
-            sandbox_code=_optional_mapping_text(payload, "sandbox_code"),
-            app_version=_optional_mapping_text(payload, "app_version"),
-            options=tuple(options),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "schema_version": self.schema_version,
-            "generated_at": self.generated_at,
-            "sandbox_code": self.sandbox_code,
-            "app_version": self.app_version,
-            "options": [option.to_mapping() for option in self.options],
-        }
 
 
 _SEVENDAYS_LOG = "server_stdout.log"
@@ -1649,13 +1526,13 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
         parameter=_SEVENDAYS_RAW_COMMAND_PARAMETER,
     ),
     ConsoleAction(
-        key="getsandboxoptions",
+        key=SANDBOX_ACTION,
         hints=console_hints.INSPECT,
         label="Get Sandbox Options",
         description="Request the sandbox option dump added in 7D2D 3.0 b259.",
-        power_level=Power_Level.user,
+        power_level=SANDBOX_REFRESH_LEVEL,
         execute=_console_getsandboxoptions,
-        min_app_version=_SEVENDAYS_SANDBOX_OPTIONS_MIN_VERSION,
+        min_app_version=SANDBOX_MIN_VERSION,
     ),
     ConsoleAction(
         key="kick",
@@ -2331,7 +2208,7 @@ class SevenDays_Settings(App_Settings):
             Setting[str](
                 StringSettingSpec(raw_validator=_is_non_empty_text),
                 "Sandbox Code",
-                "SandboxCode",
+                SANDBOX_CODE_KEY,
                 [],
                 default="AAAJABJACJADJARFBNC",
                 desc="Encoded sandbox options copied from the 7D2D new game screen.",
@@ -3775,22 +3652,16 @@ class SevenDays(App[App_Config]):
 
     @property
     def sandbox_options_path(self) -> Path:
-        return self.directory / _SEVENDAYS_YUKIBOT_DATA_RELATIVE_PATH / _SEVENDAYS_SANDBOX_OPTIONS_FILE_NAME
-
-    @property
-    def sandbox_options_file_exists(self) -> bool:
-        return self.sandbox_options_path.is_file()
+        return self.directory / SANDBOX_OPTIONS_PATH
 
     @property
     def supports_sevendays_sandbox_options(self) -> bool:
-        return _sevendays_version_supports_sandbox_options(self.cfg.version)
+        return supports_sandbox(self.cfg.version)
 
     async def request_sandbox_options(self) -> bool:
-        cfg = getattr(self, "cfg", None)
-        app_version = getattr(cfg, "version", None)
-        if not _sevendays_version_supports_sandbox_options(app_version):
+        if not self.supports_sevendays_sandbox_options:
             return False
-        return bool(await self._relay.send(_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS))
+        return bool(await self._relay.send(SANDBOX_COMMANDS))
 
     def _schedule_startup_sandbox_options_request(self) -> None:
         existing_task = self._startup_sandbox_options_task
@@ -3829,25 +3700,12 @@ class SevenDays(App[App_Config]):
                 self._startup_sandbox_options_task = None
 
     def load_sandbox_options_snapshot(self) -> SevenDaysSandboxOptionsSnapshot:
-        pointer = self.sandbox_options_path
-        try:
-            raw_payload = decode_json(pointer.read_text(config.STR_ENCODE))
-        except json.JSONDecodeError as xcp:
-            raise ValueError(f"Invalid 7D2D sandbox options JSON at {pointer}: {xcp}") from xcp
-        except OSError as xcp:
-            raise ValueError(f"Unable to read 7D2D sandbox options at {pointer}: {xcp}") from xcp
-        return SevenDaysSandboxOptionsSnapshot.from_mapping(
-            _json_object(raw_payload, label="7D2D sandbox options snapshot")
-        )
+        return SevenDaysSandboxOptionsSnapshot.model_validate_json(self.sandbox_options_path.read_bytes(), strict=True)
 
     def save_sandbox_options_snapshot(self, snapshot: SevenDaysSandboxOptionsSnapshot) -> None:
-        pointer = self.sandbox_options_path
-        try:
-            pointer.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(snapshot.to_mapping(), indent=4, sort_keys=True) + "\n"
-            atomic_write_files({pointer: payload.encode(config.STR_ENCODE)})
-        except OSError as xcp:
-            raise ValueError(f"Unable to write 7D2D sandbox options at {pointer}: {xcp}") from xcp
+        path = self.sandbox_options_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_files({path: (snapshot.model_dump_json(indent=4) + "\n").encode(config.STR_ENCODE)})
 
 
 class Receiver(AM_Receiver):
@@ -3880,10 +3738,7 @@ class Matchers:
         self.app: SevenDays = app
         self._on_sandbox_options = on_sandbox_options
         self._last_telnet: datetime = datetime.now()
-        self._sandbox_options_active = False
-        self._sandbox_code: str | None = None
-        self._sandbox_section: str | None = None
-        self._sandbox_options: list[SevenDaysSandboxOption] = []
+        self.sandbox = SandboxDump()
         self._sandbox_write_lock = asyncio.Lock()
         self._startup_finished = False
         self._required_platforms: frozenset[NativePlatform] | None = None
@@ -3897,10 +3752,7 @@ class Matchers:
         _register_console_response_matchers(app, self.match_sandbox_options, on_reset=self.reset_console_state)
 
     def reset_console_state(self) -> None:
-        self._sandbox_options_active = False
-        self._sandbox_code = None
-        self._sandbox_section = None
-        self._sandbox_options.clear()
+        self.sandbox.reset()
         if self._on_sandbox_options is not None:
             self._on_sandbox_options(None)
 
@@ -3954,69 +3806,24 @@ class Matchers:
             self.app._telnet_startup_error = line
 
     async def match_sandbox_options(self, line: str) -> None:
-        console_line = _SEVENDAYS_CONSOLE_LINE_PREFIX_RE.sub("", line.strip(), count=1)
-        if match := _SEVENDAYS_SANDBOX_CODE_RE.fullmatch(console_line):
-            self._sandbox_options_active = False
-            self._sandbox_code = match.group("code").strip()
-            self._sandbox_section = None
-            self._sandbox_options = []
-            return
-
-        if _SEVENDAYS_SANDBOX_OPTIONS_RE.fullmatch(console_line):
-            self._sandbox_options_active = True
-            self._sandbox_options = []
-            self._sandbox_section = None
-            return
-
-        if not self._sandbox_options_active:
-            return
-
-        if console_line == _SEVENDAYS_SANDBOX_INVALID_CODE:
-            log.error("7D2D rejected sandbox code for %s: %s", self.app.name, self._sandbox_code)
-            self.reset_console_state()
-            return
-
-        if _SEVENDAYS_GAME_TIME_RE.fullmatch(line.strip()):
-            # The paired gettime reply marks the end of the synchronous options dump.
-            self._sandbox_options_active = False
-            snapshot = SevenDaysSandboxOptionsSnapshot(
-                generated_at=datetime.now().isoformat(timespec="seconds"),
-                sandbox_code=self._sandbox_code,
-                app_version=self.app.cfg.version.display_value if self.app.cfg.version is not None else None,
-                options=tuple(self._sandbox_options),
-            )
-            if self._on_sandbox_options is not None:
-                self._on_sandbox_options(snapshot)
+        line = line.strip()
+        if not self.sandbox.active or not _SEVENDAYS_GAME_TIME_RE.fullmatch(line):
             try:
-                async with self._sandbox_write_lock:
-                    # A cancelled reader must finish its write before a new reader saves.
-                    await run_blocking_cancellable(Event(), self.app.save_sandbox_options_snapshot, snapshot)
+                self.sandbox.consume(_SEVENDAYS_CONSOLE_LINE_PREFIX_RE.sub("", line, count=1))
             except ValueError:
-                log.exception("Unable to save 7D2D sandbox options for %s", self.app.name)
-            return
-
-        if section_match := _SEVENDAYS_SANDBOX_SECTION_RE.fullmatch(console_line):
-            self._sandbox_section = section_match.group("section").strip().title()
-            return
-
-        if option_match := _SEVENDAYS_SANDBOX_OPTION_RE.fullmatch(console_line):
-            try:
-                option = SevenDaysSandboxOption(
-                    section=self._sandbox_section or "Uncategorised",
-                    key=option_match.group("key"),
-                    value_index=int(option_match.group("value_index")),
-                    value_label=option_match.group("value_label"),
-                    default_index=int(option_match.group("default_index")),
-                    default_label=option_match.group("default_label"),
-                )
-            except ValueError:
-                log.exception("Invalid 7D2D sandbox option for %s: %s", self.app.name, line)
                 self.reset_console_state()
-                return
-            self._sandbox_options.append(option)
-        elif console_line.startswith("Option "):
-            log.error("Invalid 7D2D sandbox option for %s: %s", self.app.name, line)
-            self.reset_console_state()
+                log.exception("Invalid 7D2D sandbox reply for %s", self.app.name)
+            return
+
+        snapshot = self.sandbox.finish(self.app.cfg.version)
+        if self._on_sandbox_options is not None:
+            self._on_sandbox_options(snapshot)
+        try:
+            async with self._sandbox_write_lock:
+                # A cancelled reader must finish its write before a new reader saves.
+                await run_blocking_owned(self.app.save_sandbox_options_snapshot, snapshot)
+        except (OSError, ValueError):
+            log.exception("Unable to save 7D2D sandbox options for %s", self.app.name)
 
     async def match_transiant(self, line: str) -> None:
         if match := _SEVENDAYS_TRANSIENT_RE.search(line):
@@ -4354,7 +4161,7 @@ class Provider_Time(AppActivityProvider[SevenDays]):
 
     def _horde_status(self, day: int, hour: int, *, scheduled_day: int | None) -> HordeStatus:
         warning_hour = self._integer_stat("BloodMoonWarning")
-        if _sevendays_version_supports_sandbox_options(self.app.cfg.version):
+        if supports_sandbox(self.app.cfg.version):
             warning_hour = self._sandbox_warning_hour
         scheduled = blood_moon_status(
             day=day, hour=hour, scheduled_day=scheduled_day,
@@ -4486,7 +4293,7 @@ class Provider_Time(AppActivityProvider[SevenDays]):
 
         self.stats[key] = val
         self._stat_updated_at[key] = time.monotonic()
-        if key == "SandboxCode" and _sevendays_version_supports_sandbox_options(self.app.cfg.version):
+        if key == SANDBOX_CODE_KEY and supports_sandbox(self.app.cfg.version):
             code = match.group("value").strip()
             request_expired = (
                 self._sandbox_requested_at is None
@@ -4496,7 +4303,7 @@ class Provider_Time(AppActivityProvider[SevenDays]):
                 self._sandbox_code = code
                 self._sandbox_warning_hour = None
                 self._sandbox_requested_at = time.monotonic()
-                if not await self.app._relay.send(_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS):
+                if not await self.app._relay.send(SANDBOX_COMMANDS):
                     self._sandbox_code = None
                     self._sandbox_requested_at = None
         if not config.SILENT_DEBUG:

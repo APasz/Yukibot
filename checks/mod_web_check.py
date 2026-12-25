@@ -73,6 +73,7 @@ from apps._mod_catalog import (
     ModAction,
     ModSourceKind,
 )
+from apps._sandbox_models import SevenDaysSandboxOption, SevenDaysSandboxOptionsSnapshot
 from apps._steam import steam_update_preset_for_scope
 from apps.factorio.node_api import NodeModUpdateCheckResult, NodeModUpdateStatus
 from apps.minecraft import (
@@ -96,6 +97,7 @@ from apps.minecraft.node_api import (
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from apps.satisfactory.node_api import NodeBlueprintEntry, NodeBlueprintList
+from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from chat_hub import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
     ChatAttachment,
@@ -276,8 +278,6 @@ from web_dash.types import (
     ModWebPageModel,
     ModWebSearchOption,
     ModWebSettingControlKind,
-    ModWebSevenDaysSandboxOptionEntry,
-    ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     RemoteNodeCircuitOpenError,
     _ModWebBadgeSpec,
@@ -15595,319 +15595,61 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual([tab.tab_id for tab in tabs], ["mods", "console"])
 
-    def test_page_tabs_include_hidden_sevendays_sandbox_when_dataset_exists(
-        self,
-    ) -> None:
+    def test_sevendays_sandbox_tab_follows_node_support(self) -> None:
         service = ModWebService()
         model = ModWebPageModel(
-            node_name="yuki",
-            app_name="sevendays_alpha",
-            app_friendly="7D2D Alpha",
-            app_color_hex="#B91C1C",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="sevendays_alpha",
-                app_friendly="7D2D Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version="3.0:259",
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-            app_start_blocked=False,
-            settings=None,
-            console_actions=self._console_action_list(),
-            mods=self._mod_list(app_name="sevendays_alpha", mods=()),
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-            sevendays_sandbox_options=ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=True,
-                options=(
-                    ModWebSevenDaysSandboxOptionEntry(
-                        section="General",
-                        key="BlockDamage",
-                        value_index=10,
-                        value_label="200%",
-                        default_index=7,
-                        default_label="100%",
-                    ),
+            node_name="yuki", app_name="sevendays1", app_scope="sevendays", app_friendly="7D2D", app_color_hex=None,
+            supports_configs=False, config_read_level=Power_Level.user, config_write_level=Power_Level.sudo,
+            configs=ConfigCatalogue(app_name="sevendays1", app_friendly="7D2D", node="yuki", configs=()),
+            saves=None, app_stats=None, app_start_blocked=False, settings=None, console_actions=self._console_action_list(),
+            mods=self._mod_list(app_name="sevendays1", mods=()), download_all_url="/mods/download",
+            download_enabled_url="/mods/download?enabled_only=true", mod_download_urls={},
+        )
+        self.assertEqual([tab.tab_id for tab in service._page_tabs(model)], ["mods", "console"])
+        for state in (
+            NodeSevenDaysSandboxOptionsState(file_exists=False),
+            NodeSevenDaysSandboxOptionsState(file_exists=True, payload=self._sandbox_snapshot()),
+        ):
+            supported = replace(model, sevendays_sandbox_options=state)
+            self.assertEqual([tab.tab_id for tab in service._page_tabs(supported)], ["mods", "sandbox", "console"])
+
+    @staticmethod
+    def _sandbox_snapshot() -> SevenDaysSandboxOptionsSnapshot:
+        return SevenDaysSandboxOptionsSnapshot(
+            schema_version=1, generated_at=datetime(2026, 6, 26), app_version="3.0.1",
+            options=(
+                SevenDaysSandboxOption(
+                    section="General", key="BlockDamage", value_index=10, value_label="200%",
+                    default_index=7, default_label="100%",
+                ),
+                SevenDaysSandboxOption(
+                    section="General", key="Difficulty", value_index=3, value_label="Nomad",
+                    default_index=3, default_label="Nomad",
                 ),
             ),
         )
 
-        tabs = service._page_tabs(model)
-        sandbox_tab = next(tab for tab in tabs if tab.tab_id == "sandbox")
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["mods", "sandbox", "console"])
-        self.assertEqual(
-            service._page_section_badges(
-                model=model,
-                user=ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None),
-                tab=sandbox_tab,
-            ),
-            (),
-        )
-
-    def test_page_tabs_include_sevendays_sandbox_for_supported_version_without_dataset(
-        self,
-    ) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki",
-            app_name="sevendays_alpha",
-            app_friendly="7D2D Alpha",
-            app_color_hex="#B91C1C",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="sevendays_alpha",
-                app_friendly="7D2D Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version="3.0:259",
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-            app_start_blocked=False,
-            settings=None,
-            console_actions=self._console_action_list(),
-            mods=self._mod_list(app_name="sevendays_alpha", mods=()),
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-            sevendays_sandbox_options=ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=False,
-            ),
-        )
-
-        tabs = service._page_tabs(model)
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["mods", "sandbox", "console"])
-
-    def test_page_tabs_include_sevendays_sandbox_when_only_snapshot_version_is_available(
-        self,
-    ) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki",
-            app_name="sevendays_alpha",
-            app_friendly="7D2D Alpha",
-            app_color_hex="#B91C1C",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="sevendays_alpha",
-                app_friendly="7D2D Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-            console_actions=self._console_action_list(),
-            mods=self._mod_list(app_name="sevendays_alpha", mods=()),
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-            sevendays_sandbox_options=ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=True,
-                app_version="3.0:259",
-            ),
-        )
-
-        tabs = service._page_tabs(model)
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["mods", "sandbox", "console"])
-
-    def test_page_tabs_include_sevendays_sandbox_when_scope_is_explicit(self) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki",
-            app_name="sevendays1",
-            app_friendly="7D2D-1",
-            app_color_hex="#B91C1C",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(app_name="sevendays1", app_friendly="7D2D-1", node="yuki", configs=()),
-            saves=None,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version="3.0.0:259",
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-            app_start_blocked=False,
-            settings=None,
-            console_actions=self._console_action_list(),
-            app_scope="sevendays",
-            mods=self._mod_list(app_name="sevendays1", mods=()),
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-            sevendays_sandbox_options=ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=True,
-                app_version="3.0.0:259",
-            ),
-        )
-
-        tabs = service._page_tabs(model)
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["mods", "sandbox", "console"])
-
-    def test_page_tabs_omit_sevendays_sandbox_below_supported_build(self) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki",
-            app_name="sevendays_alpha",
-            app_friendly="7D2D Alpha",
-            app_color_hex="#B91C1C",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="sevendays_alpha",
-                app_friendly="7D2D Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version="3.0:258",
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-            app_start_blocked=False,
-            settings=None,
-            console_actions=self._console_action_list(),
-            mods=self._mod_list(app_name="sevendays_alpha", mods=()),
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-            sevendays_sandbox_options=ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=True,
-            ),
-        )
-
-        tabs = service._page_tabs(model)
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["mods", "console"])
-
-    def test_sevendays_sandbox_options_markup_groups_options(self) -> None:
-        markup = ModWebService._sevendays_sandbox_options_markup(
-            ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=True,
-                options=(
-                    ModWebSevenDaysSandboxOptionEntry(
-                        section="General",
-                        key="BlockDamage",
-                        value_index=10,
-                        value_label="200%",
-                        default_index=7,
-                        default_label="100%",
-                    ),
-                ),
-            )
-        )
-
+    def test_sevendays_sandbox_options_markup_groups_options_and_hides_matching_defaults(self) -> None:
+        markup = ModWebService._sevendays_sandbox_options_markup(self._sandbox_snapshot())
         self.assertIn("General", markup)
         self.assertIn("BlockDamage", markup)
         self.assertIn("200%", markup)
         self.assertIn("Default · 100%", markup)
         self.assertNotIn("Current index", markup)
         self.assertNotIn("10/200%", markup)
-
-    def test_sevendays_sandbox_options_markup_hides_matching_defaults(self) -> None:
-        markup = ModWebService._sevendays_sandbox_options_markup(
-            ModWebSevenDaysSandboxOptionsSummary(
-                data_path=".yukibot/sandbox_options.json",
-                file_exists=True,
-                options=(
-                    ModWebSevenDaysSandboxOptionEntry(
-                        section="General",
-                        key="Difficulty",
-                        value_index=3,
-                        value_label="Nomad",
-                        default_index=3,
-                        default_label="Nomad",
-                    ),
-                ),
-            )
-        )
-
         self.assertIn("Nomad", markup)
-        self.assertNotIn("Default ·", markup)
+        self.assertNotIn("Default · Nomad", markup)
 
     def test_render_sevendays_sandbox_options_section_allows_no_header_description(self) -> None:
-        service = ModWebService()
         ui = MagicMock()
-        summary = ModWebSevenDaysSandboxOptionsSummary(
-            data_path=".yukibot/sandbox_options.json",
-            file_exists=True,
-            options=(
-                ModWebSevenDaysSandboxOptionEntry(
-                    section="General",
-                    key="BlockDamage",
-                    value_index=10,
-                    value_label="200%",
-                    default_index=7,
-                    default_label="100%",
-                ),
-            ),
-        )
-
-        service._render_sevendays_sandbox_options_section(
+        summary = NodeSevenDaysSandboxOptionsState(file_exists=True, payload=self._sandbox_snapshot())
+        ModWebService()._render_sevendays_sandbox_options_section(
             ui=cast(ModWebUi, ui),
-            model=cast(
-                ModWebBasePageModel,
-                cast(object, SimpleNamespace(sevendays_sandbox_options=summary)),
-            ),
+            model=cast(ModWebBasePageModel, cast(object, SimpleNamespace(sevendays_sandbox_options=summary))),
             user=cast(ModWebUser, object()),
             tab=cast(ModWebAppTabDefinition, object()),
         )
-
-        ui.label.assert_called_once_with("1 settings in 1 categories")
+        ui.label.assert_any_call("2 settings in 1 category")
         ui.html.assert_called_once()
 
     def test_minecraft_recipe_summary_reads_persisted_recipe_book(self) -> None:

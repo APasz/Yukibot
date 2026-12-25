@@ -10,6 +10,7 @@ from apps._app import App
 from apps._names import NameGroup, name_groups_from_mapping
 from apps.factorio.node_api import NodeFactorioGenerationState
 from apps.satisfactory.node_api import NodeBlueprintList
+from apps.sevendays.node_api import SANDBOX_OPTIONS_ROUTE, NodeSevenDaysSandboxOptionsState
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
@@ -147,6 +148,11 @@ class HttpNodeAppAccess:
                 url=error.url, status_code=404, detail=f"Unknown app: {self._app_name}"
             ) from error
         return NodeAppEntry.from_mapping(payload)
+
+    async def sandbox(self) -> NodeSevenDaysSandboxOptionsState:
+        return NodeSevenDaysSandboxOptionsState.model_validate(
+            await self._read(SANDBOX_OPTIONS_ROUTE, NodeApiScope.MODS_READ)
+        )
 
     async def mods(self) -> NodeModList:
         return NodeModList.from_mapping(

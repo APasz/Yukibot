@@ -116,7 +116,6 @@ from .types import (
     ModWebOverviewPageModel,
     ModWebPageModel,
     ModWebSearchOption,
-    ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     RemoteChatBrokerEvent,
     _ModWebBadgeSpec,
@@ -1014,11 +1013,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_setting_list_async"]
     ) -> Callable[..., Awaitable[NodeSettingList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_sevendays_sandbox_options_summary_async"]
-    ) -> Callable[..., Awaitable[ModWebSevenDaysSandboxOptionsSummary]]: ...
 
     @overload
     def __getattr__(

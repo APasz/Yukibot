@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,11 +15,9 @@ from .types import (
 )
 from .utils import _resolve_app_scope
 
-_VERSION_TOKEN_RE: re.Pattern[str] = re.compile(r"\d+|[A-Za-z]+")
 _MINECRAFT_APP_SCOPE = "minecraft"
 _FACTORIO_APP_SCOPE = "factorio"
 _SEVENDAYS_APP_SCOPE = "sevendays"
-_SEVENDAYS_SANDBOX_OPTIONS_MIN_VERSION_TEXT = "3.0.259"
 _KUBEJS_MOD_BASE_NAME = "kubejs"
 _KUBEJS_LOADER_TOKENS: frozenset[str] = frozenset({"forge", "fabric", "quilt", "neoforge"})
 _KUBEJS_RECIPE_ADDON_LABELS: dict[str, str] = {
@@ -137,15 +134,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
             enabled_mod_names = ()
         return ModWebAppTabContext(
             app_name=model.app_name,
-            app_version=(
-                model.app_stats.version
-                if model.app_stats is not None and model.app_stats.version is not None
-                else (
-                    None
-                    if model.sevendays_sandbox_options is None
-                    else model.sevendays_sandbox_options.app_version
-                )
-            ),
             app_scope=model.app_scope,
             enabled_mod_names=enabled_mod_names,
             supports_blueprints=model.blueprints is not None,
@@ -171,13 +159,7 @@ class ModWebTabsMixin(ModWebServiceSupport):
 
     @classmethod
     def _sevendays_sandbox_options_tab_available(cls, context: ModWebAppTabContext) -> bool:
-        if not context.supports_sevendays_sandbox_options:
-            return False
-        if not cls._app_scope_matches(context, _SEVENDAYS_APP_SCOPE):
-            return False
-        if context.app_version is None:
-            return False
-        return cls._app_version_is_at_least(context.app_version, _SEVENDAYS_SANDBOX_OPTIONS_MIN_VERSION_TEXT)
+        return context.supports_sevendays_sandbox_options and cls._app_scope_matches(context, _SEVENDAYS_APP_SCOPE)
 
     @classmethod
     def _has_enabled_kubejs(cls, context: ModWebAppTabContext) -> bool:
@@ -265,50 +247,3 @@ class ModWebTabsMixin(ModWebServiceSupport):
                 ),
             )
         )
-
-    @classmethod
-    def _app_version_is_at_least(cls, current_version: str, minimum_version: str) -> bool:
-        current_tokens: tuple[str, ...] = cls._version_tokens(current_version)
-        minimum_tokens: tuple[str, ...] = cls._version_tokens(minimum_version)
-        for current_token, minimum_token in zip(current_tokens, minimum_tokens, strict=False):
-            comparison: int = cls._compare_version_tokens(current_token, minimum_token)
-            if comparison > 0:
-                return True
-            if comparison < 0:
-                return False
-        return len(current_tokens) >= len(minimum_tokens)
-
-    @staticmethod
-    def _version_tokens(version_text: str) -> tuple[str, ...]:
-        stripped_text: str = version_text.strip()
-        if not stripped_text:
-            return ()
-        matched_tokens: tuple[str, ...] = tuple(_VERSION_TOKEN_RE.findall(stripped_text))
-        if matched_tokens:
-            return ModWebTabsMixin._normalised_version_tokens(stripped_text, matched_tokens)
-        return (stripped_text.casefold(),)
-
-    @staticmethod
-    def _normalised_version_tokens(version_text: str, tokens: tuple[str, ...]) -> tuple[str, ...]:
-        if ":" not in version_text or len(tokens) < 4 or not all(token.isdigit() for token in tokens):
-            return tokens
-        normalised_tokens: list[str] = list(tokens)
-        build_prefix_index = len(normalised_tokens) - 2
-        if normalised_tokens[build_prefix_index] != "0":
-            return tokens
-        del normalised_tokens[build_prefix_index]
-        return tuple(normalised_tokens)
-
-    @staticmethod
-    def _compare_version_tokens(current_token: str, minimum_token: str) -> int:
-        current_is_digit: bool = current_token.isdigit()
-        minimum_is_digit: bool = minimum_token.isdigit()
-        if current_is_digit and minimum_is_digit:
-            current_value: int = int(current_token)
-            minimum_value: int = int(minimum_token)
-            return (current_value > minimum_value) - (current_value < minimum_value)
-        if current_is_digit != minimum_is_digit:
-            return 1 if current_is_digit else -1
-        current_text: str = current_token.casefold()
-        minimum_text: str = minimum_token.casefold()
-        return (current_text > minimum_text) - (current_text < minimum_text)

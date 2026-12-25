@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+from apps._sandbox_models import SevenDaysSandboxOption, SevenDaysSandboxOptionsSnapshot
+
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import ModWebUser, escape
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebAppTabDefinition,
     ModWebBasePageModel,
-    ModWebSevenDaysSandboxOptionEntry,
-    ModWebSevenDaysSandboxOptionsSummary,
     _ModWebBadgeSpec,
 )
 
@@ -54,7 +54,8 @@ class ModWebAppPageSevenDaysMixin(ModWebServiceSupport):
                 detail_text=summary.load_error,
             )
             return
-        if not summary.options:
+        snapshot = summary.payload
+        if snapshot is None:
             self._render_flat_tab_empty_state(
                 ui=ui,
                 title="Sandbox settings",
@@ -63,8 +64,8 @@ class ModWebAppPageSevenDaysMixin(ModWebServiceSupport):
             )
             return
 
-        option_count = len(summary.options)
-        section_count = len({option.section.casefold() for option in summary.options})
+        option_count = len(snapshot.options)
+        section_count = len({option.section.casefold() for option in snapshot.options})
         with ui.card().classes(self._flat_tab_card_classes()):
             with ui.column().classes(self._tab_section_body_classes()):
                 self._render_flat_tab_header(
@@ -72,22 +73,19 @@ class ModWebAppPageSevenDaysMixin(ModWebServiceSupport):
                     title="Sandbox settings",
                     description=None,
                 )
-                ui.label(f"{option_count} settings in {section_count} categories").classes("mod-subtitle text-sm")
-                if summary.sandbox_code is not None or summary.generated_at is not None:
-                    with ui.element("div").classes("grid grid-cols-1 md:grid-cols-2 gap-3 w-full"):
-                        if summary.sandbox_code is not None:
-                            self._render_sevendays_sandbox_summary_value(
-                                ui=ui,
-                                label="Sandbox code",
-                                value=summary.sandbox_code,
-                            )
-                        if summary.generated_at is not None:
-                            self._render_sevendays_sandbox_summary_value(
-                                ui=ui,
-                                label="Last updated",
-                                value=summary.generated_at,
-                            )
-        ui.html(self._sevendays_sandbox_options_markup(summary)).classes("w-full")
+                ui.label(
+                    f"{option_count} {'setting' if option_count == 1 else 'settings'} in "
+                    f"{section_count} {'category' if section_count == 1 else 'categories'}"
+                ).classes("mod-subtitle text-sm")
+                with ui.element("div").classes("grid grid-cols-1 md:grid-cols-2 gap-3 w-full"):
+                    if snapshot.sandbox_code is not None:
+                        self._render_sevendays_sandbox_summary_value(
+                            ui=ui, label="Sandbox code", value=snapshot.sandbox_code,
+                        )
+                    self._render_sevendays_sandbox_summary_value(
+                        ui=ui, label="Last updated", value=snapshot.generated_at.isoformat(),
+                    )
+        ui.html(self._sevendays_sandbox_options_markup(snapshot)).classes("w-full")
 
     @staticmethod
     def _render_sevendays_sandbox_summary_value(*, ui: ModWebUi, label: str, value: str) -> None:
@@ -97,28 +95,11 @@ class ModWebAppPageSevenDaysMixin(ModWebServiceSupport):
                 ui.label(value).classes("text-sm font-black mod-title-small break-all")
 
     @classmethod
-    def _sevendays_sandbox_options_markup(cls, summary: ModWebSevenDaysSandboxOptionsSummary | None) -> str:
-        if summary is None:
-            return (
-                '<div class="mod-card mod-card-empty mod-card-plain">'
-                '<div class="mod-subtitle">Sandbox option data is not available for this node yet.</div>'
-                "</div>"
-            )
-        if summary.load_error is not None:
-            return (
-                '<div class="mod-card mod-card-empty mod-card-plain">'
-                '<div class="mod-subtitle">Sandbox option data could not be loaded.</div>'
-                f'<div class="mod-subtitle">{escape(summary.load_error)}</div>'
-                "</div>"
-            )
-        if not summary.options:
-            return (
-                '<div class="mod-card mod-card-empty mod-card-plain">'
-                '<div class="mod-subtitle">No sandbox options have been parsed yet.</div>'
-                "</div>"
-            )
-        grouped_options: dict[str, list[ModWebSevenDaysSandboxOptionEntry]] = {}
-        for option in summary.options:
+    def _sevendays_sandbox_options_markup(cls, snapshot: SevenDaysSandboxOptionsSnapshot) -> str:
+        if not snapshot.options:
+            return '<div class="mod-subtitle">No sandbox options were reported.</div>'
+        grouped_options: dict[str, list[SevenDaysSandboxOption]] = {}
+        for option in snapshot.options:
             grouped_options.setdefault(option.section, []).append(option)
         section_markup = "".join(
             cls._sevendays_sandbox_option_section_markup(section=section, options=tuple(options))
@@ -130,7 +111,7 @@ class ModWebAppPageSevenDaysMixin(ModWebServiceSupport):
     def _sevendays_sandbox_option_section_markup(
         *,
         section: str,
-        options: tuple[ModWebSevenDaysSandboxOptionEntry, ...],
+        options: tuple[SevenDaysSandboxOption, ...],
     ) -> str:
         rows = "".join(
             (

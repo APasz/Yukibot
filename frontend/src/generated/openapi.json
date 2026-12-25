@@ -2787,6 +2787,177 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/sandbox": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Sandbox",
+        "operationId": "workspace_sandbox",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSandbox"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/sandbox/code": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Sandbox Code",
+        "operationId": "workspace_sandbox_code",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxCodeSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Save Sandbox Code",
+        "operationId": "save_sandbox_code",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxCodeEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxCodeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsBadRequest"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/settings": {
       "get": {
         "tags": [
@@ -17527,6 +17698,57 @@
         ],
         "title": "RoundingUnit"
       },
+      "SandboxCodeEdit": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "code"
+        ],
+        "title": "SandboxCodeEdit"
+      },
+      "SandboxCodeSettings": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "title": "Can Edit"
+          },
+          "settings_pending": {
+            "type": "boolean",
+            "title": "Settings Pending"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "code",
+          "can_edit",
+          "settings_pending"
+        ],
+        "title": "SandboxCodeSettings",
+        "description": "The saved code, independent of the last complete console reply."
+      },
       "SaveAction": {
         "type": "string",
         "enum": [
@@ -18717,6 +18939,100 @@
         ],
         "title": "SettingsEdit",
         "description": "Save changed inputs together, or explicitly reload the caller's settings from disk."
+      },
+      "SevenDaysSandboxOption": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Section"
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Key"
+          },
+          "value_index": {
+            "type": "integer",
+            "title": "Value Index"
+          },
+          "value_label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Value Label"
+          },
+          "default_index": {
+            "type": "integer",
+            "title": "Default Index"
+          },
+          "default_label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Default Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "key",
+          "value_index",
+          "value_label",
+          "default_index",
+          "default_label"
+        ],
+        "title": "SevenDaysSandboxOption"
+      },
+      "SevenDaysSandboxOptionsSnapshot": {
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Schema Version"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "sandbox_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Code"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/SevenDaysSandboxOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "options"
+        ],
+        "title": "SevenDaysSandboxOptionsSnapshot"
       },
       "SiblingCondition": {
         "properties": {
@@ -21044,6 +21360,49 @@
           "kill"
         ],
         "title": "WorkspaceRuntime"
+      },
+      "WorkspaceSandbox": {
+        "properties": {
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SevenDaysSandboxOptionsSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "load_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Error"
+          },
+          "refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsoleCommand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshot",
+          "load_error",
+          "refresh"
+        ],
+        "title": "WorkspaceSandbox"
       },
       "WorkspaceSection": {
         "type": "string",

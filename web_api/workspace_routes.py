@@ -12,6 +12,7 @@ from fastapi.responses import (
 )
 
 from apps._logs import LogListing, LogPreview
+from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from node_api.logs import LogArchive, LogId
 from apps._setting_metadata import SettingsBadRequest
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
@@ -32,6 +33,7 @@ from .workspace_shell import (
     ConsoleConfiguration,
     ConsoleResult,
     SettingReveal,
+    WorkspaceSandbox,
     WorkspaceShell,
 )
 
@@ -91,6 +93,23 @@ def create_workspace_router(
     async def events(request: Request, node_name: str, app_name: str) -> StreamingResponse:
         user, node = await service().workspace_access(request, node_name)
         return event_stream(service().workspace_events(request, user, node, app_name))
+
+    @router.get(prefix + "/sandbox", operation_id="workspace_sandbox")
+    async def sandbox(request: Request, node_name: str, app_name: str) -> WorkspaceSandbox:
+        return await service().workspace_sandbox(request, node_name, app_name)
+
+    @router.get(prefix + "/sandbox/code", operation_id="workspace_sandbox_code")
+    async def sandbox_code(request: Request, node_name: str, app_name: str) -> SandboxCodeSettings:
+        return await service().sandbox_code(request, node_name, app_name)
+
+    @router.post(
+        prefix + "/sandbox/code", operation_id="save_sandbox_code", dependencies=[Depends(require_same_origin)],
+        responses={400: {"model": SettingsBadRequest}},
+    )
+    async def save_sandbox_code(
+        request: Request, node_name: str, app_name: str, payload: SandboxCodeEdit,
+    ) -> SandboxCodeSettings:
+        return await service().sandbox_code(request, node_name, app_name, payload)
 
     @router.get(prefix + "/settings", operation_id="workspace_settings")
     async def settings(request: Request, node_name: str, app_name: str) -> AppSettings:
