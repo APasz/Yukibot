@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintFileEntry
     from apps._config_models import ConfigDocument
     from apps._mod_workspace import ModCatalogue
+    from apps._names import NameGroupEntry
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
@@ -723,6 +724,249 @@ def _save_row(name: str, *, world: str | None = None, terrain: bool = False, con
         actions=(SaveAction.DOWNLOAD,) if terrain or configured else tuple(SaveAction),
         disabled={SaveAction.DELETE: "Protected by the current selection."} if terrain or configured else {},
     )
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280])
+def test_names_edit_and_review(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._names import NameGroupError, NodeNameGroupUpdate
+    from checks.storage_helpers import name_group
+    from web_api.workspace_shell import WorkspaceNames
+
+    page.set_viewport_size({"width": width, "height": 920})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    group = name_group(
+        "rebirth:RandomNamesGroup1", "Rebirth Light · Zombies", ("Ada", "Bob", "Ada"),
+        supports_commas=False, allow_empty=False, restart_required=True,
+    )
+    eko = name_group("eko:custom", "Eko’s Familiar Foes · Zombies and animals", ("Smith, Alex",))
+    broken = NameGroupError(group_id="missing", label="Missing", source_path="test.xml", load_error="Broken file")
+    writes: list[NodeNameGroupUpdate] = []
+
+    def catalogue(route: Route) -> None:
+        data = WorkspaceNames(
+            groups=(group, eko, broken), can_read=True, can_write=True, download_filename="outdoor-names.zip",
+        )
+        route.fulfill(json=data.model_dump(mode="json"))
+
+    def save(route: Route) -> None:
+        nonlocal group
+        writes.append(NodeNameGroupUpdate.model_validate(route.request.post_data_json))
+        if len(writes) == 1:
+            group = group.model_copy(update={"names": ("New on disk",), "revision": "b" * 64})
+            route.fulfill(status=409, json={"detail": "Names changed"})
+        else:
+            group = group.model_copy(update={
+                "names": ("Ada", "Bob", "Ada", "Doe Alex"), "revision": "c" * 64, "warning": "Check the pack.",
+            })
+            route.fulfill(json=group.model_dump(mode="json"))
+
+    page.route("**/outdoor/names", catalogue)
+    page.route("**/outdoor/names/*", save)
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=names")
+    panel = page.locator("#app-names-panel")
+    raw = panel.get_by_role("textbox", name="Raw names")
+    save_button = panel.get_by_role("button", name="Save group")
+    picker = panel.get_by_role("combobox", name="Name group")
+
+    def choose(entry: NameGroupEntry) -> None:
+        if picker.is_visible():
+            picker.select_option(entry.group_id)
+        else:
+            panel.get_by_role("button", name=entry.label, exact=True).click()
+
+    ada = panel.get_by_role("button", name="Ada", exact=True)
+    expect(ada).to_have_count(2)
+    expect(panel.get_by_role("link", name="Download ZIP")).to_have_attribute("download", "outdoor-names.zip")
+    ada.last.click()
+    panel.get_by_role("searchbox").fill("Bob")
+    expect(panel.get_by_text("1 selected", exact=True).locator("..")).to_contain_text("1 hidden")
+    panel.get_by_role("searchbox").clear()
+    panel.get_by_role("button", name="Remove selected").click()
+    expect(ada).to_have_count(1)
+    panel.get_by_role("button", name="Discard").click()
+    expect(ada).to_have_count(2)
+    entry = panel.get_by_placeholder("Add a name")
+    entry.fill("Doe\t, Alex")
+    expect(panel.get_by_role("alert")).to_contain_text("control characters")
+    expect(panel.get_by_role("button", name="Add", exact=True)).to_be_disabled()
+    expect(save_button).to_be_disabled()
+    entry.fill("Doe, Alex")
+    entry.press("Enter")
+    panel.get_by_role("button", name="Raw text").click()
+    text = 'Ada\nBob\nAda\n"Doe, Alex"'
+    expect(raw).to_have_value(text)
+    if width >= 1000:
+        match = panel.get_by_role("button", name="Locate Ada in raw text")
+        match.click()
+        match.click()
+        expect(panel.get_by_text("Line 3", exact=False)).to_contain_text("Match 2 of 2")
+        page.set_viewport_size({"width": 390, "height": 900})
+        expect(match).to_have_count(0)
+        assert raw.evaluate("field => field.selectionStart") == 8
+        page.set_viewport_size({"width": width, "height": 920})
+        expect(match).to_be_visible()
+        raw.fill("A" * 256 + ", Bob\nAda")
+        panel.get_by_role("button", name="Locate Bob in raw text").click()
+        assert raw.evaluate("field => field.scrollLeft + field.clientWidth >= field.scrollWidth")
+        match.click()
+        assert raw.evaluate("field => field.scrollLeft") == 0
+    else:
+        expect(panel.get_by_text("Live mosaic")).to_have_count(0)
+    raw.fill("")
+    expect(save_button).to_be_disabled()
+    expect(panel.get_by_text("Keep at least one name", exact=False)).to_be_visible()
+    raw.fill(text)
+    choose(broken)
+    expect(panel.get_by_role("alert")).to_have_text(broken.load_error)
+    choose(eko)
+    expect(raw).to_have_value('"Smith, Alex"')
+    raw.fill("Temporary draft")
+    choose(group)
+    expect(raw).to_have_value(text)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    save_button.click()
+    panel.get_by_role("button", name="Review changes").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_label("Latest saved names")).to_have_value("New on disk")
+    expect(dialog.get_by_label("Your draft")).to_have_value(text)
+    dialog.get_by_role("button", name="Keep draft").click()
+    expect(raw).to_have_value(text)
+    assert len(writes) == 1
+    save_button.click()
+    expect(raw).to_have_value("Ada\nBob\nAda\nDoe Alex")
+    expect(panel.get_by_text("Check the pack.")).to_be_visible()
+    assert [edit.expected_revision for edit in writes] == ["a" * 64, "b" * 64]
+    assert all(edit.names == ("Ada", "Bob", "Ada", "Doe, Alex") for edit in writes)
+    choose(eko)
+    expect(raw).to_have_value("Temporary draft")
+    assert not errors
+
+
+def test_names_preserve_drafts_across_pages_tabs_and_failed_reads(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.storage_helpers import name_group
+    from web_api.workspace_shell import WorkspaceNames
+
+    group = name_group("custom", "Villager Names", tuple(f"Name {i}" for i in range(2000)))
+    data = WorkspaceNames(groups=(group,), can_read=True, can_write=True, download_filename=None)
+    page.route("**/minecraft/names", lambda route: route.fulfill(json=data.model_dump(mode="json")))
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=names")
+    panel = page.locator("#app-names-panel")
+    panel.get_by_role("button", name="Name 0", exact=True).click()
+    expect(panel.locator(".chip")).to_have_count(32)
+    panel.get_by_role("button", name="Next page").click()
+    expect(panel.get_by_text("1 selected", exact=True).locator("..")).to_contain_text("1 hidden")
+    panel.get_by_role("button", name="Name 32", exact=True).click()
+    panel.get_by_role("button", name="Remove selected").click()
+    panel.get_by_role("button", name="Raw text").click()
+    raw = panel.get_by_label("Raw names")
+    expect(raw).to_have_value("\n".join(name for i, name in enumerate(group.names) if i not in {0, 32}))
+    raw.evaluate("field => { field.setSelectionRange(400, 405); field.scrollTop = 828 }")
+    panel.get_by_role("button", name="Mosaic").click()
+    panel.get_by_role("button", name="Raw text").click()
+    assert raw.evaluate("field => [field.selectionStart, field.selectionEnd, field.scrollTop]") == [400, 405, 828]
+    raw.fill('"Unfinished')
+    expect(panel.get_by_role("button", name="Mosaic")).to_be_disabled()
+    page.get_by_role("tab", name="Console").click()
+    page.route("**/minecraft/names", lambda route: route.fulfill(status=503), times=1)
+    with page.expect_response("**/minecraft/names"):
+        page.get_by_role("tab", name="Names").click()
+    expect(raw).to_have_value('"Unfinished')
+    raw.press("End")
+    raw.press_sequentially('"')
+    save = panel.get_by_role("button", name="Save group")
+    expect(save).to_be_disabled()
+    panel.get_by_role("button", name="Refresh names").click()
+    expect(save).to_be_enabled()
+    expect(raw).to_have_value('"Unfinished"')
+    data = data.model_copy(update={"can_write": False})
+    page.route("**/minecraft/names/custom", lambda route: route.fulfill(status=403))
+    save.click()
+    expect(raw).not_to_be_editable()
+    expect(raw).to_have_value('"Unfinished"')
+    expect(save).to_have_count(0)
+    data = data.model_copy(update={"can_read": False, "can_write": False, "groups": ()})
+    panel.get_by_role("button", name="Refresh names").click()
+    expect(raw).to_have_count(0)
+    expect(panel).not_to_contain_text("Unfinished")
+
+
+def test_names_recover_unavailable_draft_and_close_review_on_back(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._names import NameGroupError
+    from checks.storage_helpers import name_group
+    from web_api.workspace_shell import WorkspaceNames
+
+    group = name_group("first", "Zombies", ("Ada",))
+    sibling = name_group("other", "Feral", ("Bob",))
+    broken = NameGroupError(
+        group_id=group.group_id, label=group.label, source_path=group.source_path, load_error="Broken file",
+    )
+    data = WorkspaceNames(groups=(group, sibling), can_read=True, can_write=True, download_filename=None)
+    page.route("**/outdoor/names", lambda route: route.fulfill(json=data.model_dump(mode="json")))
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=console")
+    page.get_by_role("tab", name="Names").click()
+    panel = page.locator("#app-names-panel")
+    panel.get_by_role("button", name="Raw text").click()
+    raw = panel.get_by_label("Raw names")
+    raw.fill("Local edit")
+    data = data.model_copy(update={"groups": (broken, sibling)})
+    panel.get_by_role("button", name="Refresh names").click()
+    recovery = panel.get_by_label("Unsaved draft")
+    expect(recovery).to_have_value("Local edit")
+    expect(recovery).not_to_be_editable()
+    expect(panel.get_by_role("button", name="Save group")).to_have_count(0)
+    data = data.model_copy(update={"groups": (sibling,)})
+    panel.get_by_role("button", name="Retry group").click()
+    expect(panel.get_by_role("alert")).to_contain_text("no longer available")
+    expect(recovery).to_have_value("Local edit")
+    latest = name_group(group.group_id, group.label, ("New on disk",), revision="b" * 64)
+    data = data.model_copy(update={"groups": (latest, sibling)})
+    panel.get_by_role("button", name="Retry group").click()
+    review = panel.get_by_role("button", name="Review changes")
+    review.click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_label("Your draft")).to_have_value("Local edit")
+    page.go_back()
+    expect(page.locator("dialog:modal")).to_have_count(0)
+    page.get_by_role("tab", name="Names").click()
+    review.click()
+    dialog.get_by_role("button", name="Discard draft").click()
+    expect(raw).to_have_value("New on disk")
+
+
+def test_names_download_only_and_read_only(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.storage_helpers import name_group
+    from web_api.workspace_shell import WorkspaceNames
+
+    data = WorkspaceNames(groups=(), can_read=False, can_write=False, download_filename="outdoor-names.zip")
+    page.route("**/names", lambda route: route.fulfill(json=data.model_dump(mode="json")))
+    page.set_viewport_size({"width": 490, "height": 820})
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=names")
+    tabs = page.get_by_role("tablist", name="App sections")
+    assert tabs.evaluate("list => [...list.children].every(tab => tab.scrollWidth <= tab.clientWidth)")
+    panel = page.locator("#app-names-panel")
+    link = panel.get_by_role("link", name="Download ZIP")
+    with page.expect_download() as download:
+        link.click()
+    assert download.value.suggested_filename == "outdoor-names.zip"
+    assert download.value.path().read_bytes() == b"saved"
+    expect(panel.get_by_role("button", name="Raw text")).to_have_count(0)
+    group = name_group("villagernames:custom", "Villager Names · Custom names", ("Ada",))
+    data = WorkspaceNames(groups=(group,), can_read=True, can_write=False, download_filename=None)
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=names")
+    panel.get_by_role("button", name="Raw text").click()
+    expect(panel.get_by_label("Raw names")).not_to_be_editable()
+    expect(panel.get_by_label("Name groups")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Save group")).to_have_count(0)
+    expect(link).to_have_count(0)
 
 
 def _blueprint_file(name: str) -> NodeBlueprintFileEntry:
@@ -4433,7 +4677,7 @@ def test_sandbox_visitor_reads_only_the_capture(workspace_preview: str, page: Pa
     def visitor(route: Route) -> None:
         response = route.fetch()
         config = response.json()
-        config["tabs"] = [tab for tab in config["tabs"] if tab["id"] in {"mods", "map", "sandbox", "chat"}]
+        config["tabs"] = [tab for tab in config["tabs"] if tab["id"] in {"mods", "map", "sandbox", "names", "chat"}]
         route.fulfill(response=response, json=config)
 
     requests: list[str] = []
@@ -4489,7 +4733,7 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         )
         page.goto(f"{workspace_preview}/?app_name=outdoor&tab=map")
         expect(page.get_by_role("tablist", name="App sections").get_by_role("tab")).to_have_text(
-            ["Mods", "Map", "Sandbox", "Settings", "Saves", "Configs", "Console", "Chat"]
+            ["Mods", "Map", "Sandbox", "Names", "Settings", "Saves", "Configs", "Console", "Chat"]
         )
         button("Fullscreen").click()
         expect(button("Exit fullscreen")).to_be_visible()
@@ -4659,6 +4903,7 @@ def _serve_preview(port: int) -> None:
     from web_api.home_models import HomeAvailability
     from checks.mod_workspace_check import export_workspace, install_export, local_workspace
     from web_api.mod_routes import create_mod_router
+    from web_api.name_routes import create_name_router
     from web_api.properties_routes import create_properties_router
     from web_api.workspace_routes import create_workspace_router
     from web_api.workspace_shell import ConsoleConnection
@@ -4715,6 +4960,7 @@ def _serve_preview(port: int) -> None:
     app.include_router(create_workspace_router(service))
     app.include_router(create_properties_router(service))
     app.include_router(create_mod_router(service))
+    app.include_router(create_name_router(service))
     service._require_http_user = Mock(return_value=user)
     service._remote_node_link = Mock(return_value=node)
     output_only = replace(
@@ -4732,8 +4978,8 @@ def _serve_preview(port: int) -> None:
     )
     with TemporaryDirectory() as map_root:
         properties = settings_node.build_property_entry(workspace_map_app(Path(map_root)))
-        outdoor = replace(properties, name="outdoor", node=node.node_name)
-    minecraft = replace(editable, name="minecraft", scope="minecraft")
+        outdoor = replace(properties, name="outdoor", node=node.node_name, supports_names=True)
+    minecraft = replace(editable, name="minecraft", scope="minecraft", supports_names=True)
     ets = replace(entry, name="ets", scope="ets")
     factory = replace(
         editable, name="factory", scope="satisfactory", friendly="Prime",
@@ -4957,11 +5203,16 @@ def _serve_preview(port: int) -> None:
         )
     ]
 
-    async def stream_logs(
-        *, path: str, json_payload: object, **_kwargs: object
+    async def stream_file(
+        *, path: str, json_payload: object = None, **_kwargs: object
     ) -> StreamingResponse:
         from node_api.logs import LogArchive
 
+        if path.endswith("/names/download"):
+            return StreamingResponse(
+                iter([b"saved"]), media_type="application/zip",
+                headers={"Content-Disposition": "attachment; filename=outdoor-names.zip"},
+            )
         if path.endswith("/mods/archive"):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=local_api), base_url="http://node") as client:
                 response = await client.post("/api/node" + path, json=json_payload)
@@ -4976,7 +5227,7 @@ def _serve_preview(port: int) -> None:
             headers={"Content-Disposition": "attachment; filename=logs.zip"},
         )
 
-    service._remote_stream_response_async = AsyncMock(side_effect=stream_logs)
+    service._remote_stream_response_async = AsyncMock(side_effect=stream_file)
 
     async def profiles(
         *, path: str, json_payload: object = None, **_kwargs: object

@@ -12,6 +12,7 @@ export const tabIcons = {
   mods: 'package',
   map: 'map',
   sandbox: 'gamepad',
+  names: 'tag',
   settings: 'settings',
   saves: 'save',
   blueprints: 'layout',

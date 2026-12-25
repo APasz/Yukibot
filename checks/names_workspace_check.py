@@ -19,6 +19,7 @@ from web_api.workspace_shell import WorkspaceNames
 from web_dash.node_transport import NodeHttpError
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
+from web_dash.workspace import workspace_tabs
 
 _PATH = f"{BASE}/names"
 _ENTRY = NodeAppEntry(
@@ -26,6 +27,13 @@ _ENTRY = NodeAppEntry(
     supports_mods=True, supports_configs=True, supports_names=True,
     config_read_level=Power_Level.user, config_write_level=Power_Level.sudo,
 )
+
+
+def test_names_tab_requires_a_readable_group_or_client_archive() -> None:
+    minecraft = replace(_ENTRY, scope="minecraft")
+    assert "names" not in {tab.id for tab in workspace_tabs(minecraft, Power_Level.visitor)}
+    assert "names" in {tab.id for tab in workspace_tabs(minecraft, Power_Level.user)}
+    assert "names" in {tab.id for tab in workspace_tabs(_ENTRY, Power_Level.visitor)}
 
 
 def _portal(service: ModWebService) -> FastAPI:

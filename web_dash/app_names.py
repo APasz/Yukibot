@@ -5,7 +5,6 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request, Response
 
 from _security import Power_Level
-from apps._mod_models import mod_capabilities_for_scope
 from apps._names import NAMES_DOWNLOAD_ROUTE, NAMES_ROUTE, NameGroup, NodeNameGroupUpdate, name_list_archive_filename
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
@@ -17,8 +16,7 @@ from .constants import _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
 from .node_access import HttpNodeAppAccess
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
-from .utils import _resolve_app_scope
-from .workspace import ModWebWorkspaceMixin
+from .workspace import ModWebWorkspaceMixin, can_download_names
 
 _UNSUPPORTED = "No enabled naming mods provide name groups."
 
@@ -52,11 +50,7 @@ class ModWebNamesMixin(ModWebWorkspaceMixin):
     async def workspace_names(self, request: Request, node_name: str, app_name: str) -> WorkspaceNames:
         user, node, entry = await self._names_access(request, node_name, app_name)
         level = self._user_level(user)
-        scope = _resolve_app_scope(app_name=entry.name, app_scope=entry.scope)
-        can_download = (
-            mod_capabilities_for_scope(scope).requires_client_name_files
-            and level >= required_mod_download_level(None)
-        )
+        can_download = can_download_names(entry, level)
         can_read = level >= entry.config_read_level
         groups = ()
         if can_read:

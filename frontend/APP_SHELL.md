@@ -20,15 +20,15 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Settings → Saves → Blueprints → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
+[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Names → Settings → Saves → Blueprints → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
 
-Visitors can open Mods, Map, Sandbox and Chat on supported games. Settings, Saves and Blueprints require User level and game support. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
+Visitors can open Mods, Map, Sandbox and Chat on supported games. Settings, Saves and Blueprints require User level and game support. Names appears for users who can read a supported name list or download the saved 7D2D ZIP. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) loads each panel on first use and keeps drafts in memory while you switch tabs. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
 If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
 
-Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Sandbox, Configs, Blueprints and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
+Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Sandbox, Names, Configs, Blueprints and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
 To add a section, declare its ID in [WorkspaceSection](../web_api/workspace_shell.py). Report any new capability in [build_property_entry](../node_api/service.py) so both the live app list and the properties-only response include it. Insert the tab and its access rule in [\_TAB_RULES](../web_dash/workspace.py) at the desired position. Set `featured=True` for a prominent Home shortcut. Only register sections with a working panel.
 
@@ -157,9 +157,21 @@ Conflicting ownership records set `ownership_conflict` on the affected file. Fil
 
 Storage requires file hard links and directory symlinks. The node serialises changes and recovers interrupted operations at setup or before the next write. Keep independent backups for disk failures.
 
-## Names API
+## Names
 
-The [Portal routes](../web_api/name_routes.py) use `/api/workspace/{node_name}/{app_name}/names`. The workspace tab is pending. The node advertises `supports_names` when an enabled mod matches a [registered provider](../apps/_name_files.py).
+Open [Names](src/lib/workspace/names/Names.svelte) with `?tab=names`. The tab opens in **Mosaic**. The group rail becomes a picker on smaller screens. A single group opens directly. Each group has its own draft and save action.
+
+**Add** appends one name. Select individual occurrences and choose **Remove** to delete them. Filtering, sorting and paging leave the saved order intact. **Remove** includes selected names hidden by a filter or on another page. Repeated names carry extra weight.
+
+**Raw text** accepts one name per line or a comma-separated list. Quote names containing commas and double a quote inside a quoted name. When the editor has at least 680 pixels available, the live mosaic shows each name once with its count. Select a name to locate it in the text. Select it again to find the next occurrence. On narrower screens, switch back to **Mosaic** to check the draft.
+
+**Refresh names** checks for external edits. A conflict blocks saving that group. Open **Review changes** to compare the latest saved list with your draft. **Keep draft** accepts the displayed revision for further editing. **Save group** then replaces the entire group. **Discard draft** uses the latest saved list instead.
+
+If a file becomes unreadable or one provider disappears while others remain, you can copy or discard the unsaved text and retry the group. Losing read access clears the drafts.
+
+### Names API
+
+The [Portal routes](../web_api/name_routes.py) use `/api/workspace/{node_name}/{app_name}/names`. The node advertises `supports_names` when an enabled mod matches a [registered provider](../apps/_name_files.py).
 
 - `GET` returns `can_read`, `can_write`, `groups` and an optional `download_filename`. A viewer without config read access receives an empty list. Each loaded group has its own revision and editing rules. A group with `load_error` has no editable contents. HTTP 404 means the provider is unavailable.
 - `PUT /{group_id}` requires config write access. Submit the full ordered `names` list and its `expected_revision`. Repeated entries have weight. Replace just this draft with the returned names and revision, including when the response carries a client-pack tracking `warning`. HTTP 409 means the saved names changed. Keep the draft for review.

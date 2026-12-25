@@ -22269,6 +22269,7 @@
           "console",
           "map",
           "sandbox",
+          "names",
           "chat",
           "settings"
         ],

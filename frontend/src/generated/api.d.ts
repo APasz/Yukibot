@@ -7363,7 +7363,7 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "chat" | "settings";
+        WorkspaceSection: "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "names" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];

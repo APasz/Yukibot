@@ -5,6 +5,7 @@ export const updatePath = `${workspacePath}/update` as const;
 export const propertiesPath = `${workspacePath}/properties` as const;
 export const settingsPath = `${workspacePath}/settings` as const;
 export const sandboxPath = `${workspacePath}/sandbox` as const;
+export const namesPath = `${workspacePath}/names` as const;
 export const modsPath = `${workspacePath}/mods` as const;
 export const savesPath = `${workspacePath}/saves` as const;
 export const blueprintsPath = `${workspacePath}/blueprints` as const;

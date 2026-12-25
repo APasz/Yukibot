@@ -15,6 +15,7 @@ from _api_forms import require_multipart_upload
 from _async_utils import run_blocking
 from _security import BLUEPRINT_ACCESS, LOG_ACCESS, MAP_READ_ACCESS, Access_Control, Power_Level
 from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection, NodeBlueprintList, NodeBlueprintMutationResult
+from apps._mod_models import mod_capabilities_for_scope
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
@@ -24,6 +25,7 @@ from apps.sevendays.node_api import SANDBOX_CODE_ROUTE
 from apps.sevendays.sandbox import SANDBOX_ACTION, SANDBOX_REFRESH_LEVEL
 from node_auth import NodeApiScope
 from node_api.logs import LogArchive, LogId
+from node_api.mod import required_mod_download_level
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppEntry,
@@ -73,6 +75,12 @@ _UPDATE_TIMEOUT_SECONDS = 45.0
 
 type _TabRule = tuple[WorkspaceTab, Callable[[NodeAppEntry, Power_Level], bool]]
 
+
+def can_download_names(entry: NodeAppEntry, level: Power_Level) -> bool:
+    scope = _resolve_app_scope(app_name=entry.name, app_scope=entry.scope)
+    return mod_capabilities_for_scope(scope).requires_client_name_files and level >= required_mod_download_level(None)
+
+
 _TAB_RULES: tuple[_TabRule, ...] = (
     (
         WorkspaceTab(id=WorkspaceSection.MODS, label="Mods", featured=True),
@@ -85,6 +93,10 @@ _TAB_RULES: tuple[_TabRule, ...] = (
     (
         WorkspaceTab(id=WorkspaceSection.SANDBOX, label="Sandbox"),
         lambda app, _: app.supports_sevendays_sandbox_options,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.NAMES, label="Names"),
+        lambda app, level: app.supports_names and (level >= app.config_read_level or can_download_names(app, level)),
     ),
     (
         WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings"),

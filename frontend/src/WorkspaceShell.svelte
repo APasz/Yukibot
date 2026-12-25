@@ -60,6 +60,7 @@
     mods: modsPanel,
     map: mapPanel,
     sandbox: sandboxPanel,
+    names: namesPanel,
     settings: settingsPanel,
     saves: savesPanel,
     blueprints: blueprintsPanel,
@@ -206,6 +207,14 @@
         writeBlock={selectionPending ?? configPending ?? settingsBlock}
         bind:writing={writingSandbox}
       />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet namesPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/names/Names.svelte')}>
+    {#snippet children(Names)}
+      <Names {path} {active} {unavailable} {userId} />
     {/snippet}
   </DeferredPanel>
 {/snippet}
@@ -518,6 +527,7 @@
     margin-top: 16px;
   }
   .sections {
+    container: sections / inline-size;
     position: sticky;
     top: var(--pinned);
     z-index: 4;
@@ -549,7 +559,7 @@
       display: none;
     }
   }
-  @media (max-width: 850px) {
+  @container sections (width < 980px) {
     .sections :global(.tabs:has(> :nth-child(5)) > button) {
       flex-direction: column;
       min-width: 0;
@@ -561,7 +571,13 @@
       display: block;
     }
   }
-  @media (max-width: 469px) {
+  @container sections (width < 550px) {
+    .sections :global(.tabs:has(> :nth-child(9)) > button) {
+      font-size: 0;
+      gap: 0;
+    }
+  }
+  @container sections (width < 490px) {
     .sections :global(.tabs:has(> :nth-child(7)) > button) {
       font-size: 0;
       gap: 0;
