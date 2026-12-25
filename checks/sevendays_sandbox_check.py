@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -15,6 +15,7 @@ from _manager import App_Manager
 from _security import Power_Level
 from apps._config import AppVersion
 from apps._sandbox_models import SandboxCodeSettings
+from apps._setting_models import SettingsEdit
 from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from checks.settings_check import _read_sevendays_properties
 from checks.storage_helpers import concurrent_edit, workspace
@@ -108,6 +109,24 @@ def test_snapshot_paths_cannot_redirect_reads_or_writes(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         app.save_sandbox_options_snapshot(snapshot)
     assert target.read_bytes() == _LEGACY_SNAPSHOT
+
+
+def test_settings_excludes_the_dedicated_sandbox_editor(tmp_path: Path) -> None:
+    game = workspace_map_app(tmp_path)
+    actor = USER.discord_id
+    node = NodeApiService()
+    acl = _workspace_acl(ModWebService())
+    acl._roles[actor] = Power_Level.admin
+    node.set_acl(acl)
+    listing = node.build_setting_list(app=game, actor_user_id=actor)
+    assert listing.revision and all(item.key != "SandboxCode" for item in listing.settings)
+    with pytest.raises(HTTPException) as hidden:
+        node._app_operations.resolve_setting(app=game, setting_key="SandboxCode")
+    assert hidden.value.status_code == 404
+    edit = SettingsEdit(revision=listing.revision, action="save", values={"SandboxCode": "AACT"})
+    with pytest.raises(HTTPException) as rejected:
+        asyncio.run(node._app_operations.edit_settings(app=game, actor_user_id=actor, edit=edit))
+    assert rejected.value.status_code == 400
 
 
 def test_sandbox_code_uses_settings_permissions_revisions_and_storage(tmp_path: Path) -> None:

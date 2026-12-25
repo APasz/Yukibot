@@ -4129,6 +4129,181 @@ def test_app_settings_generic_nested_form(workspace_preview: str, page: Page) ->
 
 
 @pytest.mark.parametrize("width", [320, 1280])
+def test_workspace_sandbox(workspace_preview: str, page: Page, width: int) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from playwright.sync_api import expect
+
+    from apps._sandbox_models import (
+        SandboxCodeEdit, SandboxCodeSettings, SevenDaysSandboxOption, SevenDaysSandboxOptionsSnapshot,
+    )
+    from web_api.workspace_shell import ConsoleCommand, WorkspaceSandbox
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.set_default_timeout(5000)
+    errors: list[str] = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    saved = SandboxCodeSettings(code="DEFAULT", revision="a" * 64, can_edit=True, settings_pending=False)
+    received = SevenDaysSandboxOptionsSnapshot(
+        schema_version=1, app_version="3.5", generated_at=datetime(2026, 12, 1, tzinfo=UTC), sandbox_code="CAPTURED",
+        options=tuple(
+            SevenDaysSandboxOption(
+                section="General" if index < 5 else "Blood Moon",
+                key="BlockDamage" if not index else f"Option{index}",
+                value_index=10 if not index else 7, value_label="200%" if not index else "100%",
+                default_index=7, default_label="100%",
+            ) for index in range(10)
+        ),
+    )
+    state = WorkspaceSandbox(snapshot=received, load_error=None, refresh=ConsoleCommand(action_key="request-options"))
+    commands: list[ConsoleCommand] = []
+    writes: list[SandboxCodeEdit] = []
+
+    def reply(route: Route) -> None:
+        commands.append(ConsoleCommand.model_validate_json(route.request.post_data_buffer or b""))
+        route.fulfill(json={"success": True, "summary": "Requested", "text": None, "source_label": None})
+
+    def code(route: Route) -> None:
+        nonlocal saved
+        if route.request.method == "POST":
+            edit = SandboxCodeEdit.model_validate_json(route.request.post_data_buffer or b"")
+            writes.append(edit)
+            if edit.revision != saved.revision:
+                route.fulfill(status=412, json={"detail": "Settings changed."})
+                return
+            saved = saved.model_copy(update={"code": edit.code, "revision": "b" * 64})
+        route.fulfill(json=saved.model_dump())
+
+    page.route("**/outdoor/sandbox", lambda route: route.fulfill(json=state.model_dump(mode="json")))
+    page.route("**/outdoor/sandbox/code", code)
+    page.route("**/outdoor/console", reply)
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=sandbox&rows=8")
+    panel = page.get_by_role("tabpanel", name="Sandbox")
+    captured = panel.get_by_label("Captured Sandbox Code")
+    draft = panel.get_by_label("Sandbox Code for next start")
+    save = panel.get_by_role("button", name="Save code")
+    refresh = panel.get_by_role("button", name="Refresh")
+    expect(captured).to_have_value("CAPTURED")
+    expect(captured).not_to_be_editable()
+    expect(draft).to_have_value("DEFAULT")
+    expect(refresh).to_be_disabled()
+    assert not commands
+    expect(panel.get_by_text("1–8 of 10")).to_be_visible()
+    panel.get_by_role("button", name="Next page").click()
+    expect(panel.get_by_text("9–10 of 10")).to_be_visible()
+    panel.get_by_label("Rows per page").select_option("all")
+    expect(panel.get_by_role("button", name=re.compile("Option8"))).to_be_focused()
+    panel.get_by_label("Filter settings").select_option("different")
+    panel.get_by_role("button", name=re.compile("Block Damage")).click()
+    expect(panel.get_by_text("BlockDamage", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Captured index 10")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    panel.get_by_label("Search settings").fill("unknown")
+    panel.get_by_role("button", name="Clear filters").click()
+    panel.get_by_role("button", name="Use captured code").click()
+    expect(draft).to_have_value("CAPTURED")
+    assert not writes
+    panel.get_by_role("button", name="Discard").click()
+    draft.fill("  NEW  ")
+    save.click()
+    expect(panel.get_by_text("Saved for the next server start")).to_be_visible()
+    assert writes == [SandboxCodeEdit(revision="a" * 64, code="NEW")]
+    expect(captured).to_have_value("CAPTURED")
+    draft.fill("DRAFT")
+    panel.get_by_role("button", name=re.compile("Block Damage")).click()
+    assert page.request.post(f"{workspace_preview}/running?app_name=outdoor").ok
+    with page.expect_response("**/outdoor/sandbox"):
+        refresh.click()
+    expect(panel.get_by_text("Waiting for a complete reply", exact=False)).to_be_visible()
+    expect(panel.get_by_text("Captured index 10")).to_be_visible()
+    assert commands == [state.refresh]
+    state = state.model_copy(update={"snapshot": received.model_copy(update={
+        "generated_at": received.generated_at + timedelta(minutes=1), "sandbox_code": "LATEST", "options": (),
+    })})
+    expect(captured).to_have_value("LATEST")
+    expect(panel.get_by_text("The server reported no sandbox options.")).to_be_visible()
+    expect(draft).to_have_value("DRAFT")
+    saved = saved.model_copy(update={"code": "EXTERNAL", "revision": "c" * 64})
+    save.click()
+    discard = panel.get_by_role("button", name="Discard & reload")
+    expect(discard).to_be_visible()
+    expect(save).to_be_disabled()
+    expect(draft).to_have_value("DRAFT")
+    page.route("**/outdoor/sandbox/code", lambda route: route.fulfill(status=503), times=1)
+    discard.click()
+    expect(panel.get_by_text("Could not load the next-start code.", exact=False)).to_be_visible()
+    expect(draft).to_have_value("DRAFT")
+    discard.click()
+    expect(draft).to_have_value("EXTERNAL")
+    assert len(writes) == 2 and len(commands) == 1
+    assert not errors
+
+
+def test_sandbox_rechecks_permissions_and_settings_drafts(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._sandbox_models import SandboxCodeSettings
+    from web_api.workspace_shell import ConsoleCommand, WorkspaceSandbox
+
+    state = WorkspaceSandbox(snapshot=None, load_error=None, refresh=ConsoleCommand(action_key="request-options"))
+    saved = SandboxCodeSettings(code="SAVED", revision="a" * 64, can_edit=True, settings_pending=False)
+    page.route("**/outdoor/sandbox", lambda route: route.fulfill(json=state.model_dump(mode="json")))
+    page.route("**/outdoor/sandbox/code", lambda route: route.fulfill(json=saved.model_dump()))
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=sandbox")
+    sandbox = page.get_by_role("tab", name="Sandbox")
+    settings = page.get_by_role("tab", name="Settings")
+    panel = page.get_by_role("tabpanel", name="Sandbox")
+    draft = panel.get_by_label("Sandbox Code for next start")
+    save = panel.get_by_role("button", name="Save code")
+    expect(panel.get_by_text("No sandbox settings have been captured yet.")).to_be_visible()
+    expect(draft).to_be_editable()
+    draft.fill("DRAFT")
+    settings.click()
+    editor = _all_settings(page)
+    editor.get_by_label("Active World Save", exact=True).select_option("new-rwg")
+    sandbox.click()
+    expect(draft).to_have_value("DRAFT")
+    expect(panel.get_by_text("Save or discard your Settings edits", exact=False)).to_be_visible()
+    expect(save).to_be_disabled()
+    settings.click()
+    expect(editor.get_by_label("Active World Save", exact=True)).to_have_value("new-rwg")
+    editor.get_by_role("button", name="Discard", exact=True).click()
+    saved = saved.model_copy(update={"settings_pending": True})
+    sandbox.click()
+    expect(panel.get_by_text("Resolve pending Settings edits first.")).to_be_visible()
+    expect(save).to_be_disabled()
+    settings.click()
+    saved = saved.model_copy(update={"settings_pending": False, "can_edit": False})
+    sandbox.click()
+    expect(draft).to_have_value("SAVED")
+    expect(draft).not_to_be_editable()
+    expect(save).to_have_count(0)
+
+
+def test_sandbox_visitor_reads_only_the_capture(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    def visitor(route: Route) -> None:
+        response = route.fetch()
+        config = response.json()
+        config["tabs"] = [tab for tab in config["tabs"] if tab["id"] in {"mods", "map", "sandbox", "chat"}]
+        route.fulfill(response=response, json=config)
+
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route("**/outdoor/config", visitor)
+    page.route("**/outdoor/sandbox", lambda route: route.fulfill(json={
+        "snapshot": None, "refresh": None, "load_error": "Unreadable capture",
+    }))
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=sandbox")
+    panel = page.get_by_role("tabpanel", name="Sandbox")
+    expect(panel.get_by_text("Unreadable capture")).to_be_visible()
+    expect(panel.get_by_role("button", name="Refresh")).to_have_count(0)
+    expect(panel.get_by_label("Sandbox Code for next start")).to_have_count(0)
+    assert not any(url.endswith("/sandbox/code") for url in requests)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
 def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
     from playwright.sync_api import expect
@@ -4167,7 +4342,7 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         )
         page.goto(f"{workspace_preview}/?app_name=outdoor&tab=map")
         expect(page.get_by_role("tablist", name="App sections").get_by_role("tab")).to_have_text(
-            ["Mods", "Map", "Settings", "Saves", "Configs", "Console", "Chat"]
+            ["Mods", "Map", "Sandbox", "Settings", "Saves", "Configs", "Console", "Chat"]
         )
         button("Fullscreen").click()
         expect(button("Exit fullscreen")).to_be_visible()
@@ -4738,6 +4913,7 @@ def _serve_preview(port: int) -> None:
 
     @app.post("/running")
     def running(
+        app_name: str = entry.name,
         extended: bool = False,
         version: str = "1.0",
         running: bool = True,
@@ -4765,7 +4941,7 @@ def _serve_preview(port: int) -> None:
         )
         for callback in tuple(runtime_callbacks):
             callback(
-                NodeAppStateStreamEvent.runtime(app_name="example", app_stats=stats)
+                NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=stats)
             )
 
     @app.get("/api/chat/erin/example/config", response_model=None)

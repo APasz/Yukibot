@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qsl, unquote
 
-from _async_utils import run_blocking
 from _errors import require_type
 from _json_data import decode_json
 from web_api.browser import SIGN_IN_PATH, safe_next_path
@@ -29,7 +28,6 @@ from apps.minecraft import (
     MinecraftShapelessRecipe,
     MinecraftStonecuttingRecipe,
 )
-from apps.sevendays.node_api import has_sandbox
 
 from .constants import (
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
@@ -87,7 +85,6 @@ from .runtime_imports import (
     NodeSettingList,
     NodeSettingMutationResult,
     NodeSettingsActionResult,
-    NodeSevenDaysSandboxOptionsState,
     NodeSystemHistory,
     NodeSystemLogCatalog,
     NodeSystemLogTail,
@@ -585,9 +582,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             app_stats = await access.runtime()
         minecraft_recipes = self._minecraft_recipe_summary(app)
         minecraft_item_registry = self._minecraft_item_registry_summary(app)
-        sevendays_sandbox_options = (
-            await run_blocking(NodeSevenDaysSandboxOptionsState.read, app) if has_sandbox(app) else None
-        )
         name_groups = () if app_entry.supports_names else None
         if app_entry.supports_names and self._user_has_level(user, config_read_level):
             try:
@@ -630,7 +624,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             runtime_summary=app_stats,
             minecraft_recipes=minecraft_recipes,
             minecraft_item_registry=minecraft_item_registry,
-            sevendays_sandbox_options=sevendays_sandbox_options,
             name_groups=name_groups,
             factorio_generation=factorio_generation,
             factorio_mod_settings=factorio_mod_settings,
@@ -729,7 +722,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     load_warnings=page_data.load_warnings,
                     minecraft_recipes=page_data.minecraft_recipes,
                     minecraft_item_registry=page_data.minecraft_item_registry,
-                    sevendays_sandbox_options=page_data.sevendays_sandbox_options,
                     name_groups=page_data.name_groups,
                     factorio_generation=page_data.factorio_generation,
                     factorio_mod_settings=page_data.factorio_mod_settings,

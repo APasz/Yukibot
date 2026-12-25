@@ -79,6 +79,7 @@ class WorkspaceSection(StrEnum):
     CONFIGS = "configs"
     CONSOLE = "console"
     MAP = "map"
+    SANDBOX = "sandbox"
     CHAT = "chat"
     SETTINGS = "settings"
 

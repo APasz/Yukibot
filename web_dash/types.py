@@ -46,7 +46,6 @@ from .runtime_imports import (
     NodeModUpdateCheckResult,
     NodeSaveList,
     NodeSettingList,
-    NodeSevenDaysSandboxOptionsState,
     NodeSystemSummary,
     Power_Level,
     Protocol,
@@ -622,7 +621,6 @@ class ModWebBasePageModel:
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = field(default=None, kw_only=True)
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = field(default=None, kw_only=True)
     minecraft_item_icon_api_url: str | None = field(default=None, kw_only=True)
-    sevendays_sandbox_options: NodeSevenDaysSandboxOptionsState | None = field(default=None, kw_only=True)
     name_groups: tuple[NameGroup, ...] | None = field(default=None, kw_only=True)
     factorio_generation: NodeFactorioGenerationState | None = field(default=None, kw_only=True)
     factorio_mod_settings: NodeFactorioModSettings | None = field(default=None, kw_only=True)
@@ -730,7 +728,6 @@ class ModWebAppTabContext:
     enabled_mod_names: tuple[str, ...] = ()
     supports_blueprints: bool = False
     supports_names: bool = False
-    supports_sevendays_sandbox_options: bool = False
 
 
 @dataclass(frozen=True, slots=True)

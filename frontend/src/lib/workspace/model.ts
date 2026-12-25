@@ -11,6 +11,7 @@ export type Action = Schemas['WorkspaceAction'];
 export const tabIcons = {
   mods: 'package',
   map: 'map',
+  sandbox: 'gamepad',
   settings: 'settings',
   saves: 'save',
   configs: 'document',

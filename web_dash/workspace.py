@@ -81,6 +81,10 @@ _TAB_RULES: tuple[_TabRule, ...] = (
         lambda app, level: app.supports_map and level >= MAP_READ_ACCESS,
     ),
     (
+        WorkspaceTab(id=WorkspaceSection.SANDBOX, label="Sandbox"),
+        lambda app, _: app.supports_sevendays_sandbox_options,
+    ),
+    (
         WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings"),
         lambda app, level: app.supports_settings and level >= _CONTROL_LEVEL,
     ),

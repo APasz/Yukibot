@@ -31,7 +31,6 @@ from .runtime_imports import (
     NodeModSummary,
     NodeSaveList,
     NodeSettingList,
-    NodeSevenDaysSandboxOptionsState,
     NodeSystemSummary,
     Power_Level,
     Request,
@@ -102,12 +101,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         if requested_tab_id == "names" and app_entry.supports_mods and app_scope in NAMES_EDITOR_APP_SCOPES:
             return requested_tab_id
         if requested_tab_id == "generation" and app_scope == "factorio":
-            return requested_tab_id
-        if (
-            requested_tab_id == "sandbox"
-            and app_scope == "sevendays"
-            and app_entry.supports_sevendays_sandbox_options
-        ):
             return requested_tab_id
         if requested_tab_id in available_tab_ids:
             return requested_tab_id
@@ -416,9 +409,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 minecraft_recipes=recipes,
                 minecraft_item_registry=item_registry,
             )
-        elif normalized_tab_id == "sandbox":
-            sandbox_options = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).sandbox()
-            loaded_model = replace(loaded_model, sevendays_sandbox_options=sandbox_options)
         elif normalized_tab_id == "names" and self._user_has_level(user, model.config_read_level):
             groups = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).names()
             loaded_model = replace(loaded_model, name_groups=groups)
@@ -613,7 +603,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         app_name,
                         user,
                     )
-                sevendays_sandbox_options: NodeSevenDaysSandboxOptionsState | None = None
                 name_groups = () if app_entry.supports_names else None
                 if (
                     app_entry.supports_names
@@ -630,14 +619,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                             reader=self, node=node, app_name=app_name, user=user
                         ).names(),
                     )
-                if app_entry.supports_sevendays_sandbox_options:
-                    sevendays_sandbox_options = NodeSevenDaysSandboxOptionsState(file_exists=False)
-                    if active_tab_id == "sandbox":
-                        sevendays_sandbox_options = await self._safe_remote_optional_page_section(
-                            node=node, app_name=app_name, section_label="Sandbox", fallback=sevendays_sandbox_options,
-                            load_warnings=load_warnings,
-                            operation=HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).sandbox,
-                        )
                 model = self._mods_page_model(
                     node=node,
                     page_data=AppPageData(
@@ -658,7 +639,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         factorio_mod_settings=factorio_mod_settings,
                         minecraft_recipes=minecraft_recipes,
                         minecraft_item_registry=minecraft_item_registry,
-                        sevendays_sandbox_options=sevendays_sandbox_options,
                         name_groups=name_groups,
                     ),
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),

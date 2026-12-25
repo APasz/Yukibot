@@ -59,6 +59,7 @@
   const panels: Record<Section, Snippet<[active: boolean, label: string]>> = {
     mods: modsPanel,
     map: mapPanel,
+    sandbox: sandboxPanel,
     settings: settingsPanel,
     saves: savesPanel,
     configs: configsPanel,
@@ -66,6 +67,7 @@
     chat: chatPanel,
   };
   const tabs = $derived(initial.tabs.map((tab) => ({ ...tab, icon: tabIcons[tab.id] })));
+  const hasSettings = $derived(tabs.some((tab) => tab.id === 'settings'));
   const userId = $derived(initial.identity.user_id);
   let requested = $state(readTab());
   type Drawer = 'properties' | 'update' | 'update-from-properties';
@@ -107,6 +109,10 @@
   let settings = $state<ReturnType<typeof AppSettings>>();
   let selectingSave = $state(false);
   let writingConfig = $state(false);
+  let writingSandbox = $state(false);
+  const sandboxPending = $derived(
+    writingSandbox ? 'Waiting for Sandbox to finish saving…' : undefined,
+  );
   const selectionPending = $derived(
     selectingSave ? 'Waiting for the next start to be updated…' : undefined,
   );
@@ -182,10 +188,25 @@
     {unavailable}
     {userId}
     {active}
-    openSettings={tabs.some((item) => item.id === 'settings')
-      ? () => selectTab('settings')
-      : undefined}
+    openSettings={hasSettings ? () => selectTab('settings') : undefined}
   />
+{/snippet}
+
+{#snippet sandboxPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/sandbox/Sandbox.svelte')}>
+    {#snippet children(Sandbox)}
+      <Sandbox
+        {path}
+        {active}
+        {unavailable}
+        consoleReady={runtime.console_ready}
+        canReadCode={hasSettings}
+        defaultPageSize={initial.app_settings_page_size}
+        writeBlock={selectionPending ?? configPending ?? settingsBlock}
+        bind:writing={writingSandbox}
+      />
+    {/snippet}
+  </DeferredPanel>
 {/snippet}
 
 {#snippet settingsPanel(active: boolean, label: string)}
@@ -195,7 +216,9 @@
         bind:this={settings}
         {path}
         {active}
-        disabledReason={unavailable ? 'Node unavailable' : (selectionPending ?? configPending)}
+        disabledReason={unavailable
+          ? 'Node unavailable'
+          : (selectionPending ?? configPending ?? sandboxPending)}
         defaultPageSize={initial.app_settings_page_size}
       />
     {/snippet}
@@ -211,7 +234,7 @@
         {active}
         {userId}
         running={runtime.running}
-        selectionBlock={configPending ?? settingsBlock}
+        selectionBlock={configPending ?? sandboxPending ?? settingsBlock}
         bind:selecting={selectingSave}
       />
     {/snippet}
@@ -226,7 +249,7 @@
         {unavailable}
         {active}
         {userId}
-        writeBlock={selectionPending ?? settingsBlock}
+        writeBlock={selectionPending ?? sandboxPending ?? settingsBlock}
         bind:writing={writingConfig}
       />
     {/snippet}

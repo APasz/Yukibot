@@ -73,7 +73,6 @@ from apps._mod_catalog import (
     ModAction,
     ModSourceKind,
 )
-from apps._sandbox_models import SevenDaysSandboxOption, SevenDaysSandboxOptionsSnapshot
 from apps._steam import steam_update_preset_for_scope
 from apps.factorio.node_api import NodeModUpdateCheckResult, NodeModUpdateStatus
 from apps.minecraft import (
@@ -97,7 +96,6 @@ from apps.minecraft.node_api import (
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from apps.satisfactory.node_api import NodeBlueprintEntry, NodeBlueprintList
-from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from chat_hub import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
     ChatAttachment,
@@ -15594,63 +15592,6 @@ class ModWebTests(unittest.TestCase):
         tabs = service._page_tabs(model)
 
         self.assertEqual([tab.tab_id for tab in tabs], ["mods", "console"])
-
-    def test_sevendays_sandbox_tab_follows_node_support(self) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki", app_name="sevendays1", app_scope="sevendays", app_friendly="7D2D", app_color_hex=None,
-            supports_configs=False, config_read_level=Power_Level.user, config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(app_name="sevendays1", app_friendly="7D2D", node="yuki", configs=()),
-            saves=None, app_stats=None, app_start_blocked=False, settings=None, console_actions=self._console_action_list(),
-            mods=self._mod_list(app_name="sevendays1", mods=()), download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true", mod_download_urls={},
-        )
-        self.assertEqual([tab.tab_id for tab in service._page_tabs(model)], ["mods", "console"])
-        for state in (
-            NodeSevenDaysSandboxOptionsState(file_exists=False),
-            NodeSevenDaysSandboxOptionsState(file_exists=True, payload=self._sandbox_snapshot()),
-        ):
-            supported = replace(model, sevendays_sandbox_options=state)
-            self.assertEqual([tab.tab_id for tab in service._page_tabs(supported)], ["mods", "sandbox", "console"])
-
-    @staticmethod
-    def _sandbox_snapshot() -> SevenDaysSandboxOptionsSnapshot:
-        return SevenDaysSandboxOptionsSnapshot(
-            schema_version=1, generated_at=datetime(2026, 6, 26), app_version="3.0.1",
-            options=(
-                SevenDaysSandboxOption(
-                    section="General", key="BlockDamage", value_index=10, value_label="200%",
-                    default_index=7, default_label="100%",
-                ),
-                SevenDaysSandboxOption(
-                    section="General", key="Difficulty", value_index=3, value_label="Nomad",
-                    default_index=3, default_label="Nomad",
-                ),
-            ),
-        )
-
-    def test_sevendays_sandbox_options_markup_groups_options_and_hides_matching_defaults(self) -> None:
-        markup = ModWebService._sevendays_sandbox_options_markup(self._sandbox_snapshot())
-        self.assertIn("General", markup)
-        self.assertIn("BlockDamage", markup)
-        self.assertIn("200%", markup)
-        self.assertIn("Default · 100%", markup)
-        self.assertNotIn("Current index", markup)
-        self.assertNotIn("10/200%", markup)
-        self.assertIn("Nomad", markup)
-        self.assertNotIn("Default · Nomad", markup)
-
-    def test_render_sevendays_sandbox_options_section_allows_no_header_description(self) -> None:
-        ui = MagicMock()
-        summary = NodeSevenDaysSandboxOptionsState(file_exists=True, payload=self._sandbox_snapshot())
-        ModWebService()._render_sevendays_sandbox_options_section(
-            ui=cast(ModWebUi, ui),
-            model=cast(ModWebBasePageModel, cast(object, SimpleNamespace(sevendays_sandbox_options=summary))),
-            user=cast(ModWebUser, object()),
-            tab=cast(ModWebAppTabDefinition, object()),
-        )
-        ui.label.assert_any_call("2 settings in 1 category")
-        ui.html.assert_called_once()
 
     def test_minecraft_recipe_summary_reads_persisted_recipe_book(self) -> None:
         with TemporaryDirectory() as temp_dir:

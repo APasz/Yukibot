@@ -7097,7 +7097,7 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "mods" | "saves" | "configs" | "console" | "map" | "chat" | "settings";
+        WorkspaceSection: "mods" | "saves" | "configs" | "console" | "map" | "sandbox" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];

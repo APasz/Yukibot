@@ -1,0 +1,959 @@
+<div id="yk-sandbox-preview">
+  <div class="viz-carousel" aria-label="Sandbox tab designs">
+    <section data-variant="Settings table" aria-label="Settings table">
+      <div class="ys" data-view="table" aria-label="Settings table"></div>
+    </section>
+    <section data-variant="Category panels" aria-label="Category panels" hidden>
+      <div class="ys" data-view="panels" aria-label="Category panels"></div>
+    </section>
+  </div>
+
+  <template id="ys-frame">
+    <header class="ys-banner">
+      <canvas aria-hidden="true"></canvas>
+      <div class="ys-badge" aria-hidden="true">
+        <svg width="38" height="42" viewBox="0 0 38 42">
+          <path fill="#f34a39" d="M3 3 35 2 32 8 33 9 24 21 25 22 20 30 16 40 6 40 10 32 9 32 15 23 18 18 16 18 24 10 2 12Z"/>
+          <path stroke="#190f12" stroke-width="1.25" d="m4 7 15-1M9 25l18-3M12 36l4-1M27 9l9-1M12 13 23 2M20 8l3-5"/>
+        </svg>
+      </div>
+      <div class="ys-id">
+        <h2>Navezgane</h2>
+        <span>7 Days to Die <b>·</b> 3.5 <b>·</b> Erin</span>
+      </div>
+      <div class="ys-runtime">
+        <span class="ys-running"><i></i><strong>Running</strong></span>
+        <span class="ys-players"><i data-lucide="users"></i>4 / 12</span>
+        <span class="ys-time"><i data-lucide="sun"></i>Day 42 · 12:00</span>
+      </div>
+    </header>
+    <div class="ys-tabs" aria-label="App sections">
+      <span><i data-lucide="package"></i>Mods</span>
+      <span><i data-lucide="map"></i>Map</span>
+      <span aria-current="page"><i data-lucide="sliders-horizontal"></i>Sandbox</span>
+      <span><i data-lucide="settings"></i>Settings</span>
+      <span><i data-lucide="save"></i>Saves</span>
+      <span><i data-lucide="files"></i>Configs</span>
+      <span><i data-lucide="square-terminal"></i>Console</span>
+      <span><i data-lucide="messages-square"></i>Chat</span>
+    </div>
+    <div class="ys-work">
+      <section class="ys-code" aria-label="Sandbox Code">
+        <div class="ys-codehead">
+          <h3><i data-lucide="code-xml"></i>Sandbox Code</h3>
+          <div class="ys-status"></div>
+          <button type="button" class="ys-refresh"><i data-lucide="refresh-cw"></i><span>Refresh</span></button>
+        </div>
+        <div class="ys-codes">
+          <div class="ys-source">
+            <div class="ys-label">
+              <span><i data-lucide="camera"></i>Captured</span>
+              <span class="ys-date"></span>
+            </div>
+            <div class="ys-field">
+              <input class="ys-original" aria-label="Captured Sandbox Code" readonly>
+              <button class="ys-copy" type="button" aria-label="Copy captured code" data-tooltip="Copy captured code"><i data-lucide="copy"></i></button>
+            </div>
+            <button class="ys-use" type="button"><i data-lucide="corner-down-right"></i>Use captured code</button>
+          </div>
+          <div class="ys-dest">
+            <div class="ys-label">
+              <span><i data-lucide="power"></i>Next start</span>
+              <span class="ys-match"></span>
+            </div>
+            <div class="ys-field">
+              <input class="ys-next" aria-label="Sandbox Code for next start" autocomplete="off" spellcheck="false" autocapitalize="off">
+              <button class="ys-copy" type="button" aria-label="Copy next start code" data-tooltip="Copy next start code"><i data-lucide="copy"></i></button>
+            </div>
+            <div class="ys-hint"><i data-lucide="info"></i><span>The list shows the last capture. Edits to this code won’t change those values.</span></div>
+          </div>
+        </div>
+      </section>
+      <section class="ys-options" aria-label="Captured sandbox settings">
+        <div class="ys-toolbar">
+          <label class="ys-search"><i data-lucide="search"></i><input type="search" placeholder="Search settings or keys" aria-label="Search settings or keys"></label>
+          <select class="ys-group" aria-label="Group"><option value="">All groups</option></select>
+          <select class="ys-filter" aria-label="Filter settings">
+            <option value="all">All settings</option>
+            <option value="diff">Non-default</option>
+            <option value="default">Default only</option>
+          </select>
+          <select class="ys-sort" aria-label="Sort settings">
+            <option value="group">By group</option>
+            <option value="name">Name A–Z</option>
+            <option value="diff">Non-default first</option>
+          </select>
+        </div>
+        <div class="ys-results"></div>
+        <div class="ys-pages">
+          <span class="ys-range"></span>
+          <span class="ys-total"></span>
+          <button type="button" class="ys-prev" aria-label="Previous settings"><i data-lucide="arrow-left"></i></button>
+          <button type="button" class="ys-next-page" aria-label="Next settings"><i data-lucide="arrow-right"></i></button>
+        </div>
+      </section>
+      <footer class="ys-footer">
+        <span class="ys-message" role="status"></span>
+        <div class="ys-actions">
+          <button class="ys-discard" type="button"><i data-lucide="undo-2"></i>Discard</button>
+          <button class="ys-save" type="button"><i data-lucide="save"></i>Save code</button>
+        </div>
+      </footer>
+    </div>
+  </template>
+  <template id="ys-row">
+    <div class="ys-line">
+      <button type="button" class="ys-entry">
+        <span class="ys-name"><i data-lucide="chevron-right"></i><span></span></span>
+        <span class="ys-kind"></span>
+        <span class="ys-default"></span>
+        <span class="ys-captured"></span>
+      </button>
+      <div class="ys-draft" hidden></div>
+      <div class="ys-detail" hidden>
+        <code></code>
+        <span class="ys-meta-group"></span>
+        <span class="ys-meta-default"></span>
+        <span class="ys-meta-value"></span>
+      </div>
+    </div>
+  </template>
+</div>
+<style>
+  #yk-sandbox-preview .ys {
+    --ys-bg:light-dark(#f1f1f5,#000);
+    --ys-panel:light-dark(#fff,#08080a);
+    --ys-alt:light-dark(#f7f7fa,#101014);
+    --ys-line:light-dark(#d9d9e1,#27272a);
+    --ys-strong:light-dark(#bdbdc9,#3f3f46);
+    --ys-text:light-dark(#1c1a23,#f4f4f5);
+    --ys-muted:light-dark(#60606e,#a1a1aa);
+    --ys-accent:light-dark(#753cd0,#8b5cf6);
+    --ys-hi:light-dark(#6132ac,#d2bdfa);
+    --ys-tint:light-dark(#f2ebff,#201531);
+    --ys-hover:light-dark(#f7f3ff,#140f1f);
+    --ys-warn:light-dark(#93540a,#f4be70);
+    --ys-ok:light-dark(#1f7954,#74d5a5);
+    --ys-bad:light-dark(#b02d34,#ff9696);
+    --ys-gap:12px;
+    --ys-row:35px;
+    --ys-tap:38px;
+    --ys-head:33px;
+    --ys-pad:14px;
+    --ys-font:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+    --ys-mono:"Fira Code","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    font:400 13px/1.4 var(--ys-font);
+    letter-spacing:normal;
+    font-synthesis:none;
+    font-variant-numeric:tabular-nums;
+    background:var(--ys-bg);
+    color:var(--ys-text);
+    border:1px solid var(--ys-line);
+    container:ys / inline-size;
+    isolation:isolate;
+    width:100%;
+  }
+  #yk-sandbox-preview .ys * {box-sizing:border-box; min-width:0}
+  #yk-sandbox-preview .ys [hidden] {display:none!important}
+  #yk-sandbox-preview .ys :is(h2,h3,code,b,strong,small) {margin:0;line-height:inherit;color:inherit;letter-spacing:inherit}
+  #yk-sandbox-preview .ys :is(h2,h3) {font-family:var(--ys-font);background:none;text-wrap:wrap}
+  #yk-sandbox-preview .ys :is(button,select,input) {
+    margin:0; font:inherit; font-size:13px; color:var(--ys-text); border:0; border-radius:0;
+    min-height:var(--ys-tap); background:var(--ys-panel); width:auto;
+    padding:6px 11px; box-shadow:none;
+  }
+  #yk-sandbox-preview .ys button {
+    display:inline-flex; gap:7px; align-items:center; justify-content:center;
+    font-size:12px; font-weight:650; line-height:1.3;
+  }
+  #yk-sandbox-preview .ys :is(button,select):enabled {cursor:var(--cursor-interaction,pointer)}
+  #yk-sandbox-preview .ys button:enabled:hover {background:var(--ys-hover);color:var(--ys-hi)}
+  #yk-sandbox-preview .ys :disabled {opacity:.48;cursor:default}
+  #yk-sandbox-preview .ys :is(input,select,button):focus-visible {outline:2px solid var(--ys-accent);outline-offset:-2px;z-index:1}
+  #yk-sandbox-preview .ys input::placeholder {color:var(--ys-muted);opacity:1}
+  #yk-sandbox-preview .ys select {appearance:auto; padding:5px 9px}
+  #yk-sandbox-preview .ys svg:not(.ys-badge svg) {width:16px;height:16px;flex-shrink:0;stroke-width:1.8}
+  #yk-sandbox-preview .ys .ys-banner {
+    height:78px; display:flex; gap:12px; padding:0 18px; align-items:center;
+    position:relative; isolation:isolate; color:#faf8fa; background:#170e12; overflow:hidden;
+  }
+  #yk-sandbox-preview .ys-banner canvas {position:absolute;inset:0;z-index:-1;width:100%;height:100%}
+  #yk-sandbox-preview .ys-badge {
+    display:grid;place-items:center;width:48px;height:48px;
+    background:linear-gradient(130deg,#2a1817,#090609);
+    border:1px solid #704239;box-shadow:0 2px 9px #0a030777;flex:none;
+  }
+  #yk-sandbox-preview .ys .ys-id h2 {font-size:23px;line-height:1.2;letter-spacing:-.5px;font-weight:790}
+  #yk-sandbox-preview .ys-id span {display:block;color:#eadcda;font-size:12px;font-weight:500;margin-top:3px}
+  #yk-sandbox-preview .ys-id b {padding:0 3px;opacity:.7}
+  #yk-sandbox-preview .ys-runtime {margin-left:auto;display:flex;align-items:center;gap:14px;text-shadow:0 1px 5px #000;font-size:12px;font-weight:600}
+  #yk-sandbox-preview .ys-runtime span {display:flex;align-items:center;gap:6px}
+  #yk-sandbox-preview .ys-running i {width:7px;height:7px;border-radius:50%;background:#6cdf9f;box-shadow:0 0 8px #4fbf8b70}
+  #yk-sandbox-preview .ys-running strong {font-weight:650}
+  #yk-sandbox-preview .ys[data-state="Stopped"] .ys-running i {background:#f4b376}
+  #yk-sandbox-preview .ys[data-state="Stopped"] :is(.ys-players,.ys-time) {display:none}
+  #yk-sandbox-preview .ys-tabs {
+    display:flex;justify-content:stretch;align-items:stretch;
+    background:var(--ys-panel);border-block:1px solid var(--ys-line);
+  }
+  #yk-sandbox-preview .ys-tabs span {
+    display:flex;align-items:center;justify-content:center;gap:7px;
+    min-height:40px;flex:1 0 auto;padding:0 6px;
+    font-size:13px;font-weight:600;color:var(--ys-muted);
+  }
+  #yk-sandbox-preview .ys-tabs [aria-current] {
+    color:var(--ys-hi);background:var(--ys-hover);
+    box-shadow:inset 0 -3px var(--ys-accent);font-weight:720;
+  }
+  #yk-sandbox-preview .ys-work {
+    display:grid;grid-template-columns:minmax(0,1fr);gap:var(--ys-gap);padding:var(--ys-pad);
+  }
+  #yk-sandbox-preview .ys-code {background:var(--ys-panel);border:1px solid var(--ys-line)}
+  #yk-sandbox-preview .ys-codehead {
+    min-height:var(--ys-tap);display:flex;align-items:center;padding-left:13px;
+    gap:13px;border-bottom:1px solid var(--ys-line);background:var(--ys-alt);
+  }
+  #yk-sandbox-preview .ys .ys-codehead h3 {display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700}
+  #yk-sandbox-preview .ys .ys-codehead h3 svg {color:var(--ys-hi);width:18px;height:18px}
+  #yk-sandbox-preview .ys-status {font-size:12px;color:var(--ys-muted);margin-left:auto}
+  #yk-sandbox-preview .ys .ys-refresh {
+    color:var(--ys-hi);background:var(--ys-tint);border-left:1px solid var(--ys-line);padding-inline:16px;
+  }
+  #yk-sandbox-preview .ys .ys-refresh.ys-busy svg {animation:ys-turn 1.2s linear infinite}
+  @keyframes ys-turn {to{transform:rotate(1turn)}}
+  @media(prefers-reduced-motion:reduce){#yk-sandbox-preview .ys .ys-refresh.ys-busy svg {animation:none}}
+  #yk-sandbox-preview .ys-codes {display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--ys-line)}
+  #yk-sandbox-preview .ys-codes>div {display:grid;grid-template-rows:auto 1fr;background:var(--ys-panel);padding:9px 12px 11px;gap:7px}
+  #yk-sandbox-preview .ys-label,#yk-sandbox-preview .ys-label span {display:flex;align-items:center;gap:6px}
+  #yk-sandbox-preview .ys-label {justify-content:space-between;flex-wrap:wrap;font-size:12px;color:var(--ys-muted)}
+  #yk-sandbox-preview .ys-label span:first-child {font-weight:650;color:var(--ys-text)}
+  #yk-sandbox-preview .ys .ys-label svg {height:14px;width:14px;color:var(--ys-muted)}
+  #yk-sandbox-preview .ys-match {color:var(--ys-warn)}
+  #yk-sandbox-preview .ys-match[data-same="true"] {color:var(--ys-ok)}
+  #yk-sandbox-preview .ys-field {display:flex;align-items:stretch;border:1px solid var(--ys-line);align-self:start}
+  #yk-sandbox-preview .ys .ys-field input {
+    flex:1;width:0;min-height:calc(var(--ys-row) - 2px);
+    font:500 13px/1.35 var(--ys-mono);letter-spacing:.3px;
+    background:var(--ys-bg);padding:6px 10px;
+  }
+  #yk-sandbox-preview .ys .ys-field input[readonly] {background:var(--ys-alt);color:var(--ys-muted)}
+  #yk-sandbox-preview .ys .ys-field button {
+    background:var(--ys-alt);min-width:var(--ys-row);min-height:calc(var(--ys-row) - 2px);
+    border-left:1px solid var(--ys-line);padding:0 9px;color:var(--ys-muted);
+  }
+  #yk-sandbox-preview .ys .ys-field button:hover {color:var(--ys-hi)}
+  #yk-sandbox-preview .ys-dest .ys-field {border-color:var(--ys-strong)}
+  #yk-sandbox-preview .ys.ys-dirty .ys-dest .ys-field {border-color:var(--ys-accent)}
+  #yk-sandbox-preview .ys-hint {font-size:12px;line-height:1.55;color:var(--ys-muted);display:flex;gap:7px;align-items:flex-start}
+  #yk-sandbox-preview .ys-hint svg {margin-top:1px}
+  #yk-sandbox-preview .ys .ys-use {font-size:12px;font-weight:550;color:var(--ys-hi)}
+  #yk-sandbox-preview .ys[data-view="table"] .ys-hint {display:none}
+  #yk-sandbox-preview .ys[data-view="table"] .ys-codehead .ys-use {background:transparent;padding-inline:3px;font-weight:600}
+  #yk-sandbox-preview .ys[data-view="table"] .ys-codehead .ys-use:enabled:hover {text-decoration:underline}
+  #yk-sandbox-preview .ys[data-role="Visitor"] .ys-codehead {padding-right:13px}
+  #yk-sandbox-preview .ys[data-role="Visitor"] .ys-codes {grid-template-columns:1fr}
+  #yk-sandbox-preview .ys[data-role="Visitor"] :is(.ys-dest,.ys-refresh,.ys-tabs span:nth-child(n+4):nth-child(-n+7)),
+  #yk-sandbox-preview .ys:not([data-role="Admin"]) :is(.ys-use,.ys-actions,.ys-hint) {display:none}
+  #yk-sandbox-preview .ys-options {align-self:start}
+  #yk-sandbox-preview .ys-toolbar {
+    display:flex;flex-wrap:wrap;background:var(--ys-line);border:1px solid var(--ys-line);gap:1px;
+  }
+  #yk-sandbox-preview .ys .ys-toolbar select {flex:1 1 110px;width:0}
+  #yk-sandbox-preview .ys-search {display:flex;align-items:center;flex:4 1 186px;gap:7px;background:var(--ys-panel);color:var(--ys-muted);padding:0 11px}
+  #yk-sandbox-preview .ys .ys-search input {width:0;flex:1;padding-inline:2px}
+  #yk-sandbox-preview .ys .ys-heading,#yk-sandbox-preview .ys .ys-entry {
+    --ys-grid:minmax(170px,1.45fr) 1fr .87fr 1fr;
+    display:grid;grid-template-columns:var(--ys-grid);gap:10px;align-items:center;
+    text-align:left;padding:0 12px;width:100%;line-height:1.4;
+  }
+  #yk-sandbox-preview .ys .ys-heading {
+    background:var(--ys-alt);color:var(--ys-muted);font-size:12px;font-weight:620;
+    min-height:var(--ys-head);border-bottom:1px solid var(--ys-line);
+  }
+  #yk-sandbox-preview .ys-heading span:first-child {padding-left:23px}
+  #yk-sandbox-preview .ys-results {border-inline:1px solid var(--ys-line);background:var(--ys-panel)}
+  #yk-sandbox-preview .ys-line {
+    position:relative;border-bottom:1px solid var(--ys-line);background:var(--ys-panel);
+  }
+  #yk-sandbox-preview .ys .ys-entry {min-height:calc(var(--ys-row) - 1px);font-size:13px;font-weight:500;padding-block:5px}
+  #yk-sandbox-preview .ys .ys-entry[aria-expanded="true"] {background:var(--ys-hover);color:var(--ys-hi)}
+  #yk-sandbox-preview .ys-name {display:flex;gap:8px;align-items:center;font-weight:600}
+  #yk-sandbox-preview .ys .ys-name svg {color:var(--ys-muted);width:15px;height:15px}
+  #yk-sandbox-preview .ys .ys-entry[aria-expanded="true"] .ys-name svg {transform:rotate(90deg);color:var(--ys-hi)}
+  #yk-sandbox-preview .ys-kind,#yk-sandbox-preview .ys-default {color:var(--ys-muted);font-weight:450}
+  #yk-sandbox-preview .ys-kind {font-size:12px}
+  #yk-sandbox-preview .ys-captured {font-weight:550;display:flex;align-items:center;gap:6px}
+  #yk-sandbox-preview .ys-diff .ys-captured {color:var(--ys-hi);font-weight:700}
+  #yk-sandbox-preview .ys-diff .ys-captured:after {content:"";width:5px;height:5px;transform:rotate(45deg);background:var(--ys-accent);flex:none}
+  #yk-sandbox-preview .ys-detail {
+    display:flex;align-items:stretch;gap:1px;background:var(--ys-line);color:var(--ys-muted);
+    font-size:12px;border-top:1px solid var(--ys-line);flex-wrap:wrap;
+  }
+  #yk-sandbox-preview .ys .ys-detail>* {flex:auto;display:flex;align-items:center;gap:5px;background:var(--ys-alt);padding:9px 12px}
+  #yk-sandbox-preview .ys .ys-detail code {font:12px var(--ys-mono);color:var(--ys-hi);padding-left:35px;overflow-wrap:anywhere;user-select:text}
+  #yk-sandbox-preview .ys-pages {display:flex;align-items:center;border:1px solid var(--ys-line);border-top:0;background:var(--ys-alt);color:var(--ys-muted);font-size:12px;min-height:var(--ys-head)}
+  #yk-sandbox-preview .ys .ys-pages button {width:var(--ys-tap);min-height:var(--ys-head);background:transparent;border-left:1px solid var(--ys-line)}
+  #yk-sandbox-preview .ys-range {margin-right:auto;padding:5px 10px}
+  #yk-sandbox-preview .ys-total {display:flex;gap:7px;align-items:center;margin-right:13px}
+  #yk-sandbox-preview .ys-total:before {content:"";width:5px;height:5px;background:var(--ys-accent);transform:rotate(45deg)}
+  #yk-sandbox-preview .ys-footer {display:flex;align-items:stretch;gap:8px;justify-content:space-between;background:var(--ys-panel);border:1px solid var(--ys-line)}
+  #yk-sandbox-preview .ys-message {display:flex;align-items:center;gap:7px;color:var(--ys-muted);padding:8px 12px;font-size:12px}
+  #yk-sandbox-preview .ys-message[data-tone="ok"] {color:var(--ys-ok)}
+  #yk-sandbox-preview .ys-message[data-tone="warn"] {color:var(--ys-warn)}
+  #yk-sandbox-preview .ys-message[data-tone="bad"] {color:var(--ys-bad)}
+  #yk-sandbox-preview .ys-actions {display:flex;align-items:stretch;flex:none}
+  #yk-sandbox-preview .ys .ys-actions button {min-width:105px;white-space:nowrap;border-left:1px solid var(--ys-line);background:var(--ys-alt)}
+  #yk-sandbox-preview .ys .ys-actions .ys-save {background:var(--ys-tint);color:var(--ys-hi);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ys-accent) 65%,transparent)}
+  #yk-sandbox-preview .ys .ys-save:enabled:hover {background:var(--ys-accent);color:white}
+  #yk-sandbox-preview .ys-empty {display:grid;gap:8px;justify-items:center;place-content:center;text-align:center;height:190px;padding:14px;color:var(--ys-muted);font-size:13px}
+  #yk-sandbox-preview .ys .ys-empty strong {font-size:14px;color:var(--ys-text)}
+  #yk-sandbox-preview .ys .ys-empty button {color:var(--ys-hi);background:var(--ys-alt);border:1px solid var(--ys-line)}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-work {
+    grid-template-columns:minmax(0,1.95fr) minmax(264px,1fr);
+    grid-template-rows:1fr auto;
+    align-items:stretch;
+  }
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-options {grid-area:1/1}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-code {grid-area:1/2;align-self:start}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-footer {grid-area:2/1/3/3}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-codes {grid-template-columns:1fr}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-codes>div {padding:14px;gap:11px}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead {justify-content:space-between}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead .ys-status {margin-right:12px}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-source .ys-refresh {
+    border:1px solid color-mix(in srgb,var(--ys-accent) 55%,transparent);width:100%;
+  }
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-source .ys-use {
+    justify-self:start;background:transparent;min-height:24px;padding:0;
+  }
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-dest {padding-bottom:17px}
+  #yk-sandbox-preview .ys[data-view="panels"] :is(.ys-group,.ys-sort,.ys-kind,.ys-prev,.ys-next-page) {display:none}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-results {background:none;border:none}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-pages {margin-top:10px;border:1px solid var(--ys-line)}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-total:before {display:none}
+  #yk-sandbox-preview .ys .ys-grouphead {
+    width:100%;align-items:center;justify-content:flex-start;gap:9px;
+    padding:0 12px;min-height:calc(var(--ys-tap) + 4px);border:1px solid var(--ys-line);
+    margin-top:9px;background:var(--ys-alt);font-size:13px;text-align:left;
+  }
+  #yk-sandbox-preview .ys .ys-grouphead[aria-expanded="true"] {background:var(--ys-tint);border-color:color-mix(in srgb,var(--ys-accent) 58%,var(--ys-line));color:var(--ys-hi)}
+  #yk-sandbox-preview .ys .ys-grouphead>svg:first-child {width:18px;height:18px;color:var(--ys-hi)}
+  #yk-sandbox-preview .ys-grouphead span {margin-left:auto;font-size:12px;font-weight:500;color:var(--ys-muted)}
+  #yk-sandbox-preview .ys .ys-grouphead svg:last-child {color:var(--ys-muted)}
+  #yk-sandbox-preview .ys .ys-grouphead[aria-expanded="true"] svg:last-child {transform:rotate(180deg);color:var(--ys-hi)}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-line {border-inline:1px solid var(--ys-line)}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-entry {
+    --ys-grid:minmax(0,1fr) auto auto;
+    min-height:calc(var(--ys-row) + 5px);padding-inline:13px 18px;
+  }
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-default {display:none}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-diff .ys-default {display:flex;align-items:center;gap:10px;font-size:12px}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-diff .ys-default::after {content:"→";font-size:15px}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-captured {grid-column:3}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-captured:after {display:none}
+  #yk-sandbox-preview .ys[data-view="panels"] .ys-empty {background:var(--ys-panel)}
+  #yk-sandbox-preview .ys .ys-code-toggle {display:none}
+  #yk-sandbox-preview .ys.ys-future .ys-line {display:grid;grid-template-columns:1fr minmax(132px,23%);align-items:stretch}
+  #yk-sandbox-preview .ys.ys-future .ys-heading {padding-right:calc(23% + 12px);position:relative}
+  #yk-sandbox-preview .ys.ys-future .ys-heading:after {content:"Draft";position:absolute;right:0;width:23%;padding-left:10px;box-sizing:border-box}
+  #yk-sandbox-preview .ys.ys-future .ys-detail {grid-column:1/-1}
+  #yk-sandbox-preview .ys .ys-draft {display:flex;align-items:stretch}
+  #yk-sandbox-preview .ys .ys-draft select {flex:auto;padding:3px 8px;background:var(--ys-alt);border-left:1px solid var(--ys-line);min-height:calc(var(--ys-row) - 1px)}
+  #yk-sandbox-preview .ys .ys-draft button {min-height:0;color:var(--ys-hi);padding:0 8px}
+  #yk-sandbox-preview .ys .ys-line.ys-edited .ys-entry {background:var(--ys-hover);box-shadow:inset 3px 0 var(--ys-accent)}
+  #yk-sandbox-preview .ys.ys-future[data-view="panels"] .ys-diff .ys-default {display:none}
+  #yk-sandbox-preview .ys[data-dense="false"] {--ys-row:41px;--ys-tap:42px;--ys-head:37px}
+  #yk-sandbox-preview .ys .ys-work {min-height:calc(9 * var(--ys-row) + 3 * var(--ys-tap) + 2 * var(--ys-head) + 128px);grid-template-rows:auto 1fr auto}
+  #yk-sandbox-preview .ys .ys-footer {align-self:end}
+  @container ys (min-width:670px) {
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-work {grid-template-rows:1fr auto}
+    #yk-sandbox-preview .ys[data-view="panels"][data-role="Admin"] .ys-code {display:grid;grid-template-rows:auto 1fr;min-height:calc(5 * var(--ys-row) + 6 * var(--ys-tap) + var(--ys-head) + 107px)}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codes>div {grid-template-rows:auto auto;align-content:space-around;gap:0}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-field {margin-top:-9px}
+    #yk-sandbox-preview .ys[data-view="panels"]:not([data-role="Admin"]) .ys-codes>div {gap:16px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-source .ys-use {justify-self:center}
+  }
+  @container ys (max-width:855px) {
+    #yk-sandbox-preview .ys-runtime .ys-time {display:none}
+    #yk-sandbox-preview .ys .ys-tabs span {font-size:12px;gap:5px}
+    #yk-sandbox-preview .ys .ys-work {--ys-pad:11px;--ys-gap:10px;min-height:calc(9 * var(--ys-row) + 3 * var(--ys-tap) + 2 * var(--ys-head) + 120px)}
+    #yk-sandbox-preview .ys .ys-heading,#yk-sandbox-preview .ys .ys-entry {--ys-grid:minmax(156px,1.66fr) 1fr .85fr 1fr}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-entry {padding-right:12px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codes>div {padding:11px}
+  }
+  @container ys (max-width:669px) {
+    #yk-sandbox-preview .ys .ys-banner {height:70px;padding-inline:12px}
+    #yk-sandbox-preview .ys .ys-id h2 {font-size:20px}
+    #yk-sandbox-preview .ys .ys-tabs span {padding:6px 3px;flex-direction:column;gap:3px;font-size:11px}
+    #yk-sandbox-preview .ys .ys-work {--ys-pad:10px;--ys-gap:10px}
+    #yk-sandbox-preview .ys .ys-toolbar select {flex-basis:94px}
+    #yk-sandbox-preview .ys .ys-search {flex-basis:170px}
+    #yk-sandbox-preview .ys .ys-status {font-size:11px}
+    #yk-sandbox-preview .ys .ys-field input {font-size:12px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-work {grid-template-columns:1fr;grid-template-rows:auto 1fr auto}
+    #yk-sandbox-preview .ys[data-view="panels"] :is(.ys-options,.ys-code,.ys-footer) {grid-area:auto}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-code {order:-2}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead {gap:8px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead h3 {font-size:13px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead .ys-code-toggle {
+      padding:0;display:inline-flex;width:var(--ys-tap);background:var(--ys-alt);border-left:1px solid var(--ys-line);
+    }
+    #yk-sandbox-preview .ys .ys-code-toggle[aria-expanded=true] svg {transform:rotate(180deg)}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-code:has(.ys-code-toggle[aria-expanded=false]) .ys-codes {display:none}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead .ys-status {margin-right:0}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-codehead:has(.ys-code-toggle[aria-expanded=false]) .ys-status:empty::after {content:attr(data-time)}
+    #yk-sandbox-preview .ys.ys-future[data-view="table"] :is(.ys-heading,.ys-entry) {--ys-grid:minmax(100px,1.45fr) .8fr .9fr}
+    #yk-sandbox-preview .ys.ys-future[data-view="table"] :is(.ys-kind,.ys-heading span:nth-child(2)) {display:none}
+    #yk-sandbox-preview .ys .ys-detail code {padding-left:12px}
+  }
+  @container ys (min-width:566px) and (max-width:669px) {
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-entry {min-height:calc(var(--ys-row) - 1px)}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-grouphead {min-height:var(--ys-tap);margin-top:6px}
+    #yk-sandbox-preview .ys .ys-work {min-height:calc(9 * var(--ys-row) + 3 * var(--ys-tap) + 2 * var(--ys-head) + 106px)}
+  }
+  @container ys (max-width:565px) {
+    #yk-sandbox-preview .ys .ys-work {--ys-pad:8px;--ys-gap:9px;min-height:calc(10 * var(--ys-row) + 4 * var(--ys-tap) + 2 * var(--ys-head) + 148px)}
+    #yk-sandbox-preview .ys .ys-banner {padding:0 10px;height:65px;gap:9px}
+    #yk-sandbox-preview .ys .ys-id span {font-size:11px}
+    #yk-sandbox-preview .ys .ys-badge {width:39px;height:42px}
+    #yk-sandbox-preview .ys .ys-badge svg {width:31px;height:34px}
+    #yk-sandbox-preview .ys .ys-runtime {font-size:11px;flex-direction:column;gap:3px;align-items:flex-end}
+    #yk-sandbox-preview .ys .ys-runtime svg {width:13px;height:13px}
+    #yk-sandbox-preview .ys .ys-tabs span {min-width:0;flex:1 1 auto;padding:0 3px;font-size:0;gap:0}
+    #yk-sandbox-preview .ys .ys-tabs span[aria-current] {font-size:12px;flex:auto;gap:5px;padding:0 7px;flex-direction:row}
+    #yk-sandbox-preview .ys .ys-codehead {padding-left:10px;gap:6px}
+    #yk-sandbox-preview .ys .ys-codehead h3 {font-size:13px}
+    #yk-sandbox-preview .ys .ys-codehead .ys-refresh {padding-inline:10px}
+    #yk-sandbox-preview .ys[data-view="table"] .ys-codehead .ys-use {font-size:11px}
+    #yk-sandbox-preview .ys[data-view="table"] .ys-codehead .ys-use svg {display:none}
+    #yk-sandbox-preview .ys[data-view="table"] .ys-codehead:has(.ys-status:not(:empty)) .ys-use {display:none}
+    #yk-sandbox-preview .ys .ys-status {font-size:11px}
+    #yk-sandbox-preview .ys .ys-codes {grid-template-columns:1fr}
+    #yk-sandbox-preview .ys .ys-codes>div {padding:7px 9px;gap:5px}
+    #yk-sandbox-preview .ys .ys-label {font-size:11.5px}
+    #yk-sandbox-preview .ys .ys-search {flex-basis:100%;min-height:var(--ys-tap)}
+    #yk-sandbox-preview .ys .ys-toolbar select {font-size:12px;flex-basis:30%;padding-inline:5px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-toolbar .ys-search {flex:1 1 140px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-toolbar select {flex:0 0 114px}
+    #yk-sandbox-preview .ys[data-view="table"] :is(.ys-kind,.ys-heading span:nth-child(2)) {display:none}
+    #yk-sandbox-preview .ys[data-view="table"] :is(.ys-heading,.ys-entry) {--ys-grid:1.5fr .8fr .88fr;gap:5px;padding-inline:7px;font-size:12px}
+    #yk-sandbox-preview .ys .ys-heading span:first-child {padding-left:19px}
+    #yk-sandbox-preview .ys .ys-name {gap:4px}
+    #yk-sandbox-preview .ys .ys-default,#yk-sandbox-preview .ys .ys-captured {font-size:12px}
+    #yk-sandbox-preview .ys .ys-footer,#yk-sandbox-preview .ys[data-view="panels"] .ys-footer {flex-direction:column;gap:0}
+    #yk-sandbox-preview .ys .ys-message,#yk-sandbox-preview .ys[data-view="panels"] .ys-message {min-height:33px;padding:7px 9px;font-size:11.5px}
+    #yk-sandbox-preview .ys .ys-actions button {flex:1;border-top:1px solid var(--ys-line);border-left:0}
+    #yk-sandbox-preview .ys .ys-pages {font-size:11px}
+    #yk-sandbox-preview .ys .ys-total {margin-right:8px}
+    #yk-sandbox-preview .ys.ys-future .ys-line {grid-template-columns:1fr}
+    #yk-sandbox-preview .ys.ys-future .ys-heading {padding-right:7px}
+    #yk-sandbox-preview .ys.ys-future .ys-heading:after {display:none}
+    #yk-sandbox-preview .ys.ys-future .ys-draft {margin:0 8px 7px 26px}
+  }
+  @container ys (max-width:380px) {
+    #yk-sandbox-preview .ys .ys-tabs span:not([aria-current]) svg {width:14px}
+    #yk-sandbox-preview .ys .ys-codehead h3 svg {display:none}
+    #yk-sandbox-preview .ys[data-view="table"] .ys-codehead .ys-refresh span {display:none}
+    #yk-sandbox-preview .ys .ys-grouphead {gap:6px;padding-inline:9px;font-size:12px}
+    #yk-sandbox-preview .ys .ys-grouphead span {font-size:11px}
+    #yk-sandbox-preview .ys .ys-entry {font-size:12px}
+    #yk-sandbox-preview .ys[data-view="table"] :is(.ys-heading,.ys-entry) {--ys-grid:1.35fr .8fr .91fr}
+    #yk-sandbox-preview .ys .ys-total {margin-right:6px}
+  }
+  @container ys (max-width:345px) {
+    #yk-sandbox-preview .ys .ys-range {padding-inline:6px}
+    #yk-sandbox-preview .ys .ys-toolbar select {font-size:11px;padding-inline:2px}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-search {flex-basis:110px}
+  }
+  @media (pointer:coarse) {
+    #yk-sandbox-preview .ys .ys-work {--ys-row:46px;--ys-tap:44px;--ys-head:44px}
+    #yk-sandbox-preview .ys .ys-field input,#yk-sandbox-preview .ys .ys-search input {font-size:16px;letter-spacing:0}
+    #yk-sandbox-preview .ys[data-view="panels"] .ys-source .ys-use {min-height:44px}
+    #yk-sandbox-preview .ys .ys-draft button {min-width:44px}
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('yk-sandbox-preview');
+  const make = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const icon = (name) => {
+    const item = make('i');
+    item.setAttribute('aria-hidden','true');
+    item.dataset.lucide = name;
+    return item;
+  };
+  const eachIcon = () => globalThis.lucide?.createIcons({attrs:{width:16,height:16}});
+  const clone = name => root.querySelector('#ys-' + name).content.cloneNode(true);
+  const button = (name, label) => {
+    const item = make('button');
+    item.type = 'button';
+    item.setAttribute('aria-label', label);
+    if (name) item.append(icon(name));
+    return item;
+  };
+  function landscape(canvas) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const scale = Math.min(2,window.devicePixelRatio || 1);
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    const c = canvas.getContext('2d');
+    c.scale(scale,scale);
+    let seed = 92;
+    const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const x0 = Math.round(w * (w < 500 ? .664 : .555));
+    const y = h * .42;
+    function gradient(g, stops) {
+      for (const [position, color] of stops) g.addColorStop(position, color);
+      return g;
+    }
+    function line(color, x1, y1, x2, y2, width = 1) {
+      c.strokeStyle = color; c.lineWidth = width;
+      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2,y2); c.stroke();
+    }
+    function tree(x, base, height, color) {
+      c.fillStyle = color;
+      const top = base - height;
+      c.fillRect(x - height * .019,top,height * .038,height);
+      c.beginPath(); c.moveTo(x,top);
+      for (const side of [-1,1]) {
+        c.moveTo(x,top);
+        for (let i=1; i<=9; i++) {
+          const at = top + height * i / 10;
+          const reach = side * height * (.035 + .15 * i/10) * (.68 + .6 * rand());
+          c.lineTo(x + reach,at);
+          c.lineTo(x + reach * .4,at - height * .024);
+        }
+        c.lineTo(x,base - height * .2); c.closePath();
+      }
+      c.fill();
+    }
+    c.fillStyle = gradient(c.createRadialGradient(x0,y,4,x0,y,w*.52),[[0,'#ffd394'],[.17,'#e78963'],[.4,'#924954'],[.68,'#452631'],[1,'#100d15']]);
+    c.fillRect(0,0,w,h);
+    c.fillStyle = '#ffe2ad';c.beginPath();c.arc(x0,y,h*.303,0,Math.PI*2);c.fill();
+    for(let i=0;i<150;i++) {
+      const x = rand()*w, cy = rand()*h*.68, l = rand()*w*.17;
+      c.fillStyle = 'rgba(81,30,47,' + (rand()*.09) + ')';
+      c.beginPath(); c.ellipse(x,cy,l,.4+rand()*2.4,-.027,0,Math.PI*2); c.fill();
+    }
+    for (const [level, shade] of ['#a35048','#793c44','#482431','#241822'].entries()) {
+      for(let x=0;x<w;x+=2) {
+        const at = h*(.61 + level*.087) + 5*Math.sin((x-level*87)*.024) + 3*Math.sin((x+67)*.054) + 3*rand();
+        c.fillStyle = shade;
+        c.fillRect(x,at,2,h);
+        if (level>0 && rand()>.37) tree(x,at+2,3+level*3.8*rand(),shade);
+      }
+    }
+    const dark = '#170f16';
+    c.fillStyle = dark;
+    const base = h*.8;
+    for(let i=0;i<14;i++) {
+      const x = x0 - 133 + i*7, height = rand()*17+4;
+      c.fillRect(x, base-height,9,height+6);
+      c.fillRect(x+1,base-height-3,4,4);
+      if (rand()>.55) c.fillRect(x+2,base-height-10,1,11);
+      if (i%3 === 0) {c.fillStyle='#c57954';c.fillRect(x+4,base-height+5,1,1.5);c.fillStyle=dark}
+    }
+    for(const side of [-1,1]) {
+      for(let i=0;i<65;i++) {
+        const x = x0+side*(84+rand()*w*.45);
+        tree(x,h+9,12+rand()*h*(Math.abs(x-x0)>177 ? 1.2 : .6),dark);
+      }
+    }
+    let previous;
+    for (const [offset, height] of [[17,16],[29,24],[52,39],[99,64],[202,95]]) {
+      const x = x0+offset, top = h-height;
+      const reach = height*.146;
+      line(dark,x,top,x+height*.03,h,height*.041);
+      line(dark,x-reach,top+5,x+reach,top+4,height*.024);
+      for (const dir of [-1,1]) {
+        const a = x+dir*reach*.84;
+        line(dark,a,top+2,a,top+5,height*.024);
+        if(previous) {
+          const b = previous.x+dir*previous.reach*.84;
+          c.strokeStyle=dark;c.lineWidth=.65;c.beginPath();c.moveTo(b,previous.top+2);
+          c.quadraticCurveTo((a+b)*.5,previous.top+5,a,top+2);c.stroke();
+        }
+      }
+      previous={x,top,reach};
+    }
+    for(let i=0;i<6;i++) {
+      const x=x0-57+rand()*50, yy=rand()*16+10;
+      line('#432531',x,yy,x+2,yy+1.3,.85);line('#432531',x+2,yy+1.3,x+4,yy-.5,.85);
+    }
+    for(let i=0;i<w*h*.3;i++) {
+      c.fillStyle=rand()>.5?'#ffe1ac15':'#2e14291c';
+      c.fillRect(rand()*w,rand()*h,1,1);
+    }
+    c.fillStyle=gradient(c.createLinearGradient(0,0,w,0),[[0,'#09070afa'],[.2,'#09070ae5'],[.42,'#09070a30'],[.56,'#09070a02'],[.69,'#09070a65'],[.8,'#09070abf'],[1,'#09070af5']]);
+    c.fillRect(0,0,w,h);
+  }
+
+  const groups = [
+    ['General','sliders-horizontal',[
+      ['GameDifficulty','Difficulty','Nomad','Warrior',2,3,['Adventurer','Survivalist']],
+      ['DayNightLength','Day length','60 min','60 min',3,3,['40 min','90 min','120 min']],
+      ['DayLightLength','Daylight','18 hours','18 hours',3,3,['12 hours','16 hours']],
+      ['XPMultiplier','XP multiplier','100%','150%',4,6,['75%','125%','200%']],
+      ['BlockDamage','Block damage','100%','200%',7,10,['50%','150%']]
+    ]],
+    ['Blood Moon','moon',[
+      ['BloodMoonFrequency','Frequency','7 days','5 days',5,4,['3 days','10 days']],
+      ['BloodMoonRange','Day range','0 days','0 days',0,0,['1 day','2 days']],
+      ['BloodMoonWarning','Warning','Morning','Evening',1,2,['None']],
+      ['BloodMoonEnemyCount','Enemies per player','8','12',2,3,['4','16']],
+      ['BlockDamageAIBM','Zombie block damage','100%','100%',7,7,['75%','150%']]
+    ]],
+    ['Zombies','skull',[
+      ['EnemySpawnMode','Enemy spawning','Enabled','Enabled',1,1,['Disabled']],
+      ['ZombieMove','Day speed','Walk','Walk',0,0,['Jog','Run']],
+      ['ZombieMoveNight','Night speed','Sprint','Run',3,2,['Walk','Jog']],
+      ['ZombieFeralMove','Feral speed','Sprint','Sprint',3,3,['Run','Nightmare']],
+      ['FeralSense','Feral sense','Off','Off',0,0,['Day','Night','All']]
+    ]],
+    ['Loot','package-open',[
+      ['LootAbundance','Loot abundance','100%','150%',4,6,['50%','75%','200%']],
+      ['LootRespawnDays','Loot respawn','7 days','7 days',3,3,['Off','15 days']],
+      ['AirDropFrequency','Air drops','3 days','3 days',2,2,['Off','1 day']],
+      ['AirDropMarker','Air drop marker','Off','On',0,1,[]],
+      ['DropOnDeath','Drop on death','Everything','Everything',0,0,['Backpack','Nothing']]
+    ]],
+    ['Multiplayer','users',[
+      ['PlayerKillingMode','Player damage','Allies off','Off',2,0,['Everyone']],
+      ['PartySharedKillRange','Shared XP range','100 m','100 m',3,3,['50 m','200 m']],
+      ['LandClaimCount','Land claims','3','3',2,2,['1','2','4']],
+      ['LandClaimSize','Land claim size','41 blocks','41 blocks',3,3,['31 blocks','51 blocks']],
+      ['BedrollExpiryTime','Bedroll expiry','45 days','45 days',4,4,['30 days','60 days']]
+    ]]
+  ].map(([title, glyph, rows])=>({
+    title,glyph, rows:rows.map(([key,label,base,live,di,vi,choices])=>({
+      key,label,base,live,di,vi,group:title,changed:base!==live || di!==vi,
+      choices:[...new Set([live,base,...choices])]
+    }))
+  }));
+  const options = groups.flatMap(g=>g.rows);
+  const capture = 'AAAJABJACJADJARFBNC';
+  const nextCode = 'AAAJABJACJADJARFCNC';
+  const defaults = {role:'Admin', state:'Running', dense:true, future:false};
+  const cache = {};
+  const handlers = [];
+  function persist() {
+    if(window.openai?.setWidgetState) {
+      window.openai.setWidgetState({modelContent:null, privateContent:cache}).catch(()=>{});
+    }
+  }
+  function create(app) {
+    const kind = app.dataset.view;
+    const flat = kind === 'table';
+    const config = {...defaults};
+    const get = cls => app.querySelector('.ys-'+cls);
+    app.append(clone('frame'));
+    const canvas = app.querySelector('canvas');
+    const source = get('original'), input = get('next');
+    const search = get('search').querySelector('input');
+    const group = get('group'), filter = get('filter'), order = get('sort');
+    const refresh = get('refresh'), results = get('results'), message = get('message');
+    const matches = get('match'), save = get('save'), discard = get('discard'), use = get('use');
+    const toggle = button('chevron-down','Show Sandbox Code');
+    toggle.className = 'ys-code-toggle';
+    toggle.setAttribute('aria-expanded','false');
+    get('codes').id = 'ys-codes-' + kind;
+    toggle.setAttribute('aria-controls',get('codes').id);
+    if(flat) {
+      get('codehead').insertBefore(use,refresh);
+    } else {
+      get('codehead').append(toggle);
+      get('source').insertBefore(refresh,use);
+    }
+    new ResizeObserver(() => {
+      if(!app.clientWidth) return;
+      landscape(canvas);
+      search.placeholder = !flat && app.clientWidth<420 ? 'Search' : 'Search settings or keys';
+      use.lastChild.textContent = flat && app.clientWidth<480 ? 'Use captured' : 'Use captured code';
+    }).observe(canvas);
+    for (const {title} of groups) group.add(new Option(title,title));
+    let active = groups[0].title, expanded = '', page = 0, busy = false, loaded = true;
+    let time = '18:42', saved = nextCode, statusText = '', statusTone = '';
+    let lastState = config.state;
+    const drafts = new Map();
+    const pageSize = 8;
+    const canEdit = () => config.role === 'Admin';
+    const canDraft = () => config.future && canEdit() && loaded;
+    const codeDirty = () => input.value.trim() !== saved;
+    input.value = saved;
+    function remember() {
+      cache[kind] = {active, expanded, page, group:group.value, filter:filter.value, order:order.value,
+        open:toggle.getAttribute('aria-expanded') === 'true'};
+      persist();
+    }
+    function updateMessage() {
+      const txt = input.value.trim();
+      const same = txt === capture;
+      const dirty = codeDirty();
+      const edited = drafts.size;
+      const bad = !txt || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(txt);
+      const idle = canEdit() ? 'Changes apply on the next server start' : 'Captured settings are read only';
+      const state = busy ? ['Waiting for the server…',''] :
+        !canEdit() ? [idle,''] :
+        bad ? ['Enter a valid Sandbox Code','bad'] :
+        edited ? [edited+' unsaved option'+(edited===1?'':'s'),'warn'] :
+        dirty ? ['Unsaved code · Applies on next start','warn'] :
+        [idle,''];
+      message.textContent = statusText || state[0];
+      message.dataset.tone = statusText ? statusTone : state[1];
+      matches.dataset.same = String(same);
+      matches.textContent = !loaded ? '' : same ? 'Matches capture' : 'Differs from capture';
+      app.classList.toggle('ys-dirty',dirty);
+      save.disabled = !canEdit() || bad || (!dirty && !edited);
+      save.lastChild.textContent = edited ? 'Save draft' : 'Save code';
+      discard.disabled = !canEdit() || (!dirty && !edited);
+      input.readOnly = !canEdit() || edited > 0;
+      use.disabled = !loaded || same || edited > 0;
+      refresh.disabled = busy || config.state === 'Stopped' || edited > 0;
+      refresh.classList.toggle('ys-busy',busy);
+      const refreshLabel = busy ? 'Waiting…' : flat ? 'Refresh' : 'Refresh from server';
+      refresh.querySelector('span').textContent = refreshLabel;
+      refresh.setAttribute('aria-label',busy ? 'Waiting for server' : 'Refresh from server');
+      get('status').textContent = config.state === 'Stopped' ? 'Server stopped' : busy ? 'Request sent' :
+        !loaded ? 'No capture' : '';
+      get('status').dataset.time = 'Captured '+time;
+      get('date').textContent = loaded ? 'Today, ' + time : 'Not captured';
+      source.value = loaded ? capture : '';
+      source.placeholder = 'No saved code';
+      get('source').querySelector('.ys-copy').disabled = !loaded;
+      get('dest').querySelector('.ys-copy').disabled = !txt;
+      if(canDraft()) for(const select of results.querySelectorAll('select')) select.disabled = dirty;
+    }
+    function notify(text='',tone='') {
+      statusText = text;
+      statusTone = tone;
+      updateMessage();
+    }
+    function empty(heading, info, reset=false) {
+      const box = make('div','ys-empty');
+      box.append(icon(reset?'search':'camera'),make('strong','',heading),make('span','',info));
+      if(reset) {
+        const clear = button('x','Clear filters');
+        clear.append('Clear filters');
+        clear.onclick = () => {search.value='';group.value='';filter.value='all';changedFilter()};
+        box.append(clear);
+      }
+      results.append(box);
+    }
+    function row(item) {
+      const fragment = clone('row');
+      const el = fragment.firstElementChild;
+      const find = cls=>el.querySelector('.ys-'+cls);
+      const entry = find('entry'), detail = find('detail');
+      el.classList.toggle('ys-diff',item.changed);
+      find('name').querySelector('span').textContent = item.label;
+      find('kind').textContent = item.group;
+      find('default').textContent = item.base;
+      find('captured').textContent = item.live;
+      detail.querySelector('code').textContent = item.key;
+      find('meta-group').append(icon('folder'),item.group);
+      find('meta-default').textContent = 'Default index ' + item.di;
+      find('meta-value').textContent = 'Captured index ' + item.vi;
+      detail.id = 'ys-'+kind+'-'+item.key;
+      entry.setAttribute('aria-controls',detail.id);
+      entry.setAttribute('aria-label',item.label+', default '+item.base+', captured '+item.live);
+      detail.hidden = expanded !== item.key;
+      entry.setAttribute('aria-expanded',String(!detail.hidden));
+      entry.onclick = () => {
+        if(expanded && expanded!==item.key) {
+          const open = results.querySelector('.ys-entry[aria-expanded="true"]');
+          if(open) {
+            open.setAttribute('aria-expanded','false');
+            open.parentElement.querySelector('.ys-detail').hidden = true;
+          }
+        }
+        detail.hidden = !detail.hidden;
+        expanded = detail.hidden ? '' : item.key;
+        entry.setAttribute('aria-expanded',String(!detail.hidden));
+        remember();
+      };
+      if(canDraft()) {
+        const draft=find('draft');
+        const select=make('select');
+        select.setAttribute('aria-label',item.label+' draft');
+        for (const value of item.choices) select.add(new Option(value,value));
+        select.value = drafts.get(item.key) || item.live;
+        const undo=button('undo-2','Undo '+item.label);
+        const sync=()=>{
+          const different=select.value!==item.live;
+          undo.hidden=!different;
+          el.classList.toggle('ys-edited',different);
+          if(different) drafts.set(item.key,select.value);
+          else drafts.delete(item.key);
+        };
+        select.onchange=()=>{sync();notify()};
+        undo.onclick=()=>{select.value=item.live;sync();notify();select.focus()};
+        sync();
+        draft.hidden=false;
+        draft.append(select,undo);
+      }
+      return fragment;
+    }
+    function renderRows() {
+      app.classList.toggle('ys-future',canDraft());
+      const term = search.value.trim().toLowerCase();
+      const visible = options.filter(o =>
+        (!flat || !group.value || o.group === group.value) &&
+        (filter.value==='all' || o.changed === (filter.value==='diff')) &&
+        (!term || [o.key,o.label,o.group,o.live,o.base].some(v=>v.toLowerCase().includes(term)))
+      );
+      results.replaceChildren();
+      const last = Math.max(0,Math.ceil(visible.length/pageSize)-1);
+      page=Math.min(last,page);
+      const start = page*pageSize;
+      const end = Math.min(start+pageSize,visible.length);
+      const different = visible.filter(o=>o.changed).length;
+      get('pages').hidden=!loaded || !visible.length;
+      get('prev').disabled = page===0;
+      get('next-page').disabled = page===last;
+      get('range').textContent = (flat && last ? (start+1)+'–'+end+' of ' : '') + visible.length + (flat && last ? '' : ' setting'+(visible.length===1?'':'s'));
+      get('total').textContent = flat ? different+' non-default' : canDraft() ? 'Captured → Draft' : 'Default → Captured';
+      if(!loaded) {
+        empty('No saved capture',config.role==='Visitor' ? 'Waiting for a server capture.' : 'Refresh from the running server to read its settings.');
+      } else if(!visible.length) {
+        empty('No matching settings','Try a different name or group.',true);
+      } else if(flat) {
+        if(order.value==='name') visible.sort((a,b)=>a.label.localeCompare(b.label));
+        if(order.value==='diff') visible.sort((a,b)=>Number(b.changed)-Number(a.changed));
+        const heading=make('div','ys-heading');
+        for(const name of ['Setting','Group','Default','Captured']) heading.append(make('span','',name));
+        results.append(heading);
+        for(const item of visible.slice(start,end)) results.append(row(item));
+      } else {
+        if(active && !visible.some(o=>o.group===active)) active=visible[0].group;
+        for(const g of groups) {
+          const entries=visible.filter(o=>o.group===g.title);
+          if(!entries.length) continue;
+          const header=button(g.glyph,g.title+' settings');
+          const opened=active===g.title;
+          header.className='ys-grouphead';
+          header.dataset.group=g.title;
+          header.setAttribute('aria-expanded',String(opened));
+          const count=entries.filter(o=>o.changed).length;
+          header.append(g.title,make('span','',count+' of '+entries.length+' non-default'),icon('chevron-down'));
+          header.onclick=()=>{
+            active=opened ? '' : g.title;expanded='';
+            renderRows();remember();
+            const current=[...results.querySelectorAll('button[data-group]')].find(b=>b.dataset.group===g.title);
+            if(current) current.focus({preventScroll:true});
+          };
+          results.append(header);
+          if(opened) for(const item of entries) results.append(row(item));
+        }
+      }
+      updateMessage();
+      eachIcon();
+    }
+    function changedFilter() {
+      page=0;expanded='';
+      if(!flat && !active) active=groups[0].title;
+      renderRows();remember();
+    }
+    search.oninput=changedFilter;
+    group.onchange=filter.onchange=order.onchange=changedFilter;
+    get('prev').onclick=()=>{page--;expanded='';renderRows();remember()};
+    get('next-page').onclick=()=>{page++;expanded='';renderRows();remember()};
+    toggle.onclick=()=>{
+      const open = toggle.getAttribute('aria-expanded')!=='true';
+      toggle.setAttribute('aria-expanded',String(open));
+      toggle.setAttribute('aria-label',open?'Hide Sandbox Code':'Show Sandbox Code');
+      remember();
+    };
+    input.oninput=()=>notify();
+    input.onkeydown=e=>{if(e.key==='Escape')discard.click()};
+    for(const copy of app.querySelectorAll('.ys-copy')) {
+      copy.onclick=async ()=>{
+        const field = copy.previousElementSibling;
+        field.select();
+        try {
+          await navigator.clipboard.writeText(field.value);
+          notify('Code copied','ok');
+        } catch {
+          const copied = document.execCommand && document.execCommand('copy');
+          notify(copied ? 'Code copied' : 'Code selected · Use Copy','ok');
+        }
+      };
+    }
+    use.onclick=()=>{input.value=capture;notify();input.focus()};
+    discard.onclick=()=>{
+      input.value=saved;drafts.clear();notify();renderRows();
+    };
+    save.onclick=()=>{
+      if(drafts.size) {
+        notify('Draft preview only · Code generation is separate','warn');
+        return;
+      }
+      saved = input.value.trim();
+      input.value=saved;
+      notify('Saved for the next server start','ok');
+    };
+    refresh.onclick=()=>{
+      if(busy || config.state==='Stopped' || config.role==='Visitor') return;
+      busy=true;notify();
+      window.setTimeout(()=>{
+        busy=false;
+        if(config.state==='Stopped') {notify('Server stopped · Previous capture kept','warn');return}
+        loaded=true;
+        const [hour,minute]=time.split(':').map(Number);
+        const now=(hour*60+minute+1)%(24*60);
+        time=String(Math.floor(now/60)).padStart(2,'0')+':'+String(now%60).padStart(2,'0');
+        notify('Capture updated at '+time,'ok');
+        renderRows();
+      },1100);
+    };
+    function render() {
+      if(config.state!==lastState) {
+        loaded=config.state!=='No capture';
+        lastState=config.state;
+      }
+      if(!canEdit()) {input.value=saved; drafts.clear()}
+      if(!canDraft()) drafts.clear();
+      app.dataset.role=config.role;
+      app.dataset.dense=String(config.dense);
+      app.dataset.state=config.state;
+      get('running').querySelector('strong').textContent=config.state==='Stopped'?'Stopped':'Running';
+      notify();
+      renderRows();
+    }
+    function restore(state) {
+      if(!state || typeof state!=='object') return;
+      for(const [field,value] of [[group,state.group],[filter,state.filter],[order,state.order]]) {
+        if([...field.options].some(o=>o.value===value)) field.value=value;
+      }
+      if(Number.isInteger(state.page) && state.page>=0) page=state.page;
+      if(!state.expanded || options.some(o=>o.key===state.expanded)) expanded=state.expanded || '';
+      if(groups.some(g=>g.title===state.active) || state.active==='') active=state.active;
+      toggle.setAttribute('aria-expanded',String(state.open===true));
+      toggle.setAttribute('aria-label',state.open?'Hide Sandbox Code':'Show Sandbox Code');
+      renderRows();
+    }
+    handlers.push(data=>restore(data?.[kind]));
+    render();
+    if (globalThis.Tweak) {
+      const tweak = new Tweak({container:app,onChange:render});
+      tweak.addSelect(config,'role',{label:'Access',options:['Admin','User','Visitor']});
+      tweak.addSelect(config,'state',{label:'Server',options:['Running','Stopped','No capture']});
+      tweak.addToggle(config,'dense',{label:'Compact rows'});
+      tweak.addToggle(config,'future',{label:'Future draft controls'});
+    }
+  }
+  root.querySelectorAll('.ys').forEach(create);
+  function restoreAll(state) {
+    if(!state?.privateContent) return;
+    for (const key of ['table','panels']) cache[key]=state.privateContent[key] || {};
+    handlers.forEach(handle=>handle(cache));
+  }
+  restoreAll(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',event=>restoreAll(event.detail?.globals?.widgetState));
+})();
+</script>

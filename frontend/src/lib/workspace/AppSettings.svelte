@@ -5,7 +5,10 @@
   import Dialog from '../Dialog.svelte';
   import { api, ApiError, errorMessage, readSignal, sessionExpired, validatedData } from '../api';
   import { signInHref } from '../signin';
-  import { minimumPageSize, pageSizeOptions, type AppSettingsPageSize } from '../user-settings';
+  import type { AppSettingsPageSize } from '../user-settings';
+  import SettingsToolbar from './SettingsToolbar.svelte';
+  import SettingsPages from './SettingsPages.svelte';
+  import { settingsPage } from './settings-list';
   import { settingsPath, validationMessages, type InstancePath } from './api';
   import { indexRangeBases, nativeEdits, pairRanges, type ScalarEdit } from './ranges';
   import SettingField from './SettingField.svelte';
@@ -118,11 +121,7 @@
       invalid: (key) => problems.has(key) || keepVisible(key),
     }),
   );
-  const limit = $derived(pageSize === 'all' ? Math.max(1, visible.length) : pageSize);
-  const lastPage = $derived(Math.max(0, Math.ceil(visible.length / limit) - 1));
-  const currentPage = $derived(Math.min(page, lastPage));
-  const start = $derived(currentPage * limit);
-  const pageRows = $derived(lastPage ? visible.slice(start, start + limit) : visible);
+  const { limit, start, rows: pageRows } = $derived(settingsPage(visible, pageSize, page));
 
   const nestedProblems = $derived.by(() => {
     const issues = new Map<string, string>();
@@ -313,12 +312,6 @@
     filter = next;
   }
 
-  function resizePage(size: AppSettingsPageSize) {
-    const first = start;
-    pageSize = size;
-    void showRow(first);
-  }
-
   function dependency(key: string): Dependency | undefined {
     const rule = inactive.get(key);
     if (!rule) return;
@@ -415,29 +408,15 @@
       {:else}{disabledReason ?? 'Loading settings…'}{/if}
     </div>
   {:else}
-    <div class="panel toolbar">
-      <label class="search">
-        <Icon name="search" />
-        <input
-          type="search"
-          aria-label="Search settings"
-          placeholder="Search settings or keys"
-          value={search}
-          oninput={(e) => setSearch(e.currentTarget.value)}
-        />
-      </label>
-      {#if sources.length > 1}
-        <select aria-label="Source" bind:value={source} onchange={() => (page = 0)}>
-          <option value={null}>All sources</option>
-          {#each sources as name}<option>{name}</option>{/each}
-        </select>
-      {/if}
-      {#if groups.size > 1}
-        <select aria-label="Settings group" bind:value={group} onchange={() => (page = 0)}>
-          <option value={null}>All groups</option>
-          {#each groups.keys() as name}<option>{name}</option>{/each}
-        </select>
-      {/if}
+    <SettingsToolbar {search} onsearch={setSearch} {groups} bind:group resetPage={() => (page = 0)}>
+      {#snippet sourcesFilter()}
+        {#if sources.length > 1}
+          <select aria-label="Source" bind:value={source} onchange={() => (page = 0)}>
+            <option value={null}>All sources</option>
+            {#each sources as name}<option>{name}</option>{/each}
+          </select>
+        {/if}
+      {/snippet}
       <select aria-label="Filter settings" bind:value={filter} onchange={() => (page = 0)}>
         <option value="all">All settings</option>
         <option value="changed">Changed</option>
@@ -458,7 +437,7 @@
       >
         <Icon name="refresh" /><span>Reload</span>
       </button>
-    </div>
+    </SettingsToolbar>
     <fieldset
       bind:this={editor}
       disabled={!!pending}
@@ -513,30 +492,7 @@
           {:else}No settings are available for this app.{/if}
         </div>
       {/each}
-      {#if visible.length}
-        <div class="pages">
-          <span aria-live="polite">{start + 1}–{start + pageRows.length} of {visible.length}</span>
-          {#if visible.length > minimumPageSize}
-            <select aria-label="Rows per page" bind:value={() => pageSize, resizePage}>
-              {#each pageSizeOptions as { size, label }}
-                <option value={size}>{label}</option>
-              {/each}
-            </select>
-          {/if}
-          {#if lastPage}
-            <button
-              aria-label="Previous page"
-              disabled={!currentPage}
-              onclick={() => showRow(start - limit)}><Icon name="arrow-left" /></button
-            >
-            <button
-              aria-label="Next page"
-              disabled={currentPage === lastPage}
-              onclick={() => showRow(start + limit)}><Icon name="arrow-right" /></button
-            >
-          {/if}
-        </div>
-      {/if}
+      <SettingsPages total={visible.length} {start} bind:pageSize {limit} onpage={showRow} />
     </fieldset>
     <footer class="save-bar">
       <div class="save-bar-status" aria-live="polite">
@@ -645,44 +601,16 @@
   .save-bar {
     margin-top: var(--layout-gap);
   }
-  .toolbar,
-  .pages {
-    --focus-outline-offset: -2px;
-  }
-  .toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    background: var(--mod-border);
-    padding: 0;
-    gap: 1px;
-  }
-  .toolbar > * {
-    flex: 1 1 8rem;
-  }
-  .toolbar .search {
-    display: flex;
-    flex: 5 1 16rem;
-    align-items: center;
-    padding-left: 12px;
-    color: var(--mod-muted);
-    background: var(--mod-card);
-  }
-  .toolbar :is(select, input, button) {
-    width: 0;
-    min-width: 0;
-    background: var(--mod-card);
-    border: 0;
-  }
-  .toolbar input {
-    flex: 1;
-  }
-  .heading,
-  .pages {
+  .heading {
     display: grid;
     align-items: center;
     background: var(--mod-card-2);
     color: var(--mod-muted);
     font-size: 0.76rem;
+    grid-template-columns: var(--columns);
+    gap: var(--row-gap);
+    padding: 8px var(--row-pad);
+    font-weight: 650;
   }
   fieldset > :global(*) {
     --row-pad: 10px;
@@ -691,36 +619,15 @@
     --columns: minmax(150px, 1fr) minmax(80px, 0.59fr) minmax(280px, 1.86fr)
       var(--undo-width, var(--control-height));
   }
-  .heading {
-    grid-template-columns: var(--columns);
-    gap: var(--row-gap);
-    padding: 8px var(--row-pad);
-    font-weight: 650;
-  }
   .heading span:first-child {
     padding-left: 24px;
   }
-  .pages {
-    display: flex;
-    border-top: 1px solid var(--mod-border);
-  }
-  .pages span {
-    margin-right: auto;
-    padding: 6px 10px;
-  }
-  .pages :is(button, select),
   .review {
     background: transparent;
     color: var(--mod-muted);
     font-size: inherit;
     border: 0;
     width: auto;
-  }
-  .pages button {
-    width: var(--control-height);
-    padding: 0;
-  }
-  .review {
     min-height: 0;
     padding: 0 4px;
   }
@@ -782,25 +689,7 @@
   }
   fieldset,
   fieldset > :global(.setting),
-  .toolbar :is(input, select, button),
   fieldset :global(:is(input, select, button, textarea)) {
     scroll-margin-block: calc(var(--pinned) + 64px) 100px;
-  }
-  @media (max-width: 680px) {
-    .toolbar > * {
-      flex-basis: calc(50% - 1px);
-    }
-    .toolbar .search {
-      order: -2;
-      flex-basis: calc(100% - var(--control-height) - 1px);
-    }
-    .toolbar button {
-      order: -1;
-      flex: 0 0 var(--control-height);
-      padding: 0;
-    }
-    .toolbar button span {
-      display: none;
-    }
   }
 </style>

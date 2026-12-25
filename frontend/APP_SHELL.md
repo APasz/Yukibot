@@ -20,15 +20,15 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Settings → Saves → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
+[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Settings → Saves → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
 
-Visitors can open Mods, Map and Chat on supported games. Settings and Saves require User level and game support. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
+Visitors can open Mods, Map, Sandbox and Chat on supported games. Settings and Saves require User level and game support. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) loads each panel on first use and keeps drafts in memory while you switch tabs. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
 If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
 
-Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Configs and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
+Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Sandbox, Configs and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
 To add a section, declare its ID in [WorkspaceSection](../web_api/workspace_shell.py). Report any new capability in [build_property_entry](../node_api/service.py) so both the live app list and the properties-only response include it. Insert the tab and its access rule in [\_TAB_RULES](../web_dash/workspace.py) at the desired position. Set `featured=True` for a prominent Home shortcut. Only register sections with a working panel.
 
@@ -46,13 +46,21 @@ Choose **Point** and place it, or choose **Line** and add vertices before pressi
 
 Run `pnpm --dir frontend test src/map` for client regressions. After building, run `BOT_PROFILE=yuki YUKIBOT_BROWSER_CHECKS=1 uv run pytest checks/workspace_browser_check.py -k workspace_map` to exercise the compiled panel against a temporary rendered save.
 
-## 7 Days to Die Sandbox API
+## 7 Days to Die Sandbox
+
+The [Sandbox tab](src/lib/workspace/sandbox/Sandbox.svelte) loads on first use at `?tab=sandbox`. The table compares captured options with game defaults and uses the App Settings page size. Search by name, raw key, group or value. Expand a row for its key and indices. The options are read-only.
+
+**Refresh** requests the running server’s options once. The tab checks for a completed capture while visible and stops checking after 15 seconds. Switching tabs or reconnecting reloads the saved capture without sending another command.
+
+**Next start** is the only structured editor for Sandbox Code. Paste a code or choose **Use captured code**, then **Save code**. Unsaved drafts survive tab switches. Save or discard Settings edits first. If the saved code changes elsewhere, **Discard & reload** replaces your draft only after the latest value loads successfully.
+
+### Sandbox API
 
 The [workspace routes](../web_api/workspace_routes.py) use the node’s `supports_sevendays_sandbox_options` capability from game 3.0 b259 onwards. All paths below are relative to `/api/workspace/{node_name}/{app_name}`.
 
 - Visitors can read `GET /sandbox` while the game is running or stopped. A null `snapshot` means no capture is available. Show `load_error` when present. A snapshot with an empty `options` array is a completed reply and retains its timestamp.
 - For a manual refresh, send the returned `refresh` command to `POST /console` when the command is available and the server is running. This requires User access. Success acknowledges the request. The [node](../node_api/sandbox_routes.py) publishes a new `generated_at` only after receiving and saving the complete reply.
-- Users can read the configured code with `GET /sandbox/code`. Check `can_edit` and `settings_pending` before sending `code` and the unchanged `revision` to `POST /sandbox/code`. Resolve your Settings drafts first. HTTP 412 means the revision changed. Reload the saved value and review the draft before trying again.
+- Users can read the configured code with `GET /sandbox/code`. Check `can_edit` and `settings_pending` before sending `code` and the unchanged `revision` to `POST /sandbox/code`. HTTP 412 requires an explicit discard and reload.
 - Saving updates only the `SandboxCode` property in `serverconfig.xml` and returns the saved code and revision together. The running game and last capture stay unchanged.
 
 ## Configs

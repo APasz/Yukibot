@@ -1,3 +1,4 @@
+import { byRelevance, groupRows } from './settings-list';
 import type { ScalarEdit } from './ranges';
 import type { components } from '../../generated/api';
 
@@ -477,28 +478,6 @@ function searchableText(item: Field): string {
   return text;
 }
 
-/** Collect each rank in adapter order without re-scoring matches in a sort comparator. */
-function byRelevance(matches: readonly Field[], query: string): Field[] {
-  const exact: Field[] = [];
-  const prefixes: Field[] = [];
-  const labels: Field[] = [];
-  const other: Field[] = [];
-  for (const item of matches) {
-    if (
-      item.key.toLowerCase() === query ||
-      ('extra' in item && item.extra?.key.toLowerCase() === query)
-    ) {
-      exact.push(item);
-      continue;
-    }
-    const label = item.label.toLowerCase();
-    if (label.startsWith(query)) prefixes.push(item);
-    else if (label.includes(query)) labels.push(item);
-    else other.push(item);
-  }
-  return exact.concat(prefixes, labels, other);
-}
-
 export function visibleSettings(
   fields: readonly Field[],
   options: {
@@ -540,12 +519,5 @@ export function visibleSettings(
 }
 
 export function groupedSettings(fields: readonly Field[]) {
-  const groups = new Map<string, Field[]>();
-  for (const item of fields) {
-    const name = settingGroup(item);
-    const entries = groups.get(name);
-    if (entries) entries.push(item);
-    else groups.set(name, [item]);
-  }
-  return groups;
+  return groupRows(fields, settingGroup);
 }

@@ -35,7 +35,6 @@ from .app_page_minecraft import (
 from .app_page_names import ModWebAppPageNamesMixin
 from .app_properties import title_font_style
 from .app_runtime import AppRuntimeToolbar
-from .app_page_sevendays import ModWebAppPageSevenDaysMixin
 from .constants import (
     _APP_MOD_SORT_QUERY_PARAM,
     _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
@@ -169,7 +168,6 @@ class ModWebAppPageMixin(
     ModWebAppPageFactorioMixin,
     ModWebAppPageMinecraftMixin,
     ModWebAppPageNamesMixin,
-    ModWebAppPageSevenDaysMixin,
     ModWebServiceSupport,
     ABC,
 ):

@@ -17,7 +17,6 @@ from .utils import _resolve_app_scope
 
 _MINECRAFT_APP_SCOPE = "minecraft"
 _FACTORIO_APP_SCOPE = "factorio"
-_SEVENDAYS_APP_SCOPE = "sevendays"
 _KUBEJS_MOD_BASE_NAME = "kubejs"
 _KUBEJS_LOADER_TOKENS: frozenset[str] = frozenset({"forge", "fabric", "quilt", "neoforge"})
 _KUBEJS_RECIPE_ADDON_LABELS: dict[str, str] = {
@@ -113,17 +112,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     badge_handler_name="_factorio_generation_tab_badges",
                 )
             )
-        if is_detail_page and self._sevendays_sandbox_options_tab_available(context):
-            definitions.append(
-                ModWebAppTabDefinition.custom(
-                    tab_id="sandbox",
-                    label="Sandbox",
-                    page_order=475,
-                    icon="sports_esports",
-                    render_handler_name="_render_sevendays_sandbox_options_section",
-                    badge_handler_name="_sevendays_sandbox_options_tab_badges",
-                )
-            )
         return tuple(definitions)
 
     @staticmethod
@@ -138,7 +126,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
             enabled_mod_names=enabled_mod_names,
             supports_blueprints=model.blueprints is not None,
             supports_names=model.name_groups is not None,
-            supports_sevendays_sandbox_options=model.sevendays_sandbox_options is not None,
         )
 
     @classmethod
@@ -156,10 +143,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
     @classmethod
     def _app_scope_matches(cls, context: ModWebAppTabContext, expected_scope: str) -> bool:
         return cls._resolved_context_scope(context) == expected_scope
-
-    @classmethod
-    def _sevendays_sandbox_options_tab_available(cls, context: ModWebAppTabContext) -> bool:
-        return context.supports_sevendays_sandbox_options and cls._app_scope_matches(context, _SEVENDAYS_APP_SCOPE)
 
     @classmethod
     def _has_enabled_kubejs(cls, context: ModWebAppTabContext) -> bool:

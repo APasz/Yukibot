@@ -2230,6 +2230,7 @@ class SevenDays_Settings(App_Settings):
                 default="AAAJABJACJADJARFBNC",
                 desc="Encoded sandbox options copied from the 7D2D new game screen.",
                 min_app_version=AppVersion(main="3.0"),
+                show_in_settings=False,
             ),
             Setting[int](
                 multiplier,

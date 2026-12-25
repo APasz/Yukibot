@@ -126,7 +126,6 @@ from apps.satisfactory.node_api import (
     NodeBlueprintList,
     NodeBlueprintMutationResult,
 )
-from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from chat_hub import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
     ChatAttachment,
@@ -366,7 +365,6 @@ __all__: tuple[str, ...] = (
     "NodeMinecraftRecipeMutationAction",
     "NodeMinecraftRecipeMutationResult",
     "NodeMinecraftRecipeWorkspaceState",
-    "NodeSevenDaysSandboxOptionsState",
     "NodeModEntry",
     "NodeModList",
     "NodeModSourceStatus",

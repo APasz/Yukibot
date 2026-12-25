@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from apps.factorio.node_api import NodeFactorioGenerationState
-from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from apps.satisfactory.node_api import NodeBlueprintList
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
@@ -38,7 +37,6 @@ class AppPageData:
     runtime_summary: NodeAppRuntimeSummary | None = None
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
-    sevendays_sandbox_options: NodeSevenDaysSandboxOptionsState | None = None
     name_groups: tuple[NameGroup, ...] | None = None
     factorio_generation: NodeFactorioGenerationState | None = None
     factorio_mod_settings: NodeFactorioModSettings | None = None
