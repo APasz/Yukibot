@@ -9,17 +9,6 @@
     disabled: 'disabled',
     crashed: 'alert',
   };
-  const capabilityIcons = new Map<string, IconName>([
-    ['mods', 'package'],
-    ['chat', 'chat'],
-    ['map', 'map'],
-    ['saves', 'folder'],
-    ['configs', 'document'],
-    ['settings', 'settings'],
-    ['update', 'refresh'],
-    ['console', 'terminal'],
-    ['blueprints', 'layout'],
-  ]);
 </script>
 
 <script lang="ts">
@@ -28,6 +17,7 @@
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import { capabilityGroups, shortcutHref, type HomeApp, type HomeCapability } from './home';
+  import { tabIcons } from './workspace/model';
 
   let { app, stale, aboveOnTouch }: { app: HomeApp; stale: boolean; aboveOnTouch: boolean } =
     $props();
@@ -54,7 +44,7 @@
             ? `Shift-click opens the ${capability.label.toLowerCase()} popout.`
             : undefined}
         >
-          <Icon name={capabilityIcons.get(capability.id) ?? 'folder'} />{capability.label}
+          <Icon name={tabIcons[capability.id]} />{capability.label}
         </a>
       {/each}
     </nav>

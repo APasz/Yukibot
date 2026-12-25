@@ -1423,15 +1423,14 @@ class Mod_Manager:
 
     __getitem__ = get
 
-    def list_mods(self, state: bool | None = None) -> list[Mod]:
-        mods = sorted(self.index.values(), key=lambda m: m.cfg.added)
-        match state:
-            case None:
-                return mods
-            case True:
-                return [mod for mod in mods if mod.cfg.placement is ModPlacement.SERVER_ENABLED]
-            case False:
-                return [mod for mod in mods if mod.cfg.placement is ModPlacement.SERVER_DISABLED]
+    def list_mods(self, state: bool | None = None, *, sort_by_added: bool = True) -> list[Mod]:
+        mods = list(self.index.values())
+        if state is not None:
+            placement = ModPlacement.SERVER_ENABLED if state else ModPlacement.SERVER_DISABLED
+            mods = [mod for mod in mods if mod.cfg.placement is placement]
+        if sort_by_added:
+            mods.sort(key=lambda mod: mod.cfg.added)
+        return mods
 
     def list_mods_json(self) -> dict[str, str]:
         return {mod.name: mod.cfg.model_dump_json(indent=4) for mod in self.list_mods()}

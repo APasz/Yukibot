@@ -1,7 +1,7 @@
 <script lang="ts">
   import Detail from './Detail.svelte';
   import Icon from '../Icon.svelte';
-  import { visibleReadings, workspaceIcon, type Runtime } from './model';
+  import { activityIcon, visibleReadings, type Runtime } from './model';
   let { runtime }: { runtime: Runtime } = $props();
   let readings = $derived(
     runtime.activity.map((item) => ({
@@ -40,7 +40,7 @@
             aria-hidden={!visible[i]}
           >
             {#if item.urgent}<span class="sr-only">Warning</span>{/if}
-            <Icon name={item.urgent ? 'alert' : workspaceIcon(item.id, 'activity')} />{item.text}
+            <Icon name={item.urgent ? 'alert' : activityIcon(item.id)} />{item.text}
           </span>
         {/each}
         <span

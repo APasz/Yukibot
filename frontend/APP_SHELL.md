@@ -20,15 +20,19 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Mods, Map and Chat are available from Visitor level on games that support each feature. Saves and Configs appear between Mods and Map. Saves requires User level. Configs follows the lowest read level reported by the node for that app. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Settings → Saves → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
 
-Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
+Visitors can open Mods, Map and Chat on supported games. Settings and Saves require User level and game support. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
+
+Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) loads each panel on first use and keeps drafts in memory while you switch tabs. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
 If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
 
 Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Configs and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
-To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
+To add a section, declare its ID in [WorkspaceSection](../web_api/workspace_shell.py). Report any new capability in [build_property_entry](../node_api/service.py) so both the live app list and the properties-only response include it. Insert the tab and its access rule in [\_TAB_RULES](../web_dash/workspace.py) at the desired position. Set `featured=True` for a prominent Home shortcut. Only register sections with a working panel.
+
+Add its icon to [tabIcons](src/lib/workspace/model.ts) and its rendering snippet to [panels](src/WorkspaceShell.svelte). Use [DeferredPanel](src/lib/workspace/DeferredPanel.svelte) to load large panels on first use and [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check both mappings.
 
 ## Map
 

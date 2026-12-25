@@ -192,9 +192,13 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(card.locator(".home-runtime")).to_have_text("")
         expect(card.locator(".home-app-meta")).to_contain_text("2 / 20")
         expect(card).not_to_contain_text("example.test")
-        for title in ("Chat", "Console", "Map"):
-            expect(card.get_by_role("link", name=title, exact=True)).to_have_count(1)
+        expect(card.locator(".home-features a")).to_have_text(["Mods", "Chat"])
+        expect(card.locator(".home-capabilities a")).to_have_text(
+            ["Map", "Settings", "Saves", "Configs", "Console"]
+        )
+        expect(card.get_by_role("link", name="Mods", exact=True)).to_have_attribute("href", f"{APP_URL}?tab=mods")
         output_only = page.locator(".home-app").nth(1)
+        expect(output_only.locator(".home-features a")).to_have_text(["Mods"])
         expect(
             output_only.get_by_role("link", name="Console", exact=True)
         ).to_have_attribute("href", "/mod-web/nodes/yuki/mods/survival?tab=console")
@@ -236,6 +240,13 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
                 assert groups[1]["top"] > groups[0]["bottom"]
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             _assert_link_coverage(card.locator(".home-app-identity"), APP_URL)
+            features = card.locator(".home-features a").evaluate_all(
+                "links => links.map(link => link.getBoundingClientRect().toJSON())"
+            )
+            assert features[0]["right"] == pytest.approx(features[1]["left"])
+            assert features[0]["top"] == features[1]["top"]
+            if width <= 390:
+                assert features[0]["width"] == pytest.approx(features[1]["width"], abs=1)
             geometry = page.locator(".home-app").first.evaluate(
                 "card => {const strip=card.querySelector('.home-state-strip').getBoundingClientRect(), rail=card.querySelector('.home-capabilities').getBoundingClientRect(); return {strip:strip.bottom, rail:rail.bottom, left:rail.left, edge:strip.right};}"
             )

@@ -11,7 +11,7 @@
   import { validationMessages, workspacePath, workspaceEvents } from './lib/workspace/api';
   import type { Configuration, WorkspaceSnapshot } from './lib/workspace/model';
   import MapTab from './map/MapTab.svelte';
-  import Console from './lib/workspace/Console.svelte';
+  import ConsoleTab from './lib/workspace/ConsoleTab.svelte';
   import WorkspaceShell from './WorkspaceShell.svelte';
 
   const requested = new URLSearchParams(location.search).get('popout');
@@ -96,7 +96,7 @@
           popout
         />
       {:else if popout === 'console'}
-        <Console
+        <ConsoleTab
           {path}
           runtime={snapshot.runtime}
           unavailable={snapshot.node_down || !connected}

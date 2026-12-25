@@ -6,6 +6,7 @@ import unittest
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
 from modmux.models import Provider
@@ -348,12 +349,14 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
 
     def test_local_mod_lists_keep_source_order(self) -> None:
         manager = self._build_manager()
-        self._insert_existing_mod(manager, "zulu.zip")
+        first = self._insert_existing_mod(manager, "zulu.zip")
         self._insert_existing_mod(manager, "disabled.zip", placement=ModPlacement.SERVER_DISABLED)
-        self._insert_existing_mod(manager, "alpha.zip")
+        last = self._insert_existing_mod(manager, "alpha.zip")
+        manager.index = dict(reversed(manager.index.items()))
 
         self.assertEqual(manager.list_names(), ["zulu.zip", "disabled.zip", "alpha.zip"])
         self.assertEqual(manager.list_names(True), ["zulu.zip", "alpha.zip"])
+        self.assertEqual(manager.list_mods(True, sort_by_added=False), [last, first])
         self.assertEqual(list(manager.list_mods_json()), manager.list_names())
 
     async def test_toggle_and_reload_preserve_disabled_mod_identity(self) -> None:
@@ -736,10 +739,18 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         shared = manager.shared_metadata.snapshot()
         write = manager._write_mods
         loop = asyncio.get_running_loop()
+        cancellation_requested = Event()
+
+        def cancel_edit() -> None:
+            edit.cancel()
+            cancellation_requested.set()
 
         def cancel_after_write(mods: tuple[Mod, ...], *, original: bytes | None = None) -> bytes | None:
             written = write(mods, original=original)
-            loop.call_soon_threadsafe(edit.cancel)
+            # A fast worker can finish before the event loop processes the cancellation.
+            loop.call_soon_threadsafe(cancel_edit)
+            if not cancellation_requested.wait(timeout=5):
+                raise TimeoutError("The edit was not cancelled while the write was in progress.")
             return written
 
         with patch.object(manager, "_write_mods", side_effect=cancel_after_write):

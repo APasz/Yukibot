@@ -9,6 +9,7 @@ from apps._install_types import AppInstallProfile
 from apps._update_models import UpdateProgress as UpdateProgress
 
 from .browser_contracts import BrowserIdentity, Percent
+from .workspace_shell import WorkspaceTab
 
 HOME_HEARTBEAT_SECONDS = 15.0
 
@@ -28,12 +29,11 @@ class HomeAvailability(Enum):
     OFFLINE = "offline"
 
 
-class HomeCapability(HomeModel):
-    id: str
-    label: str
+class HomeCapability(WorkspaceTab):
+    model_config = ConfigDict(strict=True)
+
     href: str
     popout_href: str | None = None
-    feature_order: int | None = Field(default=None, ge=0)
 
 
 class HomeApp(HomeModel):

@@ -9,13 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from apps._console_hints import ConsoleHints
 from apps._install_types import AppInstallProfile
 from apps._property_models import AppPropertyValues
-from mod_web_theme import BadgeTone
 from apps._setting_metadata import SettingHints, SettingSourceLabel
 from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, SettingCondition, StructuredSettings
+from apps._update_models import UpdateProgress
+from mod_web_theme import BadgeTone
 from user_preferences import AppSettingsPageSize, WorkspaceMode
 
 from .browser_contracts import BrowserIdentity
-from .home_models import UpdateProgress
 
 
 class WorkspaceModel(BaseModel):
@@ -85,6 +85,7 @@ class WorkspaceSection(StrEnum):
 class WorkspaceTab(WorkspaceModel):
     id: WorkspaceSection
     label: str
+    featured: bool = False
 
 
 class WorkspaceShell(WorkspaceModel):

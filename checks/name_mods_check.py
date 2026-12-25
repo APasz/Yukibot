@@ -395,6 +395,16 @@ def test_invalid_rebirth_files_are_read_only_errors(tmp_path: Path, contents: by
     assert path.read_bytes() == contents
 
 
+def test_name_capability_stops_at_first_match(tmp_path: Path) -> None:
+    app, _ = _eko(tmp_path)
+    manager = cast(Mock, app.mods)
+    later = Mock(spec=Mod)
+    manager.list_mods.return_value += (later,)
+
+    assert supports_name_groups(app)
+    later.native_metadata_id.assert_not_called()
+
+
 def test_detection_uses_enabled_mod_identity_and_contains_paths(tmp_path: Path) -> None:
     app, path = _eko(tmp_path)
     mod = Mod_7D2D(Mod_Config(name="renamed-mod-folder", directory=tmp_path / "Mods"))

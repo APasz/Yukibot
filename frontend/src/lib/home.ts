@@ -32,20 +32,13 @@ export function checkedHomeSnapshot(value: unknown): HomeSnapshot {
   return value;
 }
 
-type FeaturedCapability = HomeCapability & { feature_order: number };
-
-function isFeatured(item: HomeCapability): item is FeaturedCapability {
-  return item.feature_order != null;
-}
-
 export function capabilityGroups(capabilities: readonly HomeCapability[]) {
-  const featured: FeaturedCapability[] = [];
+  const featured: HomeCapability[] = [];
   const secondary: HomeCapability[] = [];
   for (const capability of capabilities) {
-    if (isFeatured(capability)) featured.push(capability);
+    if (capability.featured) featured.push(capability);
     else secondary.push(capability);
   }
-  featured.sort((a, b) => a.feature_order - b.feature_order);
   return { featured, secondary };
 }
 

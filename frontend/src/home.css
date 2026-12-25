@@ -341,7 +341,6 @@ a.home-summary {
 }
 .home-app-main,
 .home-app-identity,
-.home-features,
 .home-capabilities {
   display: flex;
   min-width: 0;
@@ -439,6 +438,11 @@ a.home-summary {
 }
 .home-api-links a:hover {
   color: var(--mod-text);
+}
+.home-features {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
 }
 .home-features > a,
 .home-capabilities > a {
@@ -560,7 +564,6 @@ a.home-summary {
     border-top: var(--home-divider);
   }
   .home-features > a {
-    flex: 1;
     min-width: 0;
     flex-direction: row;
     min-height: 44px;

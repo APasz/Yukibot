@@ -46,7 +46,6 @@ from .utils import _app_display_name, _format_uptime_seconds
 from .workspace import workspace_tabs
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
-_FEATURE_ORDER = {WorkspaceSection.CHAT: 0}
 _API_SECTIONS = (WorkspaceSection.MODS, WorkspaceSection.CONFIGS, WorkspaceSection.SAVES, WorkspaceSection.SETTINGS)
 
 
@@ -198,7 +197,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             root = f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps/{quote(entry.name, safe='')}"
             labels = {tab.id: tab.label for tab in tabs}
             api_links = tuple(
-                HomeCapability(id=labels[section], label=labels[section], href=f"{root}/{section}")
+                HomeCapability(id=section, label=labels[section], href=f"{root}/{section}")
                 for section in _API_SECTIONS
                 if section in labels
             )
@@ -218,7 +217,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     href, param_name=_APP_SECTION_QUERY_PARAM, values=(tab.id,)
                 ),
                 popout_href=popout(tab.id),
-                feature_order=_FEATURE_ORDER.get(tab.id),
+                featured=tab.featured,
             )
             for tab in tabs
         )

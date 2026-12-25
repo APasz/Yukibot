@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from io import BytesIO, StringIO
@@ -89,20 +90,19 @@ def _safe_path(root: Path, relative: str) -> Path:
     return path
 
 
-def _enabled_name_mods(app: App) -> tuple[tuple[Mod, _NameFormat], ...]:
+def _enabled_name_mods(app: App, *, sort_by_added: bool) -> Iterator[tuple[Mod, _NameFormat]]:
     formats = _MOD_NAME_FORMATS.get(app.scope)
     if formats is None or app.mods is None:
-        return ()
-    return tuple(
-        (mod, format)
-        for mod in app.mods.list_mods(True)
-        if (format := formats.get((mod.native_metadata_id() or "").casefold())) is not None
-    )
+        return
+    for mod in app.mods.list_mods(True, sort_by_added=sort_by_added):
+        name_format = formats.get((mod.native_metadata_id() or "").casefold())
+        if name_format is not None:
+            yield mod, name_format
 
 
 def _name_files(app: App) -> tuple[_NameFile, ...]:
     files: list[_NameFile] = []
-    for mod, format in _enabled_name_mods(app):
+    for mod, format in _enabled_name_mods(app, sort_by_added=True):
         if format is _NameFormat.VILLAGER_NAMES:
             candidates = tuple(
                 _safe_path(app.directory, f"config/{prefix}villagernames/customnames.txt")
@@ -123,7 +123,7 @@ def _name_files(app: App) -> tuple[_NameFile, ...]:
 
 
 def supports_name_groups(app: App) -> bool:
-    return bool(_enabled_name_mods(app))
+    return next(_enabled_name_mods(app, sort_by_added=False), None) is not None
 
 
 def _read_bytes(path: Path) -> bytes | None:

@@ -1,4 +1,5 @@
 <script lang="ts" generics="Tab extends string">
+  import { tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
   let {
@@ -15,32 +16,51 @@
     label: string;
   } = $props();
 
+  let tablist: HTMLDivElement;
+
+  function tabId(tab: Tab) {
+    return `${id}-${tab}-tab`;
+  }
+
+  // History and access changes can select another tab or remove the focused button.
+  $effect.pre(() => {
+    const selected = tabId(active);
+    const focused = document.activeElement;
+    if (!tablist?.contains(focused) || focused?.id === selected) return;
+    void tick().then(() => document.getElementById(selected)?.focus());
+  });
+
   function navigate(event: KeyboardEvent): void {
     const index = tabs.findIndex((tab) => tab.id === active);
-    const nextIndex =
-      event.key === 'ArrowRight'
-        ? (index + 1) % tabs.length
-        : event.key === 'ArrowLeft'
-          ? (index - 1 + tabs.length) % tabs.length
-          : event.key === 'Home'
-            ? 0
-            : event.key === 'End'
-              ? tabs.length - 1
-              : null;
-    if (nextIndex === null) return;
-    const next = tabs[nextIndex];
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (index + 1) % tabs.length;
+        break;
+      case 'ArrowLeft':
+        nextIndex = index - 1;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = -1;
+        break;
+      default:
+        return;
+    }
+    const next = tabs.at(nextIndex);
     if (!next) return;
     event.preventDefault();
     onselect(next.id);
-    document.getElementById(`${id}-${next.id}-tab`)?.focus();
   }
 </script>
 
-<div class="tabs" role="tablist" aria-label={label}>
-  {#each tabs as tab}
+<div bind:this={tablist} class="tabs" role="tablist" aria-label={label}>
+  {#each tabs as tab (tab.id)}
     <button
       role="tab"
-      id={`${id}-${tab.id}-tab`}
+      id={tabId(tab.id)}
       aria-controls={`${id}-${tab.id}-panel`}
       aria-selected={active === tab.id}
       tabindex={active === tab.id ? 0 : -1}

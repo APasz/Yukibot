@@ -136,7 +136,11 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.get_by_label("Notification history").click()
     expect(page.get_by_role("dialog", name="Notification history")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(tabs.get_by_role("tab")).to_have_text(["Console", "Mods", "Configs", "Chat"])
+    expect(tabs.get_by_role("tab")).to_have_text(["Mods", "Configs", "Console", "Chat"])
+    expect(tabs.get_by_role("tab", name="Mods")).to_have_attribute("aria-selected", "true")
+    expect(page).to_have_url(re.compile(r"[?&]tab=mods(?:&|$)"))
+    wait_streams(chat=0, console=0)
+    tabs.get_by_role("tab", name="Console").click()
     expect(page.get_by_label("Command", exact=True)).to_be_visible()
     start = page.get_by_role("button", name="Start", exact=True)
     progress = page.get_by_role("progressbar", name="Verify / repair")
@@ -502,7 +506,7 @@ def test_configs_keep_settings_drafts(workspace_preview: str, page: Page) -> Non
     from playwright.sync_api import expect
 
     _serve_configs(page, single=True)
-    page.goto(f"{workspace_preview}/?app_name=editable&search=xp")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=xp")
     field = page.get_by_label("XP multiplier numeric value")
     field.fill("125")
     page.get_by_role("tab", name="Configs").click()
@@ -823,7 +827,7 @@ def test_saves_preserve_settings_edits(workspace_preview: str, page: Page) -> No
 
     autosave = _save_row("_autosave5.zip").model_copy(update={"kind": SaveKind.AUTOSAVE})
     _serve_saves(page, Factorio.save_policy, _save_row("factory.zip", configured=True), autosave)
-    page.goto(f"{workspace_preview}/?app_name=editable&search=xp")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=xp")
     field = page.get_by_label("XP multiplier numeric value")
     field.fill("125")
     page.get_by_role("tab", name="Saves").click()
@@ -1301,21 +1305,62 @@ def test_workspace_preserves_app_tab_deep_links(
     expect(chat).to_have_attribute("aria-selected", "true")
     _serve_configs(page)
     chat.press("ArrowLeft")
+    console = tabs.get_by_role("tab", name="Console")
+    expect(console).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_label("Command", exact=True)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
+    console.press("ArrowLeft")
     configs = tabs.get_by_role("tab", name="Configs")
     expect(configs).to_have_attribute("aria-selected", "true")
     configs.press("ArrowLeft")
     mods = tabs.get_by_role("tab", name="Mods")
     expect(mods).to_have_attribute("aria-selected", "true")
     mods.press("ArrowLeft")
-    expect(page.get_by_label("Command", exact=True)).to_be_visible()
-    expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
+    expect(chat).to_be_focused()
+    expect(chat).to_have_attribute("aria-selected", "true")
+    page.go_back()
+    expect(mods).to_be_focused()
+    page.go_forward()
+    expect(chat).to_be_focused()
     assert "dev_api=1" in page.url
     page.goto(f"{workspace_preview}/?tab=configs")
     expect(configs).to_have_attribute("aria-selected", "true")
     page.goto(f"{workspace_preview}/?tab=unknown")
-    expect(tabs.get_by_role("tab", name="Console")).to_have_attribute(
-        "aria-selected", "true"
-    )
+    expect(mods).to_have_attribute("aria-selected", "true")
+
+
+def test_workspace_keeps_focus_when_tabs_change(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    hidden = {"mods"}
+
+    def refresh_tabs(route: Route) -> None:
+        response = route.fetch()
+        config = response.json()
+        config["tabs"] = [tab for tab in config["tabs"] if tab["id"] not in hidden]
+        route.fulfill(response=response, json=config)
+
+    page.goto(f"{workspace_preview}/?tab=console")
+    command = page.get_by_label("Command", exact=True)
+    command.fill("unfinished")
+    console = page.get_by_role("tab", name="Console")
+    console.focus()
+    page.route("**/api/workspace/*/*/config", refresh_tabs)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.get_by_role("tab", name="Mods")).to_have_count(0)
+    expect(console).to_be_focused()
+    expect(console).to_have_attribute("aria-selected", "true")
+    expect(command).to_have_value("unfinished")
+
+    hidden.add("console")
+    _serve_configs(page)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    configs = page.get_by_role("tab", name="Configs")
+    expect(configs).to_have_attribute("aria-selected", "true")
+    expect(configs).to_be_focused()
+    expect(page).to_have_url(re.compile(r"[?&]tab=configs(?:&|$)"))
 
 
 @pytest.mark.parametrize("width,manual_retry", [(390, True), (1280, False)])
@@ -1365,7 +1410,7 @@ def test_workspace_reconnect_keeps_drafts(
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     command = page.get_by_label("Command", exact=True)
     command.fill("unfinished")
     config = "**/api/workspace/*/*/config"
@@ -1403,7 +1448,7 @@ def test_dismissed_outage_does_not_hide_a_new_dialog_failure(
 ) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     expect(page.get_by_label("Console output", exact=True)).to_contain_text(
         "First line"
     )
@@ -1475,7 +1520,7 @@ def test_retry_spinner_finishes_a_turn_on_fast_failure_and_success(
 def test_workspace_dialog_retries(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     toast = page.locator(".notification-stack article")
     retry = toast.get_by_role("button", name="Retry")
     properties = page.get_by_role("button", name="Properties", exact=True)
@@ -1527,7 +1572,7 @@ def test_workspace_dialog_retries(workspace_preview: str, page: Page) -> None:
 def test_console_recovery_in_fullscreen(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     page.get_by_role("button", name="Fullscreen", exact=True).click()
     expect(page.get_by_role("button", name="Exit fullscreen")).to_be_visible()
     console = "**/api/workspace/*/*/console"
@@ -1594,7 +1639,7 @@ def test_workspace_log_drawer(workspace_preview: str, page: Page, width: int) ->
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     page.get_by_role("button", name="Logs", exact=True).click()
     dialog = page.get_by_role("dialog", name="Server logs")
     expect(dialog.get_by_text("stdout.log", exact=True)).to_be_visible()
@@ -1647,7 +1692,7 @@ def test_output_only_console(workspace_preview: str, page: Page, width: int) -> 
 
     page.set_viewport_size({"width": width, "height": 844})
     page.goto(f"{workspace_preview}/?app_name=gmod&tab=console")
-    expect(page.get_by_role("tab")).to_have_text(["Console", "Mods"])
+    expect(page.get_by_role("tab")).to_have_text(["Mods", "Console"])
     output = page.get_by_label("Console output", exact=True)
     expect(output).to_contain_text("First line")
     expect(page.get_by_role("region", name="Console actions")).to_have_count(0)
@@ -1670,7 +1715,7 @@ def test_output_only_console(workspace_preview: str, page: Page, width: int) -> 
 def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     command = page.get_by_label("Command", exact=True)
     command.fill("unfinished")
     command.press("ArrowUp")
@@ -1741,7 +1786,7 @@ def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
 def test_console_follows_across_resizes(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     command = page.get_by_label("Command", exact=True)
     command.fill("Long message " * 14)
     assert page.request.post(f"{workspace_preview}/running").ok
@@ -1777,7 +1822,7 @@ def test_console_confirmation_and_private_history(
 ) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     browse = page.get_by_role("button", name="All actions")
     expect(browse).to_be_visible()
     assert page.request.post(f"{workspace_preview}/running?players=true").ok
@@ -1843,7 +1888,7 @@ def test_console_popout_and_persistent_favourite(
 ) -> None:
     from playwright.sync_api import expect
 
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     command = page.get_by_label("Command", exact=True)
     command.fill("saved message")
     assert page.request.post(f"{workspace_preview}/running").ok
@@ -2304,7 +2349,7 @@ def test_properties_edit_without_reloading_the_workspace(
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 740})
-    page.goto(workspace_preview)
+    page.goto(f"{workspace_preview}/?tab=console")
     draft = page.get_by_label("Command", exact=True)
     draft.fill("Pending update")
     page.get_by_role("button", name="Properties", exact=True).click()
@@ -2451,7 +2496,8 @@ def test_properties_stale_draft_and_independent_actions(
             route.continue_()
 
     page.route("**/api/workspace/*/*/properties", reject_save)
-    page.goto(f"{workspace_preview}/?tab=properties")
+    page.goto(f"{workspace_preview}/?tab=console")
+    page.get_by_role("button", name="Properties", exact=True).click()
     drawer = page.get_by_role("dialog", name="Properties", exact=True)
     field = drawer.get_by_label("Friendly name", exact=True)
     field.fill("Unsubmitted")
@@ -2587,8 +2633,8 @@ def test_properties_deep_link_opens_drawer_over_default_tab(
     page.goto(f"{workspace_preview}/?tab=properties&dev_api=1")
     expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
     page.get_by_label("Close properties").click()
-    expect(page.get_by_label("Command", exact=True)).to_be_visible()
-    expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
+    expect(page.get_by_role("tabpanel", name="Mods")).to_be_visible()
+    expect(page).to_have_url(re.compile(r"[?&]tab=mods(?:&|$)"))
     assert "dev_api=1" in page.url
 
 
@@ -2943,7 +2989,7 @@ def test_settings_filters_keep_an_active_edit_mounted(workspace_preview: str, pa
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 820})
-    page.goto(f"{workspace_preview}/?app_name=editable&search=xp")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=xp")
     editor = page.get_by_role("tabpanel", name="Settings")
     number = editor.get_by_label("XP multiplier numeric value")
     filtering = editor.get_by_label("Filter settings")
@@ -2975,7 +3021,7 @@ def test_settings_touch_sliders_distinguish_scrolling_from_edits(
     from playwright.sync_api import expect
 
     with browser.new_page(has_touch=True, viewport={"width": 360, "height": 740}) as page:
-        page.goto(f"{workspace_preview}/?app_name=outdoor")
+        page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
         editor = _all_settings(page)
         row = editor.locator(f'[data-setting="{key}"]')
         track = row.locator(".track")
@@ -3015,7 +3061,7 @@ def test_settings_touch_sliders_distinguish_scrolling_from_edits(
 def test_settings_chunk_reset_validates_days_and_disabled(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor&search=MaxChunkAge")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=MaxChunkAge")
     editor = page.get_by_role("tabpanel", name="Settings")
     days = editor.get_by_role("textbox", name="Chunk Reset Time", exact=True)
     save = editor.get_by_role("button", name="Save", exact=True)
@@ -3031,7 +3077,7 @@ def test_settings_chunk_reset_validates_days_and_disabled(workspace_preview: str
 def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor&search=WanderingHordeEnemyRange")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=WanderingHordeEnemyRange")
     editor = page.get_by_role("tabpanel", name="Settings")
     row = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
     minimum = row.get_by_label("Minimum", exact=True)
@@ -3092,7 +3138,7 @@ def test_settings_validation_flyover_keeps_the_table_still(
     page.set_viewport_size({"width": width, "height": 900})
     reduced_motion = width == 360
     page.emulate_media(reduced_motion="reduce" if reduced_motion else "no-preference")
-    page.goto(f"{workspace_preview}/?app_name=outdoor&search=Slots")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=Slots")
     editor = page.get_by_role("tabpanel", name="Settings")
     row = editor.locator('[data-setting="ServerAdminSlots"]')
     slots = row.get_by_role("textbox", name="Admin Slots")
@@ -3149,7 +3195,7 @@ def test_app_settings_edits_and_permissions(
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 820})
-    page.goto(f"{workspace_preview}/?app_name=editable")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
     expect(page.get_by_role("tab", name="Settings")).to_have_attribute("aria-selected", "true")
     editor = _all_settings(page)
     name = editor.get_by_label("Server Name", exact=True)
@@ -3235,7 +3281,7 @@ def test_app_settings_edits_and_permissions(
 def test_settings_history_restores_search_without_losing_drafts(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=editable&search=server")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=server")
     editor = page.get_by_role("tabpanel", name="Settings")
     search = editor.get_by_label("Search settings")
     name = editor.get_by_label("Server Name", exact=True)
@@ -3269,7 +3315,7 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 820})
-    page.goto(f"{workspace_preview}/?app_name=editable")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
     editor = _all_settings(page)
     save = editor.get_by_role("button", name="Save", exact=True)
     visibility = editor.get_by_role("checkbox", name="Visibility")
@@ -3353,7 +3399,7 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     from apps.sevendays.spawn_abundance import SPAWN_POOLS_KEY
 
     page.set_viewport_size({"width": width, "height": 820})
-    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_label("Search settings").fill("abundance")
     editor.get_by_label("Chuck Abundance numeric value").fill("25")
@@ -3429,7 +3475,7 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     from apps.minecraft.computercraft import RULES_KEY
 
     page.set_viewport_size({"width": width, "height": 860})
-    page.goto(f"{workspace_preview}/?app_name=minecraft")
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=settings")
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_label("Search settings").fill("HTTP rules")
     editor.get_by_role("button", name="Edit rules").click()
@@ -3502,7 +3548,7 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
 def test_rejected_spawn_replacement_returns_to_the_affected_pool(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = _all_settings(page)
     editor.get_by_role("button", name="Edit pools").click()
     editor.get_by_role("combobox", name="Biome", exact=True).select_option("snow")
@@ -3536,7 +3582,7 @@ def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page
     from playwright.sync_api import expect
 
     page.set_viewport_size({"width": width, "height": 860})
-    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = _all_settings(page)
     count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
     minimum = count.get_by_label("Minimum", exact=True)
@@ -3608,7 +3654,7 @@ def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page
 def test_horde_range_errors_follow_each_endpoint(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor&search=WanderingHordeEnemyRange")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=WanderingHordeEnemyRange")
     editor = page.get_by_role("tabpanel", name="Settings")
     count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
     minimum = count.get_by_label("Minimum", exact=True)
@@ -3635,7 +3681,7 @@ def test_horde_range_errors_follow_each_endpoint(workspace_preview: str, page: P
 def test_app_settings_rejected_horde_extra_marks_range(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = _all_settings(page)
     count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
     minimum = count.get_by_label("Minimum", exact=True)
@@ -3663,7 +3709,7 @@ def test_app_settings_rejected_rule_highlights_exact_input(workspace_preview: st
 
     from apps.minecraft.computercraft import RULES_KEY
 
-    page.goto(f"{workspace_preview}/?app_name=minecraft")
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=settings")
     editor = _all_settings(page)
     editor.get_by_role("button", name="Edit rules").click()
     host = editor.get_by_role("group", name="Rule 2", exact=True).get_by_label("host")
@@ -3685,7 +3731,7 @@ def test_app_settings_rejected_rule_highlights_exact_input(workspace_preview: st
 def test_app_settings_conditions_drop_inactive_world_edits(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = _all_settings(page)
     world = editor.get_by_label("Active World Save", exact=True)
     name = editor.get_by_label("Fresh Save Name", exact=True)
@@ -3725,7 +3771,7 @@ def test_app_settings_conditions_drop_inactive_world_edits(workspace_preview: st
 def test_fresh_world_restores_the_loaded_name_after_a_pending_save_selection(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=outdoor&pending_save=1")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&pending_save=1")
     editor = _all_settings(page)
     world = editor.get_by_label("Active World Save", exact=True)
     name = editor.get_by_label("Fresh Save Name", exact=True)
@@ -3750,7 +3796,7 @@ def test_fresh_world_restores_the_loaded_name_after_a_pending_save_selection(wor
 def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?app_name=minecraft")
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=settings")
     editor = _all_settings(page)
     level = editor.get_by_label("Level Name", exact=True)
     enabled = editor.get_by_role("checkbox", name="Http Enabled", exact=True)
@@ -3795,7 +3841,7 @@ def _open_structured_editor(workspace_preview: str, page: Page, field: Structure
         structured=StructuredSettings(version=1, fields=(field,)),
     )
     page.route("**/settings", lambda route: route.fulfill(json=listing.model_dump(mode="json")))
-    page.goto(f"{workspace_preview}/?app_name=editable")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_role("button", name=re.compile(r"^Edit ")).click()
     return editor
@@ -4120,6 +4166,9 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
             times=1,
         )
         page.goto(f"{workspace_preview}/?app_name=outdoor&tab=map")
+        expect(page.get_by_role("tablist", name="App sections").get_by_role("tab")).to_have_text(
+            ["Mods", "Map", "Settings", "Saves", "Configs", "Console", "Chat"]
+        )
         button("Fullscreen").click()
         expect(button("Exit fullscreen")).to_be_visible()
         button("Open Settings").click()
@@ -4259,6 +4308,7 @@ def _serve_preview(port: int) -> None:
     from checks.app_settings_check import settings_fixture
     from checks.computercraft_check import minecraft_fixture
     from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
+    from checks.workspace_shell_check import workspace_map_app
     from mod_web_auth import ModWebUser
     from node_api.app_state import (
         NodeAppActivityProviderEntry,
@@ -4358,7 +4408,9 @@ def _serve_preview(port: int) -> None:
         entry, name="editable", supports_saves=True,
         supports_settings=settings_node.build_property_entry(settings_app).supports_settings,
     )
-    outdoor = replace(editable, name="outdoor", supports_map=True)
+    with TemporaryDirectory() as map_root:
+        properties = settings_node.build_property_entry(workspace_map_app(Path(map_root)))
+        outdoor = replace(properties, name="outdoor", node=node.node_name)
     minecraft = replace(editable, name="minecraft", scope="minecraft")
     ets = replace(entry, name="ets", scope="ets")
     entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets)}

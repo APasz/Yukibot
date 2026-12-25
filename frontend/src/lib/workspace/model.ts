@@ -8,20 +8,17 @@ export type Section = Schemas['WorkspaceSection'];
 export type WorkspaceSnapshot = Schemas['WorkspaceSnapshot'];
 export type Action = Schemas['WorkspaceAction'];
 
-const icons: Readonly<Record<string, IconName>> = {
+export const tabIcons = {
   mods: 'package',
-  update: 'download',
-  configs: 'document',
-  settings: 'settings',
   map: 'map',
+  settings: 'settings',
   saves: 'save',
-  names: 'badge',
-  sandbox: 'gamepad',
+  configs: 'document',
   console: 'terminal',
   chat: 'chat',
-  recipes: 'document',
-  generation: 'settings',
-  blueprints: 'layout',
+} as const satisfies Record<Section, IconName>;
+
+const activityIcons: Readonly<Record<string, IconName>> = {
   players: 'players',
   player: 'players',
   day: 'schedule',
@@ -30,8 +27,8 @@ const icons: Readonly<Record<string, IconName>> = {
   map_age: 'history',
 };
 
-export function workspaceIcon(key: string, fallback: IconName): IconName {
-  return Object.hasOwn(icons, key) ? icons[key]! : fallback;
+export function activityIcon(id: string): IconName {
+  return Object.hasOwn(activityIcons, id) ? activityIcons[id]! : 'activity';
 }
 
 /** Preserve provider order on screen, giving warnings first claim on space. */

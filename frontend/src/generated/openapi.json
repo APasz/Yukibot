@@ -10074,12 +10074,16 @@
       "HomeCapability": {
         "properties": {
           "id": {
-            "type": "string",
-            "title": "Id"
+            "$ref": "#/components/schemas/WorkspaceSection"
           },
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "featured": {
+            "type": "boolean",
+            "title": "Featured",
+            "default": false
           },
           "href": {
             "type": "string",
@@ -10095,18 +10099,6 @@
               }
             ],
             "title": "Popout Href"
-          },
-          "feature_order": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Feature Order"
           }
         },
         "additionalProperties": false,
@@ -21274,6 +21266,11 @@
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "featured": {
+            "type": "boolean",
+            "title": "Featured",
+            "default": false
           }
         },
         "additionalProperties": false,

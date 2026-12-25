@@ -3340,16 +3340,18 @@ export interface components {
         HomeAvailability: "connecting" | "online" | "offline";
         /** HomeCapability */
         HomeCapability: {
-            /** Id */
-            id: string;
+            id: components["schemas"]["WorkspaceSection"];
             /** Label */
             label: string;
+            /**
+             * Featured
+             * @default false
+             */
+            featured: boolean;
             /** Href */
             href: string;
             /** Popout Href */
             popout_href?: string | null;
-            /** Feature Order */
-            feature_order?: number | null;
         };
         /** HomeConfiguration */
         HomeConfiguration: {
@@ -7052,6 +7054,11 @@ export interface components {
             id: components["schemas"]["WorkspaceSection"];
             /** Label */
             label: string;
+            /**
+             * Featured
+             * @default false
+             */
+            featured: boolean;
         };
         /** WorldImport */
         WorldImport: {

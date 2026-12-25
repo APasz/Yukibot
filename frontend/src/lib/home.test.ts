@@ -6,6 +6,7 @@ import {
   homeOverview,
   pointTone,
   type HomeApp,
+  type HomeCapability,
   type HomeNode,
 } from './home';
 
@@ -64,17 +65,17 @@ describe('Home presentation contracts', () => {
     expect(() => checkedHomeSnapshot({ nodes: [{ ...node, apps: [incomplete] }] })).toThrow();
   });
 
-  it('shows each destination once and retains secondary order', () => {
-    const capabilities = [
-      { id: 'map', label: 'Map', href: '#map', feature_order: 2 },
-      { id: 'configs', label: 'Configs', href: '#configs', feature_order: null },
-      { id: 'custom', label: 'Custom', href: '#custom' },
-      { id: 'mods', label: 'Mods', href: '#mods', feature_order: 0 },
+  it('partitions shortcuts solely by the featured flag and keeps server order', () => {
+    const capabilities: HomeCapability[] = [
+      { id: 'mods', label: 'Mods', href: '#mods', featured: false },
+      { id: 'map', label: 'Map', href: '#map', featured: true },
+      { id: 'configs', label: 'Configs', href: '#configs', featured: false },
+      { id: 'chat', label: 'Chat', href: '#chat', featured: true },
     ];
     const { featured, secondary } = capabilityGroups(capabilities);
-    expect(featured.map((item) => item.id)).toEqual(['mods', 'map']);
-    expect(secondary.map((item) => item.id)).toEqual(['configs', 'custom']);
-    expect(capabilities.map((item) => item.id)).toEqual(['map', 'configs', 'custom', 'mods']);
+    expect(featured.map((item) => item.id)).toEqual(['map', 'chat']);
+    expect(secondary.map((item) => item.id)).toEqual(['mods', 'configs']);
+    expect(capabilities.map((item) => item.id)).toEqual(['mods', 'map', 'configs', 'chat']);
   });
 
   it('keeps healthy status in the tooltip and does not count the portal', () => {

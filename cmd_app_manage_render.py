@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -34,7 +34,8 @@ from cmd_app_common import (
     paginate,
 )
 from config import VoiceTargetConfig
-from web_dash.links import current_node_app_mods_url, current_node_app_url
+from web_api.workspace_shell import WorkspaceSection
+from web_dash.links import current_node_app_url
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,12 +68,12 @@ def _editor_title(title: str, *, status: EditorStatus | None) -> str:
     return f"Error | {title}" if status is not None and status.is_error else title
 
 
-def _portal_links(app: App) -> Iterator[tuple[str, Callable[[str], str]]]:
+def _portal_links(app: App) -> Iterator[tuple[str, WorkspaceSection]]:
     """Share link labels with the picker without building URLs for every app."""
     if app.supports_settings:
-        yield "Settings in Portal", current_node_app_url
+        yield "Settings in Portal", WorkspaceSection.SETTINGS
     if app.mod_catalog is not None:
-        yield "Mods in Portal", current_node_app_mods_url
+        yield "Mods in Portal", WorkspaceSection.MODS
 
 
 def _app_extra_capability_labels(app: App) -> tuple[str, ...]:
@@ -345,8 +346,8 @@ def render_home(
     )
     rows = layout.build()
     # Native links have no action or custom ID.
-    for label, build_url in _portal_links(app):
-        rows[0].add_link_button(build_url(app.name), label=label)
+    for label, tab in _portal_links(app):
+        rows[0].add_link_button(current_node_app_url(app.name, tab=tab), label=label)
     return embed, rows
 
 

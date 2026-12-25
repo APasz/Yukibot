@@ -1,18 +1,27 @@
 """The Svelte app shell projects the existing permission and runtime rules."""
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+import config
+from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import ChatRelaySupport
+from apps._config import App_Config, AppVersion, Mod_Config
+from apps._config_models import ConfigCatalogue
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
+from apps.satisfactory import Satisfactory, Satisfactory_Config
+from apps.sevendays import Mod_7D2D, SevenDays
+from checks.settings_check import _write_sevendays_xml_files
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
@@ -23,7 +32,7 @@ from node_api.app_state import (
     NodeAppTransitionState,
 )
 from node_api.console import NodeConsoleStdoutSnapshot
-from apps._config_models import ConfigCatalogue
+from node_api.service import NodeApiService
 from node_auth import NodeApiScope
 from user_preferences import ModWebUserSettings
 from web_api.browser_contracts import BrowserIdentity
@@ -34,9 +43,11 @@ from web_api.workspace_shell import (
     ConsoleOutput,
     WorkspaceClock,
     WorkspaceRelay,
+    WorkspaceSection,
     WorkspaceShell,
     WorkspaceSnapshot,
 )
+from web_dash.node_access import node_app_entries
 from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
 from web_dash.types import (
@@ -45,6 +56,7 @@ from web_dash.types import (
     ModWebOverviewPageModel,
     RemoteNodeCircuitOpenError,
 )
+from web_dash.workspace import _TAB_RULES, workspace_tabs
 
 USER = ModWebUser(42, "Tester", None, None)
 NODE = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
@@ -226,6 +238,67 @@ def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_c
     asyncio.run(asyncio.wait_for(exercise(), timeout=3))
 
 
+def test_every_workspace_section_is_registered_once() -> None:
+    assert Counter(tab.id for tab, _ in _TAB_RULES) == Counter(WorkspaceSection)
+
+
+def workspace_map_app(root: Path) -> SevenDays:
+    """Use the actual map provider even before rendering is enabled."""
+    mods = root / "Mods"
+    mods.mkdir()
+    _write_sevendays_xml_files(root, server_properties={"EnableMapRendering": "false"})
+    cfg = App_Config(
+        name="sevendays_alpha", instance_key="alpha", scope="sevendays", version=AppVersion(main="3.5"),
+        directory=root, apps_dir=root / "apps", mods_dir=mods,
+    )
+    with patch.object(config, "DIR_LOG", root / "logs"):
+        return SevenDays(Mock(), Mock(), cfg)
+
+
+def test_home_and_workspace_share_tabs_from_real_node_responses(tmp_path: Path) -> None:
+    game = workspace_map_app(tmp_path)
+    assert game.mods is not None
+    mods = game.mods.folder
+    (mods / "Eko").mkdir()
+    (mods / "Eko/ModInfo.xml").write_text('<xml><Name value="EkoZombieNames_UL"/></xml>')
+    game.mods.index["Eko"] = Mod_7D2D(Mod_Config(name="Eko", directory=mods))
+
+    factory = tmp_path / "factory"
+    factory.mkdir()
+    cfg = Satisfactory_Config(
+        name="satisfactory_beta", instance_key="beta", scope="satisfactory", join_port=7777,
+        directory=factory, apps_dir=tmp_path / "apps", admin_password="local-test",
+    )
+    with patch.object(config, "DIR_LOG", tmp_path / "logs"):
+        satisfactory = Satisfactory(Mock(), Mock(), cfg)
+
+    apps = {app.name: app for app in (game, satisfactory)}
+    manager = Mock(spec=App_Manager, apps=apps)
+    manager.get.side_effect = apps.__getitem__
+    node = NodeApiService()
+    node.set_manager(manager)
+    api = FastAPI()
+    with patch.object(node, "build_live_app_entry", side_effect=AssertionError("Expected a properties-only read")):
+        node.register_routes(api)
+    with patch.object(node.request_auth, "require_access"), TestClient(api) as client:
+        entries = node_app_entries(client.get("/api/node/apps").raise_for_status().json())
+        assert {entry.name for entry in entries} == set(apps)
+        for entry in entries:
+            response = client.get(f"/api/node/apps/{entry.name}", params={"properties_only": True})
+            brief = NodeAppEntry.from_mapping(response.raise_for_status().json())
+            is_sevendays = entry.name == game.name
+            assert brief.supports_blueprints == entry.supports_blueprints == (entry.name == satisfactory.name)
+            assert brief.supports_map == entry.supports_map == is_sevendays
+            assert brief.supports_names == entry.supports_names == is_sevendays
+            assert brief.supports_sevendays_sandbox_options == entry.supports_sevendays_sandbox_options == is_sevendays
+            for level in (Power_Level.visitor, Power_Level.user, Power_Level.root):
+                assert workspace_tabs(entry, level) == workspace_tabs(brief, level)
+            if is_sevendays:
+                assert [tab.id for tab in workspace_tabs(brief, Power_Level.visitor)] == ["mods", "map", "chat"]
+            else:
+                assert workspace_tabs(brief, Power_Level.user)[0].id == "settings"
+
+
 def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
     service = ModWebService()
     app = FastAPI()
@@ -286,7 +359,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert [tab.id for tab in config().tabs] == ["mods", "configs", "chat"]
         read.return_value = entry
         acl._roles[USER.discord_id] = Power_Level.user
-        assert [tab.id for tab in config().tabs] == ["settings", "console", "mods", "saves", "chat"]
+        assert [tab.id for tab in config().tabs] == ["mods", "settings", "saves", "console", "chat"]
         acl._roles[USER.discord_id] = Power_Level.admin
         assert not config().updates
         assert client.get(BASE + "/update/catalogue").status_code == 403
@@ -299,7 +372,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert client.post(BASE + "/logs/archive", data={"ids": log_id}).status_code == 403
         acl._roles[USER.discord_id] = Power_Level.sudo
         operator = config()
-        assert [tab.id for tab in operator.tabs] == ["settings", "console", "mods", "saves", "configs", "chat"]
+        assert [tab.id for tab in operator.tabs] == ["mods", "settings", "saves", "configs", "console", "chat"]
         assert operator.properties and operator.logs and operator.updates
         assert operator.cpu and operator.cpu.running == 0 and operator.cpu.startup == 3
         assert operator.ram and operator.ram.running == operator.ram.startup == 6

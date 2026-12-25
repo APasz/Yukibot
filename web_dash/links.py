@@ -3,6 +3,9 @@ from __future__ import annotations
 from urllib.parse import quote
 
 import config
+from web_api.workspace_shell import WorkspaceSection
+
+from .constants import _APP_SECTION_QUERY_PARAM
 
 
 def _required_path_segment(value: str, *, field_name: str) -> str:
@@ -31,12 +34,14 @@ def mod_web_node_chat_path(node_name: str, app_name: str) -> str:
     return f"{mod_web_node_path(node_name)}/chat/{quote(resolved_app_name, safe='')}"
 
 
-def current_node_app_url(app_name: str) -> str:
-    return f"{config.MOD_WEB_SERVER.public_base_url.rstrip('/')}{mod_web_node_app_path(config.MOD_WEB_SERVER.node_name, app_name)}"
+def current_node_app_url(app_name: str, *, tab: WorkspaceSection | None = None) -> str:
+    server = config.MOD_WEB_SERVER
+    url = f"{server.public_base_url.rstrip('/')}{mod_web_node_app_path(server.node_name, app_name)}"
+    return url if tab is None else f"{url}?{_APP_SECTION_QUERY_PARAM}={tab.value}"
 
 
 def current_node_app_mods_url(app_name: str) -> str:
-    return f"{current_node_app_url(app_name)}?tab=mods"
+    return current_node_app_url(app_name, tab=WorkspaceSection.MODS)
 
 
 def current_node_chat_url(app_name: str) -> str:

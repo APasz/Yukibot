@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon, { type IconName } from '../Icon.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
-  import { workspaceIcon } from './model';
+  import { activityIcon } from './model';
   import {
     type controls,
     resources,
@@ -126,7 +126,7 @@
       <section>
         <h3>Activity providers</h3>
         {#each groups.providers as { id, label, enabled } (id)}
-          {@render toggle(label, workspaceIcon(id, 'activity'), enabled, (checked) =>
+          {@render toggle(label, activityIcon(id), enabled, (checked) =>
             setProvider(draft, id, checked),
           )}
         {/each}

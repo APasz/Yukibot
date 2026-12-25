@@ -60,40 +60,51 @@ from .utils import _app_display_name, _resolve_app_scope
 
 _HEARTBEAT_SECONDS = 15.0
 _CONTROL_LEVEL = Power_Level.user
-_SETTINGS = WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings")
-_CONSOLE = WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console")
-_MODS = WorkspaceTab(id=WorkspaceSection.MODS, label="Mods")
-_SAVES = WorkspaceTab(id=WorkspaceSection.SAVES, label="Saves")
-_CONFIGS = WorkspaceTab(id=WorkspaceSection.CONFIGS, label="Configs")
 _UPDATE_LEVEL = required_app_mutation_level(NodeAppMutationAction.UPDATE)
 # Allow the publisher's 30-second discovery timeout to return a useful error.
 _UPDATE_TIMEOUT_SECONDS = 45.0
-_MAP = WorkspaceTab(id=WorkspaceSection.MAP, label="Map")
-_CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
+
+type _TabRule = tuple[WorkspaceTab, Callable[[NodeAppEntry, Power_Level], bool]]
+
+_TAB_RULES: tuple[_TabRule, ...] = (
+    (
+        WorkspaceTab(id=WorkspaceSection.MODS, label="Mods", featured=True),
+        lambda app, _: app.supports_mods,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.MAP, label="Map"),
+        lambda app, level: app.supports_map and level >= MAP_READ_ACCESS,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings"),
+        lambda app, level: app.supports_settings and level >= _CONTROL_LEVEL,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.SAVES, label="Saves"),
+        lambda app, level: app.supports_saves and level >= _CONTROL_LEVEL,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.CONFIGS, label="Configs"),
+        lambda app, level: app.supports_configs and level >= app.config_read_level,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console"),
+        lambda _, level: level >= _CONTROL_LEVEL,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat", featured=True),
+        lambda app, _: app.supports_chat,
+    ),
+)
+
+
+def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTab, ...]:
+    """Home and the shell share display order. The first visible tab opens by default."""
+    return tuple(tab for tab, available in _TAB_RULES if available(entry, level))
 
 
 def _logs_path(app_name: str) -> str:
     return f"/apps/{quote(app_name, safe='')}/logs"
-
-
-def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTab, ...]:
-    """Only advertise sections with a native workspace panel, including on Home."""
-    tabs: list[WorkspaceTab] = []
-    if level >= _CONTROL_LEVEL:
-        if entry.supports_settings:
-            tabs.append(_SETTINGS)
-        tabs.append(_CONSOLE)
-    if entry.supports_mods:
-        tabs.append(_MODS)
-    if entry.supports_saves and level >= _CONTROL_LEVEL:
-        tabs.append(_SAVES)
-    if entry.supports_configs and level >= entry.config_read_level:
-        tabs.append(_CONFIGS)
-    if entry.supports_map and level >= MAP_READ_ACCESS:
-        tabs.append(_MAP)
-    if entry.supports_chat:
-        tabs.append(_CHAT)
-    return tuple(tabs)
 
 
 def _on_loop[T](callback: Callable[[T], None]) -> Callable[[T], None]:

@@ -27,7 +27,6 @@ import identity
 from chat_contracts import CHAT_HISTORY_LIMIT
 import config
 from _async_utils import cancel_task_threadsafe, run_blocking
-from apps._name_files import supports_name_groups
 from _file import File_Utils
 from _manager import App_Manager, app_scope_from_name
 from _security import Access_Control, Power_Level
@@ -40,8 +39,9 @@ from apps._config import (
     ModPageDiscovery,
     ModPlacement,
 )
-from apps._steam import SteamGameServerLoginTokenStatus
 from apps._config_models import FactorioGenerationRevision, NodeFactorioModSettings
+from apps._name_files import supports_name_groups
+from apps._steam import SteamGameServerLoginTokenStatus
 from apps.factorio.node_api import (
     NodeFactorioGenerationState,
     NodeFactorioGenerationUpdateRequest,
@@ -52,6 +52,7 @@ from apps.satisfactory.node_api import (
     NodeBlueprintList,
     NodeBlueprintMutationResult,
 )
+from apps.sevendays import SevenDays
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_auth import NodeApiScope
 from web_api.network_bandwidth import NetworkBandwidthService
@@ -794,15 +795,17 @@ class NodeApiService:
             node=self.node_name,
             running=app.check_running(),
             enabled=app.cfg.enabled,
-            supports_mods=getattr(app, "mod_catalog", None) is not None,
             client_pack_published_version=app.cfg.client_pack_published_version,
+            supports_mods=app.mod_catalog is not None,
+            supports_map=app.supports_map,
+            supports_blueprints=app.supports_blueprints,
+            supports_names=supports_name_groups(app),
+            supports_sevendays_sandbox_options=isinstance(app, SevenDays) and app.supports_sevendays_sandbox_options,
             supports_saves=app.supports_save_files,
             supports_configs=bool(configs.roots),
             supports_settings=app.supports_settings,
             supports_updates=app.supports_updates,
-            supports_console_actions=bool(
-                getattr(app, "supports_console_actions", False)
-            ),
+            supports_console_actions=app.supports_console_actions,
             supports_chat=app.supports_chat_relay,
             color_hex=self.app_color_hex(app.manage_embed_color),
             join_address=app.cfg.join_address,
@@ -865,12 +868,7 @@ class NodeApiService:
             player_count=player_count,
             player_capacity=player_capacity,
             connected_player_names=connected_player_names,
-            supports_blueprints=bool(getattr(app, "supports_blueprints", False)),
             steam_update_supported=app.steam_update_supported,
-            supports_sevendays_sandbox_options=bool(
-                getattr(app, "supports_sevendays_sandbox_options", False)
-            ),
-            supports_names=supports_name_groups(app),
             client_pack_content_dirty=app.cfg.client_pack_content_dirty,
             client_pack_next_version=app.next_client_pack_version,
             client_pack_published_changelog=app.cfg.client_pack_published_changelog,
@@ -882,7 +880,6 @@ class NodeApiService:
             runtime_fault=getattr(app, "runtime_fault", None),
             update_progress=app.update_progress,
             map_url=app.public_map_url,
-            supports_map=app.supports_map,
         )
 
     @staticmethod

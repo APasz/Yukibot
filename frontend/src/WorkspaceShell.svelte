@@ -1,18 +1,17 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { gameUpdate } from './lib/workspace/update/session.svelte';
   import { recoveryMessage } from './lib/workspace/update/model';
   import UpdateProgress from './lib/UpdateProgress.svelte';
   import MapTab from './map/MapTab.svelte';
-  import Chat from './Chat.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
   import Tabs from './lib/Tabs.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
   import { notificationsFor, truncateMessage } from './lib/notifications';
   import { redirectToSignIn } from './lib/signin';
-  import Console from './lib/workspace/Console.svelte';
-  import AppSettings from './lib/workspace/AppSettings.svelte';
+  import ConsoleTab from './lib/workspace/ConsoleTab.svelte';
+  import type AppSettings from './lib/workspace/AppSettings.svelte';
   import DeferredPanel from './lib/workspace/DeferredPanel.svelte';
   import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
@@ -20,7 +19,7 @@
   import InstanceInfo from './lib/workspace/InstanceInfo.svelte';
   import Hero from './lib/workspace/Hero.svelte';
   import {
-    workspaceIcon,
+    tabIcons,
     type Action,
     type Configuration,
     type Section,
@@ -57,9 +56,17 @@
     };
   });
 
-  const tabs = $derived(
-    initial.tabs.map((tab) => ({ ...tab, icon: workspaceIcon(tab.id, 'grid') })),
-  );
+  const panels: Record<Section, Snippet<[active: boolean, label: string]>> = {
+    mods: modsPanel,
+    map: mapPanel,
+    settings: settingsPanel,
+    saves: savesPanel,
+    configs: configsPanel,
+    console: consolePanel,
+    chat: chatPanel,
+  };
+  const tabs = $derived(initial.tabs.map((tab) => ({ ...tab, icon: tabIcons[tab.id] })));
+  const userId = $derived(initial.identity.user_id);
   let requested = $state(readTab());
   type Drawer = 'properties' | 'update' | 'update-from-properties';
   function requestedDrawer(): Drawer | undefined {
@@ -76,7 +83,7 @@
       return path;
     },
     get userId() {
-      return initial.identity.user_id;
+      return userId;
     },
     get enabled() {
       return initial.updates;
@@ -130,7 +137,7 @@
   let confirmKill = $state(false);
   let pending = $state<Exclude<Action, 'kill'>>();
   let killing = $state(false);
-  const notifications = $derived(notificationsFor(initial.identity.user_id));
+  const notifications = $derived(notificationsFor(userId));
   $effect(() => {
     if (unavailable || !runtime.kill || runtime.kill.disabled) confirmKill = false;
   });
@@ -154,6 +161,95 @@
     }
   }
 </script>
+
+{#snippet modsPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/mods/Mods.svelte')}>
+    {#snippet children(Mods)}
+      <Mods
+        {path}
+        {unavailable}
+        {active}
+        {userId}
+        defaultPageSize={initial.app_settings_page_size}
+      />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet mapPanel(active: boolean)}
+  <MapTab
+    {path}
+    {unavailable}
+    {userId}
+    {active}
+    openSettings={tabs.some((item) => item.id === 'settings')
+      ? () => selectTab('settings')
+      : undefined}
+  />
+{/snippet}
+
+{#snippet settingsPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/AppSettings.svelte')}>
+    {#snippet children(Editor)}
+      <Editor
+        bind:this={settings}
+        {path}
+        {active}
+        disabledReason={unavailable ? 'Node unavailable' : (selectionPending ?? configPending)}
+        defaultPageSize={initial.app_settings_page_size}
+      />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet savesPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/saves/Saves.svelte')}>
+    {#snippet children(Saves)}
+      <Saves
+        {path}
+        {unavailable}
+        {active}
+        {userId}
+        running={runtime.running}
+        selectionBlock={configPending ?? settingsBlock}
+        bind:selecting={selectingSave}
+      />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet configsPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/configs/Configs.svelte')}>
+    {#snippet children(Configs)}
+      <Configs
+        {path}
+        {unavailable}
+        {active}
+        {userId}
+        writeBlock={selectionPending ?? settingsBlock}
+        bind:writing={writingConfig}
+      />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet consolePanel(active: boolean)}
+  <ConsoleTab {path} {runtime} {unavailable} {active} {userId} logs={initial.logs} />
+{/snippet}
+
+{#snippet chatPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./Chat.svelte')}>
+    {#snippet children(Chat)}
+      <Chat
+        nodeName={initial.node}
+        appName={initial.app_name}
+        {userId}
+        {active}
+        popout={config.chat_url}
+      />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
 
 <svelte:window
   onpopstate={() => {
@@ -236,93 +332,7 @@
         hidden={active !== tab.id}
         tabindex="0"
       >
-        {#if tab.id === 'settings'}
-          <AppSettings
-            bind:this={settings}
-            {path}
-            disabledReason={unavailable ? 'Node unavailable' : (selectionPending ?? configPending)}
-            active={active === tab.id}
-            defaultPageSize={initial.app_settings_page_size}
-          />
-        {:else if tab.id === 'console'}
-          <Console
-            {path}
-            {runtime}
-            {unavailable}
-            active={active === tab.id}
-            logs={initial.logs}
-            userId={initial.identity.user_id}
-          />
-        {:else if tab.id === 'mods'}
-          <DeferredPanel
-            active={active === tab.id}
-            label={tab.label}
-            load={() => import('./lib/workspace/mods/Mods.svelte')}
-          >
-            {#snippet children(Mods)}
-              <Mods
-                {path}
-                {unavailable}
-                active={active === tab.id}
-                userId={initial.identity.user_id}
-                defaultPageSize={initial.app_settings_page_size}
-              />
-            {/snippet}
-          </DeferredPanel>
-        {:else if tab.id === 'saves'}
-          <DeferredPanel
-            active={active === tab.id}
-            label={tab.label}
-            load={() => import('./lib/workspace/saves/Saves.svelte')}
-          >
-            {#snippet children(Saves)}
-              <Saves
-                {path}
-                {unavailable}
-                active={active === tab.id}
-                userId={initial.identity.user_id}
-                running={runtime.running}
-                selectionBlock={configPending ?? settingsBlock}
-                bind:selecting={selectingSave}
-              />
-            {/snippet}
-          </DeferredPanel>
-        {:else if tab.id === 'configs'}
-          <DeferredPanel
-            active={active === tab.id}
-            label={tab.label}
-            load={() => import('./lib/workspace/configs/Configs.svelte')}
-          >
-            {#snippet children(Configs)}
-              <Configs
-                {path}
-                {unavailable}
-                active={active === tab.id}
-                userId={initial.identity.user_id}
-                writeBlock={selectionPending ?? settingsBlock}
-                bind:writing={writingConfig}
-              />
-            {/snippet}
-          </DeferredPanel>
-        {:else if tab.id === 'map'}
-          <MapTab
-            {path}
-            {unavailable}
-            userId={initial.identity.user_id}
-            active={active === tab.id}
-            openSettings={tabs.some((item) => item.id === 'settings')
-              ? () => selectTab('settings')
-              : undefined}
-          />
-        {:else if tab.id === 'chat'}
-          <Chat
-            nodeName={initial.node}
-            appName={initial.app_name}
-            userId={initial.identity.user_id}
-            active={active === tab.id}
-            popout={config.chat_url}
-          />
-        {/if}
+        {@render panels[tab.id](active === tab.id, tab.label)}
       </div>
     {/each}
   {:else}

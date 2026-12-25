@@ -2001,7 +2001,7 @@ class AppManageTests(unittest.TestCase):
         acl.can.return_value = True
         server = replace(config.MOD_WEB_SERVER, node_name="erin", public_base_url="https://portal.example/")
         url = "https://portal.example/mod-web/nodes/erin/mods/dummy%20%231"
-        settings = ("Settings in Portal", url)
+        settings = ("Settings in Portal", f"{url}?tab=settings")
         mods = ("Mods in Portal", f"{url}?tab=mods")
         for has_settings, has_catalog, expected in (
             (False, False, []),

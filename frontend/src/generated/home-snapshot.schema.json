@@ -189,12 +189,16 @@
       "additionalProperties": false,
       "properties": {
         "id": {
-          "title": "Id",
-          "type": "string"
+          "$ref": "#/$defs/WorkspaceSection"
         },
         "label": {
           "title": "Label",
           "type": "string"
+        },
+        "featured": {
+          "default": false,
+          "title": "Featured",
+          "type": "boolean"
         },
         "href": {
           "title": "Href",
@@ -211,19 +215,6 @@
           ],
           "default": null,
           "title": "Popout Href"
-        },
-        "feature_order": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Feature Order"
         }
       },
       "required": [
@@ -516,6 +507,19 @@
       ],
       "title": "UpdateProgress",
       "type": "object"
+    },
+    "WorkspaceSection": {
+      "enum": [
+        "mods",
+        "saves",
+        "configs",
+        "console",
+        "map",
+        "chat",
+        "settings"
+      ],
+      "title": "WorkspaceSection",
+      "type": "string"
     }
   },
   "additionalProperties": false,
