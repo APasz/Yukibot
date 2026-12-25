@@ -12,7 +12,7 @@ from web_api.home_routes import LEGACY_UTILITIES_PATH
 
 import authority_service
 
-from apps._blueprint_models import BLUEPRINTS_ROUTE
+from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection
 from apps._config_models import FactorioGenerationRevision
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
@@ -1557,13 +1557,16 @@ class ModWebModelsMixin(ModWebServiceSupport):
         self,
         node: ModWebNodeLink,
         app_name: str,
-        blueprint_id: str,
+        selection: BlueprintSelection,
         user: ModWebUser,
     ) -> NodeBlueprintMutationResult:
+        path = f"/apps/{quote(app_name, safe='')}{BLUEPRINTS_ROUTE}/{quote(selection.id, safe='/')}"
+        if selection.revision is not None:
+            path += "?" + urlencode({"revision": selection.revision})
         payload = await self._remote_json_async(
             node=node,
             app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}{BLUEPRINTS_ROUTE}/{quote(blueprint_id, safe='/')}",
+            path=path,
             scopes=(NodeApiScope.BLUEPRINTS_WRITE,),
             user=user,
             method="DELETE", passthrough_errors=True,

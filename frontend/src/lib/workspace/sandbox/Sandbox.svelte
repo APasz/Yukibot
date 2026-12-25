@@ -315,13 +315,18 @@
   .sandbox {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--layout-gap);
     padding-bottom: 10px;
     --focus-outline-offset: -2px;
+  }
+  .save-bar {
+    margin-top: var(--layout-gap);
   }
   .codes {
     --panel-padding: 0px;
     --panel-heading-space: 0px;
+  }
+  .codes:has(+ :global(:not(footer))) {
+    border-bottom: 0;
   }
   .codes h2,
   strong,

@@ -14,6 +14,7 @@ export const tabIcons = {
   sandbox: 'gamepad',
   settings: 'settings',
   saves: 'save',
+  blueprints: 'layout',
   configs: 'document',
   console: 'terminal',
   chat: 'chat',

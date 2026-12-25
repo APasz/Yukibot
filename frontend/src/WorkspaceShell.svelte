@@ -62,6 +62,7 @@
     sandbox: sandboxPanel,
     settings: settingsPanel,
     saves: savesPanel,
+    blueprints: blueprintsPanel,
     configs: configsPanel,
     console: consolePanel,
     chat: chatPanel,
@@ -237,6 +238,18 @@
         selectionBlock={configPending ?? sandboxPending ?? settingsBlock}
         bind:selecting={selectingSave}
       />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet blueprintsPanel(active: boolean, label: string)}
+  <DeferredPanel
+    {active}
+    {label}
+    load={() => import('./lib/workspace/blueprints/Blueprints.svelte')}
+  >
+    {#snippet children(Blueprints)}
+      <Blueprints {path} {active} {unavailable} {userId} />
     {/snippet}
   </DeferredPanel>
 {/snippet}

@@ -8,12 +8,13 @@ Open [preview.html](preview.html) to browse the set. The preview works locally, 
 | --- | ---: | --- | --- |
 | pages | 6 | 80 × 80 | Active About, error and offline-node illustrations |
 | states | 10 | 80 × 80 | Extra page artwork, including cable scenes and maintenance |
+| blueprints | 4 | 80 × 80 | Satisfactory blueprint thumbnails and details |
 | faces | 6 | 80 × 80 | Simplified heads for 24–40 px slots |
 | perches | 6 | 240 × 160 | Paws on a dialog or toast, with the star from About |
 | cable | 6 | 360 × 180 | Sleep, suspicion, repair, alibi, recovery and sabotage |
 | animated | 6 | Mixed | Standalone CSS motion with static fallback |
 
-The application reads the six static files in **pages** directly. `web_api/status_content.py` loads error illustrations, and `frontend/src/About.svelte` imports `pages/about.svg`. Offline nodes share the sleeping cat in `pages/framework_error.svg`. Keep these files here rather than copying them into another asset directory. The other folders are available for future use; the application does not currently mount animation or interactive cats.
+The application reads the six static files in **pages** directly. `web_api/status_content.py` loads error illustrations, and `frontend/src/About.svelte` imports `pages/about.svg`. Offline nodes share the sleeping cat in `pages/framework_error.svg`. Keep these files here rather than copying them into another asset directory. The Blueprints tab uses `blueprints/blueprint_compact.svg` on tiles and `blueprints/blueprint.svg` in the inspector when a game icon is unavailable. The upside-down and unavailable poses are optional alternatives.
 
 The page SVGs retain the 80 × 80 viewBox, `mod-status-figure-svg` class and `aria-hidden="true"`. Use the neighbouring message to explain the status. For an image next to that text, set `alt=""`. Use full illustrations for page-sized slots and **faces** for compact slots; expressions are clearer at 32–40 px than at 24 px.
 
@@ -95,4 +96,4 @@ node resources/artwork/cats/source/build.cjs
 pnpm --dir frontend build
 ```
 
-The first command regenerates all 40 SVGs and the preview index, overwriting manual SVG edits. It requires no third-party packages. The frontend build refreshes the bundled About illustration and the generated browser-failure illustration. Commit source changes and regenerated assets together.
+The first command regenerates all 44 SVGs and the preview index, overwriting manual SVG edits. It requires no third-party packages. The frontend build refreshes the bundled About illustration and the generated browser-failure illustration. Commit source changes and regenerated assets together.

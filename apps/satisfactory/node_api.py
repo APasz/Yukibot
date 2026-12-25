@@ -1,5 +1,6 @@
 """Project shared blueprint storage for the current node actor."""
 
+import errno
 import logging
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -13,9 +14,10 @@ from _file import InsufficientDiskSpaceError
 from _utils import Utilities
 from apps._app import App
 from apps._blueprint_files import AppBlueprintEntry, AppBlueprintFileType, BlueprintUploadPair, blueprint_file_key
+from apps._blueprint_icons import BlueprintIcon
 from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintFileEntry, NodeBlueprintList, NodeBlueprintMutationResult
 from apps.satisfactory import Satisfactory
-from apps.satisfactory.blueprints import BlueprintPermissionError, BlueprintSource
+from apps.satisfactory.blueprints import BlueprintChangedError, BlueprintPermissionError, BlueprintSource
 
 log = logging.getLogger(__name__)
 
@@ -29,11 +31,18 @@ def blueprint_errors() -> Generator[None]:
         raise HTTPException(404, "Blueprint file not found.") from None
     except FileExistsError:
         raise HTTPException(409, "A blueprint file with this name already exists.") from None
+    except BlueprintChangedError:
+        raise HTTPException(412, "Blueprint changed. Review the updated files before deleting.") from None
     except BlueprintPermissionError as error:
         raise HTTPException(403, str(error)) from None
     except InsufficientDiskSpaceError as error:
         raise HTTPException(507, str(error)) from None
-    except (OSError, RuntimeError, ValidationError):
+    except (OSError, RuntimeError, ValidationError) as error:
+        if isinstance(error, OSError):
+            if error.errno == errno.ENAMETOOLONG:
+                raise HTTPException(400, "A blueprint filename or session name is too long.") from None
+            if error.errno == errno.ENOSPC:
+                raise HTTPException(507, "Insufficient disk space for this blueprint.") from None
         log.exception("Blueprint storage error")
         raise HTTPException(503, "Blueprint storage is unavailable.") from None
     except ValueError as error:
@@ -56,7 +65,7 @@ class _ActorView:
     _names: dict[int, str] = field(default_factory=dict, init=False)
 
     def _file[T: NodeBlueprintFileEntry](
-        self, model: type[T], file: AppBlueprintEntry, **module: str | NodeBlueprintFileEntry | None,
+        self, model: type[T], file: AppBlueprintEntry, **module: str | bool | BlueprintIcon | NodeBlueprintFileEntry | None,
     ) -> T:
         owner = file.uploaded_by_user_id
         if owner is not None and owner not in self._names:
@@ -64,8 +73,9 @@ class _ActorView:
         return model(
             id=file.id, label=file.label, relative_path=file.relative_path, size_bytes=file.size_bytes,
             size_text=Utilities.humanise_bytes(file.size_bytes),
-            modified_at=file.modified_at.isoformat(sep=" ", timespec="seconds"),
+            modified_at=file.modified_at.isoformat(timespec="milliseconds"),
             uploaded_by_display_name=self._names[owner] if owner is not None else None,
+            uploaded_by_you=owner == self.actor,
             ownership_conflict=file.ownership_conflict, can_delete=file.can_delete(self.actor, sudo=self.sudo),
             **module,
         )
@@ -73,7 +83,8 @@ class _ActorView:
     def entry(self, blueprint: AppBlueprintEntry) -> NodeBlueprintEntry:
         config = blueprint.config_file
         return self._file(
-            NodeBlueprintEntry, blueprint, session_name=blueprint.session_name,
+            NodeBlueprintEntry, blueprint, session_name=blueprint.session_name, revision=blueprint.revision,
+            icon=config.icon if config else None, delete_requires_sudo=blueprint.delete_requires_sudo,
             config_file=self._file(NodeBlueprintFileEntry, config) if config else None,
         )
 
@@ -124,11 +135,15 @@ class SatisfactoryBlueprintService:
             blueprint=view.entry(uploaded),
         )
 
-    def delete_file(self, *, app: App, blueprint_id: str, actor_user_id: int) -> NodeBlueprintMutationResult:
+    def delete_file(
+        self, *, app: App, blueprint_id: str, actor_user_id: int, revision: str | None = None,
+    ) -> NodeBlueprintMutationResult:
         game = require_satisfactory(app)
         view = self._view(actor_user_id)
         with blueprint_errors():
-            deleted = game.delete_blueprint_file(file_id=blueprint_id, actor_user_id=actor_user_id, actor_is_sudo=view.sudo)
+            deleted = game.delete_blueprint_file(
+                file_id=blueprint_id, actor_user_id=actor_user_id, actor_is_sudo=view.sudo, revision=revision,
+            )
         node = self.node_name()
         audit_log(
             "blueprint.file_deleted", actor_user_id=actor_user_id, node_name=node, app_name=game.name,

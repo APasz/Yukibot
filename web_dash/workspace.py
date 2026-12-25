@@ -95,6 +95,10 @@ _TAB_RULES: tuple[_TabRule, ...] = (
         lambda app, level: app.supports_saves and level >= _CONTROL_LEVEL,
     ),
     (
+        WorkspaceTab(id=WorkspaceSection.BLUEPRINTS, label="Blueprints"),
+        lambda app, level: app.supports_blueprints and level >= BLUEPRINT_ACCESS,
+    ),
+    (
         WorkspaceTab(id=WorkspaceSection.CONFIGS, label="Configs"),
         lambda app, level: app.supports_configs and level >= app.config_read_level,
     ),
@@ -232,7 +236,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     ) -> NodeBlueprintMutationResult:
         user, node = await self.workspace_access(request, node_name, level=BLUEPRINT_ACCESS)
         with node_request():
-            return await self._remote_blueprint_delete_async(node, app_name, payload.id, user)
+            return await self._remote_blueprint_delete_async(node, app_name, payload, user)
 
     async def _workspace_entry(
         self, request: Request, node_name: str, app_name: str, *, level: Power_Level

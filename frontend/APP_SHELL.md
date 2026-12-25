@@ -20,15 +20,15 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Settings → Saves → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
+[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Settings → Saves → Blueprints → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
 
-Visitors can open Mods, Map, Sandbox and Chat on supported games. Settings and Saves require User level and game support. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
+Visitors can open Mods, Map, Sandbox and Chat on supported games. Settings, Saves and Blueprints require User level and game support. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) loads each panel on first use and keeps drafts in memory while you switch tabs. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
 If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
 
-Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Sandbox, Configs and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
+Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers node outages, the workspace, active tab and open dialogs. Game Update, Sandbox, Configs, Blueprints and Saves expose local retry controls when the failed read’s toast is dismissed or queued. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
 To add a section, declare its ID in [WorkspaceSection](../web_api/workspace_shell.py). Report any new capability in [build_property_entry](../node_api/service.py) so both the live app list and the properties-only response include it. Insert the tab and its access rule in [\_TAB_RULES](../web_dash/workspace.py) at the desired position. Set `featured=True` for a prominent Home shortcut. Only register sections with a working panel.
 
@@ -127,13 +127,29 @@ The recovery journal is temporary and covers process interruptions. Successful r
 
 Satisfactory uses the game's live API and has no filesystem rollback. If the server loses the response to an upload, refresh the catalogue before uploading again. The node retires the preview because the game may have accepted the file.
 
-## Satisfactory Blueprints API
+## Satisfactory Blueprints
 
-The [Portal routes](../web_api/blueprint_routes.py) require User access and a Satisfactory instance. The Svelte tab is pending. Use the [generated contracts](src/generated/api.d.ts) under `/api/workspace/{node_name}/{app_name}/blueprints`.
+The [Blueprints tab](src/lib/workspace/blueprints/Blueprints.svelte) opens at `?tab=blueprints`. Search by name, filename or uploader. Filter by pairing or **My uploads** and sort by name, date or total file size. Select a tile to inspect its files and permissions beside the grid or in a dialog on narrow screens. Uploads and deletions affect every linked session.
 
-- `GET` returns one row per module. The optional `config_file` has its own ID, uploader and `can_delete` flag. The module's `can_delete` covers the whole pair.
+### Local game icons
+
+Run the [icon exporter](../tools/export-blueprint-icons.cs) from the repository root on a build machine with the .NET 10 SDK and Satisfactory installed. Run it again after game updates. It defaults to the Steam client under `~/.steam/steam/steamapps/common/Satisfactory`. To use another library, append `-- "/path/to/Satisfactory"` to the command.
+
+```sh
+dotnet run --file tools/export-blueprint-icons.cs
+```
+
+The exporter reads the base game's icon library and writes WebP thumbnails to the ignored `resources/blueprint-icons/` directory. Vite fingerprints them and deduplicates identical images. The next normal `rupdater.py` run builds and archives the frontend, including the thumbnails. Production needs neither the client nor .NET. Preview runs (`--dry` or `--check`) use the existing build. Run `pnpm --dir frontend build` first to preview a changed pack.
+
+A build without the pack uses the blueprint cats. Individual icons also fall back for missing or unsupported configs, other icon libraries, unavailable textures and image load errors. The file status always reflects whether a config exists.
+
+### Satisfactory Blueprints API
+
+The [Portal routes](../web_api/blueprint_routes.py) require User access and a Satisfactory instance. Use the [generated contracts](src/generated/api.d.ts) under `/api/workspace/{node_name}/{app_name}/blueprints`.
+
+- `GET` returns one row per module. The optional `config_file` has its own ID, uploader and `can_delete` flag. The module's `can_delete` covers the whole pair. Each file reports `uploaded_by_you` independently of delete rights. The node sets `delete_requires_sudo` when there is no single known owner for the selection. The optional module-level `icon` contains the base-game ID and sRGB colour. The node reads a bounded config header and caches the result by file version.
 - `POST /upload` streams one `.sbp` and an optional matching `.sbpcfg` as repeated multipart `upload` fields in either order. Stems must match exactly. Extension case is ignored. Existing files return HTTP 409.
-- `POST /delete` accepts the selected `id` in JSON. Selecting a module removes its matching config too. Selecting a config leaves the module in place. Reload the list after either mutation.
+- `POST /delete` accepts the selected file's `id` and the module's `revision` in JSON. Selecting a module removes its matching config too. Selecting a config leaves the module in place. The revision covers both filenames and file versions. If either changes, the node returns HTTP 412 and the tab reloads for fresh confirmation. Legacy requests without a revision retain their permission checks. Reload the list after either mutation.
 
 Instances sharing the game directory share the `blueprints-shared/Shared` folder and `blueprints-shared/ownership.json`. During setup the [storage service](../apps/satisfactory/blueprints.py) imports existing per-instance ownership logs once and links session directories to the shared folder. It retains the old logs. If the shared index goes missing after setup, restore it from backup. Conflicting file contents stop migration and appear in the node log.
 

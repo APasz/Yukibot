@@ -1,9 +1,11 @@
 """Shared Satisfactory storage and the authenticated blueprint API."""
 
 import asyncio
+import errno
 import json
 import os
 import socket
+import struct
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -22,9 +24,10 @@ from _file import InsufficientDiskSpaceError
 from _security import Power_Level
 from apps._app import App
 from apps._blueprint_files import BlueprintUploadPair
+from apps._blueprint_icons import BlueprintIcon, parse_blueprint_icon
 from apps._blueprint_models import NodeBlueprintList, NodeBlueprintMutationResult
 from apps.satisfactory import SatisfactoryPlayers, SatisfactoryServerState
-from apps.satisfactory.blueprints import BlueprintStorage
+from apps.satisfactory.blueprints import BlueprintChangedError, BlueprintStorage
 from checks.storage_helpers import blueprint_game, legacy_blueprint_owners, workspace
 from checks.workspace_shell_check import BASE, NODE, USER
 from node_api.request_auth import NodeRequestContext
@@ -44,6 +47,68 @@ def store(root: Path) -> BlueprintStorage:
 
 def upload(storage: BlueprintStorage, actor: int = USER.discord_id) -> None:
     storage.upload(_PAIR, BytesIO(b"module"), BytesIO(b"config"), actor_user_id=actor)
+
+
+def icon_config(icon_id: int = 59, *, version: int = 6, red: float = 1.0) -> bytes:
+    def string(text: str) -> bytes:
+        data = text.encode("ascii") + b"\0"
+        return struct.pack("<i", len(data)) + data
+
+    description = "鉄道\0".encode("utf-16-le")
+    return (
+        struct.pack("<ii", version, -(len(description) // 2)) + description
+        + struct.pack("<i4f", icon_id, red, 0.5, 0, 1)
+        + string("/Game/FactoryGame/-Shared/Blueprint/IconLibrary") + string("IconLibrary")
+    )
+
+
+def test_blueprint_icon_is_optional_and_scoped_to_its_library() -> None:
+    config = icon_config()
+    expected = BlueprintIcon(id=59, colour="#ffbc00")
+    assert parse_blueprint_icon(config) == expected
+    assert parse_blueprint_icon(icon_config(version=2)) == expected
+    assert parse_blueprint_icon(config.replace(b"FactoryGame", b"OtherModule")) is None
+    assert parse_blueprint_icon(icon_config(version=99)) is None
+    assert parse_blueprint_icon(icon_config(red=float("nan"))) is None
+    assert parse_blueprint_icon(icon_config(-1)) is None
+    assert parse_blueprint_icon(struct.pack("<ii", 6, -(2**31))) is None
+    assert all(parse_blueprint_icon(config[:end]) is None for end in range(len(config)))
+
+
+def test_blueprint_icon_cache_tracks_config_versions(tmp_path: Path) -> None:
+    storage = store(tmp_path)
+    module = storage.shared / "Factory.sbp"
+    module.touch()
+    config = module.with_suffix(".sbpcfg")
+    config.write_bytes(icon_config())
+    with patch("apps.satisfactory.blueprints.parse_blueprint_icon", wraps=parse_blueprint_icon) as parse:
+        for _ in range(2):
+            entry, = storage.catalogue()
+            assert entry.config_file and entry.config_file.icon == BlueprintIcon(id=59, colour="#ffbc00")
+        parse.assert_called_once()
+        config.write_bytes(icon_config(82))
+        updated, = storage.catalogue()
+        assert updated.config_file and updated.config_file.icon == BlueprintIcon(id=82, colour="#ffbc00")
+        pending = tmp_path / "new"
+        pending.write_bytes(b"bad config")
+        pending.replace(config)
+        damaged, = storage.catalogue()
+        assert damaged.config_file and damaged.config_file.icon is None
+        assert parse.call_count == 3
+        config.unlink()
+        unpaired, = storage.catalogue()
+        assert unpaired.config_file is None and not storage._icons
+
+
+def test_large_catalogue_reuses_unchanged_config_headers(tmp_path: Path) -> None:
+    storage = store(tmp_path)
+    data = icon_config()
+    for index in range(1050):
+        (storage.shared / f"{index}.sbp").touch()
+        (storage.shared / f"{index}.sbpcfg").write_bytes(data)
+    assert len(storage.catalogue()) == 1050
+    with patch("apps.satisfactory.blueprints._open_config", side_effect=AssertionError("Unexpected config read")):
+        assert len(storage.catalogue()) == 1050
 
 
 def test_app_prepares_links_at_setup_and_on_session_changes(tmp_path: Path) -> None:
@@ -198,7 +263,8 @@ def test_external_changes_do_not_inherit_delete_access(tmp_path: Path, name: str
     assert not restarted.catalogue()
 
 
-def test_replacement_during_delete_restores_both_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sudo", [False, True])
+def test_replacement_during_delete_restores_both_files(tmp_path: Path, sudo: bool) -> None:
     storage = store(tmp_path)
     upload(storage)
     rename = Path.rename
@@ -210,10 +276,32 @@ def test_replacement_during_delete_restores_both_files(tmp_path: Path) -> None:
             replacement.replace(source)
         return rename(source, destination)
 
-    with patch.object(Path, "rename", change_config), pytest.raises(PermissionError):
-        storage.delete("Shared/Factory.sbp", actor_user_id=USER.discord_id, actor_is_sudo=False)
+    with patch.object(Path, "rename", change_config), pytest.raises(BlueprintChangedError if sudo else PermissionError):
+        storage.delete("Shared/Factory.sbp", actor_user_id=USER.discord_id, actor_is_sudo=sudo)
     assert (storage.shared / "Factory.sbp").read_bytes() == b"module"
     assert (storage.shared / "Factory.sbpcfg").read_bytes() == b"new config"
+
+
+def test_config_delete_rolls_back_if_module_changes_during_staging(tmp_path: Path) -> None:
+    storage = store(tmp_path)
+    upload(storage)
+    row, = storage.catalogue()
+    assert row.config_file
+    module = storage.shared / row.label
+    rename = Path.rename
+
+    def change_module(source: Path, destination: Path) -> Path:
+        staged = rename(source, destination)
+        module.write_bytes(b"updated module")
+        return staged
+
+    with patch.object(Path, "rename", change_module), pytest.raises(BlueprintChangedError):
+        storage.delete(row.config_file.id, actor_user_id=USER.discord_id, actor_is_sudo=False, revision=row.revision)
+    assert module.read_bytes() == b"updated module"
+    assert (storage.shared / row.config_file.label).read_bytes() == b"config"
+    current, = storage.catalogue()
+    assert current.config_file and current.config_file.can_delete(USER.discord_id, sudo=False)
+    assert not current.can_delete(USER.discord_id, sudo=False)
 
 
 @pytest.mark.parametrize("deleting", [True, False])
@@ -326,7 +414,7 @@ def test_ownership_conflict_is_visible_and_sudo_only(tmp_path: Path) -> None:
     with workspace(app) as (client, _, acl, _):
         acl.level_of.return_value = Power_Level.user
         row, = NodeBlueprintList.model_validate(client.get(_NODE).raise_for_status().json()).blueprints
-        assert not row.ownership_conflict and not row.can_delete
+        assert not row.ownership_conflict and not row.can_delete and row.delete_requires_sudo
         config = row.config_file
         assert config and config.ownership_conflict and not config.can_delete and config.uploaded_by_display_name is None
         for file in (row, config):
@@ -336,6 +424,47 @@ def test_ownership_conflict_is_visible_and_sudo_only(tmp_path: Path) -> None:
         assert client.delete(f"{_NODE}/{config.id}").is_success
         acl.level_of.return_value = Power_Level.user
         assert client.delete(f"{_NODE}/{row.id}").is_success
+
+
+def test_pair_owned_by_different_people_keeps_config_permission(tmp_path: Path) -> None:
+    shared = tmp_path / "blueprints-shared/Shared"
+    shared.mkdir(parents=True)
+    (shared / "Factory.sbp").touch()
+    (shared / "Factory.sbpcfg").touch()
+    legacy_blueprint_owners(tmp_path, "one", {"Shared/Factory.sbp": 99, "Shared/Factory.sbpcfg": USER.discord_id})
+    app = blueprint_game(tmp_path)
+    with workspace(app) as (client, _, acl, _):
+        acl.level_of.return_value = Power_Level.user
+        row, = NodeBlueprintList.model_validate(client.get(_NODE).raise_for_status().json()).blueprints
+        assert row.delete_requires_sudo and not row.can_delete
+        assert row.config_file and row.config_file.uploaded_by_you and row.config_file.can_delete
+        assert client.delete(f"{_NODE}/{row.config_file.id}", params={"revision": row.revision}).is_success
+        assert (shared / row.label).is_file()
+
+
+def test_confirmation_does_not_cover_new_config_or_reused_filename(tmp_path: Path) -> None:
+    app = blueprint_game(tmp_path)
+    storage = app.blueprints
+    module = storage.shared / "Factory.sbp"
+    config = module.with_suffix(".sbpcfg")
+    module.touch()
+    with workspace(app) as (client, *_):
+        initial, = storage.catalogue()
+        config.write_bytes(icon_config())
+        url = f"{_NODE}/{initial.id}"
+        assert client.delete(url, params={"revision": initial.revision}).status_code == 412
+        pair, = storage.catalogue()
+        assert pair.config_file and pair.revision != initial.revision
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(icon_config(88))
+        replacement.replace(config)
+        for target in (pair, pair.config_file):
+            response = client.delete(f"{_NODE}/{target.id}", params={"revision": pair.revision})
+            assert response.status_code == 412
+        assert config.read_bytes() == icon_config(88) and module.exists()
+        current, = storage.catalogue()
+        assert client.delete(url, params={"revision": current.revision}).is_success
+        assert not module.exists() and not config.exists()
 
 
 def test_corrupt_ownership_never_overwrites_or_exposes_the_index(tmp_path: Path) -> None:
@@ -376,11 +505,13 @@ def test_node_authorises_first_and_applies_the_selected_files(tmp_path: Path) ->
         acl.level_of.return_value = Power_Level.user
         assert client.get(_NODE).headers["cache-control"] == "no-store"
         assert access.call_args.kwargs["scopes"] == (NodeApiScope.BLUEPRINTS_READ,)
-        pair = [("upload", ("Factory.sbpcfg", b"config")), ("upload", ("Factory.sbp", b"module"))]
+        pair = [("upload", ("Factory.sbpcfg", icon_config())), ("upload", ("Factory.sbp", b"module"))]
         response = client.post(f"{_NODE}/upload", files=pair)
         assert access.call_args.kwargs["scopes"] == (NodeApiScope.BLUEPRINTS_WRITE,)
         row = NodeBlueprintMutationResult.model_validate(response.raise_for_status().json()).blueprint
         assert row.can_delete and row.config_file and row.config_file.can_delete
+        assert row.uploaded_by_you and row.config_file.uploaded_by_you
+        assert row.icon == BlueprintIcon(id=59, colour="#ffbc00")
         for _, (name, content) in pair:
             assert (app.blueprints.shared / name).read_bytes() == content
         assert client.post(f"{_NODE}/upload", files=pair).status_code == 409
@@ -388,7 +519,10 @@ def test_node_authorises_first_and_applies_the_selected_files(tmp_path: Path) ->
         assert client.delete(f"{_NODE}/{row.id}").status_code == 403
         assert access.call_args.kwargs["scopes"] == (NodeApiScope.BLUEPRINTS_WRITE,)
         acl.level_of.return_value = Power_Level.sudo
+        other, = NodeBlueprintList.model_validate(client.get(_NODE).json()).blueprints
+        assert other.can_delete and not other.uploaded_by_you and other.icon == row.icon
         result = client.delete(f"{_NODE}/{row.config_file.id}").raise_for_status()
+        assert result.json()["blueprint"]["icon"] is None
         assert result.json()["blueprint"]["config_file"] is None
         assert client.delete(f"{_NODE}/{row.id}").is_success
         assert client.delete(f"{_NODE}/{row.id}").status_code == 404
@@ -400,6 +534,17 @@ def test_node_authorises_first_and_applies_the_selected_files(tmp_path: Path) ->
             ("blueprint.file_deleted", row.id),
             ("blueprint.file_uploaded", row.id),
         ]
+
+
+@pytest.mark.parametrize("code, status", [(errno.ENAMETOOLONG, 400), (errno.ENOSPC, 507)])
+def test_blueprint_staging_errors_do_not_expose_paths(tmp_path: Path, code: int, status: int) -> None:
+    app = blueprint_game(tmp_path)
+    with workspace(app) as (client, *_), patch(
+        "apps.satisfactory.blueprints.shutil.copyfileobj", side_effect=OSError(code, "private path"),
+    ):
+        response = client.post(f"{_NODE}/upload", files={"upload": ("Factory.sbp", b"module")})
+        assert response.status_code == status and "private path" not in response.text
+        assert not app.list_blueprint_files() and not app.blueprints._load().owners
 
 
 def test_no_disk_space_rejects_the_entire_pair(tmp_path: Path) -> None:
@@ -480,6 +625,10 @@ def test_portal_streams_pairs_and_preserves_scopes_and_errors(tmp_path: Path) ->
                     assert listing.headers["cache-control"] == "no-store"
                     assert NodeBlueprintList.model_validate(listing.raise_for_status().json()).blueprints == (row,)
                     assert token.call_args.kwargs["scopes"] == (NodeApiScope.BLUEPRINTS_READ,)
+                    assert row.revision and row.modified_at.endswith("+00:00")
+                    stale = await client.post(f"{_PORTAL}/delete", json={**payload, "revision": "0" * 64})
+                    assert stale.status_code == 412 and "changed" in stale.json()["detail"]
+                    payload["revision"] = row.revision
                     assert (await client.post(f"{_PORTAL}/delete", json=payload)).is_success
                     assert token.call_args.kwargs["scopes"] == (NodeApiScope.BLUEPRINTS_WRITE,)
                     assert (await client.post(f"{_PORTAL}/delete", json=payload)).status_code == 404

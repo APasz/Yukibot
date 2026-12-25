@@ -80,6 +80,26 @@ window.catFiles = [
     "label": "Loading"
   },
   {
+    "folder": "blueprints",
+    "name": "blueprint",
+    "label": "Reading the plans"
+  },
+  {
+    "folder": "blueprints",
+    "name": "blueprint_compact",
+    "label": "Blueprint thumbnail"
+  },
+  {
+    "folder": "blueprints",
+    "name": "blueprint_upside_down",
+    "label": "Expert supervision"
+  },
+  {
+    "folder": "blueprints",
+    "name": "blueprint_unavailable",
+    "label": "Blueprint unavailable"
+  },
+  {
     "folder": "faces",
     "name": "sleepy",
     "label": "Sleepy"

@@ -10,7 +10,7 @@ from _async_utils import run_blocking_owned
 from _security import BLUEPRINT_ACCESS
 from apps._app import App
 from apps._blueprint_files import MAX_BLUEPRINT_FILES, classify_blueprint_upload_filenames
-from apps._blueprint_models import BLUEPRINTS_ROUTE, NodeBlueprintList, NodeBlueprintMutationResult
+from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintRevision, NodeBlueprintList, NodeBlueprintMutationResult
 from apps.satisfactory import Satisfactory
 from apps.satisfactory.blueprints import SHARED_SESSION
 from apps.satisfactory.node_api import SatisfactoryBlueprintService, blueprint_errors, require_satisfactory
@@ -58,8 +58,12 @@ def register_blueprint_routes(
             )
 
     @router.delete("/{blueprint_id:path}")
-    async def delete(request: Request, app_name: str, blueprint_id: str) -> NodeBlueprintMutationResult:
+    async def delete(
+        request: Request, app_name: str, blueprint_id: str, revision: BlueprintRevision | None = None,
+    ) -> NodeBlueprintMutationResult:
         game, actor = await access(request, app_name, NodeApiScope.BLUEPRINTS_WRITE)
-        return await run_blocking_owned(blueprints.delete_file, app=game, blueprint_id=blueprint_id, actor_user_id=actor)
+        return await run_blocking_owned(
+            blueprints.delete_file, app=game, blueprint_id=blueprint_id, actor_user_id=actor, revision=revision,
+        )
 
     api.include_router(router)

@@ -22,8 +22,9 @@ from _json_data import decode_json
 if TYPE_CHECKING:
     from typing import Protocol
 
-    from playwright.sync_api import Browser, FloatRect, Locator, Page, Route
+    from playwright.sync_api import Browser, FilePayload, FloatRect, Locator, Page, Route
 
+    from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintFileEntry
     from apps._config_models import ConfigDocument
     from apps._mod_workspace import ModCatalogue
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
@@ -722,6 +723,152 @@ def _save_row(name: str, *, world: str | None = None, terrain: bool = False, con
         actions=(SaveAction.DOWNLOAD,) if terrain or configured else tuple(SaveAction),
         disabled={SaveAction.DELETE: "Protected by the current selection."} if terrain or configured else {},
     )
+
+
+def _blueprint_file(name: str) -> NodeBlueprintFileEntry:
+    from apps._blueprint_models import NodeBlueprintFileEntry
+
+    return NodeBlueprintFileEntry(
+        id=f"Shared/{name}", relative_path=f"Shared/{name}", label=name, size_bytes=12,
+        size_text="12 B", modified_at="2026-12-15T14:10:00.000+00:00", uploaded_by_display_name="Tester",
+        uploaded_by_you=True, can_delete=True,
+    )
+
+
+def _serve_blueprints(page: Page, *rows: NodeBlueprintEntry) -> None:
+    from apps._blueprint_models import NodeBlueprintList
+
+    catalogue = NodeBlueprintList(app_name="factory", app_friendly="Prime", node="erin", blueprints=rows)
+    page.route("**/blueprints", lambda route: route.fulfill(json=catalogue.model_dump(mode="json")))
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280])
+def test_blueprint_library(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._blueprint_icons import BlueprintIcon
+    from apps._blueprint_models import NodeBlueprintEntry
+
+    page.set_viewport_size({"width": width, "height": 900})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    factory = NodeBlueprintEntry(
+        **_blueprint_file("Factory.sbp").model_dump(), session_name="Shared", config_file=_blueprint_file("Factory.sbpcfg"),
+        icon=BlueprintIcon(id=59, colour="#5cb0c5"), revision="1" * 64,
+    )
+    legacy = factory.model_copy(update=dict(
+        id="Shared/Catwalk.sbp", label="Catwalk.sbp", relative_path="Shared/Catwalk.sbp",
+        config_file=None, icon=None, can_delete=False, uploaded_by_you=False,
+        uploaded_by_display_name=None, ownership_conflict=True, delete_requires_sudo=True,
+    ))
+    _serve_blueprints(page, factory, legacy)
+    page.route("**/blueprints/*", lambda route: route.fulfill(json={
+        "message": "Saved.", "blueprint": factory.model_dump(mode="json"),
+        "node": "erin", "app_name": "factory", "app_friendly": "Prime",
+    }))
+    page.goto(f"{workspace_preview}/?app_name=factory&tab=blueprints&mode=compact")
+    library = page.get_by_role("region", name="Blueprint library")
+    expect(library).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    catwalk = library.get_by_role("button", name=re.compile("Catwalk"))
+    expect(catwalk.locator("img")).to_have_attribute("src", re.compile("blueprint_compact|data:image/svg"))
+    catwalk.click()
+    details = page.locator("aside, dialog")
+    expect(details.get_by_text("Ownership conflict", exact=True)).to_be_visible()
+    expect(details.get_by_text(re.compile("sudo", re.IGNORECASE))).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile("Delete"))).to_have_count(0)
+    if width <= 850:
+        page.keyboard.press("Escape")
+    page.get_by_label("Filter blueprints").select_option("mine")
+    expect(catwalk).to_have_count(0)
+    library.get_by_role("button", name=re.compile("Factory")).click()
+    page.get_by_role("button", name="Delete config only").click()
+    dialog = page.get_by_role("dialog", name="Delete config only?")
+    expect(dialog.get_by_text("Factory.sbpcfg")).to_be_visible()
+    expect(dialog.get_by_text("Factory.sbp", exact=True)).to_have_count(0)
+    with page.expect_request("**/blueprints/delete") as removal:
+        dialog.get_by_role("button", name="Delete config", exact=True).click()
+    assert removal.value.post_data_json == {"id": "Shared/Factory.sbpcfg", "revision": factory.revision}
+    page.get_by_role("button", name="Upload", exact=True).click()
+    picker = page.locator('input[type=file][accept*=".sbp"]')
+    module: FilePayload = {"name": "Station.sbp", "mimeType": "application/octet-stream", "buffer": b"module"}
+    config: FilePayload = {"name": "Other.sbpcfg", "mimeType": "application/octet-stream", "buffer": b"config"}
+    picker.set_input_files([module, config])
+    expect(page.get_by_text("The config must be named Station.sbpcfg.")).to_be_visible()
+    expect(page.get_by_role("button", name="Upload both files")).to_be_disabled()
+    page.get_by_role("button", name="Change files").click()
+    config["name"] = "Station.sbpcfg"
+    picker.set_input_files([config, module])
+    with page.expect_request("**/blueprints/upload") as upload, page.expect_response("**/blueprints"):
+        page.get_by_role("button", name="Upload both files").click()
+    body = upload.value.post_data_buffer or b""
+    assert body.count(b'name="upload"') == 2 and b"Station.sbpcfg" in body and b"Station.sbp" in body
+    assert not errors
+
+
+def test_blueprint_paging_and_long_names(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._blueprint_models import NodeBlueprintEntry
+
+    page.set_viewport_size({"width": 920, "height": 590})
+    names = ["A" * 220, "B" * 220, *(f"Station {i}" for i in range(1, 24))]
+    _serve_blueprints(page, *(
+        NodeBlueprintEntry(**_blueprint_file(f"{name}.sbp").model_dump(), session_name="Shared")
+        for name in names
+    ))
+    page.goto(f"{workspace_preview}/?app_name=factory&tab=blueprints")
+    library = page.get_by_role("region", name="Blueprint library")
+    details = page.get_by_role("complementary").filter(has_text="Shared blueprint")
+    expect(details).to_be_visible()
+    assert details.evaluate("el => el.clientHeight <= innerHeight && el.scrollWidth === el.clientWidth")
+    details.get_by_role("button", name="Delete module").focus()
+    assert details.evaluate("el => el.scrollTop > 0")
+    library.get_by_role("button", name=re.compile(names[1])).click()
+    expect(details.get_by_role("heading", name=names[1])).to_be_in_viewport()
+    assert details.evaluate("el => el.scrollTop === 0")
+    for direction in ("Next", "Previous"):
+        library.get_by_role("button", name=f"{direction} page").press("Enter")
+        first = library.get_by_role("button").first
+        expect(first).to_be_focused()
+        expect(first).to_be_in_viewport()
+
+
+def test_blueprint_delete_requires_new_confirmation_after_change(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._blueprint_models import NodeBlueprintEntry
+
+    station = _blueprint_file("Station.sbp").model_copy(update={
+        "uploaded_by_you": False, "uploaded_by_display_name": "Builder",
+    })
+    module = NodeBlueprintEntry(**station.model_dump(), session_name="Shared", revision="1" * 64)
+    _serve_blueprints(page, module)
+    page.route("**/blueprints/delete", lambda route: route.fulfill(status=412, json={"detail": "Blueprint changed."}))
+    page.goto(f"{workspace_preview}/?app_name=factory&tab=blueprints")
+    expect(page.get_by_text("Uploaded by Builder")).to_be_visible()
+    expect(page.get_by_text("Sudo access", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Delete module").click()
+    dialog = page.get_by_role("dialog", name="Delete blueprint?")
+    expect(dialog.get_by_text("Station.sbpcfg")).to_have_count(0)
+    pair = module.model_copy(update={
+        "config_file": _blueprint_file("Station.sbpcfg"), "revision": "2" * 64, "delete_requires_sudo": True,
+    })
+    _serve_blueprints(page, pair)
+    with page.expect_request("**/blueprints/delete") as stale, page.expect_response("**/blueprints"):
+        dialog.get_by_role("button", name="Delete module").click()
+    assert stale.value.post_data_json == {"id": module.id, "revision": module.revision}
+    expect(page.get_by_text("Blueprint changed.", exact=True)).to_be_visible()
+    expect(dialog).to_have_count(0)
+    expect(page.get_by_text("Uploaded by Builder")).to_be_visible()
+    expect(page.get_by_text("Uploaded by you")).to_be_visible()
+    expect(page.get_by_text("Sudo access", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Delete both files").click()
+    expect(dialog.get_by_text("Station.sbpcfg")).to_be_visible()
+    with page.expect_request("**/blueprints/delete") as current:
+        dialog.get_by_role("button", name="Delete both files").click()
+    assert current.value.post_data_json == {"id": pair.id, "revision": pair.revision}
 
 
 def _serve_saves(
@@ -4588,7 +4735,11 @@ def _serve_preview(port: int) -> None:
         outdoor = replace(properties, name="outdoor", node=node.node_name)
     minecraft = replace(editable, name="minecraft", scope="minecraft")
     ets = replace(entry, name="ets", scope="ets")
-    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets)}
+    factory = replace(
+        editable, name="factory", scope="satisfactory", friendly="Prime",
+        supports_blueprints=True, supports_mods=False, supports_configs=False,
+    )
+    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets, factory)}
 
     async def read_entry(
         node: ModWebNodeLink,

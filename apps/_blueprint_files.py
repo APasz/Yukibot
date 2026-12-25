@@ -1,10 +1,17 @@
 """Blueprint filenames and pairing rules shared by storage and the upload clients."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Final
+from hashlib import sha256
+from os import stat_result
+from typing import Final, NamedTuple, Self
+
+from pydantic import StrictInt
+
+from apps._blueprint_icons import BlueprintIcon
 
 _INVALID_NAME_CHARACTERS: Final = frozenset("'<>:\"|?*")
 
@@ -17,14 +24,42 @@ class AppBlueprintFileType(StrEnum):
 MAX_BLUEPRINT_FILES: Final = len(AppBlueprintFileType)
 
 
+class BlueprintFileVersion(NamedTuple):
+    """Hard links and rollback renames change ctime even when the file is intact."""
+
+    device: StrictInt
+    inode: StrictInt
+    size: StrictInt
+    modified_ns: StrictInt
+
+    @classmethod
+    def from_stat(cls, info: stat_result) -> Self:
+        return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AppBlueprintEntry:
     id: str
-    size_bytes: int
-    modified_at: datetime
+    version: BlueprintFileVersion
     uploaded_by_user_id: int | None
     ownership_conflict: bool = False
     config_file: "AppBlueprintEntry | None" = None
+    icon: BlueprintIcon | None = None
+
+    @property
+    def size_bytes(self) -> int:
+        return self.version.size
+
+    @property
+    def modified_at(self) -> datetime:
+        return datetime.fromtimestamp(self.version.modified_ns / 1_000_000_000, UTC)
+
+    @property
+    def revision(self) -> str:
+        """Bind confirmation to both filenames and file versions without reading module payloads."""
+        config = self.config_file
+        state = (self.id, self.version, (config.id, config.version) if config else None)
+        return sha256(json.dumps(state).encode()).hexdigest()
 
     @property
     def relative_path(self) -> str:
@@ -38,12 +73,18 @@ class AppBlueprintEntry:
     def session_name(self) -> str:
         return self.id.partition("/")[0]
 
-    def can_delete(self, actor_user_id: int, *, sudo: bool) -> bool:
-        if sudo:
+    @property
+    def delete_requires_sudo(self) -> bool:
+        """Deleting a pair requires a single known owner across both files."""
+        if self.ownership_conflict or self.uploaded_by_user_id is None:
             return True
-        if self.ownership_conflict or self.uploaded_by_user_id != actor_user_id:
-            return False
-        return self.config_file is None or self.config_file.can_delete(actor_user_id, sudo=sudo)
+        config = self.config_file
+        return config is not None and (
+            config.delete_requires_sudo or config.uploaded_by_user_id != self.uploaded_by_user_id
+        )
+
+    def can_delete(self, actor_user_id: int, *, sudo: bool) -> bool:
+        return sudo or (self.uploaded_by_user_id == actor_user_id and not self.delete_requires_sudo)
 
 
 def _component(raw: str, kind: str) -> str:

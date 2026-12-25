@@ -7723,11 +7723,46 @@
         ],
         "title": "BeverageInput"
       },
+      "BlueprintIcon": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Id"
+          },
+          "colour": {
+            "type": "string",
+            "pattern": "^#[0-9a-f]{6}$",
+            "title": "Colour"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "colour"
+        ],
+        "title": "BlueprintIcon",
+        "description": "A base-game icon and its configured sRGB background colour."
+      },
       "BlueprintSelection": {
         "properties": {
           "id": {
             "type": "string",
             "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -15586,6 +15621,11 @@
             ],
             "title": "Uploaded By Display Name"
           },
+          "uploaded_by_you": {
+            "type": "boolean",
+            "title": "Uploaded By You",
+            "default": false
+          },
           "can_delete": {
             "type": "boolean",
             "title": "Can Delete"
@@ -15598,6 +15638,33 @@
           "session_name": {
             "type": "string",
             "title": "Session Name"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "delete_requires_sudo": {
+            "type": "boolean",
+            "title": "Delete Requires Sudo",
+            "default": false
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlueprintIcon"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "config_file": {
             "anyOf": [
@@ -15662,6 +15729,11 @@
               }
             ],
             "title": "Uploaded By Display Name"
+          },
+          "uploaded_by_you": {
+            "type": "boolean",
+            "title": "Uploaded By You",
+            "default": false
           },
           "can_delete": {
             "type": "boolean",
@@ -21825,6 +21897,7 @@
         "enum": [
           "mods",
           "saves",
+          "blueprints",
           "configs",
           "console",
           "map",

@@ -346,6 +346,73 @@ const loading =
     .map((i, j) => put(i * 17, 54, dot(0, 0, 5.7, [white, edge, ear][j]), 0, 1, 'dot-' + j))
     .join('');
 square('loading', 'Loading', loading);
+
+// Keep the compact thumbnail legible by dropping the grid and simplifying the catwalk.
+function blueprintCat(variant) {
+  const compact = variant === 'compact';
+  const foreman = variant === 'foreman';
+  const missing = variant === 'unavailable';
+  const paper = '#214f99';
+  const rim = '#92cdff';
+  const ink = '#effaff';
+  const grid = compact
+    ? ''
+    : line(
+        'M-36-26V26 M-24-26V26 M-12-26V26 M0-26V26 M12-26V26 M24-26V26 M36-26V26 ' +
+          'M-42-18H46 M-42-6H46 M-42 6H46 M-42 18H46',
+        '#3970b2',
+        1.35,
+      );
+  const deck = compact
+    ? path('M-25 1 0-12 25 1 0 14Z', '#346ab7', ink, 4.8) +
+      line('M-25 1V9L0 22 25 9V1M0 14V22', ink, 4.1) +
+      line('M-12-5 12 7 M12-5-12 7', '#aedbff', 3.4)
+    : line('M-24-1V-12L0-24 24-12V-1 M0-24V-13 M-12-18V-7 M12-18V-7', ink, 2.75) +
+      path('M-24-1 0-13 24-1 0 12Z', '#2763af', ink, 3.35) +
+      line('M-24-1V5L0 18 24 5V-1 M0 12V18 M-12-7 12 5.5 M12-7-12 5.5', ink, 2.45);
+  const diagram = missing
+    ? line('M-13-9C-13-23 11-23 11-10C11-1-2-1-2 7', ink, 6.6) + dot(-2, 17, 3.7, ink)
+    : put(1, compact ? -4 : 2, deck, 0, 1, 'platform');
+  const sheet =
+    rect(-48, -27, 96, 54, 3, paper, rim, compact ? 5 : 3.7) +
+    grid +
+    (compact ? '' : line('M31-15 36-21 41-15 M36-20V-10', '#a1d5ff', 2.6)) +
+    diagram +
+    path('M-50-25Q-50-33-39-30L-38 25Q-51 21-50 30Z', '#397ec9', rim, 3.5) +
+    path('M-50 30Q-50 21-38 25Q-37 33-50 30Z', '#1d386a', rim, 2.7);
+  const face = head({
+    x: -3,
+    y: foreman ? 24 : 21,
+    tilt: foreman ? 6 : -10,
+    earL: 0.25,
+    earR: 0.25,
+    eyes: foreman ? 'half' : 'open',
+    look: foreman ? -3 : 4,
+    down: 2,
+    mood: 'hidden',
+    compact,
+    hat: foreman,
+    crooked: foreman ? 0.2 : 0,
+  });
+  const turn = foreman ? 174 : compact ? 4 : 7;
+  const paws = compact ? 1.13 : 1;
+  return (
+    ground(1, 70, 53) +
+    face +
+    put(3, 35, sheet, turn, 1, 'blueprint') +
+    paw(foreman ? -39 : -37, foreman ? 28 : 42, -18, paws) +
+    paw(43, foreman ? 42 : 50, 23, paws)
+  );
+}
+for (const [name, label, variant] of [
+  ['blueprint', 'Reading the plans', 'default'],
+  ['blueprint_compact', 'Blueprint thumbnail', 'compact'],
+  ['blueprint_upside_down', 'Expert supervision', 'foreman'],
+  ['blueprint_unavailable', 'Blueprint unavailable', 'unavailable'],
+]) {
+  square(name, label, blueprintCat(variant), 'blueprints');
+}
+
 const faces = [
   ['sleepy', 'Sleepy', { eyes: 'half' }],
   ['happy', 'Happy', { eyes: 'happy', cheeks: true }],

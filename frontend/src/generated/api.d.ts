@@ -2461,10 +2461,22 @@ export interface components {
             /** Alcohol By Volume Percent */
             alcohol_by_volume_percent: string;
         };
+        /**
+         * BlueprintIcon
+         * @description A base-game icon and its configured sRGB background colour.
+         */
+        BlueprintIcon: {
+            /** Id */
+            id: number;
+            /** Colour */
+            colour: string;
+        };
         /** BlueprintSelection */
         BlueprintSelection: {
             /** Id */
             id: string;
+            /** Revision */
+            revision?: string | null;
         };
         /** BrowserDeployment */
         BrowserDeployment: {
@@ -5135,6 +5147,11 @@ export interface components {
             modified_at: string;
             /** Uploaded By Display Name */
             uploaded_by_display_name: string | null;
+            /**
+             * Uploaded By You
+             * @default false
+             */
+            uploaded_by_you: boolean;
             /** Can Delete */
             can_delete: boolean;
             /**
@@ -5144,6 +5161,14 @@ export interface components {
             ownership_conflict: boolean;
             /** Session Name */
             session_name: string;
+            /** Revision */
+            revision?: string | null;
+            /**
+             * Delete Requires Sudo
+             * @default false
+             */
+            delete_requires_sudo: boolean;
+            icon?: components["schemas"]["BlueprintIcon"] | null;
             config_file?: components["schemas"]["NodeBlueprintFileEntry"] | null;
         };
         /** NodeBlueprintFileEntry */
@@ -5162,6 +5187,11 @@ export interface components {
             modified_at: string;
             /** Uploaded By Display Name */
             uploaded_by_display_name: string | null;
+            /**
+             * Uploaded By You
+             * @default false
+             */
+            uploaded_by_you: boolean;
             /** Can Delete */
             can_delete: boolean;
             /**
@@ -7229,7 +7259,7 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "mods" | "saves" | "configs" | "console" | "map" | "sandbox" | "chat" | "settings";
+        WorkspaceSection: "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];

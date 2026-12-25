@@ -1989,9 +1989,11 @@ class Satisfactory(App[Satisfactory_Config]):
         )
 
     def delete_blueprint_file(
-        self, *, file_id: str, actor_user_id: int, actor_is_sudo: bool,
+        self, *, file_id: str, actor_user_id: int, actor_is_sudo: bool, revision: str | None = None,
     ) -> AppBlueprintEntry:
-        return self.blueprints.delete(file_id, actor_user_id=actor_user_id, actor_is_sudo=actor_is_sudo)
+        return self.blueprints.delete(
+            file_id, actor_user_id=actor_user_id, actor_is_sudo=actor_is_sudo, revision=revision,
+        )
 
     async def _warm_bridge(self) -> None:
         for attempt in range(_API_READY_RETRIES):

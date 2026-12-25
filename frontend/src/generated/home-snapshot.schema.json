@@ -512,6 +512,7 @@
       "enum": [
         "mods",
         "saves",
+        "blueprints",
         "configs",
         "console",
         "map",

@@ -293,6 +293,8 @@ def test_home_and_workspace_share_tabs_from_real_node_responses(tmp_path: Path) 
             assert brief.supports_sevendays_sandbox_options == entry.supports_sevendays_sandbox_options == is_sevendays
             for level in (Power_Level.visitor, Power_Level.user, Power_Level.root):
                 assert workspace_tabs(entry, level) == workspace_tabs(brief, level)
+                sections = [tab.id for tab in workspace_tabs(brief, level)]
+                assert ("blueprints" in sections) == (not is_sevendays and level >= Power_Level.user)
             if is_sevendays:
                 assert [tab.id for tab in workspace_tabs(brief, Power_Level.visitor)] == ["mods", "map", "sandbox", "chat"]
             else:

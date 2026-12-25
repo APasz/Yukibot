@@ -1,18 +1,18 @@
 """Shared Satisfactory blueprint storage, legacy import and recoverable file changes."""
 
 import logging
+import os
 import re
 import shutil
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager, nullcontext
-from datetime import datetime
 from enum import StrEnum
 from io import DEFAULT_BUFFER_SIZE, SEEK_END
 from os import stat_result
 from os.path import samestat
 from pathlib import Path
 from stat import S_ISREG
-from typing import BinaryIO, Final, Literal, NamedTuple, Self
+from typing import BinaryIO, Final, Literal, Self
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -22,11 +22,13 @@ from apps._blueprint_files import (
     AppBlueprintEntry,
     AppBlueprintFileType,
     BlueprintFileKey,
+    BlueprintFileVersion,
     BlueprintUploadPair,
     blueprint_file_key,
     normalise_blueprint_file_id,
     validate_blueprint_session_name,
 )
+from apps._blueprint_icons import BlueprintIcon, parse_blueprint_icon
 from file_locking import exclusive_file_lock
 
 log = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ BLUEPRINT_ROOT: Final = Path("~/.config/Epic/FactoryGame/Saved/SaveGames/bluepri
 SHARED_SESSION: Final = "Shared"
 _LEGACY_INDEX: Final = "satisfactory-blueprints.json"
 _CONFLICT: Final = "conflict"
+_ICON_HEADER_BYTES: Final = 16 * 1024
 type BlueprintSource = Path | BinaryIO
 
 
@@ -55,26 +58,17 @@ class _LegacyIndex(BaseModel):
     files: dict[str, _LegacyOwner]
 
 
-class _FileVersion(NamedTuple):
-    """Hard links and rollback renames change ctime even when the file is intact."""
-
-    device: StrictInt
-    inode: StrictInt
-    size: StrictInt
-    modified_ns: StrictInt
-
-    @classmethod
-    def from_stat(cls, info: stat_result) -> Self:
-        return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+def _open_config(name: str, flags: int) -> int:
+    return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 
 
 class _Owner(_LegacyOwner):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    file: _FileVersion
+    file: BlueprintFileVersion
 
     @classmethod
     def for_file(cls, path: Path, user_id: int) -> Self:
-        return cls(uploaded_by_user_id=user_id, file=_FileVersion.from_stat(_regular_file_stat(path)))
+        return cls(uploaded_by_user_id=user_id, file=BlueprintFileVersion.from_stat(_regular_file_stat(path)))
 
 
 class _Index(BaseModel):
@@ -84,11 +78,15 @@ class _Index(BaseModel):
     owners: dict[str, _Owner | Literal["conflict"]]
     committed: str | None = Field(pattern=_TRANSACTION_NAME)
 
-    def owner_id(self, name: str, info: stat_result) -> int | None:
+    def owner_id(self, name: str, version: BlueprintFileVersion) -> int | None:
         owner = self.owners.get(name)
-        if isinstance(owner, _Owner) and owner.file == _FileVersion.from_stat(info):
+        if isinstance(owner, _Owner) and owner.file == version:
             return owner.uploaded_by_user_id
         return None
+
+
+class BlueprintChangedError(RuntimeError):
+    """The files no longer match the confirmed selection."""
 
 
 class BlueprintPermissionError(PermissionError):
@@ -138,6 +136,7 @@ class BlueprintStorage:
         self.index = self.root / "ownership.json"
         self._lock = self.root / ".blueprints.lock"
         self._pending_links = self.root / ".pending-links"
+        self._icons: dict[Path, tuple[BlueprintFileVersion, int, BlueprintIcon | None]] = {}
         self._ready = False
 
     @contextmanager
@@ -288,17 +287,43 @@ class BlueprintStorage:
             if key in files:
                 raise RuntimeError(f"Ambiguous blueprint filename: {path.name}")
             files[key] = path
+        # Bound the cache by the current library. A fixed LRU thrashes on larger sequential scans.
+        if self._icons:
+            for missing in self._icons.keys() - files.values():
+                del self._icons[missing]
         return files
 
-    @staticmethod
-    def _describe(path: Path, index: _Index, config: Path | None = None) -> AppBlueprintEntry:
+    def _config_icon(self, path: Path, version: BlueprintFileVersion, changed_ns: int) -> BlueprintIcon | None:
+        cached = self._icons.get(path)
+        if cached is not None:
+            previous, previous_change, icon = cached
+            if previous == version and previous_change == changed_ns:
+                return icon
+        try:
+            with open(path, "rb", buffering=0, opener=_open_config) as stream:
+                info = os.fstat(stream.fileno())
+                if (
+                    not S_ISREG(info.st_mode) or info.st_ctime_ns != changed_ns
+                    or BlueprintFileVersion.from_stat(info) != version
+                ):
+                    return None
+                icon = parse_blueprint_icon(stream.read(_ICON_HEADER_BYTES))
+        except OSError:
+            log.debug("Cannot read blueprint icon for %s", path.name, exc_info=True)
+            return None
+        self._icons[path] = version, changed_ns, icon
+        return icon
+
+    def _describe(self, path: Path, index: _Index, config: Path | None = None) -> AppBlueprintEntry:
         stat = _regular_file_stat(path)
+        version = BlueprintFileVersion.from_stat(stat)
+        is_config = path.suffix.casefold() == AppBlueprintFileType.CONFIG
         return AppBlueprintEntry(
-            id=f"{SHARED_SESSION}/{path.name}", size_bytes=stat.st_size,
-            modified_at=datetime.fromtimestamp(stat.st_mtime),
-            uploaded_by_user_id=index.owner_id(path.name, stat),
+            id=f"{SHARED_SESSION}/{path.name}", version=version,
+            uploaded_by_user_id=index.owner_id(path.name, version),
             ownership_conflict=index.owners.get(path.name) == _CONFLICT,
-            config_file=BlueprintStorage._describe(config, index) if config else None,
+            config_file=self._describe(config, index) if config else None,
+            icon=self._config_icon(path, version, stat.st_ctime_ns) if is_config else None,
         )
 
     def _snapshot(self, *, write: bool) -> tuple[_Index, dict[BlueprintFileKey, Path]]:
@@ -416,7 +441,9 @@ class BlueprintStorage:
                 module = self.shared / pair.module_filename
                 return self._describe(module, index, files.get((module.stem, AppBlueprintFileType.CONFIG)))
 
-    def delete(self, file_id: str, *, actor_user_id: int, actor_is_sudo: bool) -> AppBlueprintEntry:
+    def delete(
+        self, file_id: str, *, actor_user_id: int, actor_is_sudo: bool, revision: str | None = None,
+    ) -> AppBlueprintEntry:
         _, _, name = normalise_blueprint_file_id(file_id).partition("/")
         stem, kind = blueprint_file_key(name)
         with self._locked():
@@ -430,12 +457,22 @@ class BlueprintStorage:
             selected = entry.config_file if kind is AppBlueprintFileType.CONFIG else entry
             if selected is None or not selected.can_delete(actor_user_id, sudo=actor_is_sudo):
                 raise BlueprintPermissionError("Only the uploader or a sudo user can delete this blueprint file.")
-            paths = (module, config) if target == module and config is not None else (target,)
+            if revision is not None and revision != entry.revision:
+                raise BlueprintChangedError
+            affected = (selected, selected.config_file) if selected.config_file else (selected,)
             with self._transaction(index, _Change.DELETE) as directory:
-                for path in paths:
+                for item in affected:
+                    path = self.shared / item.label
                     staged = path.rename(directory / path.name)
-                    info = _regular_file_stat(staged)
-                    if not actor_is_sudo and index.owner_id(path.name, info) != actor_user_id:
+                    if BlueprintFileVersion.from_stat(_regular_file_stat(staged)) != item.version:
+                        if actor_is_sudo:
+                            raise BlueprintChangedError
                         raise BlueprintPermissionError("Blueprint changed during deletion. Refresh the list and retry.")
                     index.owners.pop(path.name, None)
-                return self._describe(module, index) if target != module else entry
+                if target == module:
+                    return entry
+                # The game can replace the module while we stage its config for deletion.
+                remaining = self._describe(module, index)
+                if remaining.version != entry.version:
+                    raise BlueprintChangedError
+                return remaining

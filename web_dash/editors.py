@@ -9,6 +9,7 @@ from _async_utils import run_blocking
 from _security import BLUEPRINT_ACCESS
 from _utils import Utilities
 from apps._blueprint_files import MAX_BLUEPRINT_FILES, AppBlueprintFileType, classify_blueprint_upload_filenames
+from apps._blueprint_models import BlueprintSelection
 from apps._config_models import ConfigCreate, ConfigRead, ConfigSelection, ConfigWrite
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import ModSourceKind
@@ -1261,7 +1262,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             try:
                 result: NodeBlueprintMutationResult = await self._delete_blueprint(
                     model=model,
-                    blueprint_id=blueprint_id,
+                    selection=BlueprintSelection(id=blueprint_id, revision=blueprint.revision),
                     user=user,
                 )
             except Exception as xcp:
@@ -2831,13 +2832,13 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         self,
         *,
         model: ModWebBasePageModel,
-        blueprint_id: str,
+        selection: BlueprintSelection,
         user: ModWebUser,
     ) -> NodeBlueprintMutationResult:
         if not self._user_has_level(user, BLUEPRINT_ACCESS):
             raise PermissionError(f"User access is required to delete blueprints for {model.app_friendly}.")
         node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_blueprint_delete_async(node, model.app_name, blueprint_id, user)
+        return await self._remote_blueprint_delete_async(node, model.app_name, selection, user)
 
     async def _upload_mods(
         self,

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" aria-hidden="true" class="mod-status-figure-svg">
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g data-part="illustration" transform="translate(40 40) scale(0.5)">
+      <ellipse cx="1" cy="70" rx="53" ry="5.4" fill="#8271bc" opacity=".2"/>
+      <g data-part="head" transform="translate(-3 21) rotate(-10)">
+        <path d="M-50-49Q-56.25 -94.25 -47.25 -86.25 Q-40.25 -84.25-22-69 Q-14-71-8-71 Q-11-75-10-77 Q-4-76 0-72 Q6-78 10-77 L8-71 Q14-71 22-69 Q42 -84.75 48 -88.75 Q56 -93.75 50-48C63-25 58-4 36 3Q0 14-36 3C-58-4-63-26-50-49Z" fill="#242232"/>
+        <path d="M-50-49Q-56.25 -94.25 -47.25 -86.25 Q-40.25 -84.25-22-69 Q-14-71-8-71 Q-11-75-10-77 Q-4-76 0-72 Q6-78 10-77 L8-71 Q14-71 22-69 Q42 -84.75 48 -88.75 Q56 -93.75 50-48 Q35-69 10-66 Q-3-55-20-62 Q-36-73-50-49Z" fill="#332f49"/>
+        <path d="M-48-5 Q-34-5-20-16 Q-9-23-1-19 Q11-24 24-15 Q36-8 47-4 C26 11-28 12-48-5Z" fill="#302c40"/>
+        <path d="M-43-59 Q-48.25 -82.25 -41.25 -74.25 L-30-68 Q-39-65-43-59Z M43-59 Q50 -84.75 42 -76.75 L30-68 Q38-65 43-59Z" fill="#a590dc"/>
+        <path d="M-50-49Q-56.25 -94.25 -47.25 -86.25 Q-40.25 -84.25-22-69 Q-14-71-8-71 Q-11-75-10-77 Q-4-76 0-72 Q6-78 10-77 L8-71 Q14-71 22-69 Q42 -84.75 48 -88.75 Q56 -93.75 50-48C63-25 58-4 36 3Q0 14-36 3C-58-4-63-26-50-49Z" fill="none" stroke="#bdabfc" stroke-width="4.1"/>
+        <g data-part="whiskers" transform="scale(-1 1)">
+          <path d="M38-24 50-25 M37-17 50-14 M55-25.4 69-27 M55-13 67-10" fill="none" stroke="#b9a8ec" stroke-width="2.9"/>
+        </g>
+        <g data-part="whiskers" transform="scale(1 1)">
+          <path d="M38-24 50-25 M37-17 50-14 M55-25.4 69-27 M55-13 67-10" fill="none" stroke="#b9a8ec" stroke-width="2.9"/>
+        </g>
+        <g data-part="expression" transform="translate(4 2)">
+          <g data-part="eye" transform="translate(-20 -34)">
+            <g data-part="lid" transform="scale(1 1)">
+              <ellipse cx="0" cy="0" rx="5.95" ry="7.1" fill="#faf9ff"/>
+            </g>
+          </g>
+          <g data-part="eye" transform="translate(20 -34)">
+            <g data-part="lid" transform="scale(1 1)">
+              <ellipse cx="0" cy="0" rx="5.95" ry="7.1" fill="#faf9ff"/>
+            </g>
+          </g>
+          <path d="M-4.8-25Q-5.1-26-3.6-26H3.6Q5.1-26 4.8-25L1.3-21.3Q0-20-1.3-21.3Z" fill="#e6b9f5"/>
+        </g>
+      </g>
+      <g data-part="blueprint" transform="translate(3 35) rotate(7)">
+        <rect x="-48" y="-27" width="96" height="54" rx="3" fill="#214f99" stroke="#92cdff" stroke-width="3.7"/>
+        <path d="M-36-26V26 M-24-26V26 M-12-26V26 M0-26V26 M12-26V26 M24-26V26 M36-26V26 M-42-18H46 M-42-6H46 M-42 6H46 M-42 18H46" fill="none" stroke="#3970b2" stroke-width="1.35"/>
+        <path d="M31-15 36-21 41-15 M36-20V-10" fill="none" stroke="#a1d5ff" stroke-width="2.6"/>
+        <path d="M-13-9C-13-23 11-23 11-10C11-1-2-1-2 7" fill="none" stroke="#effaff" stroke-width="6.6"/>
+        <circle cx="-2" cy="17" r="3.7" fill="#effaff"/>
+        <path d="M-50-25Q-50-33-39-30L-38 25Q-51 21-50 30Z" fill="#397ec9" stroke="#92cdff" stroke-width="3.5"/>
+        <path d="M-50 30Q-50 21-38 25Q-37 33-50 30Z" fill="#1d386a" stroke="#92cdff" stroke-width="2.7"/>
+      </g>
+      <g data-part="paw" transform="translate(-37 42) rotate(-18)">
+        <path d="M-13-1 C-13-18 13-17 13-1 V4 C13 18-13 18-13 4Z" fill="#f3efff" stroke="#ab97e5" stroke-width="3.2"/>
+        <path d="M-4 13l.2-5 M4 13l-.4-5" fill="none" stroke="#a592d3" stroke-width="2.45"/>
+      </g>
+      <g data-part="paw" transform="translate(43 50) rotate(23)">
+        <path d="M-13-1 C-13-18 13-17 13-1 V4 C13 18-13 18-13 4Z" fill="#f3efff" stroke="#ab97e5" stroke-width="3.2"/>
+        <path d="M-4 13l.2-5 M4 13l-.4-5" fill="none" stroke="#a592d3" stroke-width="2.45"/>
+      </g>
+    </g>
+  </g>
+</svg>

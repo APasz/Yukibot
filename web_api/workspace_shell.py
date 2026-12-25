@@ -76,6 +76,7 @@ class WorkspaceRuntime(WorkspaceModel):
 class WorkspaceSection(StrEnum):
     MODS = "mods"
     SAVES = "saves"
+    BLUEPRINTS = "blueprints"
     CONFIGS = "configs"
     CONSOLE = "console"
     MAP = "map"

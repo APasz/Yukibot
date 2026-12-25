@@ -45,6 +45,7 @@ remote_nodes.json
 .cache/authority/bot_registry.json
 voice_target_labels.json
 resources/icon/*
+resources/blueprint-icons/
 resources/minecraft_default_skins/*
 .cache/*
 .yukibot/*
