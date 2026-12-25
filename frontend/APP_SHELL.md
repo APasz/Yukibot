@@ -52,7 +52,8 @@ The [workspace routes](../web_api/workspace_routes.py) use the node’s `support
 
 - Visitors can read `GET /sandbox` while the game is running or stopped. A null `snapshot` means no capture is available. Show `load_error` when present. A snapshot with an empty `options` array is a completed reply and retains its timestamp.
 - For a manual refresh, send the returned `refresh` command to `POST /console` when the command is available and the server is running. This requires User access. Success acknowledges the request. The [node](../node_api/sandbox_routes.py) publishes a new `generated_at` only after receiving and saving the complete reply.
-- Users can read the configured code with `GET /sandbox/code`. Check `can_edit` and `settings_pending` before sending `code` and the unchanged `revision` to `POST /sandbox/code`. Resolve Settings drafts first. HTTP 412 means the revision changed. Reload the saved value and review the draft before trying again. Saving leaves the running game and last capture untouched.
+- Users can read the configured code with `GET /sandbox/code`. Check `can_edit` and `settings_pending` before sending `code` and the unchanged `revision` to `POST /sandbox/code`. Resolve your Settings drafts first. HTTP 412 means the revision changed. Reload the saved value and review the draft before trying again.
+- Saving updates only the `SandboxCode` property in `serverconfig.xml` and returns the saved code and revision together. The running game and last capture stay unchanged.
 
 ## Configs
 

@@ -1,6 +1,8 @@
 """Sandbox snapshots and configured codes have separate lifetimes and permissions."""
 
 import asyncio
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -15,7 +17,7 @@ from apps._config import AppVersion
 from apps._sandbox_models import SandboxCodeSettings
 from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from checks.settings_check import _read_sevendays_properties
-from checks.storage_helpers import workspace
+from checks.storage_helpers import concurrent_edit, workspace
 from checks.workspace_shell_check import BASE, NODE, USER, _workspace_acl, workspace_map_app
 from mod_web_auth import ModWebAuthService
 from node_api.request_auth import NodeRequestContext
@@ -80,6 +82,7 @@ def test_bad_sandbox_snapshots_are_distinct_from_missing_and_never_echo_paths(tm
             b"{", _LEGACY_SNAPSHOT.replace(b'"schema_version":1,', b""),
             _LEGACY_SNAPSHOT.replace(b'":1,', b'":true,'), _LEGACY_SNAPSHOT.replace(b'":1,', b'":2,'),
             _LEGACY_SNAPSHOT.replace(b'":10,', b'":false,'), _LEGACY_SNAPSHOT.replace(b'"General"', b'"  "'),
+            _LEGACY_SNAPSHOT.replace(b"2026-06-26T10:17:36", b"12345"),
         ):
             path.write_bytes(invalid)
             result = client.get(_OPTIONS).raise_for_status()
@@ -90,6 +93,21 @@ def test_bad_sandbox_snapshots_are_distinct_from_missing_and_never_echo_paths(tm
         NodeSevenDaysSandboxOptionsState(file_exists=True)
     with pytest.raises(ValidationError):
         NodeSevenDaysSandboxOptionsState(file_exists=False, load_error="Error")
+
+
+def test_snapshot_paths_cannot_redirect_reads_or_writes(tmp_path: Path) -> None:
+    app = workspace_map_app(tmp_path)
+    path = app.sandbox_options_path
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(_LEGACY_SNAPSHOT)
+    snapshot = app.load_sandbox_options_snapshot()
+    target = path.rename(tmp_path / "other.json")
+    path.symlink_to(target)
+    state = NodeSevenDaysSandboxOptionsState.read(app)
+    assert state.load_error and state.payload is None
+    with pytest.raises(ValueError):
+        app.save_sandbox_options_snapshot(snapshot)
+    assert target.read_bytes() == _LEGACY_SNAPSHOT
 
 
 def test_sandbox_code_uses_settings_permissions_revisions_and_storage(tmp_path: Path) -> None:
@@ -129,6 +147,80 @@ def test_sandbox_code_uses_settings_permissions_revisions_and_storage(tmp_path: 
         assert properties["SandboxCode"] == saved.code and properties["EnableMapRendering"] == "false"
 
 
+def test_code_save_only_changes_serverconfig_and_preserves_other_actors_drafts(tmp_path: Path) -> None:
+    app = workspace_map_app(tmp_path)
+    assert app.settings is not None
+    manager = app.settings
+    server, mixer = manager.app.scalar_files
+    comment = "<!-- Keep these settings -->"
+    server.write_text(server.read_text().replace("<ServerSettings>", f"<ServerSettings>{comment}"))
+    manager.load()
+    mixer_bytes = mixer.read_bytes()
+    setting = manager.app.get_setting("SandboxCode")
+    assert setting is not None
+    other_actor = USER.discord_id + 1
+    manager.update_setting(other_actor, setting, "AACK")
+    with workspace(app) as (client, *_):
+        original = client.get(_CODE).raise_for_status().json()
+        assert not original["settings_pending"]
+        result = client.post(_CODE, json={"code": "AACL", "revision": original["revision"]})
+        saved = SandboxCodeSettings.model_validate_json(result.raise_for_status().content)
+        assert saved.code == "AACL" and not saved.settings_pending
+        assert saved.revision == manager.snapshot(USER.discord_id).revision
+        assert manager.value_for(setting, other_actor) == "AACK"
+        assert comment in server.read_text()
+        assert set(_read_sevendays_properties(server)) == {"EnableMapRendering", "UserDataFolder", "SandboxCode"}
+        assert mixer.read_bytes() == mixer_bytes
+        assert not manager.app.files_changed()
+
+        manager.update_setting(USER.discord_id, setting, "AACP")
+        pending = SandboxCodeSettings.model_validate_json(client.get(_CODE).raise_for_status().content)
+        assert pending.settings_pending and pending.code == saved.code
+        assert pending.revision != saved.revision
+
+
+def test_invalid_code_and_concurrent_xml_edits_cannot_corrupt_config(tmp_path: Path) -> None:
+    app = workspace_map_app(tmp_path)
+    server = tmp_path / "serverconfig.xml"
+    original = server.read_bytes()
+    with workspace(app) as (client, *_):
+        state = client.get(_CODE).raise_for_status().json()
+        for invalid in ("AA\x00CK", "AA\x1fCK", "AA\uffffCK"):
+            result = client.post(_CODE, json={"code": invalid, "revision": state["revision"]})
+            assert result.status_code == 400
+            assert server.read_bytes() == original
+        with concurrent_edit(server, original.replace(b"false", b"true")):
+            result = client.post(_CODE, json={"code": "AACK", "revision": state["revision"]})
+            assert result.status_code == 409
+        assert client.get(_CODE).raise_for_status().json() == state
+
+
+def test_code_response_belongs_to_the_write_that_produced_it(tmp_path: Path) -> None:
+    app = workspace_map_app(tmp_path)
+    assert app.settings is not None
+    manager = app.settings
+    setting = manager.app.get_setting("SandboxCode")
+    assert setting is not None
+    reserve = manager.reserve_storage
+    revisions: list[str] = []
+
+    @contextmanager
+    def reserve_then_save_again(*, read_only: bool = False) -> Generator[None]:
+        with reserve(read_only=read_only):
+            yield
+        if not read_only and not revisions:
+            revisions.append(manager.snapshot(USER.discord_id).revision)
+            manager.save(USER.discord_id + 1, edits=[(setting, "AACP")])
+
+    with workspace(app) as (client, *_), patch.object(manager, "reserve_storage", reserve_then_save_again):
+        original = client.get(_CODE).raise_for_status().json()
+        result = client.post(_CODE, json={"code": "AACL", "revision": original["revision"]})
+        saved = SandboxCodeSettings.model_validate_json(result.raise_for_status().content)
+        assert saved.code == "AACL" and revisions == [saved.revision]
+        latest = SandboxCodeSettings.model_validate_json(client.get(_CODE).raise_for_status().content)
+        assert latest.code == "AACP" and latest.revision != saved.revision
+
+
 def test_sandbox_workspace_separates_visitor_data_refresh_and_code_access() -> None:
     service = ModWebService()
     acl = _workspace_acl(service)
@@ -161,6 +253,8 @@ def test_sandbox_workspace_separates_visitor_data_refresh_and_code_access() -> N
         assert state.load_error and "/private/location" not in result.text
         assert state.refresh and state.refresh.action_key == "getsandboxoptions"
         read.return_value = {"file_exists": True, "payload": {"options": []}}
+        assert client.get(_PANEL).status_code == 502
+        read.return_value = {"file_exists": True, "payload": {"schema_version": 1, "generated_at": 0, "options": []}}
         assert client.get(_PANEL).status_code == 502
         read.return_value = {**edit, "can_edit": False, "settings_pending": False}
         assert client.get(_EDITOR).raise_for_status().json() == read.return_value

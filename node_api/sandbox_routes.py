@@ -14,7 +14,6 @@ from apps.sevendays import SevenDays
 from apps.sevendays.node_api import (
     SANDBOX_CODE_ROUTE, SANDBOX_OPTIONS_ROUTE, NodeSevenDaysSandboxOptionsState, has_sandbox,
 )
-from apps.sevendays.sandbox import SANDBOX_CODE_KEY
 from node_auth import NodeApiScope
 from .app_operations import NodeAppOperationsService
 from .route_contracts import NodeAuthenticatedRouteService
@@ -46,12 +45,11 @@ def register_sandbox_routes(
     @router.get(SANDBOX_CODE_ROUTE)
     async def code(request: Request, app_name: str) -> SandboxCodeSettings:
         app, actor = await code_access(request, app_name, write=False)
-        return await run_blocking(operations.sandbox_code, app, actor)
+        return await operations.sandbox_code(app, actor)
 
     @router.post(SANDBOX_CODE_ROUTE, responses={400: {"model": SettingsBadRequest}})
     async def save(request: Request, app_name: str, payload: SandboxCodeEdit) -> SandboxCodeSettings:
         app, actor = await code_access(request, app_name, write=True)
-        await operations.save_single_setting(app, actor, SANDBOX_CODE_KEY, payload.code, revision=payload.revision)
-        return await run_blocking(operations.sandbox_code, app, actor)
+        return await operations.sandbox_code(app, actor, payload)
 
     api.include_router(router)

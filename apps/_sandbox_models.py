@@ -11,7 +11,7 @@ _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class _SandboxModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class SandboxCodeEdit(_SandboxModel):
@@ -48,6 +48,16 @@ class SevenDaysSandboxOptionsSnapshot(_SandboxModel):
         if type(value) is not int:
             raise ValueError("Sandbox snapshots require an integer version.")
         return value
+
+    @field_validator("generated_at", mode="before")
+    @classmethod
+    def _capture_time(cls, value: object) -> datetime:
+        # Both legacy local times and UTC captures use ISO datetimes, never Unix timestamps.
+        if isinstance(value, datetime):
+            return value
+        if not isinstance(value, str) or "T" not in value:
+            raise ValueError("Sandbox snapshots require an ISO date and time.")
+        return datetime.fromisoformat(value)
 
     @field_validator("sandbox_code", "app_version")
     @classmethod

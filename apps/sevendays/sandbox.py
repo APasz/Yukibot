@@ -20,9 +20,10 @@ SANDBOX_COMMANDS = (SANDBOX_ACTION, "gettime")
 
 _CODE = re.compile(r"Sandbox Code:\s*(?P<code>\S*)", re.IGNORECASE)
 _HEADER = re.compile(r"Sandbox Options:", re.IGNORECASE)
-_SECTION = re.compile(r"\*\*\*\s*(?P<section>[^*]+?)\s*\*\*\*")
+_SECTION = re.compile(r"\*\*\*(?P<section>[^*]+)\*\*\*")
+_OPTION_PREFIX = re.compile(r"Option(?:\s+|$)", re.IGNORECASE)
 _OPTION = re.compile(
-    r"Option\s+(?P<key>[^:]+):\s*"
+    r"(?P<key>[^:]+):\s*"
     r"(?P<value_index>-?\d+)/(?P<value_label>.*?)\s+"
     r"\(default:\s*(?P<default_index>-?\d+)/(?P<default_label>.*?)\)",
     re.IGNORECASE,
@@ -43,7 +44,7 @@ class SandboxDump:
 
     @property
     def active(self) -> bool:
-        return self._options is not None
+        return self._code is not None or self._options is not None
 
     def reset(self) -> None:
         self._code = None
@@ -53,17 +54,25 @@ class SandboxDump:
     def consume(self, line: str) -> None:
         if match := _CODE.fullmatch(line):
             self.reset()
-            self._code = match["code"] or None
+            self._code = match["code"]
         elif _HEADER.fullmatch(line):
+            if self._options is not None:
+                self._code = None
             self._section = None
             self._options = []
+        elif line == "- Invalid code -" and self.active:
+            raise ValueError("7D2D rejected the sandbox code.")
         elif self._options is None:
             return
-        elif line == "- Invalid code -":
-            raise ValueError("7D2D rejected the sandbox code.")
-        elif match := _SECTION.fullmatch(line):
-            self._section = match["section"].strip().title()
-        elif match := _OPTION.fullmatch(line):
+        elif line.startswith("***"):
+            match = _SECTION.fullmatch(line)
+            if match is None or not (section := match["section"].strip()):
+                raise ValueError("Malformed 7D2D sandbox section.")
+            self._section = section.title()
+        elif prefix := _OPTION_PREFIX.match(line):
+            match = _OPTION.fullmatch(line, prefix.end())
+            if match is None:
+                raise ValueError("Malformed 7D2D sandbox option.")
             self._options.append(SevenDaysSandboxOption(
                 section=self._section or "Uncategorised",
                 key=match["key"],
@@ -72,12 +81,10 @@ class SandboxDump:
                 default_index=int(match["default_index"]),
                 default_label=match["default_label"],
             ))
-        elif line.startswith("Option "):
-            raise ValueError("Malformed 7D2D sandbox option.")
 
     def finish(self, version: AppVersion | None) -> SevenDaysSandboxOptionsSnapshot:
         if self._options is None:
-            raise ValueError("No sandbox dump in progress.")
+            raise ValueError("Missing 7D2D sandbox options header.")
         snapshot = SevenDaysSandboxOptionsSnapshot(
             schema_version=1,
             generated_at=datetime.now(UTC),

@@ -1533,11 +1533,32 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(snapshots[-1].options), 1)
             self.assertEqual(snapshots[-1].sandbox_code, expected_code)
 
+    async def test_interrupted_sandbox_dump_discards_its_code(self) -> None:
+        matcher, snapshots = self._sandbox_matcher()
+        await matcher.match_sandbox_options("Sandbox Code: AACK")
+        await matcher.match_sandbox_options("Sandbox Options:")
+        await matcher.match_sandbox_options("Option BloodMoonWarning: 0/None (default: 1/Morning)")
+        await matcher.match_sandbox_options("Sandbox Options:")
+        await matcher.match_sandbox_options("Day 42, 12:00")
+        self.assertEqual(len(snapshots), 1)
+        self.assertIsNone(snapshots[0].sandbox_code)
+        self.assertEqual(snapshots[0].options, ())
+        await matcher.match_sandbox_options("Sandbox Code: AACL")
+        with self.assertLogs("apps.sevendays", level="ERROR"):
+            await matcher.match_sandbox_options("Day 42, 12:01")
+        self.assertFalse(matcher.sandbox.active)
+        self.assertEqual(len(snapshots), 1)
+
     async def test_invalid_sandbox_dumps_do_not_replace_the_saved_snapshot(self) -> None:
         matcher, snapshots = self._sandbox_matcher()
         for invalid in (
             "  - Invalid code -",
             "Option BloodMoonWarning: malformed",
+            "option BloodMoonWarning: malformed",
+            "OPTION\tBloodMoonWarning: malformed",
+            "***    ***",
+            "Day 42, 24:00",
+            "Day 42, 12:60",
             "Option BloodMoonWarning: 0/ (default: 1/Morning)",
         ):
             with self.subTest(invalid=invalid):

@@ -1066,6 +1066,10 @@ class App_Settings:
     def save(self) -> object:
         raise NotImplementedError
 
+    def save_scalars(self, keys: set[str]) -> None:
+        """Adapters can narrow a write when the edited fields are independent."""
+        self.save()
+
     @property
     def scalar_files(self) -> tuple[Path, ...]:
         """Files rewritten from loaded values. Adapters check other sources when merging edits."""
@@ -1084,7 +1088,10 @@ class App_Settings:
     ) -> None:
         """Track successful writes from every entry point, including game startup and live refresh."""
         self.require_loaded()
-        digests = tuple(blake2b(contents[path]).digest() for path in self.scalar_files)
+        digests = tuple(
+            blake2b(contents[path]).digest() if path in contents else previous
+            for path, previous in zip(self.scalar_files, self._loaded_files, strict=True)
+        )
 
         def check_sources() -> None:
             self.check_files_current()
@@ -1306,11 +1313,15 @@ class SettingsSnapshot:
     """An actor's effective values and pending changes from one dependency resolution."""
 
     values: Mapping[str, DraftSettingValue]
-    pending_keys: frozenset[str]
+    pending_originals: Mapping[str, DraftSettingValue]
     required_level: Power_Level
     revision: str
     options: tuple[Setting[object], ...]
     structured_by_key: Mapping[str, StructuredSetting]
+
+    @property
+    def pending_keys(self) -> KeysView[str]:
+        return self.pending_originals.keys()
 
     @property
     def page_options(self) -> tuple[Setting[object], ...]:
@@ -1328,6 +1339,10 @@ class SettingsSnapshot:
 
     def value_for(self, setting: Setting[T]) -> T | hikari.UndefinedType:
         return cast(T | hikari.UndefinedType, self.values[setting.key])
+
+    def loaded_value_for(self, setting: Setting[T]) -> T | hikari.UndefinedType:
+        """Keep saved values and their revision consistent across concurrent edits."""
+        return cast(T | hikari.UndefinedType, self.pending_originals.get(setting.key, self.values[setting.key]))
 
 
 class Settings_Manager:
@@ -1455,9 +1470,12 @@ class Settings_Manager:
         options = self._current_options()
         drafts = self._resolved_drafts(actor_user_id, options)
         structured = self.app.structured_by_key()
+        values = {setting.key: setting.value for setting in options}
+        originals = {key: values[key] for key in drafts}
+        values.update(drafts)
         return SettingsSnapshot(
-            values=MappingProxyType({setting.key: drafts.get(setting.key, setting.value) for setting in options}),
-            pending_keys=frozenset(drafts),
+            values=MappingProxyType(values),
+            pending_originals=MappingProxyType(originals),
             required_level=self._draft_change_level(drafts, options) or Power_Level.user,
             revision=self.revision(actor_user_id, options=options, structured=structured.values()),
             options=tuple(options),
@@ -1679,7 +1697,8 @@ class Settings_Manager:
         self, actor_user_id: int, *, edits: Sequence[tuple[Setting[T], str]] = (),
         structured: Mapping[str, SettingChange] | None = None,
         snapshot: SettingsSnapshot | None = None, allow_reference_labels: bool = True,
-    ) -> None:
+        return_snapshot: bool = False,
+    ) -> SettingsSnapshot | None:
         """Validate the entire batch before committing any of the actor's drafts."""
         with self.reserve_storage():
             actor_key = self._actor_key(actor_user_id)
@@ -1705,7 +1724,7 @@ class Settings_Manager:
                 if structured:
                     self.app.save_structured(structured, snapshot=snapshot)
                 else:
-                    self.app.save()
+                    self.app.save_scalars(drafts.keys() | {setting.key for setting, _ in edits})
             except Exception:
                 for setting, previous_value in previous_values:
                     setting.value = previous_value
@@ -1727,6 +1746,8 @@ class Settings_Manager:
                 saved_setting_keys=sorted(drafts.keys() | (structured or {}).keys()),
                 saved_setting_count=len(drafts) + len(structured or ()),
             )
+            # A response must describe this write even if another actor saves immediately afterwards.
+            return self._snapshot(actor_key) if return_snapshot else None
 
 
 # AiviA APasz

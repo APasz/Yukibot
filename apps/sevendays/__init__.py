@@ -29,7 +29,9 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import File_Utils, FileStamp, atomic_write_files, file_stamp, require_free_disk_space
+from _file import (
+    File_Utils, FileStamp, atomic_write_bytes, atomic_write_files, file_stamp, has_linked_component, require_free_disk_space,
+)
 from _security import Power_Level
 from apps._map_models import MapCoordinate, MapReadiness
 from apps._logs import LogPattern, LogSource
@@ -279,6 +281,7 @@ _SEVENDAYS_GAME_VERSION_RE = re.compile(
 _SEVENDAYS_GAME_WORLD_SETTING_KEY = "GameWorld"
 _SEVENDAYS_GAME_NAME_SETTING_KEY = "GameName"
 _SEVENDAYS_USERDATA_KEY = "UserDataFolder"
+_INVALID_XML_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _SEVENDAYS_GAME_NAME_CHARACTERS: Final[str] = "A-Z, a-z, 0-9, spaces, dot (.), underscore (_), and dash (-)"
 _SEVENDAYS_NEW_RWG_WORLD_SELECTION = "new-rwg"
 _SEVENDAYS_EXISTING_SAVE_SELECTION_PREFIX = "save:"
@@ -733,13 +736,17 @@ def _set_managed_userdata(root: ET.Element[str], directory: Path) -> bool:
     )
 
 
+def _editable_serverconfig(pointer: Path) -> ET.Element[str]:
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    return ET.parse(pointer, parser=parser).getroot()
+
+
 def _ensure_managed_serverconfig(
     pointer: Path, *, join_port: int | None = None, disable_eac: bool = False,
 ) -> bool:
     """Apply managed fields together and leave an already correct file byte-for-byte intact."""
     check = watch_settings_files(pointer)
-    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
-    root = ET.parse(pointer, parser=parser).getroot()
+    root = _editable_serverconfig(pointer)
     changed = _set_managed_userdata(root, pointer.parent)
     if join_port is not None:
         _sevendays_game_port_claims(join_port)
@@ -749,6 +756,16 @@ def _ensure_managed_serverconfig(
     if changed:
         atomic_write_files({pointer: ET.tostring(root, encoding=config.STR_ENCODE)}, before_replace=check)
     return changed
+
+
+def _parse_game_time(line: str) -> tuple[int, int, int] | None:
+    match = _SEVENDAYS_GAME_TIME_RE.fullmatch(line)
+    if match is None:
+        return None
+    day, hour, minute = int(match["day"]), int(match["hour"]), int(match["minute"])
+    if hour > 23 or minute > 59:
+        raise ValueError("Invalid 7D2D game time.")
+    return day, hour, minute
 
 
 def parse_gamestat_value(raw_value: str) -> GameStatValue:
@@ -2660,6 +2677,10 @@ class SevenDays_Settings(App_Settings):
             )
 
     def validate_draft(self, resolved: Mapping[str, object], edits: Mapping[str, object]) -> None:
+        # ElementTree will serialise control characters that it cannot read back.
+        for key, value in edits.items():
+            if isinstance(value, str) and _INVALID_XML_CHARACTER.search(value):
+                raise SettingValidationError.scalar(key, "This value contains a character that XML cannot store.")
         self._validate_undead_legacy_settings(resolved)
         for key in TRADER_BIOME_KEYS.intersection(edits):
             if self._effective_setting_value(key, resolved) != edits[key]:
@@ -2804,6 +2825,15 @@ class SevenDays_Settings(App_Settings):
             return ()
         return (spawn_pools_field(self.pointer.parent),)
 
+    def save_scalars(self, keys: set[str]) -> None:
+        if keys != {SANDBOX_CODE_KEY}:
+            return super().save_scalars(keys)
+        self._require_no_maintenance()
+        setting = self._setting_for_key(SANDBOX_CODE_KEY)
+        root = _editable_serverconfig(self.pointer)
+        if _set_serverconfig_property(root, property_name=setting.key, value=setting.serialise_value()):
+            self._write_settings_files({self.pointer: ET.tostring(root, encoding=config.STR_ENCODE)})
+
     def save_structured(
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
     ) -> None:
@@ -2835,8 +2865,7 @@ class SevenDays_Settings(App_Settings):
             _SEVENDAYS_GAME_NAME_SETTING_KEY: game_name,
         }
 
-        tree = ET.parse(self.pointer)
-        root = tree.getroot()
+        root = _editable_serverconfig(self.pointer)
         data = root.findall("property")
         settings_by_key = {
             setting.key: setting for setting in self.available_options
@@ -3652,7 +3681,10 @@ class SevenDays(App[App_Config]):
 
     @property
     def sandbox_options_path(self) -> Path:
-        return self.directory / SANDBOX_OPTIONS_PATH
+        path = self.directory / SANDBOX_OPTIONS_PATH
+        if has_linked_component(self.directory, path) or (path.exists() and not path.is_file()):
+            raise ValueError("The sandbox snapshot must be a regular file inside the instance.")
+        return path
 
     @property
     def supports_sevendays_sandbox_options(self) -> bool:
@@ -3705,7 +3737,7 @@ class SevenDays(App[App_Config]):
     def save_sandbox_options_snapshot(self, snapshot: SevenDaysSandboxOptionsSnapshot) -> None:
         path = self.sandbox_options_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_files({path: (snapshot.model_dump_json(indent=4) + "\n").encode(config.STR_ENCODE)})
+        atomic_write_bytes(path, (snapshot.model_dump_json(indent=4) + "\n").encode(config.STR_ENCODE))
 
 
 class Receiver(AM_Receiver):
@@ -3807,15 +3839,16 @@ class Matchers:
 
     async def match_sandbox_options(self, line: str) -> None:
         line = line.strip()
-        if not self.sandbox.active or not _SEVENDAYS_GAME_TIME_RE.fullmatch(line):
-            try:
+        try:
+            if not self.sandbox.active or _parse_game_time(line) is None:
                 self.sandbox.consume(_SEVENDAYS_CONSOLE_LINE_PREFIX_RE.sub("", line, count=1))
-            except ValueError:
-                self.reset_console_state()
-                log.exception("Invalid 7D2D sandbox reply for %s", self.app.name)
+                return
+            snapshot = self.sandbox.finish(self.app.cfg.version)
+        except ValueError:
+            self.reset_console_state()
+            log.exception("Invalid 7D2D sandbox reply for %s", self.app.name)
             return
 
-        snapshot = self.sandbox.finish(self.app.cfg.version)
         if self._on_sandbox_options is not None:
             self._on_sandbox_options(snapshot)
         try:
@@ -4231,15 +4264,15 @@ class Provider_Time(AppActivityProvider[SevenDays]):
             self._vagrant_disable_vanilla = None
 
     async def match_time(self, line: str) -> None:
-        match = _SEVENDAYS_GAME_TIME_RE.fullmatch(line.strip())
-        if match is None:
-            return
-        day, hour, minute = (int(match.group(key)) for key in ("day", "hour", "minute"))
-        if hour > 23 or minute > 59:
+        try:
+            game_time = _parse_game_time(line.strip())
+        except ValueError:
             self._time = None
             log.error("Invalid 7D2D game time for %s: %s", self.app.name, line)
             return
-        self._time = (day, hour, minute)
+        if game_time is None:
+            return
+        self._time = game_time
         self._time_updated_at = time.monotonic()
         if not config.SILENT_DEBUG:
             log.debug(f"Match_Time: {self._time}")

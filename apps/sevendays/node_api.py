@@ -23,7 +23,7 @@ def has_sandbox(app: App) -> TypeGuard[SevenDays]:
 
 
 class NodeSevenDaysSandboxOptionsState(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     data_path: str = SANDBOX_OPTIONS_PATH.as_posix()
     file_exists: StrictBool

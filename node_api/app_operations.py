@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from _async_utils import run_blocking, run_blocking_owned, run_on_loop
 from _security import LOG_ACCESS, Access_Control, Power_Level
-from apps._sandbox_models import SandboxCodeSettings
+from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_metadata import SettingValidationError
 from apps._setting_models import (
     SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingsEdit, StructuredSettings, supports_edit,
@@ -132,14 +132,22 @@ class NodeAppOperationsService:
             raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
         return snapshot
 
-    def sandbox_code(self, app: SevenDays, actor: int) -> SandboxCodeSettings:
-        manager = self.require_settings_manager(app)
-        snapshot = self._settings_snapshot(manager, actor)
-        setting = manager.app.get_setting(SANDBOX_CODE_KEY)
-        if setting is None or setting.redact_value or not isinstance(setting.value, str):
+    async def sandbox_code(
+        self, app: SevenDays, actor: int, edit: SandboxCodeEdit | None = None,
+    ) -> SandboxCodeSettings:
+        if edit is None:
+            snapshot = await run_blocking(self._settings_snapshot, self.require_settings_manager(app), actor)
+        else:
+            snapshot = await self.save_single_setting(
+                app, actor, SANDBOX_CODE_KEY, edit.code, revision=edit.revision, return_snapshot=True,
+            )
+            assert snapshot is not None
+        setting = next((item for item in snapshot.options if item.key == SANDBOX_CODE_KEY), None)
+        code = snapshot.loaded_value_for(setting) if setting is not None else None
+        if setting is None or setting.redact_value or not isinstance(code, str):
             raise self._http_exception(409, "Sandbox Code is unavailable. Reload Settings and try again.")
         return SandboxCodeSettings(
-            code=setting.value,
+            code=code,
             revision=snapshot.revision,
             can_edit=self._require_acl().can(actor, setting.power_level),
             settings_pending=bool(snapshot.pending_keys),
@@ -279,7 +287,8 @@ class NodeAppOperationsService:
 
     async def save_single_setting(
         self, app: App, actor_user_id: int, key: str, value: str, *, revision: str | None = None,
-    ) -> None:
+        return_snapshot: bool = False,
+    ) -> SettingsSnapshot | None:
         """Apply one dedicated editor's change without committing pending Settings drafts."""
         manager = self.require_settings_manager(app)
         snapshot = await run_blocking(self._settings_snapshot, manager, actor_user_id, revision)
@@ -288,12 +297,12 @@ class NodeAppOperationsService:
         edit = SettingsEdit(revision=snapshot.revision, action="save", values={key: value})
         save = await self._authorised_save(manager, actor_user_id, snapshot, edit, snapshot.options)
         with self._settings_errors("save"):
-            await run_blocking_owned(save)
+            return await run_blocking_owned(save, return_snapshot=return_snapshot)
 
     async def _authorised_save(
         self, manager: Settings_Manager, actor_user_id: int, snapshot: SettingsSnapshot, edit: SettingsEdit,
         settings: tuple[Setting[object], ...],
-    ) -> Callable[[], None]:
+    ) -> partial[SettingsSnapshot | None]:
         edits = [
             (item, item.spec.hints.submitted_text(edit.values[item.key]))
             for item in settings if item.key in edit.values
@@ -607,7 +616,7 @@ class NodeAppOperationsService:
             ),
             revealed_value_text=spec.label_text(value) if can_reveal else "",
             current_input_value=current_input,
-            loaded_input_value=input_text(setting.value) if pending and not setting.redact_value else None,
+            loaded_input_value=input_text(snapshot.loaded_value_for(setting)) if pending and not setting.redact_value else None,
             has_pending_value=pending,
             can_edit=can_edit,
             value_is_hidden=hidden,
