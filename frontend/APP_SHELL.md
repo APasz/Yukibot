@@ -97,12 +97,18 @@ Launch refreshes changed values from disk without writing Settings back or apply
 
 ## Factorio Generation
 
-The [workspace API](../web_api/generation_routes.py) supports the upcoming Svelte tab. All routes below are relative to `/api/workspace/{node_name}/{app_name}/factorio/generation` and require Sudo access. Changes affect the next fresh world.
+The [Generation tab](src/lib/workspace/generation/Generation.svelte) opens at `?tab=generation` for Factorio users with Sudo access. Changes affect the next fresh world. Resources, Terrain and Enemy share a planet filter. **All planets** includes custom controls. Amber diamonds track edits across categories and pages. Advanced holds global settings. **Review changes** shows the current draft against the saved values.
 
-- `GET` returns a form, availability flags and one `revision` covering both map files and the installed `map-settings.example.json`. Keep the revision intact. A `load_error` replaces the form and revision.
+The control list uses the **App settings page size** preference at every screen width. Changing **Rows per page** in Generation affects only the open editor.
+
+Missing world settings trigger a dismissible notification above the action bar. For a missing checkbox setting, the editor shows the value the installed example would supply. **Preview repair** is also available under Advanced. Applying a repair keeps the draft, using the repaired files as its new baseline. Import and sync replace both files and clear the draft only after confirmation. Previews show changed lines and let you expand the full text of either file.
+
+All [workspace API](../web_api/generation_routes.py) routes below are relative to `/api/workspace/{node_name}/{app_name}/factorio/generation`.
+
+- `GET` returns a form, availability flags and one `revision` covering both map files and the installed `map-settings.example.json`. Keep the revision intact. A `load_error` replaces the form and revision. Keep any draft until a successful retry lets you compare its revision and Space Age status.
 - `POST` takes that revision and only the changed entries in `numbers`, `toggles`, `controls` or `elevation`. Use the keys and choices from the form. An empty elevation selects normal terrain. Omitted fields keep their stored values, including mod data and named sizes.
 - The [node](../apps/factorio/generation.py) converts minutes to whole ticks and terrain scale to inverse frequency. A named terrain expression appears in `expression` with a null numeric value. Preserve it until the user edits that field.
-- Send `{"numbers": {"seed": null}}` to restore a random seed. Resetting a world setting with null writes the installed example's value. Factorio requires these keys. If the example lacks a default, enter an explicit number.
+- A number's `reset` field describes what sending null does. With `remove`, the node deletes the key. For example, `{"numbers": {"seed": null}}` restores a random seed. With `installed`, the node writes the installed example's value. If the example lacks a default, enter an explicit number.
 - Each control lists its supported fields in `values`. Use `control_labels` and `control_ranges` for labels and sliders. A null planet identifies a custom control. Send `{"values": {"size": 2}}` to edit one field or use null to clear it. Disabling sets size to zero and preserves positive frequency and richness. Zero frequency can break world creation.
 
 ### Preview and apply

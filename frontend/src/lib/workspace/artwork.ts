@@ -1,3 +1,4 @@
+import factorio from '../../../../resources/artwork/apps/factorio.webp?url';
 import sevendays from '../../../../resources/artwork/apps/sevendays.webp?url';
 import type { Configuration, Runtime } from './model';
 
@@ -10,7 +11,10 @@ type ArtworkSource = Artwork | ((state: ArtworkState) => Artwork | null);
 type ArtworkCatalog = ReadonlyMap<string, ArtworkSource>;
 
 // Keep artwork decisions out of the renderer. A static source needs no activity lookup.
-const banners: ArtworkCatalog = new Map([['sevendays', { src: sevendays, position: '62% 34%' }]]);
+const banners: ArtworkCatalog = new Map([
+  ['factorio', { src: factorio, position: '55% 65%' }],
+  ['sevendays', { src: sevendays, position: '62% 34%' }],
+]);
 
 export function workspaceArtwork(
   app: Pick<Configuration, 'scope' | 'install_profile'>,

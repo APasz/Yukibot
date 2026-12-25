@@ -75,6 +75,7 @@ class WorkspaceRuntime(WorkspaceModel):
 
 
 class WorkspaceSection(StrEnum):
+    GENERATION = "generation"
     MODS = "mods"
     SAVES = "saves"
     BLUEPRINTS = "blueprints"

@@ -510,6 +510,7 @@
     },
     "WorkspaceSection": {
       "enum": [
+        "generation",
         "mods",
         "saves",
         "blueprints",

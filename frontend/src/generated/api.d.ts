@@ -3599,6 +3599,12 @@ export interface components {
             /** Label */
             label: string;
             kind: components["schemas"]["GenerationNumberKind"];
+            /**
+             * Reset
+             * @default remove
+             * @enum {string}
+             */
+            reset: "remove" | "installed";
             /** Hint */
             hint?: string | null;
             value?: components["schemas"]["GenerationValue"] | null;
@@ -7700,7 +7706,7 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "names" | "chat" | "settings";
+        WorkspaceSection: "generation" | "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "names" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];

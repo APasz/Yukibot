@@ -62,6 +62,7 @@
     sandbox: sandboxPanel,
     names: namesPanel,
     settings: settingsPanel,
+    generation: generationPanel,
     saves: savesPanel,
     blueprints: blueprintsPanel,
     configs: configsPanel,
@@ -111,6 +112,10 @@
   let settings = $state<ReturnType<typeof AppSettings>>();
   let selectingSave = $state(false);
   let writingConfig = $state(false);
+  let writingGeneration = $state(false);
+  const generationPending = $derived(
+    writingGeneration ? 'Waiting for Generation to finish saving…' : undefined,
+  );
   let writingSandbox = $state(false);
   const sandboxPending = $derived(
     writingSandbox ? 'Waiting for Sandbox to finish saving…' : undefined,
@@ -235,6 +240,27 @@
   </DeferredPanel>
 {/snippet}
 
+{#snippet generationPanel(active: boolean, label: string)}
+  <DeferredPanel
+    {active}
+    {label}
+    load={() => import('./lib/workspace/generation/Generation.svelte')}
+  >
+    {#snippet children(Generation)}
+      <Generation
+        {path}
+        {active}
+        {unavailable}
+        {userId}
+        running={runtime.running}
+        defaultPageSize={initial.app_settings_page_size}
+        writeBlock={configPending}
+        bind:writing={writingGeneration}
+      />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
 {#snippet savesPanel(active: boolean, label: string)}
   <DeferredPanel {active} {label} load={() => import('./lib/workspace/saves/Saves.svelte')}>
     {#snippet children(Saves)}
@@ -271,7 +297,7 @@
         {unavailable}
         {active}
         {userId}
-        writeBlock={selectionPending ?? sandboxPending ?? settingsBlock}
+        writeBlock={generationPending ?? selectionPending ?? sandboxPending ?? settingsBlock}
         bind:writing={writingConfig}
       />
     {/snippet}

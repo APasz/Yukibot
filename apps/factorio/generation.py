@@ -197,9 +197,13 @@ def _get(data: FactorioMapExchangeData, key: str) -> JsonValue:
     return (_section(parent, section) if section else parent).get(field)
 
 
-def _world_default(example: _Object, key: str) -> int | float | None:
+def _example_value(example: _Object, key: str) -> JsonValue:
     section, _, field = key.partition(".")
-    value = _section(example, section).get(field)
+    return _section(example, section).get(field)
+
+
+def _world_default(example: _Object, key: str) -> int | float | None:
+    value = _example_value(example, key)
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -282,6 +286,7 @@ def _world_number(spec: GenerationNumber, value: JsonValue) -> int | float | Non
 def _display_number(key: str, spec: GenerationNumber, value: JsonValue, example: _Object) -> GenerationNumber:
     if _is_world_setting(key):
         return spec.model_copy(update={
+            "reset": "installed",
             "default": _world_number(spec, _world_default(example, key)), "value": _world_number(spec, value),
         })
     if value is None:
@@ -355,10 +360,12 @@ def _enabled(values: dict[ControlField, float | None]) -> bool:
 
 
 def _form(data: FactorioMapExchangeData, space_age: bool, example: _Object) -> GenerationForm:
+    missing = tuple(_missing_settings(data.map_settings, example))
     numbers = {key: _display_number(key, spec, _get(data, key), example) for key, spec in _NUMBERS.items()}
     toggles: dict[str, GenerationToggle] = {}
     for key, toggle in _TOGGLES.items():
-        value = _get(data, key)
+        # A checkbox has no empty state. Show what a repair would install for a missing key.
+        value = _example_value(example, key) if _is_world_setting(key) and key in missing else _get(data, key)
         if value is not None and not isinstance(value, bool):
             raise ValueError(f"{toggle.label} requires a boolean.")
         toggles[key] = toggle if value is None else toggle.model_copy(update={"value": value})
@@ -379,7 +386,7 @@ def _form(data: FactorioMapExchangeData, space_age: bool, example: _Object) -> G
             planet=planet, category=category, label=label, configured=key in configured, enabled=_enabled(values), values=values,
         )
     return GenerationForm(
-        missing_world_settings=tuple(_missing_settings(data.map_settings, example)),
+        missing_world_settings=missing,
         numbers=numbers, toggles=toggles, controls=controls, control_ranges=_CONTROL_RANGES,
         elevation=elevation, elevation_choices=choices, control_labels=_COLUMNS,
     )

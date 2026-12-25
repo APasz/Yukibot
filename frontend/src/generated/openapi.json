@@ -11129,6 +11129,15 @@
           "kind": {
             "$ref": "#/components/schemas/GenerationNumberKind"
           },
+          "reset": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "installed"
+            ],
+            "title": "Reset",
+            "default": "remove"
+          },
           "hint": {
             "anyOf": [
               {
@@ -23412,6 +23421,7 @@
       "WorkspaceSection": {
         "type": "string",
         "enum": [
+          "generation",
           "mods",
           "saves",
           "blueprints",

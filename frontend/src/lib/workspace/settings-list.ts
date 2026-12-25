@@ -29,8 +29,8 @@ export function byRelevance<T extends { key: string; label: string; extra?: { ke
   return exact.concat(prefixes, labels, other);
 }
 
-export function groupRows<T>(fields: readonly T[], group: (item: T) => string) {
-  const groups = new Map<string, T[]>();
+export function groupRows<T, K extends string>(fields: readonly T[], group: (item: T) => K) {
+  const groups = new Map<K, T[]>();
   for (const item of fields) {
     const name = group(item);
     const entries = groups.get(name);

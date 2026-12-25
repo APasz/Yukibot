@@ -1,4 +1,10 @@
+import { createContext } from 'svelte';
+import type { Attachment } from 'svelte/attachments';
 import { NotificationCenter, type NotificationStorage } from './center';
+
+/** Attach the active page's sticky action bar so bottom notifications stay above it. */
+export const [useNotificationBar, provideNotificationBar] =
+  createContext<Attachment<HTMLElement>>();
 
 const centers = new Map<string | null, NotificationCenter>();
 const tabStorage: NotificationStorage = {

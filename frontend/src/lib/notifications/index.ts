@@ -22,7 +22,7 @@ export type {
   Presentation,
   Settings,
 } from './contracts';
-export { notificationsFor } from './runtime';
+export { notificationsFor, useNotificationBar } from './runtime';
 export { retryNotices } from './retry.svelte';
 export { provideRecovery, useRecovery } from './recovery.svelte';
 export { catalog, parseEvent, parseNotification, textLimits, truncateMessage } from './contracts';

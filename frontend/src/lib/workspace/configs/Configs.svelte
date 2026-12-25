@@ -60,7 +60,7 @@
     'configs',
     () => active && !unavailable,
     async (signal) => {
-      // A Settings or next-start write can finish after this tab has reopened.
+      // Another tab can finish writing these files after Configs has reopened.
       void writeBlock;
       void refreshVersion;
       const response = await api.GET(`${configsPath}/catalogue`, { params: { path }, signal });

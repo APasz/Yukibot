@@ -9,25 +9,47 @@
     center,
     content,
     style,
+    bottomBar,
     onBottomInsetChange,
   }: {
     center: NotificationCenter;
     content?: Snippet<[NotificationView]>;
     style?: string;
+    bottomBar?: HTMLElement;
     onBottomInsetChange?: (inset: number) => void;
   } = $props();
   let layer: HTMLDivElement;
   let stack = $state<HTMLElement>();
   let stackHeight = $state(0);
+  let barOffset = $state(0);
   const enterFromTop = $derived($center.settings.position.startsWith('top'));
+  const atBottom = $derived(!enterFromTop && !$center.history_open && $center.visible.length > 0);
+
+  $effect(() => {
+    const bar = bottomBar;
+    if (!bar || !atBottom) return;
+    // A sticky bar moves away from the viewport edge at the end of a short page.
+    const measure = () => {
+      barOffset = Math.max(0, window.innerHeight - bar.getBoundingClientRect().top);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    if (bar.parentElement) observer.observe(bar.parentElement);
+    window.addEventListener('scroll', measure, { passive: true });
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+      barOffset = 0;
+    };
+  });
 
   $effect(() => {
     const inset =
-      stack &&
-      !$center.history_open &&
-      $center.visible.length &&
-      $center.settings.position.startsWith('bottom')
-        ? stackHeight + parseFloat(getComputedStyle(stack).bottom)
+      stack && atBottom
+        ? stackHeight + (bottomBar ? 0 : parseFloat(getComputedStyle(stack).bottom))
         : 0;
     onBottomInsetChange?.(inset);
     return () => onBottomInsetChange?.(0);
@@ -104,6 +126,8 @@
   </div>
   <section
     class="notification-stack"
+    class:anchored={!!bottomBar}
+    style:--bar-offset={bottomBar ? barOffset + 'px' : undefined}
     hidden={$center.history_open}
     bind:this={stack}
     bind:clientHeight={stackHeight}
@@ -123,6 +147,9 @@
 {#if $center.history_open}<NotificationHistory {center} />{/if}
 
 <style>
+  :global(:root) {
+    --notification-inset: 16px;
+  }
   .notification-layer {
     position: fixed;
     inset: 0;
@@ -145,7 +172,7 @@
   .notification-stack {
     --notification-overflow-space: 16px;
     --toast-width: var(--notification-width, 420px);
-    --toast-inset: var(--notification-inset, 16px);
+    --toast-inset: var(--notification-inset);
     --scrollbar: clamp(0px, 100vw - 100%, var(--toast-inset));
     --edge-to-edge: 0;
     --side-inset: calc(var(--toast-inset) * (1 - var(--edge-to-edge)));
@@ -197,6 +224,9 @@
     bottom: calc(
       var(--toast-inset) + env(safe-area-inset-bottom, 0px) + var(--notification-bottom-offset, 0px)
     );
+  }
+  :global(body) > .notification-layer .anchored[data-position^='bottom'] {
+    --notification-bottom-offset: max(0px, var(--bar-offset) - env(safe-area-inset-bottom, 0px));
   }
   .notification-stack[data-position^='top'] {
     top: calc(

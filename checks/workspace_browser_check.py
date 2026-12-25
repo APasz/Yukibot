@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintFileEntry
     from apps._config_models import ConfigDocument
+    from apps._generation_models import GenerationPreview, GenerationState, PreviewSource
     from apps._mod_workspace import ModCatalogue
     from apps._names import NameGroupEntry
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
@@ -967,6 +968,420 @@ def test_names_download_only_and_read_only(workspace_preview: str, page: Page) -
     expect(panel.get_by_label("Name groups")).to_have_count(0)
     expect(panel.get_by_role("button", name="Save group")).to_have_count(0)
     expect(link).to_have_count(0)
+
+
+_GENERATION_PATH = "**/factorio/generation"
+
+
+def _generation_state(*, repaired: bool = False, saved: bool = False) -> GenerationState:
+    from apps._generation_models import FactorioGenerationRevision, GenerationState
+    from apps.factorio.generation import _form
+    from apps.factorio.map_exchange import FactorioMapExchangeData
+
+    data = FactorioMapExchangeData(
+        {"seed": 2186340297, "autoplace_controls": {"iron-ore": {"frequency": 1.5 if saved else 1}}},
+        {"pollution": {"ageing": 1.0}} if repaired else {},
+    )
+    return GenerationState(
+        app_name="space_age", space_age_enabled=True, offline_parser_available=True,
+        map_exchange_available=True, running_world_mapgen_available=True, load_error=None,
+        revision=FactorioGenerationRevision(
+            map_settings=("b" if repaired else "a") * 64, map_gen_settings=("d" if saved else "c") * 64,
+            map_settings_example="e" * 64,
+        ),
+        form=_form(data, True, {"pollution": {"ageing": 1.0}}),
+    )
+
+
+def _serve_generation(page: Page, *, repaired: bool = True) -> GenerationState:
+    state = _generation_state(repaired=repaired)
+    page.route(_GENERATION_PATH, lambda route: route.fulfill(json=state.model_dump(mode="json")))
+    return state
+
+
+def _open_generation(workspace_preview: str, page: Page, query: str = "") -> Locator:
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=generation{query}")
+    return page.get_by_role("tabpanel", name="Generation")
+
+
+def _generation_preview(state: GenerationState, source: PreviewSource, *, expired: bool = False) -> GenerationPreview:
+    from datetime import UTC, datetime, timedelta
+
+    from apps._generation_models import GenerationFiles, GenerationPreview
+
+    assert state.revision
+    return GenerationPreview(
+        source=source, preview_id="1" * 32, revision=state.revision, app_name=state.app_name,
+        expires_at=datetime.now(UTC) + timedelta(minutes=-1 if expired else 2),
+        before=GenerationFiles(map_gen_settings="{}", map_settings="{}"),
+        after=GenerationFiles(
+            map_gen_settings="{}" if source == "repair" else '{"seed": 42}',
+            map_settings='{"pollution": {"ageing": 1}}',
+        ),
+    )
+
+
+def _expect_toast_above_generation_bar(page: Page) -> None:
+    page.wait_for_function(
+        """() => {
+            const stack = document.querySelector('.notification-stack').getBoundingClientRect();
+            const bar = document.querySelector('#app-generation-panel .save-bar').getBoundingClientRect();
+            return stack.height > 0 && stack.bottom < bar.top && bar.bottom <= window.innerHeight;
+        }""",
+    )
+
+
+@pytest.mark.parametrize("width", [320, 768, 1280])
+def test_generation_repair_preserves_draft_and_planet_filters(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page, repaired=False)
+    repaired = _generation_state(repaired=True)
+    assert initial.revision and repaired.revision
+    page.set_viewport_size({"width": width, "height": 1100})
+    preview = _generation_preview(initial, "repair")
+    page.route(_GENERATION_PATH + "/repair", lambda route: route.fulfill(json=preview.model_dump(mode="json")))
+    page.route(_GENERATION_PATH + "/apply", lambda route: route.fulfill(json=repaired.model_dump(mode="json")))
+    panel = _open_generation(workspace_preview, page, "&mode=compact")
+
+    planets = panel.get_by_role("group", name="Filter by planet")
+    expect(planets.get_by_role("button")).to_have_count(6)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert planets.evaluate("bar => new Set([...bar.children].map(b => b.offsetTop)).size === 1")
+    bounds = "bar => [...bar.children].map(b => [b.offsetLeft, b.offsetWidth])"
+    initial_bounds = cast(list[list[int]], planets.evaluate(bounds))
+    field = panel.get_by_label("Nauvis · Iron ore · Frequency percent", exact=True)
+    field.fill("150")
+    expect(planets.get_by_role("button", name="Nauvis, unsaved changes")).to_be_visible()
+    expect(planets.get_by_role("button", name="All planets, unsaved changes")).to_be_visible()
+    assert planets.evaluate(bounds) == initial_bounds
+    notices = page.get_by_role("region", name="Notifications")
+    expect(notices.get_by_text("1 world setting missing")).to_be_visible()
+    _expect_toast_above_generation_bar(page)
+    planets.evaluate("bar => Promise.all([...bar.querySelectorAll('img')].map(img => img.decode()))")
+    planets.get_by_role("button", name="Vulcanus").click()
+    expect(field).to_have_count(0)
+    expect(panel.get_by_text("Tungsten ore", exact=True)).to_be_visible()
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    _expect_toast_above_generation_bar(page)
+    panel.get_by_role("button", name="Terrain").click()
+    expect(planets.get_by_role("button", name="Nauvis, unsaved changes")).to_be_visible()
+    panel.get_by_role("button", name="Resources").click()
+    expect(panel.get_by_text("1 world setting missing")).to_have_count(0)
+    page.get_by_role("button", name="Preview repair").click()
+    expect(panel.locator("code").filter(has_text="ageing")).to_be_visible()
+    panel.get_by_text("Full text of map-settings.json").click()
+    expect(panel.get_by_label("Proposed map-settings.json")).to_have_value('{"pollution": {"ageing": 1}}')
+    with page.expect_request(_GENERATION_PATH + "/apply") as apply:
+        panel.get_by_role("button", name="Apply repair").click()
+    assert apply.value.post_data_json == {"revision": initial.revision.model_dump(), "preview_id": "1" * 32}
+    planets.get_by_role("button", name="Nauvis, unsaved changes").click()
+    expect(field).to_have_value("150")
+    page.route(_GENERATION_PATH, lambda route: route.fulfill(json=_generation_state(repaired=True, saved=True).model_dump(mode="json")))
+    panel.get_by_role("button", name="Review changes").click()
+    with page.expect_request(_GENERATION_PATH) as save:
+        panel.get_by_role("button", name="Save", exact=True).click()
+    assert save.value.post_data_json == {
+        "revision": repaired.revision.model_dump(), "controls": {"iron-ore": {"values": {"frequency": 1.5}}},
+    }
+    expect(panel.get_by_text("No unsaved changes")).to_be_visible()
+
+
+@pytest.mark.parametrize("failure", [409, 410])
+def test_generation_exchange_consent_and_expiry(workspace_preview: str, page: Page, failure: int) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page)
+    assert initial.revision
+    exchange = _GENERATION_PATH + "/map-exchange-string"
+    text = ">>>eA==<<<"
+
+    def exchange_request(route: Route) -> None:
+        if route.request.method == "GET":
+            route.fulfill(status=428, json={"detail": "Lua consent required."})
+        else:
+            route.fulfill(json=_generation_preview(initial, "exchange").model_dump(mode="json"))
+
+    page.route(exchange, exchange_request)
+    page.route(exchange + "/export", lambda route: route.fulfill(json={"map_exchange_string": text}))
+    expired = _generation_preview(initial, "running-world", expired=True)
+    page.route(_GENERATION_PATH + "/running-world", lambda route: route.fulfill(json=expired.model_dump(mode="json")))
+    message = "Instance busy." if failure == 409 else "Preview unavailable."
+    page.route(_GENERATION_PATH + "/apply", lambda route: route.fulfill(status=failure, json={"detail": message}))
+    panel = _open_generation(workspace_preview, page)
+    panel.get_by_role("button", name="Map exchange").click()
+    export = panel.get_by_role("button", name="Show running world string")
+    export.click()
+    dialog = page.get_by_role("dialog", name="Allow console Lua?")
+    expect(dialog).to_contain_text("disable achievements")
+    dialog.get_by_role("button", name="Cancel").click()
+    export.click()
+    with page.expect_request(exchange + "/export") as grant:
+        dialog.get_by_role("button", name="Allow once").click()
+    assert grant.value.post_data_json == {"allow_disabling_achievements": True}
+    expect(panel.get_by_role("textbox", name="Running world")).to_have_value(text)
+    panel.get_by_role("textbox", name="Import into the next world").fill(text)
+    with page.expect_request(exchange) as request:
+        panel.get_by_role("button", name="Preview import").click()
+    assert request.value.post_data_json == {
+        "map_exchange_string": text, "revision": initial.revision.model_dump(), "allow_disabling_achievements": False,
+    }
+    apply = panel.get_by_role("button", name="Apply replacement")
+    panel.get_by_text("Full text of map-gen-settings.json").click()
+    expect(panel.get_by_label("Proposed map-gen-settings.json")).to_have_value('{"seed": 42}')
+    apply.click()
+    expect(panel.get_by_text(message)).to_be_visible()
+    expect(apply).to_be_disabled()
+    back = panel.get_by_role("button", name="Back", exact=True)
+    back.click()
+    expect(panel.get_by_role("textbox", name="Import into the next world")).to_have_value(text)
+    back.click()
+    panel.get_by_role("button", name="Sync running world").click()
+    expect(apply).to_be_disabled()
+    expect(panel.get_by_text("Preview expired.", exact=False)).to_be_visible()
+
+
+def test_generation_repair_retry_and_explicit_reset(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page, repaired=False)
+    page.route(_GENERATION_PATH + "/repair", lambda route: route.fulfill(status=409, json={"detail": "Instance busy."}))
+    panel = _open_generation(workspace_preview, page)
+    panel.get_by_role("button", name="Advanced").click()
+    panel.get_by_role("button", name="Reset Absorption modifier").click()
+    expect(panel.get_by_text("1 unsaved")).to_be_visible()
+    retry = page.get_by_role("region", name="Notifications").get_by_role("button", name="Preview repair")
+    retry.click()
+    expect(panel.get_by_text("Instance busy.")).to_be_visible()
+    expect(retry).to_be_enabled()
+    preview = _generation_preview(initial, "repair")
+    page.route(_GENERATION_PATH + "/repair", lambda route: route.fulfill(json=preview.model_dump(mode="json")))
+    page.route(_GENERATION_PATH + "/apply", lambda route: route.fulfill(json=_generation_state(repaired=True).model_dump(mode="json")))
+    retry.click()
+    panel.get_by_role("button", name="Apply repair").click()
+    expect(panel.get_by_label("Absorption modifier", exact=True)).to_have_value("1")
+    expect(panel.get_by_text("No unsaved changes")).to_be_visible()
+
+
+def test_generation_refreshes_bridge_snapshot_without_losing_edits(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page)
+    waiting = initial.model_copy(update={"running_world_mapgen_available": False})
+    page.route(_GENERATION_PATH, lambda route: route.fulfill(json=waiting.model_dump(mode="json")), times=1)
+    panel = _open_generation(workspace_preview, page)
+    seed = panel.get_by_label("Map seed")
+    seed.fill("123")
+    sync = panel.get_by_role("button", name="Sync running world")
+    expect(sync).to_be_disabled()
+    panel.get_by_role("button", name="Map exchange").click()
+    panel.get_by_role("button", name="Check for snapshot").click()
+    panel.get_by_role("button", name="Back").click()
+    expect(sync).to_be_enabled()
+    expect(seed).to_have_value("123")
+
+
+@pytest.mark.parametrize("change", ["none", "files", "space-age"])
+def test_generation_retry_compares_with_the_last_readable_files(
+    workspace_preview: str, page: Page, change: Literal["none", "files", "space-age"],
+) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page)
+    panel = _open_generation(workspace_preview, page)
+    seed = panel.get_by_label("Map seed")
+    seed.fill("123")
+    page.get_by_role("tab", name="Console").click()
+    unavailable = initial.model_copy(update={
+        "form": None, "revision": None, "space_age_enabled": False, "load_error": "Failed to read mod-list.json.",
+    })
+    page.route(_GENERATION_PATH, lambda route: route.fulfill(json=unavailable.model_dump(mode="json")), times=1)
+    page.get_by_role("tab", name="Generation").click()
+    retry = panel.get_by_role("button", name="Reload", exact=True)
+    expect(retry).to_be_visible()
+    save = panel.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_disabled()
+    if change != "none":
+        updated = (
+            _generation_state(repaired=True, saved=True)
+            if change == "files" else initial.model_copy(update={"space_age_enabled": False})
+        )
+        page.route(_GENERATION_PATH, lambda route: route.fulfill(json=updated.model_dump(mode="json")), times=1)
+    retry.click()
+    expect(retry).to_have_count(0)
+    expect(seed).to_have_value("123")
+    if change != "none":
+        expect(panel.get_by_role("button", name="Discard & reload")).to_be_visible()
+        expect(save).to_be_disabled()
+    else:
+        expect(save).to_be_enabled()
+
+
+def test_generation_stale_revision_retains_draft_for_review(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _serve_generation(page)
+    panel = _open_generation(workspace_preview, page)
+    seed = panel.get_by_label("Map seed")
+    seed.fill("42")
+    page.route(_GENERATION_PATH, lambda route: route.fulfill(status=412, json={"detail": "Reload Generation."}), times=1)
+    save = panel.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(panel.get_by_text("Reload Generation.", exact=True)).to_be_visible()
+    expect(save).to_be_disabled()
+    panel.get_by_role("button", name="Review changes").click()
+    expect(panel.get_by_role("cell", name="42", exact=True)).to_be_visible()
+    panel.get_by_role("button", name="Back", exact=True).click()
+    reload = panel.get_by_role("button", name="Discard & reload")
+    page.route(_GENERATION_PATH, lambda route: route.fulfill(status=503), times=1)
+    with page.expect_response(_GENERATION_PATH):
+        reload.click()
+    expect(page.get_by_role("region", name="Notifications").get_by_text("Unable to load")).to_be_visible()
+    expect(seed).to_have_value("42")
+    reload.click()
+    expect(seed).to_have_value("2186340297")
+    expect(save).to_be_disabled()
+
+
+def test_generation_editor_tracks_edits_across_tabs(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page)
+    assert initial.revision
+    panel = _open_generation(workspace_preview, page)
+    planets = panel.get_by_role("group", name="Filter by planet")
+    planets.get_by_role("button", name="Gleba").click()
+    panel.get_by_role("slider", name="Gleba · Stone · Size", exact=True).press("ArrowRight")
+    expect(panel.get_by_label("Gleba · Stone · Size percent")).to_have_value("105")
+    panel.get_by_role("button", name="Terrain").click()
+    planets.get_by_role("button", name="Nauvis").click()
+    panel.get_by_label("Elevation").select_option("elevation_island")
+    panel.get_by_role("button", name="Enemy").click()
+    panel.get_by_label("Minimum cooldown", exact=True).fill("0.0001")
+    save = panel.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_disabled()
+    panel.get_by_label("Minimum cooldown", exact=True).fill("3")
+    panel.get_by_role("button", name="Advanced").click()
+    panel.get_by_label("Pollution", exact=True).uncheck()
+    panel.get_by_role("button", name="Resources").click()
+    page.get_by_role("tab", name="Console").click()
+    page.get_by_role("tab", name="Generation").click()
+    expect(planets.get_by_role("button", name="Nauvis, unsaved changes")).to_be_visible()
+    expect(planets.get_by_role("button", name="Gleba, unsaved changes")).to_be_visible()
+    expect(save).to_be_enabled()
+    with page.expect_request(_GENERATION_PATH) as request:
+        save.click()
+    assert request.value.post_data_json == {
+        "revision": initial.revision.model_dump(),
+        "controls": {"gleba_stone": {"values": {"size": 1.05}}},
+        "numbers": {"enemy_expansion.min_expansion_cooldown": 3},
+        "toggles": {"pollution.enabled": False}, "elevation": "elevation_island",
+    }
+
+
+def test_generation_numeric_input_preserves_intermediate_values(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page)
+    assert initial.revision
+    panel = _open_generation(workspace_preview, page)
+    field = panel.get_by_label("Nauvis · Iron ore · Size percent", exact=True)
+    field.press("Control+a")
+    field.press_sequentially("100.5")
+    expect(field).to_have_value("100.5")
+    field.fill("")
+    save = panel.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_disabled()
+    field.press_sequentially("1000")
+    expect(field).to_have_value("1000")
+    panel.get_by_role("button", name="Terrain").click()
+    bias = panel.get_by_label("Moisture bias", exact=True)
+    bias.press_sequentially("-")
+    expect(save).to_be_disabled()
+    bias.press_sequentially("0.25")
+    expect(bias).to_have_value("-0.25")
+    with page.expect_request(_GENERATION_PATH) as request:
+        save.click()
+    assert request.value.post_data_json == {
+        "revision": initial.revision.model_dump(),
+        "controls": {"iron-ore": {"values": {"size": 10}}},
+        "numbers": {"property_expression_names.control:moisture:bias": -0.25},
+    }
+
+
+def test_generation_slider_and_exact_input_stay_in_sync(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _serve_generation(page)
+    panel = _open_generation(workspace_preview, page)
+    name = "Nauvis · Iron ore · Frequency"
+    slider = panel.get_by_role("slider", name=name, exact=True)
+    amount = panel.get_by_label(name + " percent", exact=True)
+    for typed, outward, key, expected in (("1000", "ArrowRight", "End", "600"), ("1", "ArrowLeft", "Home", "5")):
+        amount.fill(typed)
+        slider.press(outward)
+        expect(amount).to_have_value(typed)
+        slider.press(key)
+        expect(amount).to_have_value(expected)
+    slider.press("ArrowRight")
+    expect(amount).to_have_value("10")
+    amount.fill("100")
+    slider.evaluate("el => { el.value = 50.1; el.dispatchEvent(new Event('input', {bubbles: true})) }")
+    expect(slider).to_have_value("50")
+    panel.get_by_role("button", name="Enemy").click()
+    factor = panel.get_by_label("Time factor", exact=True)
+    factor.fill("0.00001")
+    factor.press("ArrowUp")
+    expect(factor).to_have_value("0.000011")
+
+
+@pytest.mark.parametrize(("width", "rows"), [(320, 8), (1280, 32)])
+def test_generation_uses_settings_page_size(workspace_preview: str, page: Page, width: int, rows: int) -> None:
+    from playwright.sync_api import expect
+
+    initial = _serve_generation(page)
+    assert initial.form
+    controls = initial.form.controls
+    for index in range(20):
+        controls[f"custom-{index}"] = controls["iron-ore"].model_copy(update={"label": f"Mod {index}", "planet": None})
+    page.set_viewport_size({"width": width, "height": 800})
+    panel = _open_generation(workspace_preview, page, f"&rows={rows}")
+    size = panel.get_by_label("Rows per page")
+    checkboxes = panel.get_by_role("checkbox")
+    expect(size).to_have_value(str(rows))
+    expect(checkboxes).to_have_count(rows)
+    checkboxes.first.uncheck()
+    panel.get_by_role("button", name="Next page").click()
+    expect(checkboxes.first).to_be_focused()
+    expect(panel.get_by_role("button", name="Nauvis, unsaved changes")).to_be_visible()
+    size.select_option("all")
+    expect(checkboxes).to_have_count(sum(row.category == "resources" for row in controls.values()))
+    expect(checkboxes.first).not_to_be_checked()
+    expect(panel.get_by_role("button", name="Next page")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_generation_and_configs_refresh_after_background_writes(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _serve_generation(page)
+    files = _serve_configs(page, single=True)
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=configs")
+    configs = page.locator("#app-configs-panel")
+    content = _edit_config(configs)
+    generation = page.locator("#app-generation-panel")
+    page.get_by_role("tab", name="Generation").click()
+    generation.get_by_label("Map seed").fill("123")
+    route = _hold_request(page, _GENERATION_PATH, generation.get_by_role("button", name="Save", exact=True).click)
+    page.get_by_role("tab", name="Configs").click()
+    expect(configs.get_by_text("Waiting for Generation to finish saving…")).to_be_visible()
+    expect(configs.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    expect(content).to_contain_text("rate=30")
+    files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(update={"content": "players=42", "revision": "b" * 64})
+    route.fulfill(json=_generation_state(repaired=True, saved=True).model_dump(mode="json"))
+    configs.get_by_role("button", name="Review latest").click()
+    expect(configs.locator(".review")).to_contain_text("players=42")
+    expect(configs.locator(".review")).to_contain_text("rate=30")
 
 
 def _blueprint_file(name: str) -> NodeBlueprintFileEntry:
@@ -4985,7 +5400,8 @@ def _serve_preview(port: int) -> None:
         editable, name="factory", scope="satisfactory", friendly="Prime",
         supports_blueprints=True, supports_mods=False, supports_configs=False,
     )
-    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets, factory)}
+    space_age = replace(editable, name="space_age", scope="factorio", friendly="Space Age")
+    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets, factory, space_age)}
 
     async def read_entry(
         node: ModWebNodeLink,

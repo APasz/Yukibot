@@ -189,7 +189,10 @@
   </div>
   {#if reviewing}
     <Review
-      {draft}
+      original={draft.original}
+      text={draft.text}
+      conflict={draft.conflict}
+      creating={!draft.document}
       {locked}
       language={parser}
       restore={(row) => {

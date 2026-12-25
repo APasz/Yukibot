@@ -81,6 +81,7 @@ class GenerationNumber(GenerationRange):
     group: str
     label: str
     kind: GenerationNumberKind
+    reset: Literal["remove", "installed"] = "remove"
     hint: str | None = None
     value: GenerationValue | None = None
     expression: str | None = None

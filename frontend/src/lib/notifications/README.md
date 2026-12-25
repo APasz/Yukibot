@@ -44,6 +44,8 @@ Presentation separates layout, lifetime, and colour:
 
 Toasts fill the safe viewport width when the configured width and both insets no longer fit (below 452px by default). The page scrollbar shares the outer inset. Drawers can reserve space for their controls with `--notification-top-offset` and `--notification-bottom-offset`.
 
+For a sticky page action bar, call `const bar = useNotificationBar()` during component setup and attach it to the active bar with `{@attach active ? bar : undefined}`. Apply `var(--notification-clearance, 0px)` as space before the bar so the last controls can scroll above persistent notifications.
+
 Entrance, exit, and stack movement respect reduced motion. Entrances follow placement: down from above at the top, up from below at the bottom. Stack movement preserves text size, and the scroll boundary leaves room for entrances and shadows. CSS animates countdowns and indeterminate progress without per-frame JavaScript or additional timers; both become static with reduced motion, and archived operations never imply live activity. A local update sequence restarts the countdown even when wall-clock timestamps do not advance. Stored history from before these presentation fields is upgraded with their shared defaults; malformed or oversized history is rejected before attempting that upgrade.
 
 ## Actions

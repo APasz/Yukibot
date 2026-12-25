@@ -1,0 +1,204 @@
+<script lang="ts">
+  import Icon from '../../Icon.svelte';
+  import type { Draft } from './draft.svelte';
+  import {
+    canReset,
+    numberError,
+    onNauvis,
+    readNumber,
+    showNumber,
+    stepNumber,
+    type Section,
+  } from './model';
+
+  let { draft, section, planet }: { draft: Draft; section: Section; planet: string | null } =
+    $props();
+  const form = $derived(draft.form);
+  const nauvis = $derived(!planet || planet === 'Nauvis');
+  const groups = $derived(
+    draft.index.groups
+      .filter((group) => group.section === section)
+      .map(({ name, numbers, toggles }) => ({
+        name,
+        numbers: nauvis ? numbers : numbers.filter(([key, spec]) => !onNauvis(key, spec)),
+        toggles,
+        elevation: name === 'Terrain' && nauvis,
+      }))
+      .filter((group) => group.numbers.length || group.toggles.length || group.elevation),
+  );
+</script>
+
+{#if groups.length}
+  <div class="options">
+    {#each groups as group (group.name)}
+      <section>
+        <h4>{group.name}</h4>
+        {#if group.elevation}
+          <label class:edited={draft.elevation !== undefined}>
+            <span>Elevation</span>
+            <select
+              value={draft.elevation ?? form.elevation}
+              onchange={(e) => draft.setElevation(e.currentTarget.value)}
+            >
+              {#each Object.entries(form.elevation_choices) as [value, label]}
+                <option {value}>{label}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        {#each group.toggles as [key, spec] (key)}
+          <label class:edited={draft.toggles.has(key)}>
+            <span>{spec.label}</span>
+            <input
+              type="checkbox"
+              checked={draft.toggles.get(key) ?? spec.value}
+              onchange={(e) => draft.setToggle(key, e.currentTarget.checked)}
+            />
+          </label>
+        {/each}
+        {#each group.numbers as [key, spec] (key)}
+          {@const edited = draft.numbers.has(key)}
+          {@const value = draft.number(key)}
+          {@const error = edited ? numberError(spec, value) : undefined}
+          {@const reset = canReset(spec)}
+          {@const expression = edited ? null : spec.expression}
+          <div class="setting" class:edited>
+            <label
+              ><span
+                >{spec.label}{spec.kind === 'minutes' ? ' (min)' : ''}
+                {#if expression != null}<small>Expression · {expression}</small
+                  >{:else if spec.hint}<small>{spec.hint}</small>{/if}
+              </span>
+              <input
+                type="number"
+                {@attach showNumber(value, spec.reset === 'installed' ? spec.default : null)}
+                min={spec.minimum}
+                max={spec.maximum}
+                step={spec.kind === 'integer' ? spec.step : 'any'}
+                aria-label={spec.label}
+                aria-invalid={!!error}
+                title={error ?? spec.hint ?? undefined}
+                placeholder={error
+                  ? ''
+                  : expression != null
+                    ? 'Custom'
+                    : !edited && form.missing_world_settings.includes(key)
+                      ? 'Missing'
+                      : String(spec.default ?? 'Unset')}
+                onkeydown={(e) => {
+                  const next = stepNumber(e, value, spec);
+                  if (next !== undefined) draft.setNumber(key, next);
+                }}
+                oninput={(e) => draft.setNumber(key, readNumber(e.currentTarget))}
+              />
+            </label>
+            <button
+              aria-label={'Reset ' + spec.label}
+              title={reset
+                ? 'Reset to ' + (spec.default ?? 'game default')
+                : 'No installed default'}
+              disabled={!reset}
+              onclick={() => draft.setNumber(key, null)}><Icon name="undo" /></button
+            >
+          </div>
+        {/each}
+      </section>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  .options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+  section {
+    border: 1px solid var(--cut);
+    background: #252426;
+  }
+  h4 {
+    margin: 0;
+    color: var(--warm);
+    font-size: 13px;
+    padding: 9px 12px;
+    background: #444345;
+    box-shadow: inset 0 1px #ffffff18;
+  }
+  .setting,
+  label {
+    color: inherit;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  section > label,
+  .setting {
+    padding: 4px 9px 4px 12px;
+    border-top: 1px solid var(--cut);
+    min-height: 46px;
+  }
+  .setting {
+    padding-right: 0;
+    gap: 0;
+  }
+  label,
+  span {
+    flex: 1;
+  }
+  small {
+    display: block;
+    overflow-wrap: anywhere;
+    color: var(--dim);
+    margin-top: 2px;
+    font-size: 11px;
+  }
+  .edited {
+    box-shadow: inset 3px 0 var(--amber);
+    color: var(--gold);
+  }
+  select,
+  input[type='number'] {
+    min-height: 32px;
+    padding: 6px 7px;
+    background: var(--steel);
+    color: inherit;
+    font: inherit;
+    border: 1px solid var(--lip);
+  }
+  option {
+    color: var(--light);
+    background: var(--steel);
+  }
+  input[type='number'] {
+    width: 105px;
+    text-align: right;
+  }
+  input[aria-invalid='true'] {
+    border-color: var(--mod-negative);
+  }
+  select {
+    width: 55%;
+  }
+  button {
+    width: 35px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+  }
+  @container generation (max-width:669px) {
+    .options {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (pointer: coarse) {
+    input[type='number'],
+    select {
+      min-height: 44px;
+      font-size: 16px;
+    }
+  }
+</style>

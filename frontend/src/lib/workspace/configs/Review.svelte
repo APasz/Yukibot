@@ -5,16 +5,33 @@
   import Icon from '../../Icon.svelte';
   import { changes, diffConfig, type Edit } from './changes';
   import { added, removed, syntax } from './flat-black';
-  import type { Draft } from './draft.svelte';
+  import type { Text } from '@codemirror/state';
+  import { parseText } from './draft.svelte';
 
   let {
-    draft,
-    locked,
-    language,
+    original,
+    text,
+    conflict = false,
+    creating = false,
+    locked = false,
+    language = null,
     restore,
-  }: { draft: Draft; locked: boolean; language: Language | null; restore: (row: Edit) => void } =
-    $props();
-  const rows = $derived(changes(draft.original, draft.text));
+  }: {
+    original: Text | string;
+    text: Text | string;
+    conflict?: boolean;
+    creating?: boolean;
+    locked?: boolean;
+    language?: Language | null;
+    restore?: (row: Edit) => void;
+  } = $props();
+  const rows = $derived(
+    changes(
+      typeof original === 'string' ? parseText(original) : original,
+      typeof text === 'string' ? parseText(text) : text,
+    ),
+  );
+  const target = $derived(restore ? 'Draft' : 'Proposed');
   const perPage = 80;
   const maxHighlightedLength = 10_000;
   let requested = $state(0);
@@ -70,13 +87,21 @@
   >
 {/snippet}
 
-<div class="review" bind:this={review}>
+<div class="review" class:readonly={!restore} bind:this={review}>
   {#if !rows.length}
-    <p>{draft.document ? 'No text differences.' : 'This will create an empty file.'}</p>
+    {#if creating}
+      <p>This will create an empty file.</p>
+    {:else if typeof original === 'string' && typeof text === 'string' && original !== text}
+      <p>Only line endings changed.</p>
+    {:else}
+      <p>No text differences.</p>
+    {/if}
   {:else}
     <div class="grid heading">
-      <span>Line</span><span>{draft.conflict ? 'Latest' : 'Saved'}</span><span>Draft</span><span
-      ></span>
+      <span>Line</span><span data-target={target}>{conflict ? 'Latest' : 'Saved'}</span><span
+        >{target}</span
+      >
+      {#if restore}<span></span>{/if}
     </div>
     {#each rows.page(start, perPage) as row}
       {@const deleted = row.after === undefined}
@@ -94,12 +119,14 @@
           diff.map((c) => ({ from: c.fromB, to: c.toB })),
           true,
         )}
-        <button
-          disabled={locked}
-          aria-label={(deleted ? 'Restore deleted line ' : 'Restore line ') + number}
-          title="Restore line"
-          onclick={() => restore(row)}><Icon name="undo" /></button
-        >
+        {#if restore}
+          <button
+            disabled={locked}
+            aria-label={(deleted ? 'Restore deleted line ' : 'Restore line ') + number}
+            title="Restore line"
+            onclick={() => restore?.(row)}><Icon name="undo" /></button
+          >
+        {/if}
       </div>
     {/each}
   {/if}
@@ -120,9 +147,19 @@
     min-height: 0;
     overflow: auto;
   }
+  .readonly {
+    --code-size: 12px;
+    --code-font: ui-monospace, monospace;
+    --tab-size: 4;
+    --restore-column: 0px;
+    max-height: 42dvh;
+  }
   .grid {
     display: grid;
-    grid-template-columns: 54px minmax(0, 1fr) minmax(0, 1fr) var(--control-height);
+    grid-template-columns: 54px minmax(0, 1fr) minmax(0, 1fr) var(
+        --restore-column,
+        var(--control-height)
+      );
     gap: 1px;
     background: #222;
     border-bottom: 1px solid #222;
@@ -169,7 +206,7 @@
   }
   @container (max-width:650px) {
     .grid {
-      grid-template-columns: 40px minmax(0, 1fr) var(--control-height);
+      grid-template-columns: 40px minmax(0, 1fr) var(--restore-column, var(--control-height));
     }
     .grid > * {
       padding: 6px;
@@ -195,7 +232,7 @@
       display: none;
     }
     .heading span:nth-child(2)::after {
-      content: ' → Draft';
+      content: ' → ' attr(data-target);
     }
   }
 </style>

@@ -28,6 +28,7 @@ from apps._logs import LogListing, LogPreview
 from apps.factorio import FACTORIO_GENERATION_ACCESS_LEVEL
 from apps.sevendays.node_api import SANDBOX_CODE_ROUTE
 from apps.sevendays.sandbox import SANDBOX_ACTION, SANDBOX_REFRESH_LEVEL
+from config import AppScopes
 from node_auth import NodeApiScope
 from node_api.logs import LogArchive, LogId
 from node_api.mod import required_mod_download_level
@@ -108,6 +109,11 @@ _TAB_RULES: tuple[_TabRule, ...] = (
     (
         WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings"),
         lambda app, level: app.supports_settings and level >= _CONTROL_LEVEL,
+    ),
+    (
+        WorkspaceTab(id=WorkspaceSection.GENERATION, label="Generation"),
+        lambda app, level: level >= FACTORIO_GENERATION_ACCESS_LEVEL
+        and _resolve_app_scope(app_name=app.name, app_scope=app.scope) == AppScopes.factorio,
     ),
     (
         WorkspaceTab(id=WorkspaceSection.SAVES, label="Saves"),

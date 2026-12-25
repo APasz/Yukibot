@@ -242,6 +242,21 @@ def test_every_workspace_section_is_registered_once() -> None:
     assert Counter(tab.id for tab, _ in _TAB_RULES) == Counter(WorkspaceSection)
 
 
+def test_generation_tab_requires_factorio_and_sudo() -> None:
+    for scope in ("factorio", None, "satisfactory"):
+        entry = NodeAppEntry(
+            name="factorio_alpha", friendly="Alpha", node="erin", scope=scope, running=False, enabled=True,
+            supports_mods=True, supports_configs=True, supports_settings=True, supports_saves=True,
+        )
+        for level in (Power_Level.visitor, Power_Level.user, Power_Level.sudo, Power_Level.root):
+            tabs = [tab.id for tab in workspace_tabs(entry, level)]
+            expected = scope != "satisfactory" and level >= Power_Level.sudo
+            assert (WorkspaceSection.GENERATION in tabs) == expected
+            if expected:
+                generation = tabs.index(WorkspaceSection.GENERATION)
+                assert tabs.index(WorkspaceSection.SETTINGS) < generation < tabs.index(WorkspaceSection.SAVES)
+
+
 def workspace_map_app(root: Path) -> SevenDays:
     """Use the actual map provider even before rendering is enabled."""
     mods = root / "Mods"

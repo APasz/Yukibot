@@ -1,7 +1,7 @@
 import { Text } from '@codemirror/state';
 import type { Document, FileRef } from './catalogue';
 
-function parse(text: string) {
+export function parseText(text: string) {
   return Text.of(text.split(/\r\n?|\n/));
 }
 
@@ -10,7 +10,7 @@ export class Draft {
   readonly file: FileRef;
   document = $state.raw<Document>();
   private source = $derived(this.document?.content ?? '');
-  original = $derived(parse(this.source));
+  original = $derived(parseText(this.source));
   text = $state.raw(Text.empty);
   conflict = $state(false);
   changed = $derived(!this.document || !this.text.eq(this.original));

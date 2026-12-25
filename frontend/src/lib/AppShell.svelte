@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import NotificationHost from './notifications/NotificationHost.svelte';
-  import { notificationsFor } from './notifications/runtime';
+  import { notificationsFor, provideNotificationBar } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
 
   type Utility = Identity['utilities'][number];
@@ -24,6 +24,13 @@
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
   let notificationBottomInset = $state(0);
+  let notificationBar = $state<HTMLElement>();
+  provideNotificationBar((bar) => {
+    notificationBar = bar;
+    return () => {
+      if (notificationBar === bar) notificationBar = undefined;
+    };
+  });
   const shellId = $props.id();
   const buildTooltipId = `${shellId}-build`;
   const pageTitleId = `${shellId}-page-title`;
@@ -220,7 +227,10 @@
   class="app-shell"
   class:header-only={!children}
   class:connected={showHeader && connectHeader}
-  style:padding-bottom={`${notificationBottomInset}px`}
+  style:padding-bottom={notificationBar ? undefined : `${notificationBottomInset}px`}
+  style:--notification-clearance={notificationBar && notificationBottomInset
+    ? `calc(${notificationBottomInset}px + var(--notification-inset))`
+    : undefined}
 >
   {#if showHeader}
     <header class="site-header">
@@ -350,6 +360,7 @@
 {/if}
 {#key center}<NotificationHost
     {center}
+    bottomBar={notificationBar}
     content={notificationContent}
     onBottomInsetChange={(inset) => (notificationBottomInset = inset)}
   />{/key}

@@ -183,13 +183,13 @@ def test_repair_is_explicit_and_uses_installed_world_defaults(factorio: Factorio
     example = world.with_name("map-settings.example.json")
     example.write_text(json.dumps({
         "pollution": {"enabled": False, "_comment_1": "Ignore", "diffusion_ratio": 0.02},
-        "enemy_expansion": {"min_expansion_cooldown": 36_000, "evolution_group_size_factor": 8.0},
+        "enemy_expansion": {"enabled": False, "min_expansion_cooldown": 36_000, "evolution_group_size_factor": 8.0},
         "path_finder": {"overload_levels": [0, 100, 500], "_comment": "Ignore"},
     }))
     before = world.read_text()
     expected = {
         "pollution": {"enabled": True, "mod": {"radius": 4}, "diffusion_ratio": 0.02},
-        "enemy_expansion": {"min_expansion_cooldown": 1440, "evolution_group_size_factor": 8.0},
+        "enemy_expansion": {"enabled": False, "min_expansion_cooldown": 1440, "evolution_group_size_factor": 8.0},
         "path_finder": {"overload_levels": [0, 100, 500]},
     }
     untouched = generation.stat()
@@ -197,10 +197,16 @@ def test_repair_is_explicit_and_uses_installed_world_defaults(factorio: Factorio
         state = _state(client)
         assert state.form and state.revision and state.revision.map_settings_example
         assert state.form.missing_world_settings == (
-            "pollution.diffusion_ratio", "enemy_expansion.evolution_group_size_factor", "path_finder.overload_levels",
+            "pollution.diffusion_ratio", "enemy_expansion.enabled", "enemy_expansion.evolution_group_size_factor",
+            "path_finder.overload_levels",
         )
+        assert state.form.toggles["pollution.enabled"].value is True
+        assert state.form.toggles["enemy_expansion.enabled"].value is False
         assert state.form.numbers["enemy_expansion.min_expansion_cooldown"].default == 10
         assert state.form.numbers["enemy_expansion.evolution_group_size_factor"].default == 8
+        assert state.form.numbers["pollution.diffusion_ratio"].reset == "installed"
+        assert state.form.numbers["pollution.ageing"].reset == "installed"
+        assert state.form.numbers["seed"].reset == "remove"
         selection = _selection(client)
         preview = client.post(_PATH + "/repair", json=selection).raise_for_status().json()
         assert preview["source"] == "repair" and preview["app_name"] == factorio.name
