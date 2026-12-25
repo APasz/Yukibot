@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from apps.factorio.node_api import NodeFactorioGenerationState
 from apps._blueprint_models import NodeBlueprintList
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
@@ -38,7 +37,6 @@ class AppPageData:
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
     name_groups: tuple[NameGroupEntry, ...] | None = None
-    factorio_generation: NodeFactorioGenerationState | None = None
     factorio_mod_settings: NodeFactorioModSettings | None = None
     load_warnings: tuple[ModWebPageLoadWarning, ...] = ()
 

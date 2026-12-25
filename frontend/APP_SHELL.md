@@ -89,11 +89,41 @@ The Configs tab uses the [Portal routes](../web_api/config_routes.py) under `/ap
 
 A successful raw save can include `settings_warning`. The node keeps the file and blocks structured edits for that app if Settings cannot load it, including values outside the editor's limits. Correct the file in Configs or add support for the new values to restore Settings.
 
-Factorio's Generation form shares both map files with Configs. The node returns their revisions together in `revision`. Send that object unchanged on save, map exchange import and running-world sync. If either file has changed, the node rejects the pair with a 412. Reload Generation before trying again.
+Factorio shares its two map files with [Generation](#factorio-generation). Saving either file in Configs invalidates a draft or preview based on the old revision.
 
 Launch refreshes changed values from disk without writing Settings back or applying drafts. Game-specific checks and required updates still run. For example, 7 Days to Die updates its managed paths, port and anti-cheat settings only when needed.
 
 [Game adapters](../apps/_config_files.py) declare file, directory or recursive roots. Syntax defaults to the [extension mapping](../apps/_config_syntax.py). Set `syntax` to a `ConfigSyntax` value or a path-based resolver for exceptions. Use `ConfigSyntax.TEXT` for custom formats and `content_validator` for game rules. The validator runs after syntax checks on both create and write. Settings adapters declare additional dependencies through `uses_config_file`. An adapter can use `config_access_roots` to skip dynamic discovery in app listings when its fixed roots determine availability and minimum access.
+
+## Factorio Generation
+
+The [workspace API](../web_api/generation_routes.py) supports the upcoming Svelte tab. All routes below are relative to `/api/workspace/{node_name}/{app_name}/factorio/generation` and require Sudo access. Changes affect the next fresh world.
+
+- `GET` returns a form, availability flags and one `revision` covering both map files and the installed `map-settings.example.json`. Keep the revision intact. A `load_error` replaces the form and revision.
+- `POST` takes that revision and only the changed entries in `numbers`, `toggles`, `controls` or `elevation`. Use the keys and choices from the form. An empty elevation selects normal terrain. Omitted fields keep their stored values, including mod data and named sizes.
+- The [node](../apps/factorio/generation.py) converts minutes to whole ticks and terrain scale to inverse frequency. A named terrain expression appears in `expression` with a null numeric value. Preserve it until the user edits that field.
+- Send `{"numbers": {"seed": null}}` to restore a random seed. Resetting a world setting with null writes the installed example's value. Factorio requires these keys. If the example lacks a default, enter an explicit number.
+- Each control lists its supported fields in `values`. Use `control_labels` and `control_ranges` for labels and sliders. A null planet identifies a custom control. Send `{"values": {"size": 2}}` to edit one field or use null to clear it. Disabling sets size to zero and preserves positive frequency and richness. Zero frequency can break world creation.
+
+### Preview and apply
+
+| Action | Request |
+| --- | --- |
+| Repair missing settings | When `form.missing_world_settings` contains keys, send `revision` to `POST /repair`. The preview fills only missing settings from the installed example. |
+| Import | Send `revision` and `map_exchange_string` to `POST /map-exchange-string`. Imports work with a running server or an available offline parser. |
+| Sync | When `running_world_mapgen_available` is true, send `revision` to `POST /running-world` to preview the cached game snapshot. |
+
+Show the exact `before` and `after` text for both files. Exchange imports and sync can remove custom settings. On explicit confirmation, send only `preview_id` and the original `revision` to `POST /apply`. The node writes the reviewed text without querying the game again. Discarding a preview needs no request. After any save, use the returned form and revision and refresh open Configs views without losing drafts.
+
+Previews are single-use and bound to the actor and instance. Check `expires_at`. HTTP 410 requires another preview, including after eviction or a node restart. HTTP 412 indicates a revision mismatch. Keep drafts for review and reload before trying again. HTTP 409 can indicate a busy installation, a closed player gate or an unavailable snapshot.
+
+### Map exchange and offline play
+
+When `map_exchange_available` is true, use `GET /map-exchange-string` on demand to export. Yuki Bridge 1.3.0 supplies the game's exchange string and decoded settings in one snapshot. Export and sync use the game string, falling back to the Nauvis surface string on older snapshots. Surface strings can differ in cliff and autoplace settings. Cached export, sync and matching imports with decoded settings need no live commands. An unchanged save may need its first player to join before the Bridge publishes a snapshot.
+
+Even read-only RCON commands can advance an auto-paused world. The online-player gate applies to all live Generation commands. When the gate is closed or the game is stopped, uncached imports use the installed Factorio binary with a private temporary configuration, parser mod and disposable world. Check `offline_parser_available`. Export needs a snapshot or a running server that allows live commands.
+
+If HTTP 428 requests consent for an older server, warn that console Lua can disable achievements on the active save. Only after explicit consent, send `{"allow_disabling_achievements": true}` to `POST /map-exchange-string/export` for export, or include that flag in the import or sync preview request. Consent applies to a single request and never overrides the player gate. Applying a file replacement still needs separate confirmation.
 
 ## Saves
 

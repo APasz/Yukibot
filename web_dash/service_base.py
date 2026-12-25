@@ -59,8 +59,6 @@ from .runtime_imports import (
     NodeDiskManagementState,
     NodeDiskSettingsMutationResult,
     NodeDiscordSettingsMutationResult,
-    NodeFactorioGenerationState,
-    NodeFactorioMapExchangeString,
     NodeFactorioModSettings,
     NodeFontSourceSettingsMutationResult,
     NodeMinecraftRecipeMutationResult,
@@ -763,31 +761,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_config_list_async"]
     ) -> Callable[..., Awaitable[ConfigCatalogue]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_generation_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioGenerationState]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_generation_update_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioGenerationState]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_map_exchange_import_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioGenerationState]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_generation_running_world_sync_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioGenerationState]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_map_exchange_export_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioMapExchangeString]]: ...
 
     @overload
     def __getattr__(

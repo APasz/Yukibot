@@ -13,7 +13,6 @@ from web_api.home_routes import LEGACY_UTILITIES_PATH
 import authority_service
 
 from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection
-from apps._config_models import FactorioGenerationRevision
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps.gmod import GMOD_MANAGE_EMBED_COLOR
@@ -75,8 +74,6 @@ from .runtime_imports import (
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
-    NodeFactorioGenerationState,
-    NodeFactorioMapExchangeString,
     NodeFactorioModSettings,
     NodeMinecraftRecipeWorkspaceState,
     NodeModDependencyResolutionResult,
@@ -593,18 +590,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 self._warn_page_section_load_failure(
                     context=context, section_label="Names", error=xcp, load_warnings=load_warnings
                 )
-        factorio_generation: NodeFactorioGenerationState | None = None
         factorio_mod_settings: NodeFactorioModSettings | None = None
-        if app_entry.scope == config.AppScopes.factorio.value and self._user_has_level(user, Power_Level.sudo):
-            try:
-                factorio_generation = await access.factorio_generation()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Factorio generation settings",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
         if configs.can_manage_mod_settings:
             try:
                 factorio_mod_settings = await access.factorio_mod_settings()
@@ -628,7 +614,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             minecraft_recipes=minecraft_recipes,
             minecraft_item_registry=minecraft_item_registry,
             name_groups=name_groups,
-            factorio_generation=factorio_generation,
             factorio_mod_settings=factorio_mod_settings,
             load_warnings=tuple(load_warnings),
         )
@@ -726,7 +711,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     minecraft_recipes=page_data.minecraft_recipes,
                     minecraft_item_registry=page_data.minecraft_item_registry,
                     name_groups=page_data.name_groups,
-                    factorio_generation=page_data.factorio_generation,
                     factorio_mod_settings=page_data.factorio_mod_settings,
                     download_all_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'false'})}",
                     download_enabled_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'true'})}",
@@ -779,7 +763,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     join_direct_ip_address=entry.join_direct_ip_address,
                     activity_providers=entry.activity_providers,
                     load_warnings=page_data.load_warnings,
-                    factorio_generation=page_data.factorio_generation,
                     factorio_mod_settings=page_data.factorio_mod_settings,
                 ),
             ),
@@ -1383,93 +1366,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         user: ModWebUser,
     ) -> NodeFactorioModSettings:
         return await self._http_app_access(node, app_name, user).factorio_mod_settings()
-
-    async def _remote_factorio_generation_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-    ) -> NodeFactorioGenerationState:
-        return await self._http_app_access(node, app_name, user).factorio_generation()
-
-    async def _remote_factorio_generation_update_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        map_gen_settings: Mapping[str, object],
-        map_settings: Mapping[str, object],
-        user: ModWebUser,
-        *, revision: FactorioGenerationRevision,
-    ) -> NodeFactorioGenerationState:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/generation",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "revision": revision.model_dump(),
-                "map_gen_settings": dict(map_gen_settings),
-                "map_settings": dict(map_settings),
-            },
-        )
-        return NodeFactorioGenerationState.model_validate(payload)
-
-    async def _remote_factorio_map_exchange_import_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        map_exchange_string: str,
-        user: ModWebUser,
-        *, revision: FactorioGenerationRevision,
-    ) -> NodeFactorioGenerationState:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/generation/map-exchange-string",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"revision": revision.model_dump(), "map_exchange_string": map_exchange_string},
-            timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-        )
-        return NodeFactorioGenerationState.model_validate(payload)
-
-    async def _remote_factorio_generation_running_world_sync_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-        *, revision: FactorioGenerationRevision,
-    ) -> NodeFactorioGenerationState:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/generation/running-world",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"revision": revision.model_dump()},
-            timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-        )
-        return NodeFactorioGenerationState.model_validate(payload)
-
-    async def _remote_factorio_map_exchange_export_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-    ) -> NodeFactorioMapExchangeString:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/generation/map-exchange-string",
-            scopes=(NodeApiScope.CONFIGS_READ,),
-            user=user,
-            timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-        )
-        return NodeFactorioMapExchangeString.from_mapping(payload)
 
     def _remote_factorio_mod_settings_upload(
         self,

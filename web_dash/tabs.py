@@ -16,7 +16,6 @@ from .types import (
 from .utils import _resolve_app_scope
 
 _MINECRAFT_APP_SCOPE = "minecraft"
-_FACTORIO_APP_SCOPE = "factorio"
 _KUBEJS_MOD_BASE_NAME = "kubejs"
 _KUBEJS_LOADER_TOKENS: frozenset[str] = frozenset({"forge", "fabric", "quilt", "neoforge"})
 _KUBEJS_RECIPE_ADDON_LABELS: dict[str, str] = {
@@ -99,17 +98,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     page_order=430,
                     icon="badge",
                     render_handler_name="_render_names_section",
-                )
-            )
-        if is_detail_page and self._app_scope_matches(context, _FACTORIO_APP_SCOPE):
-            definitions.append(
-                ModWebAppTabDefinition.custom(
-                    tab_id="generation",
-                    label="Generation",
-                    page_order=225,
-                    icon="public",
-                    render_handler_name="_render_factorio_generation_section",
-                    badge_handler_name="_factorio_generation_tab_badges",
                 )
             )
         return tuple(definitions)

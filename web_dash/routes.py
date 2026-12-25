@@ -33,6 +33,7 @@ from web_api.unit_routes import create_unit_router
 from web_api.map_routes import create_map_router
 from web_api.update_routes import create_update_router
 from web_api.blueprint_routes import create_blueprint_router
+from web_api.generation_routes import create_generation_router
 from web_api.name_routes import create_name_router
 from web_api.save_routes import create_save_router
 from web_api.mod_routes import create_mod_router
@@ -252,6 +253,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_map_router(self))
         nicegui_app.include_router(create_update_router(self))
         nicegui_app.include_router(create_blueprint_router(self))
+        nicegui_app.include_router(create_generation_router(self))
         nicegui_app.include_router(create_name_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))

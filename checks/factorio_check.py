@@ -29,6 +29,7 @@ from apps._config import (
     Mod_Config,
 )
 from apps._console import ConsoleResponseSource, execute_console_action
+from apps._generation_models import normalise_factorio_map_exchange_string
 from apps._mod import Mod_Manager
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
 from apps._rcon import RconClient
@@ -76,11 +77,11 @@ from apps.factorio import (
     factorio_mod_settings_path,
     factorio_vanilla_mods,
     list_factorio_mod_portal_release_options,
-    normalise_factorio_map_exchange_string,
     parse_factorio_mod_portal_url,
     resolve_factorio_mod_portal_candidates,
 )
-from apps.factorio.node_api import build_factorio_generation_state
+from apps.factorio.generation import generation_state
+from apps.factorio.map_exchange import MapSnapshot
 from apps.factorio.releases import (
     _ensure_factorio_binary_executable,
     _factorio_download_archive_path,
@@ -191,57 +192,24 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             app.directory = directory
             app.process = None
 
-            state = build_factorio_generation_state(app=app, node_name="yuki")
+            state = generation_state(app)
 
         self.assertTrue(state.space_age_enabled)
         self.assertFalse(state.map_exchange_available)
         self.assertFalse(state.running_world_mapgen_available)
         self.assertIsNone(state.load_error)
-        self.assertEqual(state.map_gen_settings, {"seed": 12345, "autoplace_controls": {"tungsten_ore": {"size": 2}}})
-        self.assertEqual(
-            state.map_settings,
-            {"difficulty_settings": {"technology_price_multiplier": 2}, "asteroids": {"spawning_rate": 0.5}},
-        )
-
-    def test_map_exchange_import_uses_factorio_parser_output(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            directory = Path(temp_dir)
-            app = object.__new__(Factorio)
-            app.directory = directory
-            app.friendly = "Factorio Alpha"
-            app.process = MagicMock(poll=MagicMock(return_value=None))
-            app._map_exchange_lock = asyncio.Lock()
-
-            async def send(_command: str) -> None:
-                output_path = directory / "script-output" / "yukibot-map-exchange-settings.json"
-                output_path.parent.mkdir()
-                output_path.write_text(
-                    json.dumps(
-                        {
-                            "map_gen_settings": {"seed": 7},
-                            "map_settings": {"enemy_evolution": {"enabled": False}},
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-
-            relay_send = AsyncMock(side_effect=send)
-            app._relay = MagicMock(spec=RconClient, send=relay_send)
-
-            imported = asyncio.run(app.import_map_exchange_string(">>>eA==<<<"))
-            output_removed = not (directory / "script-output" / "yukibot-map-exchange-settings.json").exists()
-
-        self.assertEqual(imported.map_gen_settings, {"seed": 7})
-        self.assertEqual(imported.map_settings, {"enemy_evolution": {"enabled": False}})
-        relay_send.assert_awaited_once()
-        self.assertTrue(output_removed)
+        assert state.form is not None
+        self.assertEqual(state.form.numbers["seed"].value, 12345)
+        self.assertEqual(state.form.controls["tungsten_ore"].values["size"], 2)
+        self.assertEqual(state.form.numbers["difficulty_settings.technology_price_multiplier"].value, 2)
+        self.assertEqual(state.form.numbers["asteroids.spawning_rate"].value, 0.5)
 
     @patch.object(Factorio, "yuki_bridge_enabled", True)
     def test_running_map_exchange_string_uses_yuki_bridge_mapgen_snapshot(self) -> None:
         app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
-        app._bridge_map_exchange_string = ">>>eA==<<<"
+        app._bridge_map_snapshot = MapSnapshot(map_exchange_string=">>>eA==<<<")
 
         map_exchange_string = asyncio.run(app.running_map_exchange_string())
 
@@ -253,7 +221,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
-        app._bridge_map_exchange_string = None
+        app._bridge_map_snapshot = None
 
         self.assertFalse(app.running_map_exchange_available)
         with self.assertRaisesRegex(RuntimeError, "has not received a map generation snapshot"):
@@ -2504,7 +2472,7 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             '"map_exchange_string":">>>eA==<<<"}]}'
         )
 
-        self.assertEqual(app._bridge_map_exchange_string, ">>>eA==<<<")
+        self.assertEqual(app._bridge_map_snapshot, MapSnapshot(map_exchange_string=">>>eA==<<<"))
 
     async def test_match_research_requires_yuki_bridge(self) -> None:
         app = cast(Any, object.__new__(Factorio))

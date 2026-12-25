@@ -34,10 +34,15 @@ class Tailer:
         app_alive: Callable[[], AppAliveResult],
         pointer: TailPointer,
         output: Path | None = None,
+        *,
+        event_stream: bool = False,
     ):
         if not callable(app_alive):
             raise TypeError("Tailer.app_alive must be a callable that returns a bool | Awaitable[bool] | Event")  # pyright: ignore[reportUnreachable]
         self.app_alive = app_alive
+        if event_stream and (not isinstance(pointer, Path) or output is not None):
+            raise ValueError("Event streams require a file path and cannot be copied to a log.")
+        self._event_stream = event_stream
 
         self._pointer_path: Path | None = None
         self._pointer_text: TextIOBase | None = None
@@ -109,7 +114,7 @@ class Tailer:
 
         if not self._read_task or self._read_task.done():
             self._read_task = asyncio.create_task(self._reader_loop())
-        if not self._log_clear_task or self._log_clear_task.done():
+        if not self._event_stream and (not self._log_clear_task or self._log_clear_task.done()):
             self._log_clear_task = asyncio.create_task(self._log_cleaner())
         self._running = True
 
@@ -282,6 +287,16 @@ class Tailer:
             for k in to_delete:
                 self._log.pop(k, None)
 
+    @staticmethod
+    def _read_event(reader: TextIOBase) -> str:
+        """An append can span writes, even through a UTF-8 character. Wait for the line terminator."""
+        position = reader.tell()
+        line = reader.readline()
+        if line and not line.endswith("\n"):
+            reader.seek(position)
+            return ""
+        return line
+
     async def _reader_loop(self, *, append_output: bool = False) -> None:
         stdout: TextIOBase | None = None
         if self.output:
@@ -312,7 +327,10 @@ class Tailer:
                         line = ""
 
                 elif self.reader:
-                    line = await run_blocking(self.reader.readline)
+                    if self._event_stream:
+                        line = await run_blocking(self._read_event, self.reader)
+                    else:
+                        line = await run_blocking(self.reader.readline)
 
                 if line is None:
                     await asyncio.sleep(0.1)
@@ -325,10 +343,11 @@ class Tailer:
                     continue
 
                 line = line.strip(" \r\n\t")
-                if not config.SILENT_DEBUG:
-                    log.debug(f"Tailer.{self._next_log_index}.{line=}")
-                self._log[self._next_log_index] = line
-                self._next_log_index += 1
+                if not self._event_stream:
+                    if not config.SILENT_DEBUG:
+                        log.debug(f"Tailer.{self._next_log_index}.{line=}")
+                    self._log[self._next_log_index] = line
+                    self._next_log_index += 1
 
                 if stdout and stdout.writable():
                     stdout.write(f"{line}\n")

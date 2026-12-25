@@ -111,13 +111,6 @@ class ConfigDeleted(ConfigModel):
     settings_warning: str | None = None
 
 
-class FactorioGenerationRevision(ConfigModel):
-    """Both map files belong to the same Generation form."""
-
-    map_settings: ConfigRevision
-    map_gen_settings: ConfigRevision
-
-
 class NodeFactorioModSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 

@@ -7,7 +7,6 @@ import unittest
 from calendar import Day
 from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +24,6 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from nicegui.elements.link import Link
 from nicegui.elements.upload_files import FileUpload, SmallFileUpload
 from nicegui.props import Props
-from pydantic import JsonValue
 from starlette.responses import Response
 from starlette.types import Message
 from yarl import URL
@@ -214,11 +212,6 @@ from web_dash.app_page import (
     _MinecraftRecipeEditorOperation,
     _MinecraftRecipeEditorSelection,
     _MinecraftRecipeEditorState,
-)
-from web_dash.app_page_factorio import (
-    _ENEMY_EXPANSION_SETTINGS,
-    _FactorioAutoplaceInputs,
-    ModWebAppPageFactorioMixin,
 )
 from web_dash.app_properties import title_font_style, title_fonts
 from web_dash.app_runtime import AppRuntimeToolbar
@@ -485,65 +478,6 @@ class _FakeTabbedSectionUi:
 
 
 class ModWebTests(unittest.TestCase):
-    def test_factorio_generation_edits_preserve_mod_fields_and_loaded_values(self) -> None:
-        generation: dict[str, JsonValue] = {
-            "property_expression_names": {"elevation": "old", "mod:noise": "custom"},
-            "autoplace_controls": {"mod-ore": {"size": 2, "custom": [True, None]}},
-        }
-        settings: dict[str, JsonValue] = {"pollution": {"enabled": True, "mod": {"radius": 4}}}
-        snapshot = deepcopy((generation, settings))
-        inputs = {
-            key: SimpleNamespace(value="")
-            for key in ("seed", "width", "height", "starting_area", "moisture_scale", "moisture_bias", "aux_scale", "aux_bias")
-        }
-        inputs.update(
-            map_type=SimpleNamespace(value="new"),
-            peaceful_mode=SimpleNamespace(value=False),
-            no_enemies_mode=SimpleNamespace(value=False),
-        )
-
-        edited, world = ModWebAppPageFactorioMixin._factorio_generation_settings_from_form(
-            initial_map_gen_settings=generation,
-            initial_map_settings=settings,
-            general_inputs=inputs,
-            control_inputs={"mod-ore": _FactorioAutoplaceInputs(enabled=Mock(value=True), fields={"size": Mock(value="3")})},
-            map_setting_number_inputs={},
-            map_setting_toggle_inputs={("pollution", "enabled"): Mock(value=False)},
-        )
-
-        self.assertEqual((generation, settings), snapshot)
-        self.assertEqual(edited["property_expression_names"], {"elevation": "new", "mod:noise": "custom"})
-        self.assertEqual(edited["autoplace_controls"], {"mod-ore": {"size": 3, "custom": [True, None]}})
-        self.assertEqual(world, {"pollution": {"enabled": False, "mod": {"radius": 4}}})
-
-    def test_factorio_cooldowns_display_minutes_and_save_as_ticks(self) -> None:
-        cooldowns = {
-            specification.field: specification
-            for specification in _ENEMY_EXPANSION_SETTINGS
-            if specification.field.endswith("expansion_cooldown")
-        }
-        minimum = cooldowns["min_expansion_cooldown"]
-        maximum = cooldowns["max_expansion_cooldown"]
-
-        self.assertEqual(
-            ModWebAppPageFactorioMixin._factorio_map_setting_display_label(minimum),
-            "Minimum cooldown (minutes)",
-        )
-        self.assertEqual(
-            ModWebAppPageFactorioMixin._factorio_map_setting_display_value(minimum, 1_440),
-            0.4,
-        )
-        self.assertEqual(
-            ModWebAppPageFactorioMixin._factorio_map_setting_display_value(maximum, 216_000),
-            60,
-        )
-        self.assertEqual(
-            ModWebAppPageFactorioMixin._factorio_map_setting_input_value(minimum, SimpleNamespace(value="0.4")),
-            1_440,
-        )
-        with self.assertRaisesRegex(ValueError, "whole number of Factorio ticks"):
-            ModWebAppPageFactorioMixin._factorio_map_setting_input_value(minimum, SimpleNamespace(value="0.0001"))
-
     def test_portal_recovery_script_targets_health_endpoint(self) -> None:
         script = ModWebService._portal_recovery_head_html()
 
@@ -15477,40 +15411,6 @@ class ModWebTests(unittest.TestCase):
             [tab.icon for tab in tabs],
             ["extension", "description", "tune", "save", "terminal"],
         )
-
-    def test_page_tabs_include_factorio_generation_only_on_detail_pages(self) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki",
-            app_name="factorio_alpha",
-            app_friendly="Factorio Alpha",
-            app_color_hex="#DC6B0F",
-            app_scope="factorio",
-            supports_configs=False,
-            config_read_level=Power_Level.sudo,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="factorio_alpha",
-                app_friendly="Factorio Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-            console_actions=None,
-            mods=self._mod_list(),
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-        )
-
-        tabs = service._page_tabs(model)
-        generation_tab = next(tab for tab in tabs if tab.tab_id == "generation")
-
-        self.assertEqual([tab.tab_id for tab in tabs], ["mods", "generation"])
-        self.assertEqual(generation_tab.icon, "public")
 
     def test_page_tabs_include_hidden_minecraft_recipes_when_enabled_kubejs_exists(
         self,

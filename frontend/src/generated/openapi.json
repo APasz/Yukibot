@@ -6056,6 +6056,470 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/factorio/generation": {
+      "get": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "State",
+        "operationId": "workspace_generation",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Save",
+        "operationId": "workspace_save_generation",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/map-exchange-string": {
+      "get": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Export",
+        "operationId": "workspace_export_map_exchange",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapExchangeString"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Preview Exchange",
+        "operationId": "workspace_preview_map_exchange",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapExchangeImport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/map-exchange-string/export": {
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Export Live",
+        "operationId": "workspace_export_live_map_exchange",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapExchangeConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapExchangeString"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/running-world": {
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Preview Running World",
+        "operationId": "workspace_preview_running_world",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapExchangeSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/repair": {
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Preview Repair",
+        "operationId": "workspace_preview_generation_repair",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/apply": {
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Apply",
+        "operationId": "workspace_apply_generation",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/names": {
       "get": {
         "tags": [
@@ -9420,6 +9884,27 @@
         ],
         "title": "ConsoleResult"
       },
+      "ControlCategory": {
+        "type": "string",
+        "enum": [
+          "resources",
+          "terrain",
+          "cliffs",
+          "enemy"
+        ]
+      },
+      "ControlField": {
+        "type": "string",
+        "enum": [
+          "frequency",
+          "size",
+          "richness"
+        ]
+      },
+      "ControlValue": {
+        "type": "number",
+        "minimum": 0.0
+      },
       "Country": {
         "type": "string",
         "enum": [
@@ -10139,6 +10624,9 @@
           }
         }
       },
+      "ExchangeText": {
+        "type": "string"
+      },
       "FactorioCredentialKind": {
         "type": "string",
         "enum": [
@@ -10230,6 +10718,41 @@
           "kind"
         ],
         "title": "FactorioCredentialReference"
+      },
+      "FactorioGenerationRevision": {
+        "properties": {
+          "map_settings": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Map Settings"
+          },
+          "map_gen_settings": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Map Gen Settings"
+          },
+          "map_settings_example": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Map Settings Example"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_settings",
+          "map_gen_settings",
+          "map_settings_example"
+        ],
+        "title": "FactorioGenerationRevision",
+        "description": "Both map files and the installed defaults used for resets and repairs."
       },
       "FailedProbe": {
         "properties": {
@@ -10355,6 +10878,559 @@
           "phase"
         ],
         "title": "FrontendFailurePreview"
+      },
+      "GenerationApply": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/FactorioGenerationRevision"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Preview Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "preview_id"
+        ],
+        "title": "GenerationApply"
+      },
+      "GenerationControl": {
+        "properties": {
+          "planet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planet"
+          },
+          "category": {
+            "$ref": "#/components/schemas/ControlCategory"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ControlValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ControlField"
+            },
+            "type": "object",
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "planet",
+          "category",
+          "configured",
+          "label",
+          "enabled",
+          "values"
+        ],
+        "title": "GenerationControl"
+      },
+      "GenerationControlEdit": {
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ControlValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ControlField"
+            },
+            "type": "object",
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "GenerationControlEdit"
+      },
+      "GenerationFiles": {
+        "properties": {
+          "map_gen_settings": {
+            "type": "string",
+            "title": "Map Gen Settings"
+          },
+          "map_settings": {
+            "type": "string",
+            "title": "Map Settings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_gen_settings",
+          "map_settings"
+        ],
+        "title": "GenerationFiles",
+        "description": "Exact file text for reviewing replacements, including unrecognised mod data."
+      },
+      "GenerationForm": {
+        "properties": {
+          "missing_world_settings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing World Settings"
+          },
+          "numbers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GenerationNumber"
+            },
+            "type": "object",
+            "title": "Numbers"
+          },
+          "toggles": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GenerationToggle"
+            },
+            "type": "object",
+            "title": "Toggles"
+          },
+          "elevation": {
+            "type": "string",
+            "title": "Elevation"
+          },
+          "elevation_choices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Elevation Choices"
+          },
+          "controls": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GenerationControl"
+            },
+            "type": "object",
+            "title": "Controls"
+          },
+          "control_ranges": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GenerationRange"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ControlField"
+            },
+            "type": "object",
+            "title": "Control Ranges"
+          },
+          "control_labels": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "$ref": "#/components/schemas/ControlField"
+              },
+              "type": "object"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ControlCategory"
+            },
+            "type": "object",
+            "title": "Control Labels"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "missing_world_settings",
+          "numbers",
+          "toggles",
+          "elevation",
+          "elevation_choices",
+          "controls",
+          "control_ranges",
+          "control_labels"
+        ],
+        "title": "GenerationForm"
+      },
+      "GenerationNumber": {
+        "properties": {
+          "minimum": {
+            "type": "number",
+            "title": "Minimum"
+          },
+          "maximum": {
+            "type": "number",
+            "title": "Maximum"
+          },
+          "step": {
+            "type": "number",
+            "title": "Step"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          },
+          "group": {
+            "type": "string",
+            "title": "Group"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GenerationNumberKind"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenerationValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expression": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expression"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "minimum",
+          "maximum",
+          "step",
+          "default",
+          "group",
+          "label",
+          "kind"
+        ],
+        "title": "GenerationNumber"
+      },
+      "GenerationNumberKind": {
+        "type": "string",
+        "enum": [
+          "integer",
+          "number",
+          "minutes",
+          "scale",
+          "bias"
+        ]
+      },
+      "GenerationPreview": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/FactorioGenerationRevision"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Preview Id"
+          },
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PreviewSource"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "before": {
+            "$ref": "#/components/schemas/GenerationFiles"
+          },
+          "after": {
+            "$ref": "#/components/schemas/GenerationFiles"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "preview_id",
+          "app_name",
+          "source",
+          "expires_at",
+          "before",
+          "after"
+        ],
+        "title": "GenerationPreview"
+      },
+      "GenerationRange": {
+        "properties": {
+          "minimum": {
+            "type": "number",
+            "title": "Minimum"
+          },
+          "maximum": {
+            "type": "number",
+            "title": "Maximum"
+          },
+          "step": {
+            "type": "number",
+            "title": "Step"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "minimum",
+          "maximum",
+          "step",
+          "default"
+        ],
+        "title": "GenerationRange",
+        "description": "Display units and slider bounds. Loaded values are never clamped."
+      },
+      "GenerationSelection": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/FactorioGenerationRevision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "GenerationSelection"
+      },
+      "GenerationState": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "space_age_enabled": {
+            "type": "boolean",
+            "title": "Space Age Enabled"
+          },
+          "map_exchange_available": {
+            "type": "boolean",
+            "title": "Map Exchange Available"
+          },
+          "offline_parser_available": {
+            "type": "boolean",
+            "title": "Offline Parser Available"
+          },
+          "running_world_mapgen_available": {
+            "type": "boolean",
+            "title": "Running World Mapgen Available"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactorioGenerationRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenerationForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "load_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_name",
+          "space_age_enabled",
+          "map_exchange_available",
+          "offline_parser_available",
+          "running_world_mapgen_available",
+          "revision",
+          "form",
+          "load_error"
+        ],
+        "title": "GenerationState"
+      },
+      "GenerationToggle": {
+        "properties": {
+          "group": {
+            "type": "string",
+            "title": "Group"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "value": {
+            "type": "boolean",
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group",
+          "label",
+          "value"
+        ],
+        "title": "GenerationToggle"
+      },
+      "GenerationUpdate": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/FactorioGenerationRevision"
+          },
+          "numbers": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/GenerationValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Numbers"
+          },
+          "toggles": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Toggles"
+          },
+          "elevation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elevation"
+          },
+          "controls": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GenerationControlEdit"
+            },
+            "type": "object",
+            "title": "Controls"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "GenerationUpdate",
+        "description": "Only supplied keys change. Null numbers reset to game defaults."
+      },
+      "GenerationValue": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ]
       },
       "GitMirrorRequest": {
         "properties": {
@@ -11615,6 +12691,72 @@
           "z"
         ],
         "title": "MapCoordinate"
+      },
+      "MapExchangeConsent": {
+        "properties": {
+          "allow_disabling_achievements": {
+            "type": "boolean",
+            "title": "Allow Disabling Achievements",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MapExchangeConsent",
+        "description": "Allow console Lua for this request only. The online-player gate still applies."
+      },
+      "MapExchangeImport": {
+        "properties": {
+          "map_exchange_string": {
+            "$ref": "#/components/schemas/ExchangeText"
+          },
+          "allow_disabling_achievements": {
+            "type": "boolean",
+            "title": "Allow Disabling Achievements",
+            "default": false
+          },
+          "revision": {
+            "$ref": "#/components/schemas/FactorioGenerationRevision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_exchange_string",
+          "revision"
+        ],
+        "title": "MapExchangeImport"
+      },
+      "MapExchangeSelection": {
+        "properties": {
+          "allow_disabling_achievements": {
+            "type": "boolean",
+            "title": "Allow Disabling Achievements",
+            "default": false
+          },
+          "revision": {
+            "$ref": "#/components/schemas/FactorioGenerationRevision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "MapExchangeSelection"
+      },
+      "MapExchangeString": {
+        "properties": {
+          "map_exchange_string": {
+            "$ref": "#/components/schemas/ExchangeText"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_exchange_string"
+        ],
+        "title": "MapExchangeString"
       },
       "MapIndexedTile": {
         "properties": {
@@ -17902,6 +19044,14 @@
           "file_count"
         ],
         "title": "PlayerProfile"
+      },
+      "PreviewSource": {
+        "type": "string",
+        "enum": [
+          "exchange",
+          "running-world",
+          "repair"
+        ]
       },
       "ProfileBackend": {
         "type": "string",

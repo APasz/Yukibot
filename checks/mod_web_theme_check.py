@@ -151,7 +151,6 @@ class ModWebThemeTests(unittest.TestCase):
             r"(?s)@media \(prefers-reduced-motion: reduce\) \{.*?"
             r"animation-duration: 0\.01ms !important;",
         )
-        self.assertIn("font-variant-numeric: tabular-nums;", css)
         self.assertIn("mod-app-hero-border-starting 1.35s ease-in-out infinite", css)
         self.assertIn("mod-app-hero-border-running 2.4s ease-in-out infinite", css)
         self.assertIn("height: 3px;", css)
@@ -572,56 +571,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertEqual(mod_web_badge_class("warn"), "mod-badge warn")
         self.assertEqual(mod_web_badge_class("grey"), "mod-badge grey")
 
-    def test_factorio_generator_styles_preserve_compact_contrast_and_responsive_tables(self) -> None:
-        css = DEFAULT_MOD_WEB_THEME.stylesheet()
-
-        self.assertIn(".mod-factorio-generator", css)
-        self.assertIn(".mod-factorio-titlebar", css)
-        self.assertRegex(css, r"(?s)\.mod-factorio-generator \{.*?width: 100% !important;.*?max-width: none !important;")
-        self.assertIn(".mod-factorio-header-actions", css)
-        self.assertIn(".mod-factorio-tabs-shell", css)
-        self.assertIn("overflow-x: auto;", css)
-        self.assertRegex(css, r"(?s)\.mod-factorio-panel \{.*?width: 100% !important;.*?max-width: none !important;")
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-factorio-control-table,\s*\.mod-factorio-option-group \{.*?display: block !important;.*?"
-            r"width: 100% !important;.*?max-width: none !important;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-factorio-advanced-grid \{.*?width: 100%;.*?grid-template-columns: minmax\(0, 1fr\);",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-factorio-control-table-cols-2 :is\(\.mod-factorio-control-header, "
-            r"\.mod-factorio-control-row\) \{.*?grid-template-columns: minmax\(12rem, 1\.2fr\) repeat\(2, minmax\(10rem, 1fr\)\);",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-factorio-range-value \{.*?width: 6rem;.*?min-width: 6rem;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-factorio-advanced-top-grid \{.*?grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);",
-        )
-        self.assertIn(".mod-factorio-control-row:has(.mod-factorio-control-enabled", css)
-        self.assertIn("pointer-events: none;", css)
-        self.assertIn(".mod-factorio-slider {", css)
-        self.assertIn("min-width: 2.75rem;", css)
-        self.assertIn(".mod-factorio-map-string-input textarea", css)
-        self.assertIn("min-height: 4.75rem !important;", css)
-        self.assertIn("resize: vertical !important;", css)
-        self.assertIn(".mod-factorio-save", css)
-        self.assertIn(".mod-factorio-running-world", css)
-        self.assertNotIn(".mod-factorio-footer", css)
-        self.assertNotIn(".mod-factorio-notice", css)
-        self.assertIn("color: #251604 !important;", css)
-        self.assertIn("background: #d97706 !important;", css)
-        self.assertIn(".mod-factorio-generator input[type=\"number\"]", css)
-        self.assertIn("::-webkit-inner-spin-button", css)
-        self.assertIn("::-webkit-outer-spin-button", css)
-        self.assertIn("-webkit-text-fill-color: #f4f4f5 !important;", css)
-
     def test_accent_chrome_uses_derived_accent_variables(self) -> None:
         stylesheet = MOD_WEB_THEME_STYLESHEET
 
@@ -657,11 +606,6 @@ class ModWebThemeTests(unittest.TestCase):
         stylesheet = MOD_WEB_THEME_STYLESHEET
 
         self.assertIn("--mod-control-foreground: #ffffff;", stylesheet)
-        self.assertRegex(
-            stylesheet,
-            r"(?s)\.mod-factorio-save \{.*?--mod-control-foreground: #251604;.*?"
-            r"background: #d97706 !important;",
-        )
         self.assertRegex(
             stylesheet,
             r"(?s):is\(\.q-btn, \.q-tab\) \{.*?"

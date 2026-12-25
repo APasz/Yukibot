@@ -18,7 +18,7 @@ from _file import atomic_create_bytes, atomic_write_bytes, atomic_write_files, h
 from _security import Power_Level
 from ._config_models import (
     MAX_CONFIG_FILE_BYTES, AppConfigFileKind, ConfigAction, ConfigDeleted, ConfigDocument, ConfigEntry, ConfigId,
-    ConfigRoot, ConfigRootId, ConfigRootMode, ConfigWrite,
+    ConfigRoot, ConfigRootId, ConfigRootMode, ConfigSelection, ConfigWrite,
 )
 from ._config_syntax import ConfigSyntax, config_syntax, validate_syntax
 from ._instances import AppInstanceStore
@@ -67,7 +67,7 @@ def _linked(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
-def _revision(path: Path, data: bytes) -> str:
+def config_revision(path: Path, data: bytes) -> str:
     # Two worlds can have identical relative paths and identical contents.
     digest = blake2b(key=_REVISION_KEY, digest_size=32)
     digest.update(os.fsencode(path))
@@ -298,7 +298,7 @@ class ConfigFiles:
         text, warning = root.display_content(text) if root.display_content else (text, None)
         return ConfigDocument(
             file=self._entry(root, relative, info or path.stat(follow_symlinks=False)), content=text,
-            revision=_revision(path, data), warning=warning, settings_warning=settings_warning,
+            revision=config_revision(path, data), warning=warning, settings_warning=settings_warning,
         )
 
     def _existing(
@@ -326,7 +326,7 @@ class ConfigFiles:
             data = read_config_bytes(path)
         except (FileNotFoundError, ValueError):
             raise ConfigChangedError("Config file is no longer available.") from None
-        if revision != _revision(path, data):
+        if revision != config_revision(path, data):
             raise ConfigChangedError("Config file changed. Reload before continuing.")
 
     def write(self, file_id: str, content: str, *, revision: str | None) -> ConfigDocument:
@@ -340,29 +340,44 @@ class ConfigFiles:
             raise ConfigChangedError("Config file is no longer available.") from None
         return self._document(root, path, relative, data, content, self._refresh(path))
 
-    def write_batch(self, updates: Sequence[ConfigWrite]) -> None:
-        """Validate the whole group, then check every reviewed file before replacing any."""
+    def write_batch(
+        self, updates: Sequence[ConfigSelection], *, before_replace: Callable[[], None] | None = None,
+    ) -> dict[str, str]:
+        """Check all selections at publication and stage only the supplied writes."""
         pending: dict[Path, bytes] = {}
+        reviewed: dict[Path, str] = {}
+        revisions: dict[str, str] = {}
         for update in updates:
             root, path, _ = self._existing(update.id, update.revision)
-            if path in pending:
+            if path in reviewed:
                 raise ValueError("Duplicate config destination.")
+            reviewed[path] = update.revision
+            if not isinstance(update, ConfigWrite):
+                revisions[update.id] = update.revision
+                continue
             # Batch staging reads originals for rollback before the final revision check.
             try:
                 _check_file(path)
             except (FileNotFoundError, ValueError):
                 raise ConfigChangedError("Config file is no longer available.") from None
-            pending[path] = root.encode(path, update.content)
+            data = root.encode(path, update.content)
+            revisions[update.id] = config_revision(path, data)
+            if revisions[update.id] != update.revision:
+                pending[path] = data
 
         def check_revisions() -> None:
-            for path, update in zip(pending, updates, strict=True):
-                self._check_revision(path, update.revision)
+            if before_replace is not None:
+                before_replace()
+            for path, revision in reviewed.items():
+                self._check_revision(path, revision)
 
         try:
             atomic_write_files(pending, before_replace=check_revisions)
         except FileNotFoundError:
             raise ConfigChangedError("Config file is no longer available.") from None
-        self._refresh(*pending)
+        if pending:
+            self._refresh(*pending)
+        return revisions
 
     def create(self, root_id: str, relative: str, content: str) -> ConfigDocument:
         root = self.root(root_id, writing=True)

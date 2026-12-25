@@ -102,8 +102,6 @@ from apps._config import (
 )
 from apps._node_api import NodeModUploadSource
 from apps.factorio.node_api import (
-    NodeFactorioGenerationState,
-    NodeFactorioMapExchangeString,
     NodeModDependencyEntry,
     NodeModDependencyResolutionResult,
     NodeModPortalResolveResult,
@@ -359,8 +357,6 @@ __all__: tuple[str, ...] = (
     "NodeConsoleStdoutSnapshot",
     "NodeConsoleStdoutStreamEvent",
     "NodeFontSourceSettingsMutationResult",
-    "NodeFactorioGenerationState",
-    "NodeFactorioMapExchangeString",
     "NodeFactorioModSettings",
     "NodeMinecraftRecipeMutationAction",
     "NodeMinecraftRecipeMutationResult",

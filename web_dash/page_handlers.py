@@ -25,7 +25,6 @@ from .runtime_imports import (
     NodeBlueprintList,
     ConfigCatalogue,
     NodeConsoleActionList,
-    NodeFactorioGenerationState,
     NodeFactorioModSettings,
     NodeModList,
     NodeModSummary,
@@ -101,8 +100,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         if requested_tab_id == "recipes" and app_scope == "minecraft":
             return requested_tab_id
         if requested_tab_id == "names" and app_entry.supports_mods and app_scope in NAMES_EDITOR_APP_SCOPES:
-            return requested_tab_id
-        if requested_tab_id == "generation" and app_scope == "factorio":
             return requested_tab_id
         if requested_tab_id in available_tab_ids:
             return requested_tab_id
@@ -329,20 +326,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 operation=lambda: self._remote_save_list_async(node, app_name, user),
             )
             loaded_model = replace(loaded_model, saves=saves)
-        elif (
-            normalized_tab_id == "generation"
-            and app_entry.scope == config.AppScopes.factorio.value
-            and self._user_has_level(user, Power_Level.sudo)
-        ):
-            factorio_generation = await self._safe_remote_optional_page_section(
-                node=node,
-                app_name=app_name,
-                section_label="Factorio generation settings",
-                fallback=None,
-                load_warnings=load_warnings,
-                operation=lambda: self._remote_factorio_generation_async(node, app_name, user),
-            )
-            loaded_model = replace(loaded_model, factorio_generation=factorio_generation)
         elif normalized_tab_id == "blueprints" and model.blueprints is not None:
             blueprints = await self._safe_remote_optional_page_section(
                 node=node,
@@ -477,20 +460,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 and active_tab_id == "configs"
                 else asyncio.sleep(0, result=None)
             )
-            factorio_generation_job = (
-                self._safe_remote_optional_page_section(
-                    node=node,
-                    app_name=app_name,
-                    section_label="Factorio generation settings",
-                    fallback=None,
-                    load_warnings=load_warnings,
-                    operation=lambda: self._remote_factorio_generation_async(node, app_name, user),
-                )
-                if app_entry.scope == config.AppScopes.factorio.value
-                and self._user_has_level(user, Power_Level.sudo)
-                and active_tab_id == "generation"
-                else asyncio.sleep(0, result=None)
-            )
             if app_entry.supports_mods:
                 empty_mods = self._empty_remote_mod_list(app_entry=app_entry, node=node)
                 load_mods = active_tab_id in {"mods", "recipes", "names"} or resolved_app_scope == "minecraft"
@@ -580,7 +549,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     settings_job,
                     console_actions_job,
                     factorio_mod_settings_job,
-                    factorio_generation_job,
                     self._remote_node_system_summary_or_none_async(
                         node,
                         user,
@@ -595,10 +563,9 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 settings = cast(NodeSettingList | None, remote_results[4])
                 console_actions = cast(NodeConsoleActionList | None, remote_results[5])
                 factorio_mod_settings = cast(NodeFactorioModSettings | None, remote_results[6])
-                factorio_generation = cast(NodeFactorioGenerationState | None, remote_results[7])
-                system_summary = cast(NodeSystemSummary | None, remote_results[8])
-                if remote_results[9] is not None:
-                    mods = replace(mods, app_stats=cast(NodeAppRuntimeSummary, remote_results[9]))
+                system_summary = cast(NodeSystemSummary | None, remote_results[7])
+                if remote_results[8] is not None:
+                    mods = replace(mods, app_stats=cast(NodeAppRuntimeSummary, remote_results[8]))
                 minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
                 minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
                 if resolved_app_scope == "minecraft" and active_tab_id == "recipes":
@@ -639,7 +606,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                             start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
                         ),
                         load_warnings=tuple(load_warnings),
-                        factorio_generation=factorio_generation,
                         factorio_mod_settings=factorio_mod_settings,
                         minecraft_recipes=minecraft_recipes,
                         minecraft_item_registry=minecraft_item_registry,
@@ -723,7 +689,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     settings_job,
                     console_actions_job,
                     factorio_mod_settings_job,
-                    factorio_generation_job,
                     self._remote_app_runtime_summary_async(node, app_name, user),
                     self._remote_node_system_summary_or_none_async(
                         node,
@@ -737,9 +702,8 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 settings = cast(NodeSettingList | None, remote_results[3])
                 console_actions = cast(NodeConsoleActionList | None, remote_results[4])
                 factorio_mod_settings = cast(NodeFactorioModSettings | None, remote_results[5])
-                factorio_generation = cast(NodeFactorioGenerationState | None, remote_results[6])
-                app_stats = cast(NodeAppRuntimeSummary | None, remote_results[7])
-                system_summary = cast(NodeSystemSummary | None, remote_results[8])
+                app_stats = cast(NodeAppRuntimeSummary | None, remote_results[6])
+                system_summary = cast(NodeSystemSummary | None, remote_results[7])
                 model = self._overview_page_model(
                     node=node,
                     page_data=AppPageData(
@@ -757,7 +721,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                             start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
                         ),
                         load_warnings=tuple(load_warnings),
-                        factorio_generation=factorio_generation,
                         factorio_mod_settings=factorio_mod_settings,
                     ),
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),

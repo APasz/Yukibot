@@ -39,15 +39,9 @@ from apps._config import (
     ModPageDiscovery,
     ModPlacement,
 )
-from apps._config_models import FactorioGenerationRevision, NodeFactorioModSettings
+from apps._config_models import NodeFactorioModSettings
 from apps._name_files import supports_name_groups
 from apps._steam import SteamGameServerLoginTokenStatus
-from apps.factorio.node_api import (
-    NodeFactorioGenerationState,
-    NodeFactorioGenerationUpdateRequest,
-    NodeFactorioMapExchangeImportRequest,
-    NodeFactorioMapExchangeString,
-)
 from apps._blueprint_files import BlueprintUploadPair
 from apps._blueprint_models import (
     NodeBlueprintList,
@@ -102,6 +96,7 @@ from .console import (
 from .console_routes import register_console_routes
 from .core_routes import register_core_routes
 from .downloads import NodeDownloadStore
+from .generation_routes import register_generation_routes
 from .name_routes import register_name_routes
 from .names import NodeNameService
 from .map_routes import register_map_routes
@@ -657,6 +652,10 @@ class NodeApiService:
             downloads=downloads,
         )
 
+        register_generation_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
+            manager=self._require_manager, invalidate=lambda name: self._invalidate_state_caches(app_name=name),
+        )
         register_name_routes(
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, names=self.names,
             downloads=downloads, api_prefix=_NODE_API_PREFIX,
@@ -1570,37 +1569,6 @@ class NodeApiService:
             actor_user_id=actor_user_id,
             placement=placement,
         )
-
-    def factorio_generation_state(self, *, app: App) -> NodeFactorioGenerationState:
-        return self._factorio.generation_state(app=app)
-
-    def update_factorio_generation(
-        self,
-        *,
-        app: App,
-        update: NodeFactorioGenerationUpdateRequest,
-    ) -> NodeFactorioGenerationState:
-        return self._factorio.update_generation(app=app, update=update)
-
-    async def import_factorio_map_exchange_string(
-        self,
-        *,
-        app: App,
-        import_request: NodeFactorioMapExchangeImportRequest,
-    ) -> NodeFactorioGenerationState:
-        return await self._factorio.import_map_exchange_string(
-            app=app, import_request=import_request
-        )
-
-    async def sync_factorio_generation_from_running_world(
-        self, *, app: App, revision: FactorioGenerationRevision,
-    ) -> NodeFactorioGenerationState:
-        return await self._factorio.sync_generation_from_running_world(app=app, revision=revision)
-
-    async def export_factorio_map_exchange_string(
-        self, *, app: App
-    ) -> NodeFactorioMapExchangeString:
-        return await self._factorio.export_map_exchange_string(app=app)
 
     def factorio_mod_settings_state(self, *, app: App) -> NodeFactorioModSettings:
         return self._factorio.mod_settings_state(app=app)

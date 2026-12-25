@@ -6,20 +6,14 @@ import logging
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from _audit import audit_log
-from _api_forms import PrivateFormRoute
-from apps.factorio import FACTORIO_GENERATION_ACCESS_LEVEL
 from apps._app import App
 from apps.factorio.node_api import (
     FACTORIO_MOD_SETTINGS_ACCESS_LEVEL,
     FactorioNodeApiService,
-    NodeFactorioGenerationEdit,
-    NodeFactorioGenerationState,
-    NodeFactorioGenerationUpdateRequest,
-    NodeFactorioMapExchangeImportRequest,
 )
 from .saves import require_download
 from .storage_service import NodeStorageService
@@ -58,144 +52,6 @@ def register_storage_routes(
         app = resolve_app(app_name)
         await auth.require_actor_level(context, FACTORIO_MOD_SETTINGS_ACCESS_LEVEL)
         return factorio.mod_settings_state(app=app).model_dump(mode="json")
-
-    generation = APIRouter(prefix=f"{api_prefix}/apps/{{app_name}}/factorio/generation", route_class=PrivateFormRoute)
-
-    @generation.get("")
-    async def _factorio_generation_state(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> NodeFactorioGenerationState:
-        traffic_log.info("Node API Factorio generation state request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_READ,),
-        )
-        app = resolve_app(app_name)
-        await auth.require_actor_level(context, FACTORIO_GENERATION_ACCESS_LEVEL)
-        return factorio.generation_state(app=app)
-
-    @generation.post("")
-    async def _update_factorio_generation(
-        app_name: str,
-        payload: NodeFactorioGenerationUpdateRequest,
-        request: Request,
-        access_token: str | None = None,
-    ) -> NodeFactorioGenerationState:
-        traffic_log.info("Node API Factorio generation update request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-        )
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            FACTORIO_GENERATION_ACCESS_LEVEL,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = factorio.update_generation(
-            app=app,
-            update=payload,
-        )
-        audit_log(
-            "factorio.generation_updated",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            required_level=FACTORIO_GENERATION_ACCESS_LEVEL.name,
-        )
-        return result
-
-    @generation.post("/map-exchange-string")
-    async def _import_factorio_map_exchange_string(
-        app_name: str,
-        payload: NodeFactorioMapExchangeImportRequest,
-        request: Request,
-        access_token: str | None = None,
-    ) -> NodeFactorioGenerationState:
-        traffic_log.info("Node API Factorio map exchange import request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-        )
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            FACTORIO_GENERATION_ACCESS_LEVEL,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await factorio.import_map_exchange_string(
-            app=app,
-            import_request=payload,
-        )
-        audit_log(
-            "factorio.map_exchange_imported",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            required_level=FACTORIO_GENERATION_ACCESS_LEVEL.name,
-        )
-        return result
-
-    @generation.get("/map-exchange-string")
-    async def _export_factorio_map_exchange_string(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API Factorio map exchange export request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_READ,),
-        )
-        app = resolve_app(app_name)
-        await auth.require_actor_level(context, FACTORIO_GENERATION_ACCESS_LEVEL)
-        return (await factorio.export_map_exchange_string(app=app)).to_mapping()
-
-    @generation.post("/running-world")
-    async def _sync_factorio_generation_from_running_world(
-        app_name: str,
-        payload: NodeFactorioGenerationEdit,
-        request: Request,
-        access_token: str | None = None,
-    ) -> NodeFactorioGenerationState:
-        traffic_log.info(
-            "Node API Factorio running-world generation sync request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-        )
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            FACTORIO_GENERATION_ACCESS_LEVEL,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await factorio.sync_generation_from_running_world(app=app, revision=payload.revision)
-        audit_log(
-            "factorio.running_world_generation_synced",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            required_level=FACTORIO_GENERATION_ACCESS_LEVEL.name,
-        )
-        return result
-
-    nicegui_app.include_router(generation)
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings/download")
     async def _download_factorio_mod_settings(

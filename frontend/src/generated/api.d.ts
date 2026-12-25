@@ -1919,6 +1919,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/factorio/generation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** State */
+        get: operations["workspace_generation"];
+        put?: never;
+        /** Save */
+        post: operations["workspace_save_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/map-exchange-string": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export */
+        get: operations["workspace_export_map_exchange"];
+        put?: never;
+        /** Preview Exchange */
+        post: operations["workspace_preview_map_exchange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/map-exchange-string/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export Live */
+        post: operations["workspace_export_live_map_exchange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/running-world": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Running World */
+        post: operations["workspace_preview_running_world"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Repair */
+        post: operations["workspace_preview_generation_repair"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/factorio/generation/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply */
+        post: operations["workspace_apply_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/names": {
         parameters: {
             query?: never;
@@ -3055,6 +3159,11 @@ export interface components {
             /** Source Label */
             source_label: string | null;
         };
+        /** @enum {string} */
+        ControlCategory: "resources" | "terrain" | "cliffs" | "enemy";
+        /** @enum {string} */
+        ControlField: "frequency" | "size" | "richness";
+        ControlValue: number;
         /**
          * Country
          * @enum {string}
@@ -3310,6 +3419,7 @@ export interface components {
             kind: "status";
         };
         ErrorPreview: components["schemas"]["ErrorPagePreview"] | components["schemas"]["SignInPagePreview"] | components["schemas"]["FrontendFailurePreview"];
+        ExchangeText: string;
         /** @enum {string} */
         FactorioCredentialKind: "factorio_token" | "factorio_password";
         /** FactorioCredentialNode */
@@ -3337,6 +3447,18 @@ export interface components {
             /** App Name */
             app_name: string;
             kind: components["schemas"]["FactorioCredentialKind"];
+        };
+        /**
+         * FactorioGenerationRevision
+         * @description Both map files and the installed defaults used for resets and repairs.
+         */
+        FactorioGenerationRevision: {
+            /** Map Settings */
+            map_settings: string;
+            /** Map Gen Settings */
+            map_gen_settings: string;
+            /** Map Settings Example */
+            map_settings_example: string | null;
         };
         /** FailedProbe */
         FailedProbe: {
@@ -3388,6 +3510,185 @@ export interface components {
              */
             kind: "frontend";
         };
+        /** GenerationApply */
+        GenerationApply: {
+            revision: components["schemas"]["FactorioGenerationRevision"];
+            /** Preview Id */
+            preview_id: string;
+        };
+        /** GenerationControl */
+        GenerationControl: {
+            /** Planet */
+            planet: string | null;
+            category: components["schemas"]["ControlCategory"];
+            /** Configured */
+            configured: boolean;
+            /** Label */
+            label: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Values */
+            values: {
+                [key: string]: components["schemas"]["ControlValue"] | null;
+            };
+        };
+        /** GenerationControlEdit */
+        GenerationControlEdit: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Values */
+            values?: {
+                [key: string]: components["schemas"]["ControlValue"] | null;
+            };
+        };
+        /**
+         * GenerationFiles
+         * @description Exact file text for reviewing replacements, including unrecognised mod data.
+         */
+        GenerationFiles: {
+            /** Map Gen Settings */
+            map_gen_settings: string;
+            /** Map Settings */
+            map_settings: string;
+        };
+        /** GenerationForm */
+        GenerationForm: {
+            /** Missing World Settings */
+            missing_world_settings: string[];
+            /** Numbers */
+            numbers: {
+                [key: string]: components["schemas"]["GenerationNumber"];
+            };
+            /** Toggles */
+            toggles: {
+                [key: string]: components["schemas"]["GenerationToggle"];
+            };
+            /** Elevation */
+            elevation: string;
+            /** Elevation Choices */
+            elevation_choices: {
+                [key: string]: string;
+            };
+            /** Controls */
+            controls: {
+                [key: string]: components["schemas"]["GenerationControl"];
+            };
+            /** Control Ranges */
+            control_ranges: {
+                [key: string]: components["schemas"]["GenerationRange"];
+            };
+            /** Control Labels */
+            control_labels: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+        };
+        /** GenerationNumber */
+        GenerationNumber: {
+            /** Minimum */
+            minimum: number;
+            /** Maximum */
+            maximum: number;
+            /** Step */
+            step: number;
+            /** Default */
+            default: number | null;
+            /** Group */
+            group: string;
+            /** Label */
+            label: string;
+            kind: components["schemas"]["GenerationNumberKind"];
+            /** Hint */
+            hint?: string | null;
+            value?: components["schemas"]["GenerationValue"] | null;
+            /** Expression */
+            expression?: string | null;
+        };
+        /** @enum {string} */
+        GenerationNumberKind: "integer" | "number" | "minutes" | "scale" | "bias";
+        /** GenerationPreview */
+        GenerationPreview: {
+            revision: components["schemas"]["FactorioGenerationRevision"];
+            /** Preview Id */
+            preview_id: string;
+            /** App Name */
+            app_name: string;
+            source: components["schemas"]["PreviewSource"];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            before: components["schemas"]["GenerationFiles"];
+            after: components["schemas"]["GenerationFiles"];
+        };
+        /**
+         * GenerationRange
+         * @description Display units and slider bounds. Loaded values are never clamped.
+         */
+        GenerationRange: {
+            /** Minimum */
+            minimum: number;
+            /** Maximum */
+            maximum: number;
+            /** Step */
+            step: number;
+            /** Default */
+            default: number | null;
+        };
+        /** GenerationSelection */
+        GenerationSelection: {
+            revision: components["schemas"]["FactorioGenerationRevision"];
+        };
+        /** GenerationState */
+        GenerationState: {
+            /** App Name */
+            app_name: string;
+            /** Space Age Enabled */
+            space_age_enabled: boolean;
+            /** Map Exchange Available */
+            map_exchange_available: boolean;
+            /** Offline Parser Available */
+            offline_parser_available: boolean;
+            /** Running World Mapgen Available */
+            running_world_mapgen_available: boolean;
+            revision: components["schemas"]["FactorioGenerationRevision"] | null;
+            form: components["schemas"]["GenerationForm"] | null;
+            /** Load Error */
+            load_error: string | null;
+        };
+        /** GenerationToggle */
+        GenerationToggle: {
+            /** Group */
+            group: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value: boolean;
+        };
+        /**
+         * GenerationUpdate
+         * @description Only supplied keys change. Null numbers reset to game defaults.
+         */
+        GenerationUpdate: {
+            revision: components["schemas"]["FactorioGenerationRevision"];
+            /** Numbers */
+            numbers?: {
+                [key: string]: components["schemas"]["GenerationValue"] | null;
+            };
+            /** Toggles */
+            toggles?: {
+                [key: string]: boolean;
+            };
+            /** Elevation */
+            elevation?: string | null;
+            /** Controls */
+            controls?: {
+                [key: string]: components["schemas"]["GenerationControlEdit"];
+            };
+        };
+        GenerationValue: number;
         /** GitMirrorRequest */
         GitMirrorRequest: {
             /** Project Id */
@@ -3786,6 +4087,40 @@ export interface components {
             x: number;
             /** Z */
             z: number;
+        };
+        /**
+         * MapExchangeConsent
+         * @description Allow console Lua for this request only. The online-player gate still applies.
+         */
+        MapExchangeConsent: {
+            /**
+             * Allow Disabling Achievements
+             * @default false
+             */
+            allow_disabling_achievements: boolean;
+        };
+        /** MapExchangeImport */
+        MapExchangeImport: {
+            map_exchange_string: components["schemas"]["ExchangeText"];
+            /**
+             * Allow Disabling Achievements
+             * @default false
+             */
+            allow_disabling_achievements: boolean;
+            revision: components["schemas"]["FactorioGenerationRevision"];
+        };
+        /** MapExchangeSelection */
+        MapExchangeSelection: {
+            /**
+             * Allow Disabling Achievements
+             * @default false
+             */
+            allow_disabling_achievements: boolean;
+            revision: components["schemas"]["FactorioGenerationRevision"];
+        };
+        /** MapExchangeString */
+        MapExchangeString: {
+            map_exchange_string: components["schemas"]["ExchangeText"];
         };
         /** MapIndexedTile */
         MapIndexedTile: {
@@ -5904,6 +6239,8 @@ export interface components {
              */
             ul_repair_only: boolean;
         };
+        /** @enum {string} */
+        PreviewSource: "exchange" | "running-world" | "repair";
         /** @enum {string} */
         ProfileBackend: "Steam" | "EOS";
         /** ProfileConflict */
@@ -11212,6 +11549,286 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeBlueprintMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_save_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerationUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_export_map_exchange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapExchangeString"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_preview_map_exchange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapExchangeImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_export_live_map_exchange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapExchangeConsent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapExchangeString"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_preview_running_world: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapExchangeSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_preview_generation_repair: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerationSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_apply_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerationApply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationState"];
                 };
             };
             /** @description Validation Error */

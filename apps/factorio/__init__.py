@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import contextlib
 import hashlib
 import json
@@ -68,6 +67,7 @@ from apps._config_models import AppConfigFileKind, ConfigRootMode
 from apps._config_syntax import settings_json_object
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleExecutor, ConsoleResponseSource
+from apps._generation_models import normalise_factorio_map_exchange_string
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import AppInstallInput, FACTORIO_DEFAULT_SAVE_FILE
 from apps._mod import Mod, humanise_mod_identifier
@@ -118,6 +118,10 @@ from relay_notices import (
     render_notice_text,
 )
 
+from apps.factorio.map_exchange import (
+    ExchangeCommand, FactorioMapExchangeData, MapExchangeConsentRequired, MapSnapshot, bridge_commands, bridge_result,
+    exchange_object, parse_offline,
+)
 from apps.factorio.releases import (
     _FACTORIO_PLATFORM_BUILDS,
     _json_object,
@@ -172,9 +176,6 @@ _FACTORIO_CONFIG_FILENAMES: tuple[str, ...] = (
     "map-settings.json",
     "map-gen-settings.json",
 )
-_FACTORIO_MAP_EXCHANGE_MAX_LENGTH = 262_144
-_FACTORIO_MAP_EXCHANGE_OUTPUT_FILENAME = "yukibot-map-exchange-settings.json"
-_FACTORIO_MAP_EXCHANGE_STRING_OUTPUT_FILENAME = "yukibot-map-exchange-string.txt"
 _FACTORIO_STOP_SAVE_GRACE_SECONDS = 1.0
 _FACTORIO_GRACEFUL_STOP_TIMEOUT_SECONDS = 30.0
 _FACTORIO_RESEARCH_FINISHED_RE: Pattern[str] = re.compile(r"\[RESEARCH FINISHED\]\s+(?P<research>.+)$", re.IGNORECASE)
@@ -208,26 +209,6 @@ _FACTORIO_LINE_MATCHER = Callable[[str], Awaitable[None]]
 _FactorioSettingValue = TypeVar("_FactorioSettingValue", str, bool, int)
 FactorioRconCommand: TypeAlias = str | dict[str, str]
 FactorioRconResponse: TypeAlias = str | dict[str, str | None] | None
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioMapExchangeData:
-    map_gen_settings: dict[str, object]
-    map_settings: dict[str, object]
-
-
-def normalise_factorio_map_exchange_string(raw_value: str) -> str:
-    normalised = "".join(raw_value.split())
-    if not normalised.startswith(">>>") or not normalised.endswith("<<<"):
-        raise ValueError("Factorio map exchange strings must start with `>>>` and end with `<<<`.")
-    if len(normalised) < 7 or len(normalised) > _FACTORIO_MAP_EXCHANGE_MAX_LENGTH:
-        raise ValueError("Factorio map exchange string has an invalid length.")
-    encoded = normalised[3:-3]
-    try:
-        base64.b64decode(encoded, validate=True)
-    except ValueError as xcp:
-        raise ValueError("Factorio map exchange string is not valid base64 data.") from xcp
-    return normalised
 
 
 def _optional_factorio_metadata_text(
@@ -492,7 +473,7 @@ def factorio_config_path(directory: Path, filename: str) -> Path:
     return directory.absolute() / "data" / filename
 
 
-def _factorio_example_config_path(config_path: Path) -> Path:
+def factorio_example_config_path(config_path: Path) -> Path:
     if config_path.suffix != ".json":
         raise ValueError(f"Factorio config file must be JSON: {config_path}")
     return config_path.with_name(f"{config_path.stem}.example{config_path.suffix}")
@@ -504,7 +485,7 @@ def ensure_factorio_config_files(directory: Path) -> tuple[Path, ...]:
         config_path = factorio_config_path(directory, filename)
         if config_path.exists():
             continue
-        example_path = _factorio_example_config_path(config_path)
+        example_path = factorio_example_config_path(config_path)
         if not example_path.exists():
             continue
         config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1973,7 +1954,8 @@ class Factorio(App[App_Config]):
         self._tail_machers: set[_FACTORIO_LINE_MATCHER] = set()
         self._bridge_events_tail: Tailer | None = None
         self._bridge_tail_matchers: set[_FACTORIO_LINE_MATCHER] = set()
-        self._bridge_map_exchange_string: str | None = None
+        self._bridge_map_snapshot: MapSnapshot | None = None
+        self._bridge_commands: frozenset[str] | None = None
         self._map_exchange_lock = asyncio.Lock()
         self._startup_error: str | None = None
         self._players: Players = Players(self)
@@ -2064,64 +2046,72 @@ class Factorio(App[App_Config]):
                 raise FileExistsError(f"Cannot replace a Factorio save created during world generation: {filename}")
 
     @property
-    def _map_exchange_output_directory(self) -> Path:
-        return self.directory / "script-output"
+    def space_age_enabled(self) -> bool:
+        if not (self.directory / "data" / "space-age").is_dir():
+            return False
+        mods = FactorioModList.load(self.directory / "mods" / _FACTORIO_MOD_LIST)
+        return mods.state_for("space-age") is not False
 
-    async def import_map_exchange_string(self, raw_value: str) -> FactorioMapExchangeData:
-        map_exchange_string = normalise_factorio_map_exchange_string(raw_value)
-        output_path = self._map_exchange_output_directory / _FACTORIO_MAP_EXCHANGE_OUTPUT_FILENAME
-        lua_string = json.dumps(map_exchange_string)
-        lua_command = (
-            "/c helpers.write_file("
-            f"'{_FACTORIO_MAP_EXCHANGE_OUTPUT_FILENAME}', "
-            f"helpers.table_to_json(helpers.parse_map_exchange_string({lua_string})), false)"
-        )
+    async def _supports_exchange_command(self, command: ExchangeCommand) -> bool:
+        if not self.yuki_bridge_enabled:
+            return False
+        if self._bridge_commands is None:
+            response = await self.send_player_gated_rcon("/yuki capabilities", fail_when_gated=True)
+            self._bridge_commands = bridge_commands(response)
+        return command in self._bridge_commands
+
+    async def _exchange_lua(self, expression: str, *, allow_disabling_achievements: bool) -> str:
+        if not allow_disabling_achievements:
+            raise MapExchangeConsentRequired("Console Lua can disable achievements. Explicit confirmation is required.")
+        command = f"/silent-command rcon.print({expression})"
+        # A fresh world asks for the same command twice before enabling console Lua.
+        for _ in range(2):
+            response = await self.send_player_gated_rcon(command, fail_when_gated=True)
+            if response:
+                return response
+        raise RuntimeError("No map exchange response from Factorio.")
+
+    async def import_map_exchange_string(
+        self, raw_value: str, *, allow_disabling_achievements: bool = False,
+    ) -> FactorioMapExchangeData:
+        text = normalise_factorio_map_exchange_string(raw_value)
         async with self._map_exchange_lock:
-            if not self.check_running():
-                raise RuntimeError(f"{self.friendly} must be running to import a map exchange string.")
-            output_path.unlink(missing_ok=True)
-            response = await self._relay.send(lua_command)
-            if _factorio_command_failed(response):
-                raise ValueError(response or "Factorio rejected the map exchange string.")
-            try:
-                payload = _load_json_object(
-                    output_path.read_text(config.STR_ENCODE),
-                    label="Factorio map exchange output",
+            running = self.check_running()
+            snapshot = self._bridge_map_snapshot if running else None
+            if snapshot and snapshot.map_exchange_string == text and snapshot.exchange_settings is not None:
+                return snapshot.exchange_settings
+            if not running or await self._rcon_player_gate_block_reason() is not None:
+                return await parse_offline(self.directory, text)
+            if await self._supports_exchange_command("parse-map-exchange"):
+                response = await self.send_player_gated_rcon(f"/yuki parse-map-exchange {text}", fail_when_gated=True)
+                result = await run_blocking(bridge_result, response, "parse-map-exchange")
+            else:
+                response = await self._exchange_lua(
+                    f"helpers.table_to_json(helpers.parse_map_exchange_string({json.dumps(text)}))",
+                    allow_disabling_achievements=allow_disabling_achievements,
                 )
-            except OSError as xcp:
-                raise RuntimeError("Factorio did not produce map exchange settings output.") from xcp
-            finally:
-                output_path.unlink(missing_ok=True)
-        return FactorioMapExchangeData(
-            map_gen_settings=_json_object(
-                payload.get("map_gen_settings"),
-                label="Factorio map exchange map_gen_settings",
-            ),
-            map_settings=_json_object(
-                payload.get("map_settings"),
-                label="Factorio map exchange map_settings",
-            ),
-        )
+                result = await run_blocking(exchange_object, response)
+            return FactorioMapExchangeData.from_payload(result)
 
-    async def export_map_exchange_string(self) -> str:
-        output_path = self._map_exchange_output_directory / _FACTORIO_MAP_EXCHANGE_STRING_OUTPUT_FILENAME
-        lua_command = (
-            "/c helpers.write_file("
-            f"'{_FACTORIO_MAP_EXCHANGE_STRING_OUTPUT_FILENAME}', game.get_map_exchange_string(), false)"
-        )
+    async def export_map_exchange_string(self, *, allow_disabling_achievements: bool = False) -> str:
         async with self._map_exchange_lock:
             if not self.check_running():
-                raise RuntimeError(f"{self.friendly} must be running to export its map exchange string.")
-            output_path.unlink(missing_ok=True)
-            response = await self._relay.send(lua_command)
-            if _factorio_command_failed(response):
-                raise RuntimeError(response or "Factorio could not export the map exchange string.")
-            try:
-                return normalise_factorio_map_exchange_string(output_path.read_text(config.STR_ENCODE))
-            except OSError as xcp:
-                raise RuntimeError("Factorio did not produce a map exchange string.") from xcp
-            finally:
-                output_path.unlink(missing_ok=True)
+                raise RuntimeError(f"{self.friendly} must be running for map exchange export.")
+            if self._bridge_map_snapshot is not None:
+                return self._bridge_map_snapshot.map_exchange_string
+            if reason := await self._rcon_player_gate_block_reason():
+                raise RuntimeError(reason)
+            if await self._supports_exchange_command("map-exchange"):
+                response = await self.send_player_gated_rcon("/yuki map-exchange", fail_when_gated=True)
+                result = await run_blocking(bridge_result, response, "map-exchange")
+                # A new event may have arrived while the command was in flight.
+                if self._bridge_map_snapshot is None:
+                    self._bridge_map_snapshot = MapSnapshot.model_validate(result)
+                return self._bridge_map_snapshot.map_exchange_string
+            response = await self._exchange_lua(
+                "game.get_map_exchange_string()", allow_disabling_achievements=allow_disabling_achievements,
+            )
+            return normalise_factorio_map_exchange_string(response)
 
     async def running_map_exchange_string(self) -> str:
         if not self.check_running():
@@ -2130,12 +2120,11 @@ class Factorio(App[App_Config]):
             raise RuntimeError(
                 f"{self.friendly} requires {_FACTORIO_YUKI_BRIDGE_MOD_ID} 1.2.0 or newer to read running map settings."
             )
-        map_exchange_string = getattr(self, "_bridge_map_exchange_string", None)
-        if not isinstance(map_exchange_string, str):
+        if self._bridge_map_snapshot is None:
             raise RuntimeError(
                 f"{self.friendly} has not received a map generation snapshot from {_FACTORIO_YUKI_BRIDGE_MOD_ID}."
             )
-        return map_exchange_string
+        return self._bridge_map_snapshot.map_exchange_string
 
     async def post_init(self) -> None:
         await super().post_init()
@@ -2156,7 +2145,7 @@ class Factorio(App[App_Config]):
         mod_manager = self.mods
         if mod_manager is None:
             return False
-        for mod in mod_manager.list_mods():
+        for mod in mod_manager.list_mods(sort_by_added=False):
             if not isinstance(mod, Mod_Factorio):
                 continue
             if mod.factorio_mod_id.casefold() != _FACTORIO_YUKI_BRIDGE_MOD_ID:
@@ -2174,7 +2163,7 @@ class Factorio(App[App_Config]):
 
     @property
     def running_map_exchange_available(self) -> bool:
-        return self.yuki_bridge_enabled and isinstance(getattr(self, "_bridge_map_exchange_string", None), str)
+        return self.yuki_bridge_enabled and self._bridge_map_snapshot is not None
 
     @property
     def activity_providers(self) -> tuple[AppActivityProvider, ...]:
@@ -2331,6 +2320,8 @@ class Factorio(App[App_Config]):
             game_port=_factorio_game_port(self.cfg.join_port),
         )
 
+        self._bridge_map_snapshot = None
+        self._bridge_commands = None
         if self.yuki_bridge_enabled:
             self._reset_bridge_events_file()
 
@@ -2394,8 +2385,8 @@ class Factorio(App[App_Config]):
         return self.process is not None
 
     def _reset_bridge_events_file(self) -> None:
-        self._bridge_map_exchange_string = None
-        File_Utils.remove(self.bridge_events_path, silent=True, resolve=False)
+        # Never replay another save's events if the old stream cannot be removed.
+        self.bridge_events_path.unlink(missing_ok=True)
 
     async def _start_bridge_events_tail(self) -> None:
         if not self.yuki_bridge_enabled:
@@ -2403,7 +2394,7 @@ class Factorio(App[App_Config]):
         if self._bridge_events_tail is not None:
             return
         log.debug("%s Tailing: yuki bridge events", self.name)
-        self._bridge_events_tail = Tailer(self._startup_tail_ready, self.bridge_events_path)
+        self._bridge_events_tail = Tailer(self._startup_tail_ready, self.bridge_events_path, event_stream=True)
         await self._bridge_events_tail.start(self._bridge_tail_matchers)
 
     async def _stop_bridge_events_tail(self) -> None:
@@ -2834,7 +2825,7 @@ def _parse_factorio_bridge_event_payload(line: str, *, include_wrapped_event: bo
         return None
     try:
         payload = _optional_mapping(cast(object, json.loads(payload_text)))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     return payload
 
@@ -2966,9 +2957,10 @@ def _parse_factorio_bridge_evolution_snapshot(text: str) -> FactorioActivitySnap
     return _factorio_bridge_evolution_snapshot(payload)
 
 
-def _factorio_bridge_nauvis_map_exchange_string(payload: Mapping[str, object]) -> str | None:
-    if payload.get("kind") != "mapgen_snapshot":
-        return None
+def _factorio_bridge_map_snapshot(payload: Mapping[str, object]) -> MapSnapshot | None:
+    if "map_exchange_string" in payload or "exchange_settings" in payload:
+        return MapSnapshot.model_validate(payload)
+    # Bridges before 1.3 only published surface strings. Nauvis is the closest available match.
     raw_surfaces = payload.get("surfaces")
     if not isinstance(raw_surfaces, list):
         return None
@@ -2980,13 +2972,7 @@ def _factorio_bridge_nauvis_map_exchange_string(payload: Mapping[str, object]) -
         raw_surface_name = None if surface is None else surface.get("name")
         if not isinstance(raw_surface_name, str) or raw_surface_name.strip().casefold() != "nauvis":
             continue
-        raw_map_exchange_string = surface_entry.get("map_exchange_string")
-        if not isinstance(raw_map_exchange_string, str):
-            return None
-        try:
-            return normalise_factorio_map_exchange_string(raw_map_exchange_string)
-        except ValueError:
-            return None
+        return MapSnapshot.model_validate(surface_entry)
     return None
 
 
@@ -3240,11 +3226,13 @@ class Matchers:
                 self.app._activities.update_evolution_snapshot(snapshot)
             return
         if kind == "mapgen_snapshot":
-            map_exchange_string = _factorio_bridge_nauvis_map_exchange_string(payload)
-            if map_exchange_string is None:
-                log.warning("Ignoring invalid Yuki Bridge map generation snapshot: app=%s", self.app.name)
-                return
-            self.app._bridge_map_exchange_string = map_exchange_string
+            try:
+                snapshot = _factorio_bridge_map_snapshot(payload)
+            except ValueError:
+                snapshot = None
+            self.app._bridge_map_snapshot = snapshot
+            if snapshot is None:
+                log.warning("Invalid Yuki Bridge map generation snapshot: app=%s", self.app.name)
             return
         if kind == "research_finished":
             await self.match_research(line)

@@ -15,12 +15,17 @@ from _api_forms import require_multipart_upload
 from _async_utils import run_blocking
 from _security import BLUEPRINT_ACCESS, LOG_ACCESS, MAP_READ_ACCESS, Access_Control, Power_Level
 from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection, NodeBlueprintList, NodeBlueprintMutationResult
+from apps._generation_models import (
+    GENERATION_ROUTE, GenerationPath, GenerationPreview, GenerationSelection, GenerationState, MapExchangeConsent,
+    MapExchangeString,
+)
 from apps._mod_models import mod_capabilities_for_scope
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
 from apps._update_models import ReleaseRefresh, UpdateCatalogue, UpdateCommand, UpdateStarted
 from apps._logs import LogListing, LogPreview
+from apps.factorio import FACTORIO_GENERATION_ACCESS_LEVEL
 from apps.sevendays.node_api import SANDBOX_CODE_ROUTE
 from apps.sevendays.sandbox import SANDBOX_ACTION, SANDBOX_REFRESH_LEVEL
 from node_auth import NodeApiScope
@@ -58,7 +63,9 @@ from web_api.workspace_shell import (
 
 from .app_control_contracts import RuntimeState
 from .app_properties import node_request, title_font_style
-from .constants import CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
+from .constants import (
+    CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
+)
 from .links import mod_web_node_app_path, mod_web_node_chat_path
 from .node_access import HttpNodeAppAccess
 from .node_transport import NodeHttpError
@@ -179,6 +186,30 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             return user, self._remote_node_link(node_name)
 
         return await run_blocking(resolve)
+
+    async def generation_request[T: (GenerationState, GenerationPreview, MapExchangeString)](
+        self, request: Request, node_name: str, app_name: str, result: type[T],
+        payload: GenerationSelection | MapExchangeConsent | None = None, *, suffix: GenerationPath = GenerationPath.SETTINGS,
+    ) -> T:
+        user, node = await self.workspace_access(request, node_name, level=FACTORIO_GENERATION_ACCESS_LEVEL)
+        scope = NodeApiScope.CONFIGS_READ if payload is None else NodeApiScope.CONFIGS_WRITE
+        with node_request():
+            response = await self._remote_json_async(
+                node=node, app_name=app_name, user=user, scopes=(scope,),
+                path=f"/apps/{quote(app_name, safe='')}{GENERATION_ROUTE}{suffix}",
+                method="GET" if payload is None else "POST",
+                json_payload=payload.model_dump(mode="json", exclude_unset=True) if payload is not None else None,
+                timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS, passthrough_errors=True,
+            )
+            parsed = result.model_validate(response)
+            if isinstance(parsed, (GenerationState, GenerationPreview)) and parsed.app_name != app_name:
+                raise ValueError("The node returned a different Factorio instance.")
+            if isinstance(parsed, GenerationPreview) and (
+                not isinstance(payload, GenerationSelection) or parsed.revision != payload.revision
+                or parsed.source != suffix.preview_source
+            ):
+                raise ValueError("The node returned a mismatched generation preview.")
+            return parsed
 
     async def update_catalogue(
         self, request: Request, node_name: str, app_name: str, *, refresh: ReleaseRefresh,

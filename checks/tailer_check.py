@@ -75,6 +75,33 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
                 await tailer.stop()
             self.assertFalse(tailer.is_running)
 
+    async def test_event_stream_dispatches_complete_records_without_log_history(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.ndjson"
+            record = '{"name":"雪"}'
+            encoded = record.encode()
+            split = encoded.index("雪".encode()) + 1
+            path.write_bytes(b"{}\n" + encoded[:split])
+            lines: list[str] = []
+
+            async def match(line: str) -> None:
+                lines.append(line)
+
+            tailer = Tailer(lambda: True, path, event_stream=True)
+            try:
+                await tailer.start({match})
+                await self._wait_for_lines(lines, expected_count=1)
+                await asyncio.sleep(0.15)
+                self.assertEqual(lines, ["{}"])
+                with path.open("ab") as stream:
+                    stream.write(encoded[split:] + b"\n")
+                await self._wait_for_lines(lines, expected_count=2)
+                self.assertEqual(lines, ["{}", record])
+                self.assertEqual(tailer.recent_lines(), [])
+                self.assertIsNone(tailer._log_clear_task)
+            finally:
+                await tailer.stop()
+
     async def test_restarting_path_tailer_reopens_file_from_start(self) -> None:
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "server.log"
@@ -122,8 +149,10 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
                     tailer = Tailer(lambda: True, log_path)
                     tailer_holder["tailer"] = tailer
                     await tailer.start(set())
+                    reader, cleaner = tailer._read_task, tailer._log_clear_task
+                    assert reader is not None and cleaner is not None
                     tailer_ready.set()
-                    await asyncio.gather(tailer._read_task, tailer._log_clear_task)
+                    await asyncio.gather(reader, cleaner)
 
                 try:
                     loop.run_until_complete(run_tailer())

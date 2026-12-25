@@ -9,7 +9,6 @@ from urllib.parse import quote
 from _async_utils import run_blocking
 from apps._app import App
 from apps._names import NAMES_ROUTE, NameGroupEntry, NodeNameGroups
-from apps.factorio.node_api import NodeFactorioGenerationState
 from apps._blueprint_models import BLUEPRINTS_ROUTE, NodeBlueprintList
 from apps.sevendays.node_api import SANDBOX_OPTIONS_ROUTE, NodeSevenDaysSandboxOptionsState
 from mod_web_auth import ModWebUser
@@ -38,7 +37,6 @@ class NodeAppAccess(Protocol):
     async def blueprints(self) -> NodeBlueprintList: ...
     async def settings(self) -> NodeSettingList: ...
     async def console_actions(self) -> NodeConsoleActionList: ...
-    async def factorio_generation(self) -> NodeFactorioGenerationState: ...
     async def factorio_mod_settings(self) -> NodeFactorioModSettings: ...
     async def names(self) -> tuple[NameGroupEntry, ...] | None: ...
 
@@ -95,9 +93,6 @@ class LocalNodeAppAccess:
         return self._api.build_console_action_list(
             app=self._app, actor_user_id=self._actor_user_id
         )
-
-    async def factorio_generation(self) -> NodeFactorioGenerationState:
-        return self._api.factorio_generation_state(app=self._app)
 
     async def factorio_mod_settings(self) -> NodeFactorioModSettings:
         return self._api.factorio_mod_settings_state(app=self._app)
@@ -191,11 +186,6 @@ class HttpNodeAppAccess:
     async def console_actions(self) -> NodeConsoleActionList:
         return NodeConsoleActionList.from_mapping(
             await self._read("/console-actions", NodeApiScope.APP_CONTROL)
-        )
-
-    async def factorio_generation(self) -> NodeFactorioGenerationState:
-        return NodeFactorioGenerationState.model_validate(
-            await self._read("/factorio/generation", NodeApiScope.CONFIGS_READ)
         )
 
     async def factorio_mod_settings(self) -> NodeFactorioModSettings:

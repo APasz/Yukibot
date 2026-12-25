@@ -19,7 +19,8 @@ from apps._config_syntax import ConfigSyntax, config_syntax
 from apps._settings import SettingsConflictError, Settings_Manager
 from apps.ets import ETS, ETS_Settings
 from apps.factorio import Factorio, FactorioMapExchangeData
-from apps.factorio.node_api import NodeFactorioGenerationState
+from apps._generation_models import GenerationState
+from apps.factorio.generation import generation_state
 from apps.minecraft import Minecraft, Minecraft_Settings
 from apps.sevendays import SevenDays, SevenDays_Settings
 from checks.settings_check import _factorio_settings_with_instance_config, _write_computercraft_config, _write_sevendays_xml_files
@@ -347,7 +348,7 @@ def test_factorio_keeps_valid_json_that_structured_editors_cannot_rewrite(tmp_pa
     for name in ("map-settings", "map-gen-settings"):
         (settings.pointer.parent / f"{name}.json").write_text("{}")
     app.write_config_file("map-settings/map-settings.json", raw)
-    state = NodeApiService().factorio_generation_state(app=app)
+    state = generation_state(app)
     assert state.load_error and state.revision is None
     assert app.read_config_file("map-settings/map-settings.json").content == raw
 
@@ -650,10 +651,10 @@ def test_factorio_generation_guards_both_files_across_all_writers(tmp_path: Path
     path = "/api/node/apps/example/factorio/generation"
     with workspace(app) as (client, _, acl, _):
         acl.level_of.return_value = Power_Level.sudo
-        initial = NodeFactorioGenerationState.model_validate(client.get(path).json())
+        initial = GenerationState.model_validate(client.get(path).json())
         assert initial.revision
-        request = {"map_settings": {"world": 1}, "map_gen_settings": {"seed": 2}}
-        missing = client.post(path, json={**request, "map_settings": {"private": "sensitive"}})
+        request = {"numbers": {"seed": 2, "pollution.ageing": 1}}
+        missing = client.post(path, json={**request, "elevation": "sensitive"})
         assert missing.status_code == 422 and "sensitive" not in missing.text
         raw = read(client, f"{changed}/{changed}.json")
         assert client.post(f"{CONFIGS}/write", json=edit(raw, '{"updated":true}')).is_success
@@ -668,14 +669,20 @@ def test_factorio_generation_guards_both_files_across_all_writers(tmp_path: Path
         current = client.get(path).json()["revision"]
         result = client.post(path, json={**request, "revision": current})
         assert result.is_success and result.json()["revision"] != current
-        assert json.loads(world.read_bytes()) == request["map_settings"]
-        assert json.loads(generation.read_bytes()) == request["map_gen_settings"]
+        saved_world: dict[str, object] = {"pollution": {"ageing": 1}}
+        saved_generation: dict[str, object] = {"seed": 2}
+        if changed == "map-settings":
+            saved_world["updated"] = True
+        else:
+            saved_generation["updated"] = True
+        assert json.loads(world.read_bytes()) == saved_world
+        assert json.loads(generation.read_bytes()) == saved_generation
         generation.write_bytes(b" " * (MAX_CONFIG_FILE_BYTES + 1))
         with patch("apps._config_files.atomic_write_files", side_effect=AssertionError("oversized backup")):
             assert client.post(path, json={**request, "revision": result.json()["revision"]}).status_code == 412
         generation.unlink()
         assert client.post(path, json={**request, "revision": result.json()["revision"]}).status_code == 412
-        assert not generation.exists() and json.loads(world.read_bytes()) == request["map_settings"]
+        assert not generation.exists() and json.loads(world.read_bytes()) == saved_world
 
 
 def test_portal_requires_same_origin_and_forwards_revision_and_scope(tmp_path: Path) -> None:

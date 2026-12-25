@@ -23,6 +23,7 @@ from apps.sevendays import SevenDays
 from checks.workspace_shell_check import USER
 from node_api.blueprint_routes import register_blueprint_routes
 from node_api.config_routes import register_config_routes
+from node_api.generation_routes import register_generation_routes
 from node_api.request_auth import NodeRequestContext
 from node_api.sandbox_routes import register_sandbox_routes
 from node_api.save_routes import register_save_routes
@@ -121,6 +122,10 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
             api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, operations=node._app_operations,
             api_prefix="/api/node",
         )
+    register_generation_routes(
+        api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, api_prefix="/api/node",
+        manager=lambda: manager, invalidate=lambda name: node._invalidate_state_caches(app_name=name),
+    )
     if isinstance(app, Factorio):
         register_storage_routes(
             api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, storage=node.storage,
@@ -134,6 +139,7 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
         patch("node_api.save_routes.audit_log"),
         patch("node_api.configs.audit_log"),
         patch("node_api.storage_routes.audit_log"),
+        patch("node_api.generation_routes.audit_log"),
         patch.object(config, "DIR_TMP", app.directory / ".tmp") as staging,
         patch.object(config, "DIR_ZIPS", app.directory / ".archives") as downloads,
         TestClient(api) as client,

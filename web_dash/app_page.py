@@ -20,7 +20,6 @@ from web_api.workspace_shell import (
 )
 
 
-from .app_page_factorio import ModWebAppPageFactorioMixin
 from .app_page_minecraft import (
     ModWebAppPageMinecraftMixin,
     _MinecraftRecipeBrowserEntry,
@@ -165,7 +164,6 @@ __all__ = (
 
 
 class ModWebAppPageMixin(
-    ModWebAppPageFactorioMixin,
     ModWebAppPageMinecraftMixin,
     ModWebAppPageNamesMixin,
     ModWebServiceSupport,

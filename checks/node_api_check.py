@@ -118,7 +118,6 @@ from apps._settings import (
     SettingStateForceRule,
     StringSettingSpec,
 )
-from apps._config_models import FactorioGenerationRevision
 from apps._steam import SteamGameServerLoginTokenStatus
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateBranchConflict, UpdateProgress
 from apps._updater import AppUpdateOperationResult
@@ -10137,32 +10136,6 @@ class NodeApiTests(unittest.TestCase):
         self.assertIsInstance(state, NodeFactorioModSettings)
         self.assertFalse(state.file_exists)
         self.assertIsNone(state.size_bytes)
-
-    def test_sync_factorio_generation_from_running_world_uses_bridge_map_exchange_string(
-        self,
-    ) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.name = "factorio_lab"
-        app.friendly = "Factorio Lab"
-        app.running_map_exchange_string = AsyncMock(return_value=">>>eA==<<<")
-        revision = FactorioGenerationRevision(map_settings="1" * 64, map_gen_settings="2" * 64)
-        expected_state = object()
-        service = NodeApiService()
-
-        with (
-            patch(
-                "apps.factorio.node_api.import_factorio_map_exchange_string",
-                new=AsyncMock(),
-            ) as import_map_exchange_string,
-            patch.object(service, "_invalidate_state_caches") as invalidate_state_caches,
-            patch.object(service._factorio, "generation_state", return_value=expected_state),
-        ):
-            result = asyncio.run(service.sync_factorio_generation_from_running_world(app=app, revision=revision))
-
-        self.assertIs(result, expected_state)
-        app.running_map_exchange_string.assert_awaited_once_with()
-        import_map_exchange_string.assert_awaited_once_with(app=app, revision=revision, map_exchange_string=">>>eA==<<<")
-        invalidate_state_caches.assert_called_once_with(app_name="factorio_lab")
 
     def test_factorio_mod_settings_state_reports_existing_file(self) -> None:
         with TemporaryDirectory() as temp_dir:
