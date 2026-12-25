@@ -30,6 +30,7 @@ class Power_Level(IntEnum):
     root = 40
 
 
+BLUEPRINT_ACCESS = Power_Level.user
 LOG_ACCESS = Power_Level.sudo
 MAP_READ_ACCESS = Power_Level.visitor
 MAP_WRITE_ACCESS = Power_Level.user

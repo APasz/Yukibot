@@ -48,7 +48,8 @@ from apps.factorio.node_api import (
     NodeFactorioMapExchangeImportRequest,
     NodeFactorioMapExchangeString,
 )
-from apps.satisfactory.node_api import (
+from apps._blueprint_files import BlueprintUploadPair
+from apps._blueprint_models import (
     NodeBlueprintList,
     NodeBlueprintMutationResult,
 )
@@ -90,6 +91,7 @@ from .app_state import (
     NodeStateTopic,
     _NodeAppPlayerSnapshot,
 )
+from .blueprint_routes import register_blueprint_routes
 from .bandwidth_routes import register_bandwidth_routes
 from .chat_routes import register_chat_routes
 from .console import (
@@ -361,25 +363,10 @@ class NodeApiService:
             http_exception=_http_exception,
             traffic_log=traffic_log,
         )
-        self._satisfactory_blueprints = (
-            satisfactory_node_api.SatisfactoryBlueprintService(
-                node_name=lambda: self.node_name,
-                can_sudo=lambda actor_user_id: (
-                    self._acl is not None
-                    and self._acl.can(actor_user_id, Power_Level.sudo)
-                ),
-                require_sudo=lambda actor_user_id: self._require_acl().can(
-                    actor_user_id, Power_Level.sudo
-                ),
-                display_name_for_user=lambda user_id: (
-                    identity.Name_Cache().cached_display_name(
-                        user_id,
-                        f"User {user_id}",
-                    )
-                ),
-                http_exception=_http_exception,
-                traffic_log=traffic_log,
-            )
+        self.blueprints = satisfactory_node_api.SatisfactoryBlueprintService(
+            node_name=lambda: self.node_name,
+            can_sudo=lambda actor: self._require_acl().can(actor, Power_Level.sudo),
+            display_name_for_user=lambda user: identity.Name_Cache().cached_display_name(user, f"User {user}"),
         )
         self.saves = NodeSaveService(
             manager=self._require_manager, acl=self._require_acl, operations=self._app_operations,
@@ -674,13 +661,16 @@ class NodeApiService:
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, saves=self.saves,
             storage=self.storage, downloads=downloads, api_prefix=_NODE_API_PREFIX,
         )
+        register_blueprint_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, blueprints=self.blueprints,
+            api_prefix=_NODE_API_PREFIX,
+        )
         register_storage_routes(
             nicegui_app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             storage=self.storage,
             factorio=self._factorio,
-            blueprints=self._satisfactory_blueprints,
             api_prefix=_NODE_API_PREFIX,
             traffic_log=traffic_log,
             downloads=downloads,
@@ -1652,27 +1642,12 @@ class NodeApiService:
     def build_blueprint_list(
         self, app: App, *, actor_user_id: int
     ) -> NodeBlueprintList:
-        return self._satisfactory_blueprints.build_list(
+        return self.blueprints.build_list(
             app=app, actor_user_id=actor_user_id
         )
 
     def build_empty_blueprint_list(self, app: App) -> NodeBlueprintList:
-        return self._satisfactory_blueprints.build_empty_list(app=app)
-
-    async def upload_blueprint_files(
-        self,
-        *,
-        app: App,
-        session_name: str,
-        uploads: list[UploadFile],
-        actor_user_id: int,
-    ) -> NodeBlueprintMutationResult:
-        return await self._satisfactory_blueprints.upload_files(
-            app=app,
-            session_name=session_name,
-            uploads=uploads,
-            actor_user_id=actor_user_id,
-        )
+        return self.blueprints.build_empty_list(app=app)
 
     def upload_blueprint_path(
         self,
@@ -1685,14 +1660,11 @@ class NodeApiService:
         config_source_path: Path | None = None,
         config_upload_name: str | None = None,
     ) -> NodeBlueprintMutationResult:
-        return self._satisfactory_blueprints.upload_path(
-            app=app,
-            session_name=session_name,
-            source_path=source_path,
-            upload_name=upload_name,
-            actor_user_id=actor_user_id,
-            config_source_path=config_source_path,
-            config_upload_name=config_upload_name,
+        with satisfactory_node_api.blueprint_errors():
+            pair = BlueprintUploadPair(upload_name, config_upload_name)
+        return self.blueprints.upload(
+            satisfactory_node_api.require_satisfactory(app), pair, source_path, config_source_path,
+            session_name=session_name, actor_user_id=actor_user_id,
         )
 
     def delete_blueprint_file(
@@ -1702,7 +1674,7 @@ class NodeApiService:
         blueprint_id: str,
         actor_user_id: int,
     ) -> NodeBlueprintMutationResult:
-        return self._satisfactory_blueprints.delete_file(
+        return self.blueprints.delete_file(
             app=app,
             blueprint_id=blueprint_id,
             actor_user_id=actor_user_id,

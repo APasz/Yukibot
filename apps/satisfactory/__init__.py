@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import enum
 import json
 import logging
@@ -18,13 +17,12 @@ from logging import Logger
 from pathlib import Path
 from re import Pattern
 from ssl import SSLContext
-from threading import Lock as ThreadLock
 from typing import Final, Protocol, Self, TypeVar, cast
 from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
 import hikari
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from satisfactory_api_client import AsyncSatisfactoryAPI
 from satisfactory_api_client.data.advanced_game_settings import AdvancedGameSettings
 from satisfactory_api_client.data.minimum_privilege_level import MinimumPrivilegeLevel
@@ -33,6 +31,7 @@ from satisfactory_api_client.data.server_options import ServerOptions
 from satisfactory_api_client.exceptions import APIError
 
 import config
+from _async_utils import run_blocking_owned
 from _discord import DC_Bound, DC_Relay
 from _file import File_Utils
 from _json_data import decode_json, is_dict, is_mapping
@@ -46,22 +45,7 @@ from apps._app import (
     NetworkProtocol,
     tcp_udp_port_claims,
 )
-from apps._blueprint_files import (
-    AppBlueprintEntry,
-    AppBlueprintFileType,
-    BlueprintUploadPair,
-    blueprint_file_type_from_name,
-    describe_blueprint,
-    find_matching_blueprint_config_relative_path,
-    find_matching_blueprint_module_relative_path,
-    list_blueprint_files,
-    normalise_blueprint_file_id,
-    normalise_existing_blueprint_filename,
-    resolve_blueprint_file_path,
-    resolve_blueprint_upload_target,
-    validate_blueprint_session_name,
-    validate_blueprint_upload_pair,
-)
+from apps._blueprint_files import AppBlueprintEntry, BlueprintUploadPair, validate_blueprint_session_name
 from apps._config import App_Config, AppVersion, SteamUpdatePreset, normalise_optional_port, resolve_config_field_path
 from apps._config_files import prepare_instance_config_update
 from apps import _console_hints as console_hints
@@ -85,6 +69,8 @@ from apps._tailer import Tailer
 from apps._updater import SteamCmd_Update_Manager
 from config import Activity_Manager
 from relay_notices import PlayerSessionAction, RelayNoticeSource, render_notice_text
+
+from .blueprints import BLUEPRINT_ROOT, SHARED_SESSION, BlueprintStorage
 
 log: Logger = logging.getLogger(__name__)
 
@@ -176,12 +162,9 @@ _SML_UPLUGIN_FILES: tuple[Path, Path] = (
     Path("FactoryGame") / "Mods" / "SML" / "SML.uplugin",
     Path("Mods") / "SML" / "SML.uplugin",
 )
-_BLUEPRINT_ROOT: Path = Path("~/.config/Epic/FactoryGame/Saved/SaveGames/blueprints").expanduser()
 _SATISFACTORY_SERVER_SAVE_ROOT: Path = Path(
     "~/.config/Epic/FactoryGame/Saved/SaveGames/server"
 ).expanduser()
-_SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME = "Shared"
-_SATISFACTORY_BLUEPRINT_STORAGE_SUFFIX = "-shared"
 _SATISFACTORY_SAVE_ROOT_ID = "saves"
 _SATISFACTORY_SAVE_ROOT_LABEL = "Server Saves"
 STEAM_APP_ID: Final[int] = 1690800
@@ -400,104 +383,6 @@ def _satisfactory_api_response_text(payload: object) -> str | None:
     if isinstance(payload, (list, tuple)):
         return json.dumps(payload, ensure_ascii=True)
     return str(payload)
-
-
-class SatisfactoryBlueprintOwnershipEntry(BaseModel):
-    uploaded_by_user_id: int
-
-
-class SatisfactoryBlueprintOwnershipIndex(BaseModel):
-    version: int = 1
-    files: dict[str, SatisfactoryBlueprintOwnershipEntry] = Field(default_factory=dict)
-
-
-class SatisfactoryBlueprintOwnershipStore:
-    def __init__(self, path: Path) -> None:
-        self._path: Path = path
-        self._lock: ThreadLock = ThreadLock()
-
-    def uploaded_by_user_id_by_relative_path(self) -> dict[str, int]:
-        with self._lock:
-            index = self._load_index()
-            return {
-                relative_path: entry.uploaded_by_user_id
-                for relative_path, entry in index.files.items()
-            }
-
-    def record_upload(self, *, relative_path: str, actor_user_id: int) -> None:
-        self.record_upload_batch(relative_paths=(relative_path,), actor_user_id=actor_user_id)
-
-    def record_upload_batch(self, *, relative_paths: Sequence[str], actor_user_id: int) -> None:
-        if not relative_paths:
-            return
-        with self._lock:
-            index = self._load_index()
-            ownership_entry = SatisfactoryBlueprintOwnershipEntry(uploaded_by_user_id=actor_user_id)
-            for relative_path in relative_paths:
-                index.files[relative_path] = ownership_entry
-            self._save_index(index)
-
-    def clear(self, *, relative_path: str) -> None:
-        with self._lock:
-            index = self._load_index()
-            if relative_path in index.files:
-                index.files.pop(relative_path)
-                self._save_index(index)
-
-    def replace_all(self, *, uploaded_by_user_id_by_relative_path: Mapping[str, int]) -> None:
-        with self._lock:
-            self._save_index(
-                SatisfactoryBlueprintOwnershipIndex(
-                    files={
-                        relative_path: SatisfactoryBlueprintOwnershipEntry(uploaded_by_user_id=actor_user_id)
-                        for relative_path, actor_user_id in uploaded_by_user_id_by_relative_path.items()
-                    }
-                )
-            )
-
-    def migrate_legacy_relative_paths(self, *, legacy_to_shared_relative_path: Mapping[str, str]) -> None:
-        if not legacy_to_shared_relative_path:
-            return
-        with self._lock:
-            index = self._load_index()
-            files = dict(index.files)
-            for legacy_relative_path, shared_relative_path in legacy_to_shared_relative_path.items():
-                legacy_owner = files.pop(legacy_relative_path, None)
-                if legacy_owner is None:
-                    continue
-                shared_owner = files.get(shared_relative_path)
-                if shared_owner is None:
-                    files[shared_relative_path] = legacy_owner
-                    continue
-                if shared_owner.uploaded_by_user_id != legacy_owner.uploaded_by_user_id:
-                    raise ValueError(
-                        f"Conflicting shared blueprint ownership for {shared_relative_path}: "
-                        f"{shared_owner.uploaded_by_user_id} != {legacy_owner.uploaded_by_user_id}"
-                    )
-            self._save_index(SatisfactoryBlueprintOwnershipIndex(files=files))
-
-    def _load_index(self) -> SatisfactoryBlueprintOwnershipIndex:
-        if not self._path.exists():
-            return SatisfactoryBlueprintOwnershipIndex()
-        try:
-            return SatisfactoryBlueprintOwnershipIndex.model_validate_json(self._path.read_bytes())
-        except (OSError, ValidationError) as xcp:
-            log.warning("Resetting invalid Satisfactory blueprint ownership index %s: %s", self._path, xcp)
-            return SatisfactoryBlueprintOwnershipIndex()
-
-    def _save_index(self, index: SatisfactoryBlueprintOwnershipIndex) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self._path.with_name(f"{self._path.name}.tmp")
-        try:
-            temp_path.write_text(
-                json.dumps(index.model_dump(mode="json"), indent=4, sort_keys=True),
-                config.STR_ENCODE,
-            )
-            temp_path.replace(self._path)
-        except Exception:
-            with contextlib.suppress(OSError):
-                temp_path.unlink()
-            raise
 
 
 class Satisfactory_Config(App_Config):
@@ -1718,9 +1603,10 @@ class SatisfactoryPlayers:
     def state(self) -> SatisfactoryServerState | None:
         return self._state
 
-    def set_state(self, state: SatisfactoryServerState) -> None:
+    async def set_state(self, state: SatisfactoryServerState) -> None:
         self._state = state
         self.app._sync_provider_text(state)
+        await self.app._prepare_blueprints()
 
     async def start(self) -> None:
         self._running = True
@@ -1750,7 +1636,7 @@ class SatisfactoryPlayers:
                 if self._poll_failed:
                     log.info(f"{self.app.friendly} player poll recovered.")
                 self._poll_failed = False
-                self.set_state(state)
+                await self.set_state(state)
             await asyncio.sleep(_PLAYER_POLL_SECONDS)
 
     async def count(self) -> tuple[int, int] | None:
@@ -1872,6 +1758,8 @@ class Satisfactory(App[Satisfactory_Config]):
     relay_notice_player_session_supported = True
     name_platforms: tuple[str, ...] = ("steam", "egs")
     preferred_name_platform: str | None = "steam"
+    _prepared_sessions: tuple[str | None, ...] | None = None
+    _blueprint_setup_failed = False
 
     def __init__(self, bot: hikari.GatewayBot, am: Activity_Manager, cfg: Satisfactory_Config):
         self.manage_embed_color = 0xF59E0B
@@ -1903,9 +1791,7 @@ class Satisfactory(App[Satisfactory_Config]):
         super().__init__(bot, am, cfg)
         if cfg.steam_update is not None:
             self.updater = SteamCmd_Update_Manager(self)
-        self._blueprint_ownership_store = SatisfactoryBlueprintOwnershipStore(
-            self.dir_log / "satisfactory-blueprints.json"
-        )
+        self.blueprints = BlueprintStorage(BLUEPRINT_ROOT, logs=config.DIR_LOG)
         self._settings: SatisfactorySettings = SatisfactorySettings(
             settings_cache,
             self._bridge,
@@ -2043,7 +1929,7 @@ class Satisfactory(App[Satisfactory_Config]):
 
     @property
     def default_blueprint_session_name(self) -> str | None:
-        return _SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME
+        return SHARED_SESSION
 
     def _require_live_runtime_api(self) -> None:
         if not self.check_running():
@@ -2064,288 +1950,48 @@ class Satisfactory(App[Satisfactory_Config]):
         except (APIError, aiohttp.ClientError, OSError, TimeoutError) as xcp:
             raise RuntimeError(unavailable_detail) from xcp
 
-    def _blueprint_root_path(self) -> Path:
-        override = getattr(self, "_blueprint_root_override", None)
-        if isinstance(override, Path):
-            return override
-        return _BLUEPRINT_ROOT
+    async def post_init(self) -> None:
+        await super().post_init()
+        await self._prepare_blueprints()
+
+    async def _prepare_blueprints(self) -> None:
+        state = self._players.state
+        setting = self._settings.get_setting("auto_load_session_name")
+        sessions = (
+            state.active_session_name if state else None,
+            state.auto_load_session_name if state else None,
+            setting.value if setting is not None and isinstance(setting.value, str) else None,
+        )
+        if sessions == self._prepared_sessions:
+            return
+        names = tuple(name for raw in sessions if (name := _validated_blueprint_session_name_or_none(raw)))
+        try:
+            self._prepared_sessions = None
+            await run_blocking_owned(self.blueprints.prepare, names)
+        except (OSError, ValueError, RuntimeError):
+            if not self._blueprint_setup_failed:
+                log.exception("Blueprint storage unavailable for %s", self.name)
+            self._blueprint_setup_failed = True
+        else:
+            self._prepared_sessions = sessions
+            self._blueprint_setup_failed = False
 
     def list_blueprint_files(self) -> tuple[AppBlueprintEntry, ...]:
-        self._prepare_shared_blueprint_layout()
-        return list_blueprint_files(
-            self._blueprint_storage_root_path(),
-            uploaded_by_user_id_by_relative_path=self._blueprint_ownership_store.uploaded_by_user_id_by_relative_path(),
-        )
-
-    @staticmethod
-    def _require_blueprint_delete_permission(
-        *,
-        relative_path: str,
-        uploaded_by_user_id_by_relative_path: dict[str, int],
-        actor_user_id: int,
-        actor_is_sudo: bool,
-    ) -> int | None:
-        uploaded_by_user_id: int | None = uploaded_by_user_id_by_relative_path.get(relative_path)
-        if uploaded_by_user_id is not None and uploaded_by_user_id != actor_user_id and not actor_is_sudo:
-            raise PermissionError("Only the uploader or a sudo user can delete this blueprint file.")
-        if uploaded_by_user_id is None and not actor_is_sudo:
-            raise PermissionError("Only a sudo user can delete blueprint files with no recorded uploader.")
-        return uploaded_by_user_id
+        return self.blueprints.catalogue()
 
     def upload_blueprint_file(
-        self,
-        *,
-        session_name: str,
-        upload_name: str,
-        source_path: Path,
-        actor_user_id: int,
-        config_upload_name: str | None = None,
-        config_source_path: Path | None = None,
+        self, *, session_name: str, upload_name: str, source_path: Path, actor_user_id: int,
+        config_upload_name: str | None = None, config_source_path: Path | None = None,
     ) -> AppBlueprintEntry:
-        if (config_upload_name is None) != (config_source_path is None):
-            raise ValueError("Blueprint config upload requires both a filename and source path.")
-        self._prepare_shared_blueprint_layout()
-        self._ensure_shared_blueprint_session_link(session_name)
-        root = self._blueprint_storage_root_path()
-        upload_pair: BlueprintUploadPair = validate_blueprint_upload_pair(
-            module_filename=upload_name,
-            config_filename=config_upload_name,
-        )
-        module_destination, module_relative_path = resolve_blueprint_upload_target(
-            root,
-            session_name=_SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME,
-            upload_name=upload_pair.module_filename,
-        )
-        config_target: tuple[Path, str] | None = None
-        if upload_pair.config_filename is not None:
-            config_destination, config_relative_path = resolve_blueprint_upload_target(
-                root,
-                session_name=_SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME,
-                upload_name=upload_pair.config_filename,
-            )
-            config_target = (config_destination, config_relative_path)
-        if module_destination.exists():
-            raise FileExistsError(f"Blueprint file already exists: {module_relative_path}")
-        if config_target is not None and config_target[0].exists():
-            raise FileExistsError(f"Blueprint config file already exists: {config_target[1]}")
-
-        module_destination.parent.mkdir(parents=True, exist_ok=True)
-        cleanup_paths: list[Path] = [module_destination]
-        if config_target is not None:
-            cleanup_paths.append(config_target[0])
-        relative_paths_to_record: tuple[str, ...] = (
-            (module_relative_path,) if config_target is None else (module_relative_path, config_target[1])
-        )
-        try:
-            File_Utils.copy(source_path, module_destination, overwrite=False)
-            if config_target is not None:
-                if config_source_path is None:
-                    raise ValueError("Blueprint config upload requires a source path.")
-                File_Utils.copy(config_source_path, config_target[0], overwrite=False)
-            self._blueprint_ownership_store.record_upload_batch(
-                relative_paths=relative_paths_to_record,
-                actor_user_id=actor_user_id,
-            )
-        except Exception:
-            for cleanup_path in reversed(cleanup_paths):
-                cleanup_path.unlink(missing_ok=True)
-            self._cleanup_empty_blueprint_directory(module_destination.parent)
-            raise
-        return describe_blueprint(
-            root,
-            relative_path=module_relative_path,
-            uploaded_by_user_id_by_relative_path=self._blueprint_ownership_store.uploaded_by_user_id_by_relative_path(),
+        return self.blueprints.upload(
+            BlueprintUploadPair(upload_name, config_upload_name), source_path, config_source_path,
+            actor_user_id=actor_user_id, session_name=session_name,
         )
 
     def delete_blueprint_file(
-        self,
-        *,
-        file_id: str,
-        actor_user_id: int,
-        actor_is_sudo: bool,
+        self, *, file_id: str, actor_user_id: int, actor_is_sudo: bool,
     ) -> AppBlueprintEntry:
-        self._prepare_shared_blueprint_layout()
-        root = self._blueprint_storage_root_path()
-        canonical_file_id: str = self._canonical_blueprint_file_id(file_id)
-        blueprint_path, relative_path = resolve_blueprint_file_path(root, canonical_file_id)
-        if not blueprint_path.exists():
-            raise FileNotFoundError(f"Blueprint file does not exist: {relative_path}")
-        ownership_index = self._blueprint_ownership_store.uploaded_by_user_id_by_relative_path()
-        file_type = blueprint_file_type_from_name(blueprint_path.name)
-        self._require_blueprint_delete_permission(
-            relative_path=relative_path,
-            uploaded_by_user_id_by_relative_path=ownership_index,
-            actor_user_id=actor_user_id,
-            actor_is_sudo=actor_is_sudo,
-        )
-
-        if file_type is AppBlueprintFileType.CONFIG:
-            module_relative_path = find_matching_blueprint_module_relative_path(root, relative_path)
-            if module_relative_path is None:
-                raise FileNotFoundError(f"Blueprint module does not exist for config file: {relative_path}")
-            module_path, _ = resolve_blueprint_file_path(root, module_relative_path)
-            if not module_path.exists():
-                raise FileNotFoundError(f"Blueprint module does not exist for config file: {relative_path}")
-            blueprint_path.unlink()
-            self._blueprint_ownership_store.clear(relative_path=relative_path)
-            self._cleanup_empty_blueprint_directory(blueprint_path.parent)
-            return describe_blueprint(
-                root,
-                relative_path=module_relative_path,
-                uploaded_by_user_id_by_relative_path=self._blueprint_ownership_store.uploaded_by_user_id_by_relative_path(),
-            )
-
-        deleted_entry = describe_blueprint(
-            root,
-            relative_path=relative_path,
-            uploaded_by_user_id_by_relative_path=ownership_index,
-        )
-        config_relative_path = find_matching_blueprint_config_relative_path(root, relative_path)
-        config_path: Path | None = None
-        if config_relative_path is not None:
-            config_path, _ = resolve_blueprint_file_path(root, config_relative_path)
-            self._require_blueprint_delete_permission(
-                relative_path=config_relative_path,
-                uploaded_by_user_id_by_relative_path=ownership_index,
-                actor_user_id=actor_user_id,
-                actor_is_sudo=actor_is_sudo,
-            )
-        blueprint_path.unlink()
-        self._blueprint_ownership_store.clear(relative_path=relative_path)
-        if config_path is not None and config_path.exists() and config_relative_path is not None:
-            config_path.unlink()
-            self._blueprint_ownership_store.clear(relative_path=config_relative_path)
-        self._cleanup_empty_blueprint_directory(blueprint_path.parent)
-        return deleted_entry
-
-    def _blueprint_storage_root_path(self) -> Path:
-        override = getattr(self, "_blueprint_shared_root_override", None)
-        if isinstance(override, Path):
-            return override
-        root = self._blueprint_root_path()
-        return root.with_name(f"{root.name}{_SATISFACTORY_BLUEPRINT_STORAGE_SUFFIX}")
-
-    def _shared_blueprint_session_path(self) -> Path:
-        return self._blueprint_storage_root_path() / _SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME
-
-    def _cleanup_empty_blueprint_directory(self, directory: Path) -> None:
-        if directory.resolve() == self._shared_blueprint_session_path().resolve():
-            return
-        with contextlib.suppress(OSError):
-            directory.rmdir()
-
-    def _canonical_blueprint_file_id(self, file_id: str) -> str:
-        normalised_file_id: str = normalise_blueprint_file_id(file_id)
-        _session_name, filename = normalised_file_id.split("/", maxsplit=1)
-        return str(Path(_SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME) / filename).replace("\\", "/")
-
-    def _prepare_shared_blueprint_layout(self) -> None:
-        mount_root = self._blueprint_root_path()
-        mount_root.mkdir(parents=True, exist_ok=True)
-        shared_session_path = self._shared_blueprint_session_path()
-        shared_session_path.mkdir(parents=True, exist_ok=True)
-        migrated_relative_paths = self._migrate_legacy_blueprint_directories(
-            mount_root=mount_root,
-            shared_session_path=shared_session_path,
-        )
-        self._blueprint_ownership_store.migrate_legacy_relative_paths(
-            legacy_to_shared_relative_path=migrated_relative_paths,
-        )
-        for known_session_name in self._known_blueprint_session_names():
-            self._ensure_shared_blueprint_session_link(known_session_name)
-
-    def _migrate_legacy_blueprint_directories(
-        self,
-        *,
-        mount_root: Path,
-        shared_session_path: Path,
-    ) -> dict[str, str]:
-        migrated_relative_paths: dict[str, str] = {}
-        for session_path in sorted(mount_root.iterdir(), key=lambda path: path.name.casefold()):
-            if session_path.name.startswith("."):
-                continue
-            if session_path.is_symlink():
-                self._validate_shared_blueprint_session_link(
-                    session_path=session_path,
-                    shared_session_path=shared_session_path,
-                )
-                continue
-            if not session_path.is_dir():
-                raise ValueError(f"Unsupported Satisfactory blueprint path: {session_path}")
-            session_name = validate_blueprint_session_name(session_path.name)
-            for child_path in sorted(session_path.iterdir(), key=lambda path: path.name.casefold()):
-                if child_path.name.startswith("."):
-                    continue
-                if not child_path.is_file():
-                    raise ValueError(f"Unsupported Satisfactory blueprint entry: {child_path}")
-                filename = normalise_existing_blueprint_filename(child_path.name)
-                target_path = shared_session_path / filename
-                self._merge_blueprint_file(source_path=child_path, target_path=target_path, session_name=session_name)
-                legacy_relative_path = f"{session_name}/{filename}"
-                shared_relative_path = f"{_SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME}/{filename}"
-                migrated_relative_paths[legacy_relative_path] = shared_relative_path
-            with contextlib.suppress(OSError):
-                session_path.rmdir()
-            if session_path.exists():
-                raise ValueError(f"Satisfactory blueprint session directory is not empty: {session_path}")
-            session_path.symlink_to(shared_session_path, target_is_directory=True)
-        return migrated_relative_paths
-
-    @staticmethod
-    def _merge_blueprint_file(*, source_path: Path, target_path: Path, session_name: str) -> None:
-        if not target_path.exists():
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            source_path.replace(target_path)
-            return
-        if source_path.stat().st_size != target_path.stat().st_size or source_path.read_bytes() != target_path.read_bytes():
-            raise FileExistsError(
-                f"Conflicting shared blueprint file for {target_path.name} while migrating session {session_name}."
-            )
-        source_path.unlink()
-
-    def _known_blueprint_session_names(self) -> tuple[str, ...]:
-        names: list[str] = []
-        players = getattr(self, "_players", None)
-        state: SatisfactoryServerState | None = getattr(players, "state", None)
-        if state is not None:
-            if active_session_name := _validated_blueprint_session_name_or_none(state.active_session_name):
-                names.append(active_session_name)
-            if auto_load_session_name := _validated_blueprint_session_name_or_none(state.auto_load_session_name):
-                names.append(auto_load_session_name)
-        settings = getattr(self, "_settings", None)
-        if isinstance(settings, App_Settings):
-            setting = settings.get_setting("auto_load_session_name")
-            if setting is not None and isinstance(setting.value, str):
-                if configured_session_name := _validated_blueprint_session_name_or_none(setting.value):
-                    names.append(configured_session_name)
-        return tuple(dict.fromkeys(names))
-
-    def _ensure_shared_blueprint_session_link(self, session_name: str) -> None:
-        validated_session_name = validate_blueprint_session_name(session_name)
-        if validated_session_name == _SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME:
-            return
-        mount_root = self._blueprint_root_path()
-        shared_session_path = self._shared_blueprint_session_path()
-        session_path = mount_root / validated_session_name
-        if session_path.exists() or session_path.is_symlink():
-            self._validate_shared_blueprint_session_link(
-                session_path=session_path,
-                shared_session_path=shared_session_path,
-            )
-            return
-        session_path.parent.mkdir(parents=True, exist_ok=True)
-        session_path.symlink_to(shared_session_path, target_is_directory=True)
-
-    @staticmethod
-    def _validate_shared_blueprint_session_link(*, session_path: Path, shared_session_path: Path) -> None:
-        if not session_path.is_symlink():
-            raise ValueError(f"Satisfactory blueprint session path must be a symlink: {session_path}")
-        resolved_target = session_path.resolve()
-        if resolved_target != shared_session_path.resolve():
-            raise ValueError(
-                f"Satisfactory blueprint session link points to an unexpected target: "
-                f"{session_path} -> {resolved_target}"
-            )
+        return self.blueprints.delete(file_id, actor_user_id=actor_user_id, actor_is_sudo=actor_is_sudo)
 
     async def _warm_bridge(self) -> None:
         for attempt in range(_API_READY_RETRIES):
@@ -2356,7 +2002,7 @@ class Satisfactory(App[Satisfactory_Config]):
                     raise TimeoutError(f"{self.friendly} API did not become ready after startup.") from xcp
                 await asyncio.sleep(_API_READY_SLEEP_SECONDS)
             else:
-                self._players.set_state(state)
+                await self._players.set_state(state)
                 return
 
     async def _activate_runtime_api(self) -> None:
@@ -2398,9 +2044,6 @@ class Satisfactory(App[Satisfactory_Config]):
         alt_text: str | None = state.active_session_name or state.auto_load_session_name
         if alt_text:
             self.cfg.provider_alt_text = alt_text
-        with contextlib.suppress(Exception):
-            for session_name in filter(None, (state.active_session_name, state.auto_load_session_name)):
-                self._ensure_shared_blueprint_session_link(session_name)
 
     async def _match_version(self, line: str) -> None:
         if match := _SATISFACTORY_BUILD_RE.search(line):

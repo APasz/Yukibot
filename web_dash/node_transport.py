@@ -49,6 +49,7 @@ from .types import ModWebNodeLink, RemoteNodeCircuitOpenError, RemoteNodeCircuit
 from .utils import _http_exception
 
 _DEVELOPMENT_UNAUTHENTICATED_NODE_TOKEN = "development-unauthenticated"
+_RESOURCE_READS = frozenset({NodeApiScope.MAP_READ, NodeApiScope.BLUEPRINTS_READ})
 
 
 class NodeHttpContext(Protocol):
@@ -278,10 +279,10 @@ class NodeHttpTransport:
                 )
                 await asyncio.sleep(_REMOTE_NODE_GET_RETRY_DELAY_SECONDS)
             except NodeHttpError as xcp:
-                # An invalid annotation store or unavailable map file is local to that resource.
+                # A broken map or blueprint store does not take the whole node offline.
                 if method == "GET" and (
                     xcp.status_code in {502, 504}
-                    or (xcp.status_code in {500, 503} and NodeApiScope.MAP_READ not in scopes)
+                    or (xcp.status_code in {500, 503} and _RESOURCE_READS.isdisjoint(scopes))
                 ):
                     self.record_failure(node)
                 if passthrough_errors:

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, unquote
 
 from _errors import require_type
@@ -11,6 +12,7 @@ from web_api.home_routes import LEGACY_UTILITIES_PATH
 
 import authority_service
 
+from apps._blueprint_models import BLUEPRINTS_ROUTE
 from apps._config_models import FactorioGenerationRevision
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
@@ -30,6 +32,7 @@ from apps.minecraft import (
 )
 
 from .constants import (
+    _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
     _PORTAL_HEALTH_PATH,
     _PORTAL_NODE_LATENCIES_PATH,
@@ -534,7 +537,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 saves = self._node_api.storage.build_empty_save_list(app)
         else:
             saves = None
-        if app_entry.supports_blueprints and can_manage_app:
+        if self._can_use_blueprints(user, app_entry):
             try:
                 blueprints = await access.blueprints()
             except Exception as xcp:
@@ -1163,42 +1166,44 @@ class ModWebModelsMixin(ModWebServiceSupport):
         upload_files: tuple[tuple[str, Path], ...],
         user: ModWebUser,
     ) -> NodeModUploadBatchResult:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
+        payload = await self._post_uploads(
+            node, app_name, user, upload_files, route="/mods", scope=NodeApiScope.MODS_WRITE,
+            form=aiohttp.FormData(), include_filename=True,
         )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/mods/upload"
-        opened_handles: list[BinaryIO] = []
-        try:
-            form = aiohttp.FormData()
-            for upload_name, upload_path in upload_files:
-                handle = upload_path.open("rb")
-                opened_handles.append(handle)
-                form.add_field("filename", upload_name)
-                form.add_field("upload", handle, filename=upload_name, content_type="application/octet-stream")
-            session = await self._remote_http_client()
-            async with session.post(
-                url, data=form, headers={"Authorization": f"Bearer {token}"},
-                timeout=aiohttp.ClientTimeout(total=None, connect=_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS, sock_connect=_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS),
-            ) as response:
-                if response.status >= 400:
-                    raise RuntimeError(
-                        f"Remote node rejected the request: url={url} status={response.status} "
-                        f"detail={await self._aiohttp_response_detail(response)}"
-                    )
-                try:
-                    payload: object = cast(object, await response.json())
-                except (ValueError, aiohttp.ContentTypeError) as xcp:
-                    raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        finally:
-            for handle in opened_handles:
-                handle.close()
-        return NodeModUploadBatchResult.from_mapping(_json_object(payload, context="Remote node response"))
+        return NodeModUploadBatchResult.from_mapping(payload)
+
+    async def _post_uploads(
+        self, node: ModWebNodeLink, app_name: str, user: ModWebUser, files: tuple[tuple[str, Path], ...],
+        *, route: str, scope: NodeApiScope, form: aiohttp.FormData, include_filename: bool = False,
+    ) -> dict[str, object]:
+        """Stream staged files to the node and close every handle on failure or cancellation."""
+        token = self._remote_token(node=node, app_name=app_name, scopes=(scope,), user=user)
+        base = self._absolute_node_api_base_url(node.api_base_url).rstrip("/")
+        url = f"{base}/apps/{quote(app_name, safe='')}{route}/upload"
+        session = await self._remote_http_client()
+        with ExitStack() as stack:
+            for name, path in files:
+                if include_filename:
+                    form.add_field("filename", name)
+                handle = stack.enter_context(path.open("rb"))
+                form.add_field("upload", handle, filename=name, content_type="application/octet-stream")
+            try:
+                async with session.post(
+                    url, data=form, headers={"Authorization": f"Bearer {token}"}, allow_redirects=False,
+                    timeout=self._aiohttp_client_timeout(_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, streaming=True),
+                ) as response:
+                    if response.status >= 400:
+                        raise RuntimeError(
+                            f"Remote node rejected the request: url={url} status={response.status} "
+                            f"detail={await self._aiohttp_response_detail(response)}"
+                        )
+                    try:
+                        payload: object = cast(object, await response.json())
+                    except (ValueError, aiohttp.ContentTypeError) as xcp:
+                        raise RuntimeError("Remote node returned invalid JSON.") from xcp
+            except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
+                raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
+        return _json_object(payload, context="Remote node response")
 
     def _remote_mod_link_install(
         self,
@@ -1536,51 +1541,17 @@ class ModWebModelsMixin(ModWebServiceSupport):
     ) -> NodeBlueprintList:
         return await self._http_app_access(node, app_name, user).blueprints()
 
-    def _remote_blueprint_upload(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        session_name: str,
-        upload_files: tuple[tuple[str, Path], ...],
-        user: ModWebUser,
+    async def _remote_blueprint_upload_async(
+        self, node: ModWebNodeLink, app_name: str, session_name: str,
+        upload_files: tuple[tuple[str, Path], ...], user: ModWebUser,
     ) -> NodeBlueprintMutationResult:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.BLUEPRINTS_WRITE,),
-            user=user,
+        # Starlette uses the multipart filename literally, including any percent escapes.
+        form = aiohttp.FormData(quote_fields=False)
+        form.add_field("session_name", session_name)
+        payload = await self._post_uploads(
+            node, app_name, user, upload_files, route=BLUEPRINTS_ROUTE, scope=NodeApiScope.BLUEPRINTS_WRITE, form=form,
         )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/blueprints/upload"
-        opened_handles: list[BinaryIO] = []
-        try:
-            request_files: list[tuple[str, tuple[str, BinaryIO, str]]] = []
-            for upload_name, upload_path in upload_files:
-                handle = upload_path.open("rb")
-                opened_handles.append(handle)
-                request_files.append(("upload", (upload_name, handle, "application/octet-stream")))
-            response: Response = self._remote_sync_http_client().post(
-                url,
-                data={"session_name": session_name},
-                files=request_files,
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        finally:
-            for handle in opened_handles:
-                handle.close()
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeBlueprintMutationResult.from_mapping(_json_object(payload, context="Remote node response"))
+        return NodeBlueprintMutationResult.model_validate(payload)
 
     async def _remote_blueprint_delete_async(
         self,
@@ -1592,12 +1563,12 @@ class ModWebModelsMixin(ModWebServiceSupport):
         payload = await self._remote_json_async(
             node=node,
             app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/blueprints/{quote(blueprint_id, safe='/')}",
+            path=f"/apps/{quote(app_name, safe='')}{BLUEPRINTS_ROUTE}/{quote(blueprint_id, safe='/')}",
             scopes=(NodeApiScope.BLUEPRINTS_WRITE,),
             user=user,
-            method="DELETE",
+            method="DELETE", passthrough_errors=True,
         )
-        return NodeBlueprintMutationResult.from_mapping(payload)
+        return NodeBlueprintMutationResult.model_validate(payload)
 
     async def _remote_app_runtime_summary_async(
         self,

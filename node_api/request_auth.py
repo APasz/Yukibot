@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from fastapi import HTTPException, Request, WebSocket, WebSocketException, status
 
 import config
-from _security import LOG_ACCESS, MAP_READ_ACCESS, MAP_WRITE_ACCESS, Access_Control, Power_Level
+from _security import BLUEPRINT_ACCESS, LOG_ACCESS, MAP_READ_ACCESS, MAP_WRITE_ACCESS, Access_Control, Power_Level
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_auth import (
     NodeAccessGrant,
@@ -412,8 +412,8 @@ _NODE_API_SCOPE_WEB_LEVELS: dict[NodeApiScope, Power_Level] = {
     NodeApiScope.SAVES_READ: Power_Level.user,
     NodeApiScope.SAVES_DOWNLOAD: Power_Level.user,
     NodeApiScope.SAVES_WRITE: Power_Level.user,
-    NodeApiScope.BLUEPRINTS_READ: Power_Level.user,
-    NodeApiScope.BLUEPRINTS_WRITE: Power_Level.user,
+    NodeApiScope.BLUEPRINTS_READ: BLUEPRINT_ACCESS,
+    NodeApiScope.BLUEPRINTS_WRITE: BLUEPRINT_ACCESS,
     NodeApiScope.SETTINGS_READ: Power_Level.user,
     NodeApiScope.SETTINGS_WRITE: Power_Level.user,
     NodeApiScope.FILES_READ: Power_Level.user,

@@ -127,6 +127,20 @@ The recovery journal is temporary and covers process interruptions. Successful r
 
 Satisfactory uses the game's live API and has no filesystem rollback. If the server loses the response to an upload, refresh the catalogue before uploading again. The node retires the preview because the game may have accepted the file.
 
+## Satisfactory Blueprints API
+
+The [Portal routes](../web_api/blueprint_routes.py) require User access and a Satisfactory instance. The Svelte tab is pending. Use the [generated contracts](src/generated/api.d.ts) under `/api/workspace/{node_name}/{app_name}/blueprints`.
+
+- `GET` returns one row per module. The optional `config_file` has its own ID, uploader and `can_delete` flag. The module's `can_delete` covers the whole pair.
+- `POST /upload` streams one `.sbp` and an optional matching `.sbpcfg` as repeated multipart `upload` fields in either order. Stems must match exactly. Extension case is ignored. Existing files return HTTP 409.
+- `POST /delete` accepts the selected `id` in JSON. Selecting a module removes its matching config too. Selecting a config leaves the module in place. Reload the list after either mutation.
+
+Instances sharing the game directory share the `blueprints-shared/Shared` folder and `blueprints-shared/ownership.json`. During setup the [storage service](../apps/satisfactory/blueprints.py) imports existing per-instance ownership logs once and links session directories to the shared folder. It retains the old logs. If the shared index goes missing after setup, restore it from backup. Conflicting file contents stop migration and appear in the node log.
+
+Conflicting ownership records set `ownership_conflict` on the affected file. Files with conflicting or unknown owners stay visible and require sudo to delete. Ownership follows each file's device, inode, size and modification time. A change to any of these makes the owner unknown. The node checks these fields again during deletion.
+
+Storage requires file hard links and directory symlinks. The node serialises changes and recovers interrupted operations at setup or before the next write. Keep independent backups for disk failures.
+
 ## Mods
 
 The [Mods panel](src/lib/workspace/mods/Mods.svelte) loads on first use and opens at `?tab=mods` for instances with a mod catalogue. It uses the App Settings row count as its initial page size. Tables and copied lists default to source order. Search, filtering and sorting run locally. Selection spans pages and **Select page** only changes the visible page. Expand a row to see descriptions, notes, filenames, project links and permitted actions. Downloads and Workshop links stay on the right, including on phones.

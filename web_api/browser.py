@@ -14,6 +14,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from _api_forms import MAX_JSON_FORM_BYTES, NO_STORE_HEADERS, PrivateFormRoute
 from _async_utils import run_blocking
+from apps._blueprint_files import MAX_BLUEPRINT_FILES
+from apps._blueprint_models import BLUEPRINTS_ROUTE
 from .browser_contracts import (
     BROWSER_UTILITY_DIALOGS as BROWSER_UTILITY_DIALOGS,
     FRONTEND_ROOT as FRONTEND_ROOT,
@@ -30,24 +32,31 @@ from .status_pages import status_page_response
 from .user_settings_models import UserSettingsProfile
 
 BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
+BLUEPRINTS_PREFIX = "/api/workspace/{node_name}/{app_name}" + BLUEPRINTS_ROUTE
 CONFIGS_PREFIX = "/api/workspace/{node_name}/{app_name}/configs"
 MOD_SETTINGS_UPLOAD = "/mod-settings/upload"
 MODS_PREFIX = "/api/workspace/{node_name}/{app_name}/mods"
 SAVES_PREFIX = "/api/workspace/{node_name}/{app_name}/saves"
 WORKSPACE_UPLOAD_SUFFIX = "/upload"
-_BINARY_FILE = {"type": "string", "format": "binary"}
+_BINARY_FILE: dict[str, object] = {"type": "string", "format": "binary"}
 
 
-def _upload_schema(*, multiple: bool) -> dict[str, object]:
-    upload = {"type": "array", "items": _BINARY_FILE} if multiple else _BINARY_FILE
+def _upload_schema(*, max_files: int | None = None) -> dict[str, object]:
+    upload: dict[str, object] = _BINARY_FILE
+    if max_files != 1:
+        upload = {"type": "array", "items": _BINARY_FILE}
+        if max_files is not None:
+            upload.update(minItems=1, maxItems=max_files)
     schema = {"type": "object", "required": ["upload"], "properties": {"upload": upload}}
     return {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": schema}}}}
 
 
-MULTIPART_UPLOAD = _upload_schema(multiple=True)
-SINGLE_FILE_UPLOAD = _upload_schema(multiple=False)
+MULTIPART_UPLOAD = _upload_schema()
+BLUEPRINT_UPLOAD = _upload_schema(max_files=MAX_BLUEPRINT_FILES)
+SINGLE_FILE_UPLOAD = _upload_schema(max_files=1)
 _UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
-    MODS_PREFIX + WORKSPACE_UPLOAD_SUFFIX, SAVES_PREFIX + WORKSPACE_UPLOAD_SUFFIX, CONFIGS_PREFIX + MOD_SETTINGS_UPLOAD,
+    BLUEPRINTS_PREFIX + WORKSPACE_UPLOAD_SUFFIX, MODS_PREFIX + WORKSPACE_UPLOAD_SUFFIX,
+    SAVES_PREFIX + WORKSPACE_UPLOAD_SUFFIX, CONFIGS_PREFIX + MOD_SETTINGS_UPLOAD,
 ))
 MAX_BROWSER_JSON_BYTES = MAX_JSON_FORM_BYTES
 SIGN_IN_PATH = "/auth/signin"

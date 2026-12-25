@@ -160,10 +160,10 @@ from apps.minecraft.node_api import (
 from apps.minecraft.pack_export import MinecraftPackExportError, PackFormat, PackPurpose
 from apps.satisfactory import (
     Satisfactory,
-    SatisfactoryBlueprintOwnershipStore,
     SatisfactoryServerState,
 )
-from apps.satisfactory.node_api import NodeBlueprintList, NodeBlueprintMutationResult
+from apps._blueprint_models import NodeBlueprintList, NodeBlueprintMutationResult
+from checks.storage_helpers import blueprint_game, legacy_blueprint_owners
 from apps.sevendays import (
     Players as SevenDaysPlayers,
 )
@@ -559,19 +559,6 @@ def _build_factorio_app(directory: Path) -> Factorio:
     app.friendly = "Factorio Lab"
     app.scope = "factorio"
     app.directory = directory
-    return app
-
-
-def _build_blueprint_app(temp_path: Path) -> Satisfactory:
-    app = object.__new__(Satisfactory)
-    app.name = "satisfactory_alpha"
-    app.friendly = "Satisfactory Alpha"
-    app.dir_log = temp_path / "app-log"
-    app.dir_log.mkdir(parents=True, exist_ok=True)
-    cast(Any, app)._blueprint_root_override = temp_path / "blueprints"
-    cast(Any, app)._blueprint_ownership_store = SatisfactoryBlueprintOwnershipStore(
-        app.dir_log / "satisfactory-blueprints.json"
-    )
     return app
 
 
@@ -2833,7 +2820,7 @@ class NodeApiTests(unittest.TestCase):
     ) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_blueprint_app(root)
+            app = blueprint_game(root)
             source = root / "module.sbp"
             source.write_text("module", encoding="utf-8")
             config_source = root / "module.sbpcfg"
@@ -2866,13 +2853,13 @@ class NodeApiTests(unittest.TestCase):
     def test_build_blueprint_list_includes_default_session_name(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_blueprint_app(root)
+            app = blueprint_game(root)
             cast(Any, app)._players = SimpleNamespace(
                 state=SatisfactoryServerState(active_session_name="Session Current")
             )
 
             result: NodeBlueprintList = NodeApiService().build_blueprint_list(app, actor_user_id=101)
-            round_trip = NodeBlueprintList.from_mapping(result.to_mapping())
+            round_trip = NodeBlueprintList.model_validate_json(result.model_dump_json())
 
         self.assertEqual(result.default_session_name, "Shared")
         self.assertEqual(round_trip.default_session_name, "Shared")
@@ -2882,14 +2869,13 @@ class NodeApiTests(unittest.TestCase):
     ) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_blueprint_app(root)
             module_path = root / "blueprints-shared" / "Shared" / "module.sbp"
             config_path = root / "blueprints-shared" / "Shared" / "module.sbpcfg"
             module_path.parent.mkdir(parents=True, exist_ok=True)
             module_path.write_text("module", encoding="utf-8")
             config_path.write_text("config", encoding="utf-8")
-            app._blueprint_ownership_store.record_upload(relative_path="Shared/module.sbp", actor_user_id=101)
-            app._blueprint_ownership_store.record_upload(relative_path="Shared/module.sbpcfg", actor_user_id=202)
+            legacy_blueprint_owners(root, "alpha", {"Shared/module.sbp": 101, "Shared/module.sbpcfg": 202})
+            app = blueprint_game(root)
 
             service = NodeApiService()
             service.set_acl(Mock(spec=Access_Control, can=Mock(side_effect=_blueprint_access)))
@@ -2907,7 +2893,7 @@ class NodeApiTests(unittest.TestCase):
     def test_build_blueprint_list_tolerates_legacy_blueprint_filenames(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_blueprint_app(root)
+            app = blueprint_game(root)
             legacy_path = root / "blueprints-shared" / "Shared" / "Legacy .sbp"
             legacy_path.parent.mkdir(parents=True, exist_ok=True)
             legacy_path.write_text("module", encoding="utf-8")
@@ -2925,7 +2911,7 @@ class NodeApiTests(unittest.TestCase):
     def test_upload_blueprint_path_rejects_config_only_upload(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_blueprint_app(root)
+            app = blueprint_game(root)
             config_source = root / "module.sbpcfg"
             config_source.write_text("config", encoding="utf-8")
 
@@ -2943,7 +2929,7 @@ class NodeApiTests(unittest.TestCase):
     def test_upload_and_delete_blueprint_path_return_mutation_results(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = _build_blueprint_app(root)
+            app = blueprint_game(root)
             source = root / "module.sbp"
             source.write_text("module", encoding="utf-8")
             config_source = root / "module.sbpcfg"

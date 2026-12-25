@@ -74,7 +74,9 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         return StatusRecoveryState(ready=True)
 
     @staticmethod
-    def _requested_app_tab_id(*, request: Request, app_entry: NodeAppEntry, can_manage_app: bool) -> str:
+    def _requested_app_tab_id(
+        *, request: Request, app_entry: NodeAppEntry, can_manage_app: bool, show_blueprints: bool = False,
+    ) -> str:
         available_tab_ids: list[str] = []
         if app_entry.supports_mods:
             available_tab_ids.append("mods")
@@ -84,7 +86,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             available_tab_ids.append("settings")
         if app_entry.supports_saves and can_manage_app:
             available_tab_ids.append("saves")
-        if app_entry.supports_blueprints and can_manage_app:
+        if show_blueprints:
             available_tab_ids.append("blueprints")
         if app_entry.supports_console_actions and can_manage_app:
             available_tab_ids.append("console")
@@ -433,11 +435,13 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         try:
             app_entry = self._resolved_remote_app_entry(await self._remote_app_entry_async(node, app_name, user))
             can_manage_app = self._user_has_level(user, Power_Level.user)
+            show_blueprints = self._can_use_blueprints(user, app_entry)
             can_read_configs = app_entry.supports_configs and self._user_has_level(user, app_entry.config_read_level)
             active_tab_id = self._requested_app_tab_id(
                 request=request,
                 app_entry=app_entry,
                 can_manage_app=can_manage_app,
+                show_blueprints=show_blueprints,
             )
             resolved_app_scope = _resolve_app_scope(app_name=app_entry.name, app_scope=app_entry.scope)
             load_warnings: list[ModWebPageLoadWarning] = []
@@ -507,7 +511,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 )
                 empty_blueprints = (
                     self._empty_remote_blueprint_list(app_entry=app_entry, node=node)
-                    if app_entry.supports_blueprints and can_manage_app
+                    if show_blueprints
                     else None
                 )
                 empty_settings = (
@@ -651,7 +655,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 )
                 empty_blueprints = (
                     self._empty_remote_blueprint_list(app_entry=app_entry, node=node)
-                    if app_entry.supports_blueprints and can_manage_app
+                    if show_blueprints
                     else None
                 )
                 empty_settings = (

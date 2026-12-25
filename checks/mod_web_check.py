@@ -95,7 +95,7 @@ from apps.minecraft.node_api import (
     NodeMinecraftRecipeWorkspaceState,
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
-from apps.satisfactory.node_api import NodeBlueprintEntry, NodeBlueprintList
+from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintList
 from chat_hub import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
     ChatAttachment,

@@ -6,10 +6,11 @@ from collections.abc import Mapping
 from typing import Protocol, cast
 from urllib.parse import quote
 
+from _async_utils import run_blocking
 from apps._app import App
 from apps._names import NameGroup, name_groups_from_mapping
 from apps.factorio.node_api import NodeFactorioGenerationState
-from apps.satisfactory.node_api import NodeBlueprintList
+from apps._blueprint_models import BLUEPRINTS_ROUTE, NodeBlueprintList
 from apps.sevendays.node_api import SANDBOX_OPTIONS_ROUTE, NodeSevenDaysSandboxOptionsState
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
@@ -81,8 +82,8 @@ class LocalNodeAppAccess:
         return await self._api.storage.build_save_list(self._app)
 
     async def blueprints(self) -> NodeBlueprintList:
-        return self._api.build_blueprint_list(
-            self._app, actor_user_id=self._actor_user_id
+        return await run_blocking(
+            self._api.build_blueprint_list, self._app, actor_user_id=self._actor_user_id
         )
 
     async def settings(self) -> NodeSettingList:
@@ -178,8 +179,8 @@ class HttpNodeAppAccess:
         )
 
     async def blueprints(self) -> NodeBlueprintList:
-        return NodeBlueprintList.from_mapping(
-            await self._read("/blueprints", NodeApiScope.BLUEPRINTS_READ)
+        return NodeBlueprintList.model_validate(
+            await self._read(BLUEPRINTS_ROUTE, NodeApiScope.BLUEPRINTS_READ)
         )
 
     async def settings(self) -> NodeSettingList:

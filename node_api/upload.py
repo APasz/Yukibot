@@ -17,6 +17,7 @@ import config
 from _api_forms import MAX_JSON_FORM_BYTES
 from _async_utils import run_blocking
 from _file import InsufficientDiskSpaceError, require_free_disk_space
+from apps._blueprint_models import BLUEPRINTS_ROUTE
 
 _MULTIPART_OVERHEAD_BYTES = 1024**2
 _SPACE_CHECK_INTERVAL_BYTES = 64 * 1024**2
@@ -98,11 +99,13 @@ class NodeApiRequestBodyLimitMiddleware:
         self._max_bytes = max_bytes
         self._api_prefix = api_prefix
         self._apps_prefix = f"{api_prefix.rstrip('/')}/apps/"
-        self._upload_limits = {
-            "mods/upload": mod_max_bytes,
-            "mods/upload/inspect": mod_max_bytes,
-            "saves/upload": save_max_bytes,
-        }
+        self._upload_limits = {f"{BLUEPRINTS_ROUTE.lstrip('/')}/upload": max_bytes}
+        if mod_max_bytes is not None:
+            self._upload_limits["mods/upload"] = self._upload_limits["mods/upload/inspect"] = (
+                mod_max_bytes + _MULTIPART_OVERHEAD_BYTES
+            )
+        if save_max_bytes is not None:
+            self._upload_limits["saves/upload"] = save_max_bytes + _MULTIPART_OVERHEAD_BYTES
         self._upload_lock = asyncio.Lock()
 
     def _limited_path(self, scope: Mapping[str, object]) -> str | None:
@@ -130,10 +133,8 @@ class NodeApiRequestBodyLimitMiddleware:
 
         route = self._app_route(path)
         upload_limit = self._upload_limits.get(route)
-        limit = self._max_bytes
-        if upload_limit is not None:
-            limit = upload_limit + _MULTIPART_OVERHEAD_BYTES
-        elif route.startswith("map/"):
+        limit = upload_limit if upload_limit is not None else self._max_bytes
+        if route.startswith("map/"):
             limit = min(limit, MAX_JSON_FORM_BYTES)
         if upload_limit is not None and self._upload_lock.locked():
             await self._send_error(send, 429, "Another upload is being received. Please retry shortly.")

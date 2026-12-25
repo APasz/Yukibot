@@ -1,5 +1,6 @@
 """Local game storage with real node routes and a controllable actor."""
 
+import json
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,8 +16,11 @@ from _security import Access_Control, Power_Level
 from apps._app import App
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft_Config
+from apps.satisfactory import Satisfactory
+from apps.satisfactory.blueprints import BlueprintStorage
 from apps.sevendays import SevenDays
 from checks.workspace_shell_check import USER
+from node_api.blueprint_routes import register_blueprint_routes
 from node_api.config_routes import register_config_routes
 from node_api.request_auth import NodeRequestContext
 from node_api.sandbox_routes import register_sandbox_routes
@@ -49,8 +53,25 @@ def game[T: App](game_type: type[T], path: Path) -> T:
     return app
 
 
+def legacy_blueprint_owners(root: Path, instance: str, files: dict[str, int]) -> Path:
+    path = root / "logs" / instance / "satisfactory-blueprints.json"
+    path.parent.mkdir(exist_ok=True, parents=True)
+    records = {name: {"uploaded_by_user_id": actor} for name, actor in files.items()}
+    path.write_text(json.dumps({"version": 1, "files": records}))
+    return path
+
+
+def blueprint_game(path: Path) -> Satisfactory:
+    app = game(Satisfactory, path)
+    logs = path / "logs"
+    logs.mkdir(exist_ok=True)
+    app.blueprints = BlueprintStorage(path / "blueprints", logs=logs)
+    app.blueprints.prepare()
+    return app
+
+
 @contextmanager
-def workspace(app: App) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]:
+def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]:
     manager = object.__new__(App_Manager)
     manager.apps = {app.name: app}
     acl = Mock(spec=Access_Control, _guests_enabled=True, level_of=Mock(return_value=Power_Level.sudo))
@@ -60,7 +81,7 @@ def workspace(app: App) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]
     node.set_manager(manager)
     node.set_acl(acl)
     api = FastAPI()
-    api.add_middleware(NodeApiRequestBodyLimitMiddleware, api_prefix="/api/node", max_bytes=2048, save_max_bytes=4096)
+    api.add_middleware(NodeApiRequestBodyLimitMiddleware, api_prefix="/api/node", max_bytes=max_bytes, save_max_bytes=4096)
     register_save_routes(
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, saves=node.saves,
         storage=node.storage, downloads=node._downloads, api_prefix="/api/node",
@@ -68,6 +89,10 @@ def workspace(app: App) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]
     register_config_routes(
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, configs=node.configs,
         downloads=node._downloads, api_prefix="/api/node",
+    )
+    register_blueprint_routes(
+        api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, blueprints=node.blueprints,
+        api_prefix="/api/node",
     )
     if isinstance(app, SevenDays):
         register_sandbox_routes(
@@ -77,12 +102,13 @@ def workspace(app: App) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]
     if isinstance(app, Factorio):
         register_storage_routes(
             api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, storage=node.storage,
-            factorio=node._factorio, blueprints=node._satisfactory_blueprints, api_prefix="/api/node",
+            factorio=node._factorio, api_prefix="/api/node",
             traffic_log=traffic_log, downloads=node._downloads,
         )
     context = NodeRequestContext(grant=Mock(subject="user"), actor_user_id=USER.discord_id)
     with (
         patch.object(node.request_auth, "require_access", return_value=context) as access,
+        patch("apps.satisfactory.node_api.audit_log"),
         patch("node_api.save_routes.audit_log"),
         patch("node_api.configs.audit_log"),
         patch("node_api.storage_routes.audit_log"),

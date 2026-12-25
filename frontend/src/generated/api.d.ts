@@ -1868,6 +1868,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/blueprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalogue */
+        get: operations["workspace_blueprints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/blueprints/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload */
+        post: operations["workspace_upload_blueprint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/blueprints/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete */
+        post: operations["workspace_delete_blueprint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
         parameters: {
             query?: never;
@@ -2409,6 +2460,11 @@ export interface components {
             volume_millilitres: string;
             /** Alcohol By Volume Percent */
             alcohol_by_volume_percent: string;
+        };
+        /** BlueprintSelection */
+        BlueprintSelection: {
+            /** Id */
+            id: string;
         };
         /** BrowserDeployment */
         BrowserDeployment: {
@@ -5062,6 +5118,82 @@ export interface components {
             read_bytes_per_second?: number | null;
             /** Write Bytes Per Second */
             write_bytes_per_second?: number | null;
+        };
+        /** NodeBlueprintEntry */
+        NodeBlueprintEntry: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Relative Path */
+            relative_path: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Size Text */
+            size_text: string;
+            /** Modified At */
+            modified_at: string;
+            /** Uploaded By Display Name */
+            uploaded_by_display_name: string | null;
+            /** Can Delete */
+            can_delete: boolean;
+            /**
+             * Ownership Conflict
+             * @default false
+             */
+            ownership_conflict: boolean;
+            /** Session Name */
+            session_name: string;
+            config_file?: components["schemas"]["NodeBlueprintFileEntry"] | null;
+        };
+        /** NodeBlueprintFileEntry */
+        NodeBlueprintFileEntry: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Relative Path */
+            relative_path: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Size Text */
+            size_text: string;
+            /** Modified At */
+            modified_at: string;
+            /** Uploaded By Display Name */
+            uploaded_by_display_name: string | null;
+            /** Can Delete */
+            can_delete: boolean;
+            /**
+             * Ownership Conflict
+             * @default false
+             */
+            ownership_conflict: boolean;
+        };
+        /** NodeBlueprintList */
+        NodeBlueprintList: {
+            /** App Name */
+            app_name: string;
+            /** App Friendly */
+            app_friendly: string;
+            /** Node */
+            node: string;
+            /** Blueprints */
+            blueprints: components["schemas"]["NodeBlueprintEntry"][];
+            /** Default Session Name */
+            default_session_name?: string | null;
+        };
+        /** NodeBlueprintMutationResult */
+        NodeBlueprintMutationResult: {
+            /** App Name */
+            app_name: string;
+            /** App Friendly */
+            app_friendly: string;
+            /** Node */
+            node: string;
+            /** Message */
+            message: string;
+            blueprint: components["schemas"]["NodeBlueprintEntry"];
         };
         /**
          * NodeFactorioCredentialSource
@@ -10840,6 +10972,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_blueprints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeBlueprintList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_upload_blueprint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    upload: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeBlueprintMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_delete_blueprint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlueprintSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeBlueprintMutationResult"];
                 };
             };
             /** @description Validation Error */

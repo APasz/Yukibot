@@ -11,6 +11,13 @@ MAX_JSON_FORM_BYTES: Final = 2 * 1024 * 1024
 NO_STORE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "no-store"}
 
 
+def require_multipart_upload(request: Request) -> str:
+    content_type = request.headers.get("content-type", "")
+    if content_type.partition(";")[0].strip().lower() != "multipart/form-data":
+        raise HTTPException(415, "Use a multipart file upload.")
+    return content_type
+
+
 class PrivateFormRoute(APIRoute):
     """Keep the raw request body and confidential values out of validation failures and caches."""
 

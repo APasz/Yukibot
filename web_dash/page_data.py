@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from apps.factorio.node_api import NodeFactorioGenerationState
-from apps.satisfactory.node_api import NodeBlueprintList
+from apps._blueprint_models import NodeBlueprintList
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
 from apps._config_models import ConfigCatalogue, NodeFactorioModSettings

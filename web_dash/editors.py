@@ -6,8 +6,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Literal, LiteralString, Never
 
 from _async_utils import run_blocking
+from _security import BLUEPRINT_ACCESS
 from _utils import Utilities
-from apps._blueprint_files import BlueprintUploadPair, classify_blueprint_upload_filenames
+from apps._blueprint_files import MAX_BLUEPRINT_FILES, AppBlueprintFileType, classify_blueprint_upload_filenames
 from apps._config_models import ConfigCreate, ConfigRead, ConfigSelection, ConfigWrite
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import ModSourceKind
@@ -1126,9 +1127,9 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                             label="Choose Blueprint File(s)",
                             auto_upload=True,
                             multiple=True,
-                            max_files=2,
+                            max_files=MAX_BLUEPRINT_FILES,
                             on_multi_upload=upload_blueprints,
-                        ).props("accept=.sbp,.sbpcfg").classes("mod-file-upload-zone")
+                        ).props(f"accept={','.join(AppBlueprintFileType)}").classes("mod-file-upload-zone")
                     ui.label(
                         "Config files are optional, but they must be uploaded alongside a matching `.sbp` file."
                     ).classes(
@@ -1249,6 +1250,13 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         config_delete_dialog: Dialog | None = None
         config_file: NodeBlueprintFileEntry | None = blueprint.config_file
 
+        def owner_badge(file: NodeBlueprintFileEntry) -> None:
+            if file.ownership_conflict:
+                self._badge(ui=ui, text="Ownership conflict · Sudo required", tone="warn")
+            else:
+                owner = f"By {file.uploaded_by_display_name}" if file.uploaded_by_display_name else "Owner unknown"
+                self._badge(ui=ui, text=owner, tone="grey")
+
         async def delete_selected(*, blueprint_id: str, dialogs_to_close: tuple[Dialog | None, ...]) -> None:
             try:
                 result: NodeBlueprintMutationResult = await self._delete_blueprint(
@@ -1347,14 +1355,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                             with ui.row().classes("gap-2 flex-wrap"):
                                 self._badge(ui=ui, text=blueprint.session_name, tone="grey")
                                 self._badge(ui=ui, text=f"Modified {config_file.modified_at}", tone="purple")
-                                if config_file.uploaded_by_display_name is not None:
-                                    self._badge(
-                                        ui=ui,
-                                        text=f"By {config_file.uploaded_by_display_name}",
-                                        tone="grey",
-                                    )
-                                else:
-                                    self._badge(ui=ui, text="Owner unknown", tone="grey")
+                                owner_badge(config_file)
                             with ui.row().classes("w-full justify-end gap-2"):
                                 ui.button("Close", on_click=created_dialog.close).classes(
                                     "mod-list-button secondary"
@@ -1373,10 +1374,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 with ui.row().classes("gap-2 flex-wrap"):
                     self._badge(ui=ui, text=blueprint.session_name, tone="grey")
                     self._badge(ui=ui, text=f"Modified {blueprint.modified_at}", tone="purple")
-                    if blueprint.uploaded_by_display_name is not None:
-                        self._badge(ui=ui, text=f"By {blueprint.uploaded_by_display_name}", tone="grey")
-                    else:
-                        self._badge(ui=ui, text="Owner unknown", tone="grey")
+                    owner_badge(blueprint)
                     if config_file is not None:
                         config_badge = self._badge(
                             ui=ui,
@@ -2788,17 +2786,15 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         upload_files: tuple["FileUpload", ...],
         user: ModWebUser,
     ) -> NodeBlueprintMutationResult:
-        if not self._user_has_level(user, Power_Level.user):
+        if not self._user_has_level(user, BLUEPRINT_ACCESS):
             raise PermissionError(f"User access is required to upload blueprints for {model.app_friendly}.")
+        classify_blueprint_upload_filenames([file.name for file in upload_files])
         transfer_ids = self._backend.start_upload_transfers(
             user_id=user.discord_id,
             filenames=tuple(upload_file.name for upload_file in upload_files),
             detail_text=f"Staging blueprint files for {model.app_friendly}.",
             node_color_hex=self._node_role_color_hex(node_name=model.node_name),
             app_color_hex=model.app_color_hex,
-        )
-        upload_pair: BlueprintUploadPair = classify_blueprint_upload_filenames(
-            [upload_file.name for upload_file in upload_files]
         )
         temp_paths: dict[str, Path] = {}
         try:
@@ -2813,22 +2809,10 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 detail_text=f"Applying blueprint files to {model.app_friendly}.",
             )
             node = self._remote_node_link(model.node_name)
-            result = await run_blocking(
-                self._remote_blueprint_upload,
-                node,
-                model.app_name,
-                session_name,
-                tuple[tuple[str, Path], ...](
-                    (filename, temp_paths[filename])
-                    for filename in (
-                        (upload_pair.module_filename,)
-                        if upload_pair.config_filename is None
-                        else (upload_pair.module_filename, upload_pair.config_filename)
-                    )
-                ),
-                user,
+            result = await self._remote_blueprint_upload_async(
+                node, model.app_name, session_name, tuple(temp_paths.items()), user,
             )
-        except Exception as xcp:
+        except (Exception, asyncio.CancelledError) as xcp:
             for transfer_id in transfer_ids:
                 self._backend.fail_transfer(transfer_id=transfer_id, detail_text=f"Blueprint upload failed: {xcp}")
             raise
@@ -2850,7 +2834,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         blueprint_id: str,
         user: ModWebUser,
     ) -> NodeBlueprintMutationResult:
-        if not self._user_has_level(user, Power_Level.user):
+        if not self._user_has_level(user, BLUEPRINT_ACCESS):
             raise PermissionError(f"User access is required to delete blueprints for {model.app_friendly}.")
         node: ModWebNodeLink = self._remote_node_link(model.node_name)
         return await self._remote_blueprint_delete_async(node, model.app_name, blueprint_id, user)
@@ -3237,7 +3221,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
     @staticmethod
     def _normalise_blueprint_title(label: str) -> str:
-        for suffix in (".sbpcfg", ".sbp"):
+        for suffix in AppBlueprintFileType:
             if label.casefold().endswith(suffix):
                 return label[: -len(suffix)]
         return label

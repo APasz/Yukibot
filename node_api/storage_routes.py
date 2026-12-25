@@ -1,4 +1,4 @@
-"""HTTP registration for Factorio files, saves, and blueprints."""
+"""HTTP registration for Factorio files and save downloads."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from apps.factorio.node_api import (
     NodeFactorioGenerationUpdateRequest,
     NodeFactorioMapExchangeImportRequest,
 )
-from apps.satisfactory.node_api import NodeBlueprintMutationResult, SatisfactoryBlueprintService
 from .saves import require_download
 from .storage_service import NodeStorageService
 from .downloads import NodeDownloadStore
@@ -36,7 +35,6 @@ def register_storage_routes(
     resolve_app: Callable[[str], App],
     storage: NodeStorageService,
     factorio: FactorioNodeApiService,
-    blueprints: SatisfactoryBlueprintService,
     api_prefix: str,
     traffic_log: logging.Logger,
     downloads: NodeDownloadStore | None = None,
@@ -303,93 +301,3 @@ def register_storage_routes(
         return await download_store.response(
             request=request, context=context, build=lambda: storage.build_save_download_response(app=app, save_id=save_id),
         )
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/blueprints")
-    async def _list_blueprints(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API blueprint list request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.BLUEPRINTS_READ,),
-        )
-        app = resolve_app(app_name)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        return blueprints.build_list(app=app, actor_user_id=actor_user_id).to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/blueprints/upload")
-    async def _upload_blueprint(
-        app_name: str,
-        request: Request,
-        session_name: Annotated[str, Form()],
-        upload: Annotated[list[UploadFile], File()],
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API blueprint upload request: node=%s app=%s session=%s",
-            auth.node_name,
-            app_name,
-            session_name,
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.BLUEPRINTS_WRITE,),
-        )
-        app = resolve_app(app_name)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result: NodeBlueprintMutationResult = await blueprints.upload_files(
-            app=app,
-            session_name=session_name,
-            uploads=upload,
-            actor_user_id=actor_user_id,
-        )
-        audit_log(
-            "blueprint.file_uploaded",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            blueprint_id=result.blueprint.id,
-            session_name=session_name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.delete(f"{api_prefix}/apps/{{app_name}}/blueprints/{{blueprint_id:path}}")
-    async def _delete_blueprint(
-        app_name: str,
-        blueprint_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API blueprint delete request: node=%s app=%s blueprint=%s",
-            auth.node_name,
-            app_name,
-            blueprint_id,
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.BLUEPRINTS_WRITE,),
-        )
-        app = resolve_app(app_name)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = blueprints.delete_file(
-            app=app,
-            blueprint_id=blueprint_id,
-            actor_user_id=actor_user_id,
-        )
-        audit_log(
-            "blueprint.file_deleted",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            blueprint_id=blueprint_id,
-        )
-        return result.to_mapping()

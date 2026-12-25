@@ -11,8 +11,10 @@ import aiohttp
 from pydantic import BaseModel
 from fastapi import HTTPException, Request, Response
 
+from _api_forms import require_multipart_upload
 from _async_utils import run_blocking
-from _security import LOG_ACCESS, MAP_READ_ACCESS, Access_Control, Power_Level
+from _security import BLUEPRINT_ACCESS, LOG_ACCESS, MAP_READ_ACCESS, Access_Control, Power_Level
+from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection, NodeBlueprintList, NodeBlueprintMutationResult
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
@@ -189,9 +191,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         self, request: Request, node: ModWebNodeLink, app_name: str, user: ModWebUser, *,
         scope: NodeApiScope, path: str, params: dict[str, str], result: type[T],
     ) -> T:
-        content_type = request.headers.get("content-type", "")
-        if content_type.partition(";")[0].strip().lower() != "multipart/form-data":
-            raise HTTPException(415, "Use a multipart file upload.")
+        content_type = require_multipart_upload(request)
         token = self._remote_token(node=node, app_name=app_name, scopes=(scope,), user=user)
         base = self._absolute_node_api_base_url(node.api_base_url).rstrip("/")
         headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
@@ -213,6 +213,26 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     return result.model_validate_json(await response.read())
             except (aiohttp.ClientError, TimeoutError) as error:
                 raise HTTPException(502, "File transfer interrupted.") from error
+
+    async def blueprint_catalogue(self, request: Request, node_name: str, app_name: str) -> NodeBlueprintList:
+        user, node = await self.workspace_access(request, node_name, level=BLUEPRINT_ACCESS)
+        with node_request():
+            return await self._remote_blueprint_list_async(node, app_name, user)
+
+    async def blueprint_upload(self, request: Request, node_name: str, app_name: str) -> NodeBlueprintMutationResult:
+        user, node = await self.workspace_access(request, node_name, level=BLUEPRINT_ACCESS)
+        return await self.stream_workspace_upload(
+            request, node, app_name, user, scope=NodeApiScope.BLUEPRINTS_WRITE,
+            path=f"/apps/{quote(app_name, safe='')}{BLUEPRINTS_ROUTE}/upload", params={},
+            result=NodeBlueprintMutationResult,
+        )
+
+    async def blueprint_delete(
+        self, request: Request, node_name: str, app_name: str, payload: BlueprintSelection,
+    ) -> NodeBlueprintMutationResult:
+        user, node = await self.workspace_access(request, node_name, level=BLUEPRINT_ACCESS)
+        with node_request():
+            return await self._remote_blueprint_delete_async(node, app_name, payload.id, user)
 
     async def _workspace_entry(
         self, request: Request, node_name: str, app_name: str, *, level: Power_Level

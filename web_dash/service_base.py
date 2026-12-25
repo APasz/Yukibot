@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NoReturn, Protocol, overload
 
+from _security import BLUEPRINT_ACCESS
 from user_preferences import ModWebUserSettings
 
 from web_api.about_routes import AboutConfiguration
@@ -1002,7 +1003,9 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[NodeBlueprintList]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_remote_blueprint_upload"]) -> Callable[..., NodeBlueprintMutationResult]: ...
+    def __getattr__(
+        self, name: Literal["_remote_blueprint_upload_async"]
+    ) -> Callable[..., Awaitable[NodeBlueprintMutationResult]]: ...
 
     @overload
     def __getattr__(
@@ -1326,6 +1329,9 @@ class ModWebServiceSupport:
 
     def _user_has_level(self, user: ModWebUser, required_level: Power_Level) -> bool:
         return self._backend.user_has_level(user_id=user.discord_id, required_level=required_level)
+
+    def _can_use_blueprints(self, user: ModWebUser, app: NodeAppEntry) -> bool:
+        return app.supports_blueprints and self._user_has_level(user, BLUEPRINT_ACCESS)
 
     def _require_user_level(self, *, user: ModWebUser, required_level: Power_Level) -> None:
         if not self._user_has_level(user, required_level):

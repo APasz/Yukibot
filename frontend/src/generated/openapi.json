@@ -5869,6 +5869,193 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/blueprints": {
+      "get": {
+        "tags": [
+          "blueprints"
+        ],
+        "summary": "Catalogue",
+        "operationId": "workspace_blueprints",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeBlueprintList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/blueprints/upload": {
+      "post": {
+        "tags": [
+          "blueprints"
+        ],
+        "summary": "Upload",
+        "operationId": "workspace_upload_blueprint",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeBlueprintMutationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "upload"
+                ],
+                "properties": {
+                  "upload": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "minItems": 1,
+                    "maxItems": 2
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/blueprints/delete": {
+      "post": {
+        "tags": [
+          "blueprints"
+        ],
+        "summary": "Delete",
+        "operationId": "workspace_delete_blueprint",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlueprintSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeBlueprintMutationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
       "get": {
         "tags": [
@@ -7535,6 +7722,20 @@
           "alcohol_by_volume_percent"
         ],
         "title": "BeverageInput"
+      },
+      "BlueprintSelection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "BlueprintSelection"
       },
       "BrowserDeployment": {
         "properties": {
@@ -15346,6 +15547,221 @@
           "captured_at_ms"
         ],
         "title": "NodeAppProcessSummary"
+      },
+      "NodeBlueprintEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "relative_path": {
+            "type": "string",
+            "title": "Relative Path"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size Bytes"
+          },
+          "size_text": {
+            "type": "string",
+            "title": "Size Text"
+          },
+          "modified_at": {
+            "type": "string",
+            "title": "Modified At"
+          },
+          "uploaded_by_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By Display Name"
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete"
+          },
+          "ownership_conflict": {
+            "type": "boolean",
+            "title": "Ownership Conflict",
+            "default": false
+          },
+          "session_name": {
+            "type": "string",
+            "title": "Session Name"
+          },
+          "config_file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeBlueprintFileEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "relative_path",
+          "size_bytes",
+          "size_text",
+          "modified_at",
+          "uploaded_by_display_name",
+          "can_delete",
+          "session_name"
+        ],
+        "title": "NodeBlueprintEntry"
+      },
+      "NodeBlueprintFileEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "relative_path": {
+            "type": "string",
+            "title": "Relative Path"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size Bytes"
+          },
+          "size_text": {
+            "type": "string",
+            "title": "Size Text"
+          },
+          "modified_at": {
+            "type": "string",
+            "title": "Modified At"
+          },
+          "uploaded_by_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By Display Name"
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete"
+          },
+          "ownership_conflict": {
+            "type": "boolean",
+            "title": "Ownership Conflict",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "relative_path",
+          "size_bytes",
+          "size_text",
+          "modified_at",
+          "uploaded_by_display_name",
+          "can_delete"
+        ],
+        "title": "NodeBlueprintFileEntry"
+      },
+      "NodeBlueprintList": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "app_friendly": {
+            "type": "string",
+            "title": "App Friendly"
+          },
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "blueprints": {
+            "items": {
+              "$ref": "#/components/schemas/NodeBlueprintEntry"
+            },
+            "type": "array",
+            "title": "Blueprints"
+          },
+          "default_session_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Session Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_name",
+          "app_friendly",
+          "node",
+          "blueprints"
+        ],
+        "title": "NodeBlueprintList"
+      },
+      "NodeBlueprintMutationResult": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "app_friendly": {
+            "type": "string",
+            "title": "App Friendly"
+          },
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "blueprint": {
+            "$ref": "#/components/schemas/NodeBlueprintEntry"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_name",
+          "app_friendly",
+          "node",
+          "message",
+          "blueprint"
+        ],
+        "title": "NodeBlueprintMutationResult"
       },
       "NodeFactorioCredentialSource": {
         "properties": {

@@ -27,7 +27,6 @@ from apps.satisfactory import (
     SatisfactoryAdvancedGameSettingsSnapshot,
     SatisfactoryAPIClient,
     Satisfactory_Config,
-    SatisfactoryBlueprintOwnershipStore,
     SatisfactoryNetworkQuality,
     SatisfactoryPlayers,
     SatisfactoryPlayerSessionMatcher,
@@ -47,7 +46,7 @@ from apps.satisfactory import (
     _satisfactory_start_command,
     detect_satisfactory_version,
 )
-from checks.storage_helpers import concurrent_edit
+from checks.storage_helpers import blueprint_game, concurrent_edit, legacy_blueprint_owners
 from relay_notices import PlayerSessionAction
 
 
@@ -311,17 +310,6 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(f"Missing setting: {key}")
         return setting
 
-    def _blueprint_app(self) -> Satisfactory:
-        app = object.__new__(Satisfactory)
-        app.friendly = "Satisfactory"
-        app.dir_log = self.temp_path / "app-log"
-        app.dir_log.mkdir(parents=True, exist_ok=True)
-        app._blueprint_root_override = self.temp_path / "blueprints"
-        app._blueprint_ownership_store = SatisfactoryBlueprintOwnershipStore(
-            app.dir_log / "satisfactory-blueprints.json"
-        )
-        return app
-
     @staticmethod
     def _player_session_app() -> Satisfactory:
         app = object.__new__(Satisfactory)
@@ -483,7 +471,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(version, AppVersion(main="1.1.0", build=463028, framework="3.0.0", loader="sml"))
 
     def test_blueprint_upload_and_delete_tracks_owner_permissions(self) -> None:
-        app = self._blueprint_app()
+        app = blueprint_game(self.temp_path)
         upload_path = self.temp_path / "Awesome.sbp"
         upload_path.write_text("module", encoding="utf-8")
         config_upload_path = self.temp_path / "Awesome.sbpcfg"
@@ -521,7 +509,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.list_blueprint_files(), ())
 
     def test_blueprint_upload_rejects_mismatched_optional_config(self) -> None:
-        app = self._blueprint_app()
+        app = blueprint_game(self.temp_path)
         upload_path = self.temp_path / "Awesome.sbp"
         upload_path.write_text("module", encoding="utf-8")
         config_upload_path = self.temp_path / "Different.sbpcfg"
@@ -538,14 +526,14 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             )
 
     def test_blueprint_upload_rolls_back_files_when_ownership_write_fails(self) -> None:
-        app = self._blueprint_app()
+        app = blueprint_game(self.temp_path)
         upload_path = self.temp_path / "Awesome.sbp"
         upload_path.write_text("module", encoding="utf-8")
         config_upload_path = self.temp_path / "Awesome.sbpcfg"
         config_upload_path.write_text("config", encoding="utf-8")
 
         with (
-            patch.object(app._blueprint_ownership_store, "record_upload_batch", side_effect=OSError("disk full")),
+            patch.object(app.blueprints, "_save", side_effect=OSError("disk full")),
             self.assertRaises(OSError),
         ):
             app.upload_blueprint_file(
@@ -560,10 +548,10 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.temp_path / "blueprints-shared" / "Shared" / "Awesome.sbp").exists())
         self.assertFalse((self.temp_path / "blueprints-shared" / "Shared" / "Awesome.sbpcfg").exists())
         self.assertEqual(app.list_blueprint_files(), ())
-        self.assertEqual(app._blueprint_ownership_store.uploaded_by_user_id_by_relative_path(), {})
+        self.assertEqual(app.blueprints._load().owners, {})
 
     def test_default_blueprint_session_name_is_shared(self) -> None:
-        app = self._blueprint_app()
+        app = blueprint_game(self.temp_path)
         app._players = SimpleNamespace(  # type: ignore[attr-defined]
             state=SatisfactoryServerState(
                 active_session_name="Active Session",
@@ -575,7 +563,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.default_blueprint_session_name, "Shared")
 
     def test_blueprint_delete_requires_sudo_when_owner_is_unknown(self) -> None:
-        app = self._blueprint_app()
+        app = blueprint_game(self.temp_path)
         blueprint_path = self.temp_path / "blueprints-shared" / "Shared" / "Imported.sbp"
         config_path = self.temp_path / "blueprints-shared" / "Shared" / "Imported.sbpcfg"
         blueprint_path.parent.mkdir(parents=True, exist_ok=True)
@@ -600,7 +588,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(config_path.exists())
 
     def test_blueprint_list_and_delete_tolerate_legacy_filename_rules(self) -> None:
-        app = self._blueprint_app()
+        app = blueprint_game(self.temp_path)
         blueprint_path = self.temp_path / "blueprints-shared" / "Shared" / "Legacy .sbp"
         blueprint_path.parent.mkdir(parents=True, exist_ok=True)
         blueprint_path.write_text("module", encoding="utf-8")
@@ -628,64 +616,37 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(blueprint_path.exists())
 
     def test_blueprint_migrates_existing_session_directory_into_shared_storage(self) -> None:
-        app = self._blueprint_app()
         legacy_module = self.temp_path / "blueprints" / "Session Gamma" / "Migrated.sbp"
         legacy_config = self.temp_path / "blueprints" / "Session Gamma" / "Migrated.sbpcfg"
         legacy_module.parent.mkdir(parents=True, exist_ok=True)
         legacy_module.write_text("module", encoding="utf-8")
         legacy_config.write_text("config", encoding="utf-8")
-        app._blueprint_ownership_store.record_upload(relative_path="Session Gamma/Migrated.sbp", actor_user_id=101)
-        app._blueprint_ownership_store.record_upload(relative_path="Session Gamma/Migrated.sbpcfg", actor_user_id=101)
-
+        legacy_blueprint_owners(self.temp_path, "alpha", {
+            "Session Gamma/Migrated.sbp": 101, "Session Gamma/Migrated.sbpcfg": 101,
+        })
+        app = blueprint_game(self.temp_path)
         listed = app.list_blueprint_files()
 
         self.assertEqual([entry.relative_path for entry in listed], ["Shared/Migrated.sbp"])
         self.assertTrue((self.temp_path / "blueprints" / "Session Gamma").is_symlink())
         self.assertTrue((self.temp_path / "blueprints-shared" / "Shared" / "Migrated.sbp").exists())
         self.assertTrue((self.temp_path / "blueprints-shared" / "Shared" / "Migrated.sbpcfg").exists())
-        ownership = app._blueprint_ownership_store.uploaded_by_user_id_by_relative_path()
-        self.assertEqual(ownership["Shared/Migrated.sbp"], 101)
-        self.assertEqual(ownership["Shared/Migrated.sbpcfg"], 101)
-        self.assertNotIn("Session Gamma/Migrated.sbp", ownership)
+        self.assertEqual(listed[0].uploaded_by_user_id, 101)
+        self.assertIsNotNone(listed[0].config_file)
+        self.assertTrue(listed[0].can_delete(101, sudo=False))
 
     def test_blueprint_ownership_store_preserves_existing_index_when_replace_fails(self) -> None:
-        store_path = self.temp_path / "ownership.json"
-        store = SatisfactoryBlueprintOwnershipStore(store_path)
-        store.record_upload(relative_path="Shared/Original.sbp", actor_user_id=101)
-
-        original_text = store_path.read_text(encoding="utf-8")
-
+        app = blueprint_game(self.temp_path)
+        source = self.temp_path / "Original.sbp"
+        source.write_bytes(b"module")
+        app.upload_blueprint_file(session_name="Shared", upload_name=source.name, source_path=source, actor_user_id=101)
+        previous = app.blueprints.index.read_bytes()
         with patch("pathlib.Path.replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            store.record_upload(relative_path="Shared/Second.sbp", actor_user_id=202)
-
-        self.assertEqual(store_path.read_text(encoding="utf-8"), original_text)
-        self.assertFalse(store_path.with_name(f"{store_path.name}.tmp").exists())
-        self.assertEqual(
-            store.uploaded_by_user_id_by_relative_path(),
-            {"Shared/Original.sbp": 101},
-        )
-
-    def test_blueprint_ownership_store_migrates_legacy_entries_without_clobbering_shared_entries(self) -> None:
-        store = SatisfactoryBlueprintOwnershipStore(self.temp_path / "ownership.json")
-        store.record_upload(relative_path="Session Gamma/Migrated.sbp", actor_user_id=101)
-        store.record_upload(relative_path="Session Gamma/Migrated.sbpcfg", actor_user_id=101)
-        store.record_upload(relative_path="Shared/Current.sbp", actor_user_id=202)
-
-        store.migrate_legacy_relative_paths(
-            legacy_to_shared_relative_path={
-                "Session Gamma/Migrated.sbp": "Shared/Migrated.sbp",
-                "Session Gamma/Migrated.sbpcfg": "Shared/Migrated.sbpcfg",
-            }
-        )
-
-        self.assertEqual(
-            store.uploaded_by_user_id_by_relative_path(),
-            {
-                "Shared/Current.sbp": 202,
-                "Shared/Migrated.sbp": 101,
-                "Shared/Migrated.sbpcfg": 101,
-            },
-        )
+            app.upload_blueprint_file(session_name="Shared", upload_name="Second.sbp", source_path=source, actor_user_id=202)
+        self.assertEqual(app.blueprints.index.read_bytes(), previous)
+        self.assertFalse(list(app.blueprints.root.glob(".yukibot-*")))
+        original, = app.list_blueprint_files()
+        self.assertEqual((original.label, original.uploaded_by_user_id), ("Original.sbp", 101))
 
     async def test_player_session_matcher_emits_join_and_leave_notices(self) -> None:
         matcher = SatisfactoryPlayerSessionMatcher(self._player_session_app())
@@ -1065,6 +1026,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         app.name = "satisfactory_alpha"
         app.friendly = "Satisfactory"
         app._bridge = cast(SatisfactoryBridge, self.bridge)
+        app._prepare_blueprints = AsyncMock()
         app._sync_provider_text = Mock()  # type: ignore[method-assign]
         players = SatisfactoryPlayers(app)
         task_ready = threading.Event()

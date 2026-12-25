@@ -120,7 +120,7 @@ from apps.minecraft.node_api import (
     NodeMinecraftRecipeWorkspaceState,
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
-from apps.satisfactory.node_api import (
+from apps._blueprint_models import (
     NodeBlueprintEntry,
     NodeBlueprintFileEntry,
     NodeBlueprintList,
