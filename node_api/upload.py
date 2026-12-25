@@ -19,6 +19,7 @@ from _async_utils import run_blocking
 from _file import InsufficientDiskSpaceError, require_free_disk_space
 from apps._blueprint_models import BLUEPRINTS_ROUTE
 from apps._generation_models import GENERATION_ROUTE
+from apps._recipe_models import RECIPES_ROUTE
 
 _MULTIPART_OVERHEAD_BYTES = 1024**2
 _SPACE_CHECK_INTERVAL_BYTES = 64 * 1024**2
@@ -135,7 +136,7 @@ class NodeApiRequestBodyLimitMiddleware:
         route = self._app_route(path)
         upload_limit = self._upload_limits.get(route)
         limit = upload_limit if upload_limit is not None else self._max_bytes
-        if route.startswith(("map/", GENERATION_ROUTE.lstrip("/"))):
+        if route.startswith(("map/", GENERATION_ROUTE.lstrip("/"), RECIPES_ROUTE.lstrip("/"))):
             limit = min(limit, MAX_JSON_FORM_BYTES)
         if upload_limit is not None and self._upload_lock.locked():
             await self._send_error(send, 429, "Another upload is being received. Please retry shortly.")

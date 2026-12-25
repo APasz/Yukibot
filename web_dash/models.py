@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, unquote
 
-from _errors import require_type
 from _json_data import decode_json
 from web_api.browser import SIGN_IN_PATH, safe_next_path
 from web_api.home_routes import LEGACY_UTILITIES_PATH
@@ -16,19 +15,6 @@ from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps.gmod import GMOD_MANAGE_EMBED_COLOR
-from apps.minecraft import (
-    Minecraft,
-    MinecraftCookingRecipe,
-    MinecraftItemRegistrySnapshot,
-    MinecraftRecipeBook,
-    MinecraftRecipeIngredient,
-    MinecraftRecipeItemStack,
-    MinecraftRecipeMutation,
-    MinecraftRecipeRemoval,
-    MinecraftShapedRecipe,
-    MinecraftShapelessRecipe,
-    MinecraftStonecuttingRecipe,
-)
 
 from .constants import (
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
@@ -75,7 +61,6 @@ from .runtime_imports import (
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
     NodeFactorioModSettings,
-    NodeMinecraftRecipeWorkspaceState,
     NodeModDependencyResolutionResult,
     NodeModList,
     NodeModMutationResult,
@@ -118,10 +103,6 @@ from .service_base import ModWebServiceSupport
 from .types import (
     ModWebBasePageModel,
     ModWebDirectUploadTarget,
-    ModWebMinecraftItemRegistrySummary,
-    ModWebMinecraftRecipeBookSummary,
-    ModWebMinecraftRecipeEntry,
-    ModWebMinecraftRecipeOperationKind,
     ModWebNodeLink,
     ModWebOverviewPageModel,
     ModWebPageLoadWarning,
@@ -373,128 +354,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             log.warning("%s section load failed: %s", context, error)
         load_warnings.append(self._page_load_warning(section_label=section_label, error=error))
 
-    @staticmethod
-    def _minecraft_recipe_item_text(item_stack: MinecraftRecipeItemStack) -> str:
-        return item_stack.kubejs_value
-
-    @staticmethod
-    def _minecraft_recipe_ingredient_text(ingredient: MinecraftRecipeIngredient) -> str:
-        return ingredient.kubejs_value
-
-    @classmethod
-    def _minecraft_recipe_entry(cls, mutation: MinecraftRecipeMutation) -> ModWebMinecraftRecipeEntry:
-        if isinstance(mutation, MinecraftRecipeRemoval):
-            filter_payload = mutation.filter.kubejs_payload
-            if mutation.filter.recipe_id is not None:
-                title = mutation.filter.recipe_id
-            elif mutation.filter.output is not None:
-                title = f"Output {cls._minecraft_recipe_ingredient_text(mutation.filter.output)}"
-            elif mutation.filter.input is not None:
-                title = f"Input {cls._minecraft_recipe_ingredient_text(mutation.filter.input)}"
-            elif mutation.filter.mod_id is not None:
-                title = f"Mod {mutation.filter.mod_id}"
-            else:
-                title = "Recipe filter"
-            detail = ", ".join(f"{key}: {value}" for key, value in filter_payload.items())
-            return ModWebMinecraftRecipeEntry(
-                operation=ModWebMinecraftRecipeOperationKind.REMOVE,
-                kind_label="Remove",
-                title=title,
-                detail=detail,
-                recipe_id=mutation.directive_id,
-            )
-        if isinstance(mutation, MinecraftShapelessRecipe):
-            ingredients = ", ".join(cls._minecraft_recipe_ingredient_text(item) for item in mutation.ingredients)
-            return ModWebMinecraftRecipeEntry(
-                operation=ModWebMinecraftRecipeOperationKind.ADD,
-                kind_label="Shapeless",
-                title=cls._minecraft_recipe_item_text(mutation.output),
-                detail=f"Ingredients: {ingredients}",
-                recipe_id=mutation.recipe_id,
-            )
-        if isinstance(mutation, MinecraftShapedRecipe):
-            pattern = " / ".join(mutation.pattern)
-            key_text = ", ".join(
-                f"{symbol}: {cls._minecraft_recipe_ingredient_text(ingredient)}"
-                for symbol, ingredient in sorted(mutation.key.items())
-            )
-            return ModWebMinecraftRecipeEntry(
-                operation=ModWebMinecraftRecipeOperationKind.ADD,
-                kind_label="Shaped",
-                title=cls._minecraft_recipe_item_text(mutation.output),
-                detail=f"Pattern: {pattern}; Key: {key_text}",
-                recipe_id=mutation.recipe_id,
-            )
-        if isinstance(mutation, MinecraftCookingRecipe):
-            detail = f"Input: {cls._minecraft_recipe_ingredient_text(mutation.ingredient)}"
-            extras: list[str] = []
-            if mutation.experience is not None:
-                extras.append(f"XP {mutation.experience:g}")
-            if mutation.cooking_time_ticks is not None:
-                extras.append(f"{mutation.cooking_time_ticks} ticks")
-            if extras:
-                detail = f"{detail}; {', '.join(extras)}"
-            return ModWebMinecraftRecipeEntry(
-                operation=ModWebMinecraftRecipeOperationKind.ADD,
-                kind_label=mutation.kind.value.replace("_", " ").title(),
-                title=cls._minecraft_recipe_item_text(mutation.output),
-                detail=detail,
-                recipe_id=mutation.recipe_id,
-            )
-        require_type(mutation, MinecraftStonecuttingRecipe, f"Unsupported Minecraft recipe mutation: {type(mutation).__name__}")
-        return ModWebMinecraftRecipeEntry(
-            operation=ModWebMinecraftRecipeOperationKind.ADD,
-            kind_label="Stonecutting",
-            title=cls._minecraft_recipe_item_text(mutation.output),
-            detail=f"Input: {cls._minecraft_recipe_ingredient_text(mutation.ingredient)}",
-            recipe_id=mutation.recipe_id,
-        )
-
-    def _minecraft_recipe_summary(self, app: App) -> ModWebMinecraftRecipeBookSummary | None:
-        if not isinstance(app, Minecraft):
-            return None
-        data_path = ".yukibot/recipes.json"
-        script_path = "kubejs/server_scripts/yuki_recipes.js"
-        try:
-            recipe_book: MinecraftRecipeBook = app.load_kubejs_recipe_book()
-        except Exception as xcp:
-            return ModWebMinecraftRecipeBookSummary(
-                data_path=data_path,
-                script_path=script_path,
-                load_error=str(xcp) or type(xcp).__name__,
-            )
-        return ModWebMinecraftRecipeBookSummary(
-            data_path=data_path,
-            script_path=script_path,
-            entries=tuple(self._minecraft_recipe_entry(mutation) for mutation in recipe_book.mutations),
-            mutation_mappings=tuple(mutation.to_mapping() for mutation in recipe_book.mutations),
-        )
-
-    def _minecraft_item_registry_summary(self, app: App) -> ModWebMinecraftItemRegistrySummary | None:
-        if not isinstance(app, Minecraft):
-            return None
-        data_path = ".yukibot/registries/items.json"
-        item_registry_path_exists = app._resolve_existing_yukibot_data_path(
-            current_path=app._yukibot_item_registry_path(),
-            legacy_path=app._legacy_yukibot_item_registry_path(),
-        ).exists()
-        try:
-            item_registry: MinecraftItemRegistrySnapshot = app.load_kubejs_item_registry()
-        except Exception as xcp:
-            return ModWebMinecraftItemRegistrySummary(
-                data_path=data_path,
-                file_exists=item_registry_path_exists,
-                load_error=str(xcp) or type(xcp).__name__,
-            )
-        return ModWebMinecraftItemRegistrySummary(
-            data_path=data_path,
-            item_ids=item_registry.item_ids,
-            block_item_ids=item_registry.block_item_ids,
-            item_types_classified=item_registry.item_types_classified,
-            file_exists=item_registry_path_exists,
-            generated_at_epoch_ms=item_registry.generated_at_epoch_ms,
-        )
-
     async def _build_local_app_page_data(self, app: App, *, user: ModWebUser) -> AppPageData:
         can_manage_app: bool = self._user_has_level(user, Power_Level.user)
         access: NodeAppAccess = LocalNodeAppAccess(api=self._node_api, app=app, actor_user_id=user.discord_id)
@@ -580,8 +439,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         else:
             mods = None
             app_stats = await access.runtime()
-        minecraft_recipes = self._minecraft_recipe_summary(app)
-        minecraft_item_registry = self._minecraft_item_registry_summary(app)
         name_groups = () if app_entry.supports_names else None
         if app_entry.supports_names and self._user_has_level(user, config_read_level):
             try:
@@ -611,8 +468,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             app_start_blocked=app_start_blocked,
             mods=mods,
             runtime_summary=app_stats,
-            minecraft_recipes=minecraft_recipes,
-            minecraft_item_registry=minecraft_item_registry,
             name_groups=name_groups,
             factorio_mod_settings=factorio_mod_settings,
             load_warnings=tuple(load_warnings),
@@ -708,8 +563,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     join_direct_ip_address=entry.join_direct_ip_address,
                     activity_providers=entry.activity_providers,
                     load_warnings=page_data.load_warnings,
-                    minecraft_recipes=page_data.minecraft_recipes,
-                    minecraft_item_registry=page_data.minecraft_item_registry,
                     name_groups=page_data.name_groups,
                     factorio_mod_settings=page_data.factorio_mod_settings,
                     download_all_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'false'})}",
@@ -719,7 +572,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                         for mod in page_data.mods.mods
                         if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
                     },
-                    minecraft_item_icon_api_url=f"{app_api_url}/minecraft/recipes/item-icon",
                 ).with_client_pack_state(entry),
             ),
         )
@@ -755,7 +607,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     console_actions=page_data.console_actions,
                     blueprints=page_data.blueprints,
                     map_url=entry.map_url,
-                    minecraft_item_icon_api_url=f"{app_api_url}/minecraft/recipes/item-icon",
                     supports_chat=entry.supports_chat,
                     chat_url=chat_url,
                     resource_points=entry.resource_points,
@@ -1058,89 +909,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             json_payload={"client_required": client_required},
         )
         return NodeModMutationResult.from_mapping(payload)
-
-    async def _remote_minecraft_recipe_summaries_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-    ) -> tuple[ModWebMinecraftRecipeBookSummary, ModWebMinecraftItemRegistrySummary]:
-        default_recipe_summary = ModWebMinecraftRecipeBookSummary(
-            data_path=".yukibot/recipes.json",
-            script_path="kubejs/server_scripts/yuki_recipes.js",
-        )
-        default_item_registry_summary = ModWebMinecraftItemRegistrySummary(
-            data_path=".yukibot/registries/items.json",
-            file_exists=False,
-        )
-        try:
-            payload = await self._remote_json_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/minecraft/recipes",
-                scopes=(NodeApiScope.MODS_READ,),
-                user=user,
-            )
-            workspace_state = NodeMinecraftRecipeWorkspaceState.from_mapping(payload)
-        except Exception as xcp:
-            error_text = str(xcp) or type(xcp).__name__
-            return (
-                ModWebMinecraftRecipeBookSummary(
-                    data_path=default_recipe_summary.data_path,
-                    script_path=default_recipe_summary.script_path,
-                    load_error=error_text,
-                ),
-                ModWebMinecraftItemRegistrySummary(
-                    data_path=default_item_registry_summary.data_path,
-                    file_exists=False,
-                    load_error=error_text,
-                ),
-            )
-
-        recipe_book_state = workspace_state.recipe_book
-        if recipe_book_state.load_error is not None:
-            recipe_summary = ModWebMinecraftRecipeBookSummary(
-                data_path=recipe_book_state.data_path,
-                script_path=recipe_book_state.script_path,
-                load_error=recipe_book_state.load_error,
-            )
-        elif recipe_book_state.payload is None:
-            recipe_summary = ModWebMinecraftRecipeBookSummary(
-                data_path=recipe_book_state.data_path,
-                script_path=recipe_book_state.script_path,
-            )
-        else:
-            recipe_book = MinecraftRecipeBook.from_mapping(recipe_book_state.payload)
-            recipe_summary = ModWebMinecraftRecipeBookSummary(
-                data_path=recipe_book_state.data_path,
-                script_path=recipe_book_state.script_path,
-                entries=tuple(self._minecraft_recipe_entry(mutation) for mutation in recipe_book.mutations),
-                mutation_mappings=tuple(mutation.to_mapping() for mutation in recipe_book.mutations),
-            )
-
-        item_registry_state = workspace_state.item_registry
-        if item_registry_state.load_error is not None:
-            item_registry_summary = ModWebMinecraftItemRegistrySummary(
-                data_path=item_registry_state.data_path,
-                file_exists=item_registry_state.file_exists,
-                load_error=item_registry_state.load_error,
-            )
-        elif item_registry_state.payload is None:
-            item_registry_summary = ModWebMinecraftItemRegistrySummary(
-                data_path=item_registry_state.data_path,
-                file_exists=item_registry_state.file_exists,
-            )
-        else:
-            item_registry = MinecraftItemRegistrySnapshot.from_mapping(item_registry_state.payload)
-            item_registry_summary = ModWebMinecraftItemRegistrySummary(
-                data_path=item_registry_state.data_path,
-                item_ids=item_registry.item_ids,
-                block_item_ids=item_registry.block_item_ids,
-                item_types_classified=item_registry.item_types_classified,
-                file_exists=item_registry_state.file_exists,
-                generated_at_epoch_ms=item_registry.generated_at_epoch_ms,
-            )
-        return recipe_summary, item_registry_summary
 
     async def _remote_mod_uploads_async(
         self,

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from _errors import require_type
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
 from web_api.mod_models import ModWebModlistFormat as ModWebModlistFormat
@@ -117,11 +116,6 @@ class ModWebDirectUploadTarget:
             raise ValueError("Direct upload authorisation must use a bearer token.")
 
 
-class ModWebMinecraftRecipeOperationKind(Enum):
-    ADD = "add"
-    REMOVE = "remove"
-
-
 @dataclass(frozen=True, slots=True)
 class _ModWebNotificationTrayItem:
     kind: ModWebNotificationTrayItemKind
@@ -193,95 +187,6 @@ class _ModWebAppHeroRuntimeDetails:
     relay_badge: _ModWebBadgeSpec
     version_badge: _ModWebBadgeSpec
     player_count_badge: _ModWebBadgeSpec | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebMinecraftRecipeEntry:
-    operation: ModWebMinecraftRecipeOperationKind
-    kind_label: str
-    title: str
-    detail: str
-    recipe_id: str | None = None
-
-    def __post_init__(self) -> None:
-        kind_label = self.kind_label.strip()
-        title = self.title.strip()
-        detail = self.detail.strip()
-        if not kind_label:
-            raise ValueError("Minecraft recipe entries require a kind label.")
-        if not title:
-            raise ValueError("Minecraft recipe entries require a title.")
-        if not detail:
-            raise ValueError("Minecraft recipe entries require detail text.")
-        object.__setattr__(self, "kind_label", kind_label)
-        object.__setattr__(self, "title", title)
-        object.__setattr__(self, "detail", detail)
-        if self.recipe_id is not None:
-            recipe_id = self.recipe_id.strip()
-            object.__setattr__(self, "recipe_id", recipe_id or None)
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebMinecraftRecipeBookSummary:
-    data_path: str
-    script_path: str
-    entries: tuple[ModWebMinecraftRecipeEntry, ...] = ()
-    mutation_mappings: tuple[dict[str, object], ...] = ()
-    load_error: str | None = None
-
-    def __post_init__(self) -> None:
-        data_path = self.data_path.strip()
-        script_path = self.script_path.strip()
-        if not data_path:
-            raise ValueError("Minecraft recipe book summaries require a data path.")
-        if not script_path:
-            raise ValueError("Minecraft recipe book summaries require a script path.")
-        object.__setattr__(self, "data_path", data_path)
-        object.__setattr__(self, "script_path", script_path)
-        object.__setattr__(
-            self,
-            "mutation_mappings",
-            tuple(dict(mapping) for mapping in self.mutation_mappings),
-        )
-        if len(self.mutation_mappings) != len(self.entries) and self.mutation_mappings:
-            raise ValueError("Minecraft recipe book summaries require aligned entries and mutation mappings.")
-        if self.load_error is not None:
-            load_error = self.load_error.strip()
-            object.__setattr__(self, "load_error", load_error or None)
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebMinecraftItemRegistrySummary:
-    data_path: str
-    item_ids: tuple[str, ...] = ()
-    block_item_ids: tuple[str, ...] = ()
-    item_types_classified: bool = False
-    file_exists: bool = False
-    generated_at_epoch_ms: int | None = None
-    load_error: str | None = None
-
-    def __post_init__(self) -> None:
-        data_path = self.data_path.strip()
-        if not data_path:
-            raise ValueError("Minecraft item registry summaries require a data path.")
-        object.__setattr__(self, "data_path", data_path)
-        require_type(
-            self.item_types_classified, bool, "Minecraft item registry summary item_types_classified must be a boolean."
-        )
-        if self.generated_at_epoch_ms is not None:
-            if self.generated_at_epoch_ms < 0:
-                raise ValueError("Minecraft item registry summary timestamps must not be negative.")
-        normalised_item_ids = tuple(item_id.strip() for item_id in self.item_ids if item_id.strip())
-        object.__setattr__(self, "item_ids", normalised_item_ids)
-        normalised_block_item_ids = tuple(item_id.strip() for item_id in self.block_item_ids if item_id.strip())
-        if set(normalised_block_item_ids) - set(normalised_item_ids):
-            raise ValueError("Minecraft block item summary IDs must also exist in the item registry.")
-        if normalised_block_item_ids and not self.item_types_classified:
-            raise ValueError("Minecraft block item summaries require classified item type data.")
-        object.__setattr__(self, "block_item_ids", normalised_block_item_ids)
-        if self.load_error is not None:
-            load_error = self.load_error.strip()
-            object.__setattr__(self, "load_error", load_error or None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -617,9 +522,6 @@ class ModWebBasePageModel:
     load_warnings: tuple["ModWebPageLoadWarning", ...] = field(default=(), kw_only=True)
     app_scope: str | None = field(default=None, kw_only=True)
     install_profile: AppInstallProfile = field(default=AppInstallProfile.STANDARD, kw_only=True)
-    minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = field(default=None, kw_only=True)
-    minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = field(default=None, kw_only=True)
-    minecraft_item_icon_api_url: str | None = field(default=None, kw_only=True)
     name_groups: tuple[NameGroupEntry, ...] | None = field(default=None, kw_only=True)
     factorio_mod_settings: NodeFactorioModSettings | None = field(default=None, kw_only=True)
     tabs: tuple["ModWebAppTabDefinition", ...] = field(default=(), kw_only=True)
@@ -723,7 +625,6 @@ class ModWebAppSectionKind(Enum):
 class ModWebAppTabContext:
     app_name: str
     app_scope: str | None = None
-    enabled_mod_names: tuple[str, ...] = ()
     supports_blueprints: bool = False
     supports_names: bool = False
 

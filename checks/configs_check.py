@@ -59,7 +59,7 @@ def test_minecraft_listing_does_not_read_the_world_or_scan_mods(tmp_path: Path) 
     app = minecraft(tmp_path)
     with (
         patch.object(app, "_world_directory_path", side_effect=AssertionError("world discovery")),
-        patch.object(app, "_has_enabled_kubejs_mod", side_effect=AssertionError("mod discovery")),
+        patch.object(app, "mods_with_kubejs", side_effect=AssertionError("mod discovery")),
     ):
         assert app.supports_config_files
         minimum = app.lowest_config_file_read_level

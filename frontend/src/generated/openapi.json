@@ -6520,6 +6520,253 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/minecraft/recipes": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Read",
+        "operationId": "workspace_recipes",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Save",
+        "operationId": "workspace_save_recipe",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AddRecipe"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReplaceRecipe"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DeleteRecipe"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "action",
+                  "mapping": {
+                    "add": "#/components/schemas/AddRecipe",
+                    "replace": "#/components/schemas/ReplaceRecipe",
+                    "delete": "#/components/schemas/DeleteRecipe"
+                  }
+                },
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/minecraft/recipes/items": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Items",
+        "operationId": "workspace_recipe_items",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemRegistryState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/minecraft/recipes/item-icon": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Icon",
+        "operationId": "workspace_recipe_item_icon",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/names": {
       "get": {
         "tags": [
@@ -7221,6 +7468,31 @@
         "type": "string",
         "maxLength": 2048,
         "pattern": "(?:^(?:/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?|https?://[^/?#\\s\\\\\\x00-\\x1f\\x7f]+(?:[/?#][^\\s\\\\\\x00-\\x1f\\x7f]*)?)$)(?![\\s\\S])"
+      },
+      "AddRecipe": {
+        "properties": {
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Revision"
+          },
+          "action": {
+            "type": "string",
+            "const": "add",
+            "title": "Action"
+          },
+          "mutation": {
+            "$ref": "#/components/schemas/RecipeMutation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "action",
+          "mutation"
+        ],
+        "title": "AddRecipe"
       },
       "AlcoholAmountRange": {
         "properties": {
@@ -9905,6 +10177,66 @@
         "type": "number",
         "minimum": 0.0
       },
+      "CookingRecipe": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "smelting",
+              "blasting",
+              "smoking",
+              "campfire_cooking"
+            ],
+            "title": "Kind"
+          },
+          "output": {
+            "$ref": "#/components/schemas/RecipeOutput"
+          },
+          "ingredient": {
+            "$ref": "#/components/schemas/SingleIngredient"
+          },
+          "experience": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience"
+          },
+          "cooking_time_ticks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NonNegativeInt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "output",
+          "ingredient"
+        ],
+        "title": "CookingRecipe"
+      },
       "Country": {
         "type": "string",
         "enum": [
@@ -10182,6 +10514,31 @@
           "status"
         ],
         "title": "DelayedProbe"
+      },
+      "DeleteRecipe": {
+        "properties": {
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Revision"
+          },
+          "action": {
+            "type": "string",
+            "const": "delete",
+            "title": "Action"
+          },
+          "index": {
+            "$ref": "#/components/schemas/NonNegativeInt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "action",
+          "index"
+        ],
+        "title": "DeleteRecipe"
       },
       "DeterminateNotificationProgress": {
         "properties": {
@@ -12371,6 +12728,76 @@
           "action"
         ],
         "title": "InstanceCommand"
+      },
+      "ItemRegistry": {
+        "properties": {
+          "schema_version": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          },
+          "generated_at_epoch_ms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NonNegativeInt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_ids": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceId"
+            },
+            "type": "array",
+            "title": "Item Ids"
+          },
+          "block_item_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ResourceId"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Item Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "item_ids"
+        ],
+        "title": "ItemRegistry"
+      },
+      "ItemRegistryState": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemRegistry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_name",
+          "snapshot"
+        ],
+        "title": "ItemRegistryState"
       },
       "LauncherProviderUrls": {
         "properties": {
@@ -18023,6 +18450,10 @@
         ],
         "title": "NodeThresholds"
       },
+      "NonNegativeInt": {
+        "type": "integer",
+        "minimum": 0.0
+      },
       "NotificationAction": {
         "oneOf": [
           {
@@ -19542,6 +19973,217 @@
         "title": "Provider",
         "description": "Supported mod provider identifiers."
       },
+      "RecipeAddon": {
+        "type": "string",
+        "enum": [
+          "KubeJS Create",
+          "KubeJS Immersive Engineering"
+        ],
+        "title": "RecipeAddon"
+      },
+      "RecipeBook": {
+        "properties": {
+          "schema_version": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          },
+          "mutations": {
+            "items": {
+              "$ref": "#/components/schemas/RecipeMutation"
+            },
+            "type": "array",
+            "title": "Mutations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "mutations"
+        ],
+        "title": "RecipeBook"
+      },
+      "RecipeIngredient": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "item",
+              "tag"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "count": {
+            "$ref": "#/components/schemas/StackCount",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "RecipeIngredient"
+      },
+      "RecipeKind": {
+        "type": "string",
+        "enum": [
+          "shapeless",
+          "shaped",
+          "smelting",
+          "blasting",
+          "smoking",
+          "campfire_cooking",
+          "stonecutting"
+        ],
+        "title": "RecipeKind"
+      },
+      "RecipeMutation": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ShapelessRecipe"
+          },
+          {
+            "$ref": "#/components/schemas/ShapedRecipe"
+          },
+          {
+            "$ref": "#/components/schemas/StonecuttingRecipe"
+          },
+          {
+            "$ref": "#/components/schemas/CookingRecipe"
+          },
+          {
+            "$ref": "#/components/schemas/RecipeRemoval"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "blasting": "#/components/schemas/CookingRecipe",
+            "campfire_cooking": "#/components/schemas/CookingRecipe",
+            "remove": "#/components/schemas/RecipeRemoval",
+            "shaped": "#/components/schemas/ShapedRecipe",
+            "shapeless": "#/components/schemas/ShapelessRecipe",
+            "smelting": "#/components/schemas/CookingRecipe",
+            "smoking": "#/components/schemas/CookingRecipe",
+            "stonecutting": "#/components/schemas/StonecuttingRecipe"
+          }
+        }
+      },
+      "RecipeOutput": {
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "count": {
+            "$ref": "#/components/schemas/StackCount",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item"
+        ],
+        "title": "RecipeOutput"
+      },
+      "RecipeRemoval": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "remove",
+            "title": "Kind"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/RemovalFilter"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "filter"
+        ],
+        "title": "RecipeRemoval"
+      },
+      "RecipeState": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "book": {
+            "$ref": "#/components/schemas/RecipeBook"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision"
+          },
+          "addons": {
+            "items": {
+              "$ref": "#/components/schemas/RecipeAddon"
+            },
+            "type": "array",
+            "title": "Addons"
+          },
+          "unification_mode": {
+            "$ref": "#/components/schemas/RecipeUnificationMode"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "title": "Can Edit"
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_name",
+          "book",
+          "revision",
+          "addons",
+          "unification_mode",
+          "can_edit",
+          "can_delete"
+        ],
+        "title": "RecipeState"
+      },
+      "RecipeUnificationMode": {
+        "type": "string",
+        "enum": [
+          "disabled",
+          "expected_present"
+        ],
+        "title": "RecipeUnificationMode"
+      },
       "RecordedContext": {
         "properties": {
           "offset_ms": {
@@ -19586,6 +20228,68 @@
         "maxLength": 64,
         "pattern": "^[a-z][a-z0-9-]*$"
       },
+      "RemovalFilter": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SingleIngredient"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SingleIngredient"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipe_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecipeKind"
+              },
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipe Type"
+          },
+          "mod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mod"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RemovalFilter"
+      },
       "RemoveValue": {
         "properties": {
           "op": {
@@ -19600,6 +20304,38 @@
           "op"
         ],
         "title": "RemoveValue"
+      },
+      "ReplaceRecipe": {
+        "properties": {
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Revision"
+          },
+          "action": {
+            "type": "string",
+            "const": "replace",
+            "title": "Action"
+          },
+          "index": {
+            "$ref": "#/components/schemas/NonNegativeInt"
+          },
+          "mutation": {
+            "$ref": "#/components/schemas/RecipeMutation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "action",
+          "index",
+          "mutation"
+        ],
+        "title": "ReplaceRecipe"
+      },
+      "ResourceId": {
+        "type": "string"
       },
       "ResourcePointValue": {
         "type": "integer",
@@ -20158,6 +20894,11 @@
           "action"
         ],
         "title": "ScheduleChange"
+      },
+      "SchemaVersion": {
+        "type": "integer",
+        "maximum": 1.0,
+        "minimum": 1.0
       },
       "SetToken": {
         "properties": {
@@ -21013,6 +21754,94 @@
         ],
         "title": "SevenDaysSandboxOptionsSnapshot"
       },
+      "ShapedRecipe": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "shaped",
+            "title": "Kind"
+          },
+          "output": {
+            "$ref": "#/components/schemas/RecipeOutput"
+          },
+          "pattern": {
+            "items": {
+              "type": "string",
+              "maxLength": 3,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Pattern"
+          },
+          "key": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SingleIngredient"
+            },
+            "type": "object",
+            "title": "Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "output",
+          "pattern",
+          "key"
+        ],
+        "title": "ShapedRecipe"
+      },
+      "ShapelessRecipe": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "shapeless",
+            "title": "Kind"
+          },
+          "output": {
+            "$ref": "#/components/schemas/RecipeOutput"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/RecipeIngredient"
+            },
+            "type": "array",
+            "maxItems": 9,
+            "minItems": 1,
+            "title": "Ingredients"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "output",
+          "ingredients"
+        ],
+        "title": "ShapelessRecipe"
+      },
       "SiblingCondition": {
         "properties": {
           "source": {
@@ -21249,6 +22078,9 @@
         ],
         "title": "SignInPagePreview"
       },
+      "SingleIngredient": {
+        "$ref": "#/components/schemas/RecipeIngredient"
+      },
       "SpawnAbundanceKey": {
         "type": "string",
         "enum": [
@@ -21414,6 +22246,11 @@
           "replacements"
         ],
         "title": "SpawnPoolsField"
+      },
+      "StackCount": {
+        "type": "integer",
+        "maximum": 64.0,
+        "minimum": 1.0
       },
       "StandardDrinkCalculation": {
         "properties": {
@@ -21866,6 +22703,39 @@
           "management_url"
         ],
         "title": "SteamTokenStatus"
+      },
+      "StonecuttingRecipe": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "stonecutting",
+            "title": "Kind"
+          },
+          "output": {
+            "$ref": "#/components/schemas/RecipeOutput"
+          },
+          "ingredient": {
+            "$ref": "#/components/schemas/SingleIngredient"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "output",
+          "ingredient"
+        ],
+        "title": "StonecuttingRecipe"
       },
       "StructuredEdits": {
         "properties": {

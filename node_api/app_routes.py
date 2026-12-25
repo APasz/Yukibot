@@ -14,8 +14,6 @@ from _async_utils import run_blocking
 from apps._app import App
 from apps._update_models import ReleaseRefresh, UpdateCatalogue
 from _api_forms import NO_STORE_HEADERS
-from apps.minecraft.node_api import NodeMinecraftRecipeMutationRequest
-from .app_game_service import NodeAppGameService
 from .app_state import (
     NodeAppMutationService,
     NODE_APP_MUTATION_ADAPTER,
@@ -43,7 +41,6 @@ def register_app_routes(
     mod_service: NodeModService,
     build_cached_runtime_summary: Callable[[App], Awaitable[NodeAppRuntimeSummary]],
     build_process_summary: Callable[[App], NodeAppProcessSummary],
-    games: NodeAppGameService,
     mutations: NodeAppMutationService,
     realtime: NodeRealtimeService,
     api_prefix: str,
@@ -82,69 +79,6 @@ def register_app_routes(
         auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
         app = resolve_app(app_name)
         return (await build_cached_runtime_summary(app)).to_mapping()
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/minecraft/recipes")
-    async def _minecraft_recipe_workspace(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API Minecraft recipe workspace request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
-        app = resolve_app(app_name)
-        return games.build_minecraft_recipe_workspace_state(app).to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/minecraft/recipes/mutations")
-    async def _mutate_minecraft_recipe(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API Minecraft recipe mutation request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.APP_MANAGE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        try:
-            mutation_request = NodeMinecraftRecipeMutationRequest.from_mapping(payload)
-        except ValueError as xcp:
-            raise http_exception(400, str(xcp)) from xcp
-        app = resolve_app(app_name)
-        result = await games.mutate_minecraft_recipe_book(
-            app=app,
-            mutation_request=mutation_request,
-            actor_user_id=actor_user_id,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/minecraft/recipes/item-icon")
-    async def _minecraft_recipe_item_icon(
-        app_name: str,
-        item_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> Response:
-        traffic_log.info(
-            "Node API Minecraft recipe item icon request: node=%s app=%s item=%s",
-            auth.node_name,
-            app_name,
-            item_id,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
-        app = resolve_app(app_name)
-        return await run_blocking(games.build_minecraft_item_icon_response, app, item_id=item_id)
 
     @nicegui_app.websocket(f"{api_prefix}/apps/{{app_name}}/state/stream")
     async def _app_state_stream(

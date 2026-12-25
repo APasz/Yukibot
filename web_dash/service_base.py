@@ -61,7 +61,6 @@ from .runtime_imports import (
     NodeDiscordSettingsMutationResult,
     NodeFactorioModSettings,
     NodeFontSourceSettingsMutationResult,
-    NodeMinecraftRecipeMutationResult,
     NodeModDependencyResolutionResult,
     NodeModEntry,
     NodeModList,
@@ -107,8 +106,6 @@ from .types import (
     ModWebAppTabDefinition,
     ModWebBasePageModel,
     ModWebDirectUploadTarget,
-    ModWebMinecraftItemRegistrySummary,
-    ModWebMinecraftRecipeBookSummary,
     ModWebModSortOrder,
     ModWebNodeLink,
     ModWebOverviewPageModel,
@@ -545,11 +542,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_hero_title_classes"]) -> Callable[..., str]: ...
 
     @overload
-    def __getattr__(
-        self, name: Literal["_kubejs_recipe_addon_labels"]
-    ) -> Callable[[tuple[str, ...]], tuple[str, ...]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_interactive_badge"]) -> Callable[..., Element]: ...
 
     @overload
@@ -723,21 +715,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(
-        self, name: Literal["_append_minecraft_recipe_mutation"]
-    ) -> Callable[..., Awaitable[NodeMinecraftRecipeMutationResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_replace_minecraft_recipe_mutation"]
-    ) -> Callable[..., Awaitable[NodeMinecraftRecipeMutationResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_delete_minecraft_recipe_mutation"]
-    ) -> Callable[..., Awaitable[NodeMinecraftRecipeMutationResult]]: ...
-
-    @overload
-    def __getattr__(
         self, name: Literal["_subscribe_local_app_console_stdout"]
     ) -> Callable[..., Callable[[], None]]: ...
 
@@ -860,13 +837,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_add_gmod_workshop_client_content"]
     ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_minecraft_recipe_summaries_async"]
-    ) -> Callable[
-        ..., Awaitable[tuple[ModWebMinecraftRecipeBookSummary, ModWebMinecraftItemRegistrySummary]]
-    ]: ...
 
     @overload
     def __getattr__(self, name: Literal["_remote_mod_uploads_async"]) -> Callable[..., Awaitable[NodeModUploadBatchResult]]: ...

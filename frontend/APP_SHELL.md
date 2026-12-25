@@ -193,6 +193,19 @@ Conflicting ownership records set `ownership_conflict` on the affected file. Fil
 
 Storage requires file hard links and directory symlinks. The node serialises changes and recovers interrupted operations at setup or before the next write. Keep independent backups for disk failures.
 
+## Minecraft Recipes API
+
+The [workspace routes](../web_api/recipe_routes.py) use `/api/workspace/{node_name}/{app_name}/minecraft/recipes`. The node reports `supports_minecraft_recipes` for Minecraft with KubeJS enabled. The Svelte tab is pending.
+
+- Visitors can `GET` the ordered `book.mutations`, `revision`, detected add-ons, unification mode and permissions. Use `can_edit` for add and replace, which require sudo and a linked Minecraft username. Deleting an entry requires sudo (`can_delete`).
+- `POST` one [edit](../apps/_recipe_models.py) with `expected_revision`. Use `action: "add"` with a mutation, `"replace"` with its original zero-based index and a mutation, or `"delete"` with just the index. A mutation of kind `"remove"` installs a KubeJS removal filter. Deleting that entry removes the filter.
+- On HTTP 412, preserve the draft, reload and ask the user to review the target. Never reuse a stale index. On success use the returned book and revision, even when a client-pack tracking warning is present.
+- Load `GET /items` separately. A null `snapshot` means the registry has yet to be generated. A null `block_item_ids` means classification is unavailable. Use `GET /item-icon?item_id=…` for visible items. Missing textures return SVG placeholders.
+
+The [node](../apps/minecraft/recipes.py) preserves existing managed IDs and assigns IDs only when adding a recipe or editing an ID-less entry. A removal filter’s `filter.id` identifies the recipe it targets.
+
+The revision tracks `.yukibot/recipes.json`. Saving also repairs a missing or outdated `kubejs/server_scripts/yuki_recipes.js`, even if the revision stays the same. When both files change, the node stages them together and rolls back a failed replacement. Only a change to an included script marks the client pack dirty. Saving does not reload a running game.
+
 ## Names
 
 Open [Names](src/lib/workspace/names/Names.svelte) with `?tab=names`. The tab opens in **Mosaic**. The group rail becomes a picker on smaller screens. A single group opens directly. Each group has its own draft and save action.

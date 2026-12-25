@@ -20,16 +20,18 @@ from apps.minecraft import Minecraft_Config
 from apps.satisfactory import Satisfactory
 from apps.satisfactory.blueprints import BlueprintStorage
 from apps.sevendays import SevenDays
-from checks.workspace_shell_check import USER
+from checks.workspace_shell_check import NODE, USER
 from node_api.blueprint_routes import register_blueprint_routes
 from node_api.config_routes import register_config_routes
 from node_api.generation_routes import register_generation_routes
+from node_api.recipe_routes import register_recipe_routes
 from node_api.request_auth import NodeRequestContext
 from node_api.sandbox_routes import register_sandbox_routes
 from node_api.save_routes import register_save_routes
 from node_api.service import NodeApiService, traffic_log
 from node_api.storage_routes import register_storage_routes
 from node_api.upload import NodeApiRequestBodyLimitMiddleware
+from web_dash.node_transport import NodeHttpError
 
 
 def name_group(
@@ -126,6 +128,11 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, api_prefix="/api/node",
         manager=lambda: manager, invalidate=lambda name: node._invalidate_state_caches(app_name=name),
     )
+    register_recipe_routes(
+        api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, api_prefix="/api/node",
+        manager=lambda: manager, acl=lambda: acl, client_pack_lock=node._client_packs._client_pack_lock,
+        invalidate=node._invalidate_client_pack_content,
+    )
     if isinstance(app, Factorio):
         register_storage_routes(
             api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, storage=node.storage,
@@ -140,6 +147,7 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
         patch("node_api.configs.audit_log"),
         patch("node_api.storage_routes.audit_log"),
         patch("node_api.generation_routes.audit_log"),
+        patch("node_api.recipe_routes.audit_log"),
         patch.object(config, "DIR_TMP", app.directory / ".tmp") as staging,
         patch.object(config, "DIR_ZIPS", app.directory / ".archives") as downloads,
         TestClient(api) as client,
@@ -151,6 +159,20 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
         finally:
             node.saves.close()
             node._downloads.close()
+
+
+def forward_workspace_json(node: TestClient, access: Mock) -> Callable[..., dict[str, object]]:
+    """Connect a Portal request to a test node and verify actor, app and scopes on both hops."""
+    def forward(*, method: str, path: str, json_payload: dict[str, object] | None, **kwargs: object) -> dict[str, object]:
+        assert kwargs["user"] == USER and kwargs["node"] == NODE and kwargs["app_name"] == "example"
+        assert kwargs["passthrough_errors"] is True
+        response = node.request(method, "/api/node" + path, json=json_payload)
+        assert kwargs["scopes"] == access.call_args.kwargs["scopes"]
+        if not response.is_success:
+            raise NodeHttpError(url=path, status_code=response.status_code, detail=response.json()["detail"])
+        return response.json()
+
+    return forward
 
 
 def minecraft_config(path: Path) -> Minecraft_Config:

@@ -16,8 +16,6 @@ from node_api.settings import NodeSettingList
 from apps._names import NameGroupEntry
 from .types import (
     ModWebBasePageModel,
-    ModWebMinecraftItemRegistrySummary,
-    ModWebMinecraftRecipeBookSummary,
     ModWebNodeLink,
     ModWebPageLoadWarning,
 )
@@ -34,8 +32,6 @@ class AppPageData:
     app_start_blocked: bool
     mods: NodeModList | None
     runtime_summary: NodeAppRuntimeSummary | None = None
-    minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
-    minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
     name_groups: tuple[NameGroupEntry, ...] | None = None
     factorio_mod_settings: NodeFactorioModSettings | None = None
     load_warnings: tuple[ModWebPageLoadWarning, ...] = ()

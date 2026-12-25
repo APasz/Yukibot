@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
 from apps._name_files import NAMES_EDITOR_APP_SCOPES
 from .runtime_imports import replace
@@ -14,15 +13,6 @@ from .types import (
     ModWebPageModel,
 )
 from .utils import _resolve_app_scope
-
-_MINECRAFT_APP_SCOPE = "minecraft"
-_KUBEJS_MOD_BASE_NAME = "kubejs"
-_KUBEJS_LOADER_TOKENS: frozenset[str] = frozenset({"forge", "fabric", "quilt", "neoforge"})
-_KUBEJS_RECIPE_ADDON_LABELS: dict[str, str] = {
-    "kubejs-create": "KubeJS Create",
-    "kubejs-immersive-engineering": "KubeJS Immersive Engineering",
-    "kubejs-immersiveengineering": "KubeJS Immersive Engineering",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,17 +69,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     badge_handler_name="_blueprint_tab_badges",
                 )
             )
-        if is_detail_page and self._minecraft_recipes_tab_available(context):
-            definitions.append(
-                ModWebAppTabDefinition.custom(
-                    tab_id="recipes",
-                    label="Recipes",
-                    page_order=425,
-                    icon="menu_book",
-                    render_handler_name="_render_minecraft_recipes_section",
-                    badge_handler_name="_minecraft_recipes_tab_badges",
-                )
-            )
         if is_detail_page and self._names_tab_available(context):
             definitions.append(
                 ModWebAppTabDefinition.custom(
@@ -104,21 +83,12 @@ class ModWebTabsMixin(ModWebServiceSupport):
 
     @staticmethod
     def _page_tab_context(model: ModWebBasePageModel) -> ModWebAppTabContext:
-        if isinstance(model, ModWebPageModel):
-            enabled_mod_names = tuple(mod.name for mod in model.mods.mods if mod.enabled)
-        else:
-            enabled_mod_names = ()
         return ModWebAppTabContext(
             app_name=model.app_name,
             app_scope=model.app_scope,
-            enabled_mod_names=enabled_mod_names,
             supports_blueprints=model.blueprints is not None,
             supports_names=model.name_groups is not None,
         )
-
-    @classmethod
-    def _minecraft_recipes_tab_available(cls, context: ModWebAppTabContext) -> bool:
-        return cls._app_scope_matches(context, _MINECRAFT_APP_SCOPE) and cls._has_enabled_kubejs(context)
 
     @classmethod
     def _names_tab_available(cls, context: ModWebAppTabContext) -> bool:
@@ -127,49 +97,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
     @staticmethod
     def _resolved_context_scope(context: ModWebAppTabContext) -> str:
         return _resolve_app_scope(app_name=context.app_name, app_scope=context.app_scope)
-
-    @classmethod
-    def _app_scope_matches(cls, context: ModWebAppTabContext, expected_scope: str) -> bool:
-        return cls._resolved_context_scope(context) == expected_scope
-
-    @classmethod
-    def _has_enabled_kubejs(cls, context: ModWebAppTabContext) -> bool:
-        return any(cls._is_kubejs_mod_name(mod_name) for mod_name in context.enabled_mod_names)
-
-    @staticmethod
-    def _normalised_minecraft_mod_stem(name: str) -> str:
-        return Path(name).stem.strip().casefold().replace("_", "-")
-
-    @classmethod
-    def _is_kubejs_mod_name(cls, name: str) -> bool:
-        stem: str = cls._normalised_minecraft_mod_stem(name)
-        if stem == _KUBEJS_MOD_BASE_NAME:
-            return True
-        tokens: tuple[str, ...] = tuple(token for token in stem.split("-") if token)
-        return len(tokens) >= 2 and tokens[0] == _KUBEJS_MOD_BASE_NAME and tokens[1] in _KUBEJS_LOADER_TOKENS
-
-    @classmethod
-    def _kubejs_recipe_addon_labels(cls, mod_names: tuple[str, ...]) -> tuple[str, ...]:
-        labels: list[str] = []
-        seen_labels: set[str] = set()
-        for mod_name in mod_names:
-            addon_label: str | None = cls._kubejs_recipe_addon_label(mod_name)
-            if addon_label is None:
-                continue
-            label_key: str = addon_label.casefold()
-            if label_key in seen_labels:
-                continue
-            labels.append(addon_label)
-            seen_labels.add(label_key)
-        return tuple(labels)
-
-    @classmethod
-    def _kubejs_recipe_addon_label(cls, name: str) -> str | None:
-        stem: str = cls._normalised_minecraft_mod_stem(name)
-        for addon_id, label in _KUBEJS_RECIPE_ADDON_LABELS.items():
-            if stem == addon_id or stem.startswith(f"{addon_id}-"):
-                return label
-        return None
 
     def _built_in_page_tab_definitions(self, model: ModWebBasePageModel) -> tuple[ModWebAppTabDefinition, ...]:
         definitions: list[ModWebAppTabDefinition] = []

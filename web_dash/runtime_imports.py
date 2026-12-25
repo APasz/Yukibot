@@ -112,11 +112,6 @@ from apps.factorio.node_api import (
     NodeModUpdateDependencyAction,
     NodeModUpdateStatus,
 )
-from apps.minecraft.node_api import (
-    NodeMinecraftRecipeMutationAction,
-    NodeMinecraftRecipeMutationResult,
-    NodeMinecraftRecipeWorkspaceState,
-)
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from apps._blueprint_models import (
     NodeBlueprintEntry,
@@ -358,9 +353,6 @@ __all__: tuple[str, ...] = (
     "NodeConsoleStdoutStreamEvent",
     "NodeFontSourceSettingsMutationResult",
     "NodeFactorioModSettings",
-    "NodeMinecraftRecipeMutationAction",
-    "NodeMinecraftRecipeMutationResult",
-    "NodeMinecraftRecipeWorkspaceState",
     "NodeModEntry",
     "NodeModList",
     "NodeModSourceStatus",

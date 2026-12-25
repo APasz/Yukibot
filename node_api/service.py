@@ -20,7 +20,6 @@ from starlette.middleware.cors import CORSMiddleware
 
 import apps._node_api as app_node_api
 import apps.factorio.node_api as factorio_node_api
-import apps.minecraft.node_api as minecraft_node_api
 import apps.satisfactory.node_api as satisfactory_node_api
 import authority_service
 import identity
@@ -53,7 +52,6 @@ from node_auth import NodeApiScope
 from web_api.network_bandwidth import NetworkBandwidthService
 
 from . import (
-    app_game_service,
     app_installer,
     app_operations,
     app_state,
@@ -97,6 +95,7 @@ from .console_routes import register_console_routes
 from .core_routes import register_core_routes
 from .downloads import NodeDownloadStore
 from .generation_routes import register_generation_routes
+from .recipe_routes import register_recipe_routes, supports_minecraft_recipes
 from .name_routes import register_name_routes
 from .names import NodeNameService
 from .map_routes import register_map_routes
@@ -343,12 +342,6 @@ class NodeApiService:
             require_manager=self._require_manager,
             require_acl=self._require_acl,
             require_available=self.node_management.require_app_installer_available,
-        )
-        self.app_games = app_game_service.NodeAppGameService(
-            node_name=lambda: self.node_name,
-            require_acl=self._require_acl,
-            http_exception=_http_exception,
-            traffic_log=traffic_log,
         )
         self.names = NodeNameService(
             node_name=lambda: self.node_name, manager=self._require_manager, acl=self._require_acl,
@@ -614,7 +607,6 @@ class NodeApiService:
             mod_service=self._mod_service,
             build_cached_runtime_summary=self.build_cached_app_runtime_summary,
             build_process_summary=self.system_monitoring.build_app_process_summary,
-            games=self.app_games,
             mutations=self._app_mutations,
             realtime=self.realtime,
             api_prefix=_NODE_API_PREFIX,
@@ -655,6 +647,11 @@ class NodeApiService:
         register_generation_routes(
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
             manager=self._require_manager, invalidate=lambda name: self._invalidate_state_caches(app_name=name),
+        )
+        register_recipe_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
+            manager=self._require_manager, acl=self._require_acl, client_pack_lock=self._client_packs._client_pack_lock,
+            invalidate=self._invalidate_client_pack_content,
         )
         register_name_routes(
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, names=self.names,
@@ -803,6 +800,7 @@ class NodeApiService:
             supports_map=app.supports_map,
             supports_blueprints=app.supports_blueprints,
             supports_names=supports_name_groups(app),
+            supports_minecraft_recipes=supports_minecraft_recipes(app),
             supports_sevendays_sandbox_options=has_sandbox(app),
             supports_saves=app.supports_save_files,
             supports_configs=bool(configs.roots),
@@ -899,10 +897,6 @@ class NodeApiService:
             )
             for entry in entries
         )
-
-    @staticmethod
-    def minecraft_item_icon_placeholder_svg(item_id: str) -> str:
-        return minecraft_node_api.minecraft_item_icon_placeholder_svg(item_id)
 
     @staticmethod
     def app_color_hex(color: int | None) -> str | None:

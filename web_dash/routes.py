@@ -12,6 +12,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Receive, Scope, Send
 
 from apps._names import NAMES_DOWNLOAD_ROUTE
+from apps._recipe_models import ITEM_ICON_SUFFIX, RECIPES_ROUTE
 from computercraft_mirror import COMPUTERCRAFT_MIRROR_INSTALLER
 from mirror_models import MirrorError, MirrorRevisionUnavailable
 from font_assets import font_assets
@@ -33,6 +34,7 @@ from web_api.unit_routes import create_unit_router
 from web_api.map_routes import create_map_router
 from web_api.update_routes import create_update_router
 from web_api.blueprint_routes import create_blueprint_router
+from web_api.recipe_routes import create_recipe_router
 from web_api.generation_routes import create_generation_router
 from web_api.name_routes import create_name_router
 from web_api.save_routes import create_save_router
@@ -136,21 +138,18 @@ class _ModWebGZipMiddleware(GZipMiddleware):
     _EXCLUDED_PATH_PREFIXES: tuple[str, ...] = (
         "/mod-web/assets/fonts/",
     )
-    _EXCLUDED_API_PATH_PARTS: tuple[str, ...] = (
-        "/download",
-        "/minecraft/recipes/item-icon",
-    )
+    _EXCLUDED_API_SUFFIXES = ("/mods/archive", NAMES_DOWNLOAD_ROUTE, RECIPES_ROUTE + ITEM_ICON_SUFFIX)
 
     @classmethod
     def _should_skip_compression(cls, path: str) -> bool:
         # Resumable archives use byte offsets in the original ZIP on both hops.
-        if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith(("/mods/archive", NAMES_DOWNLOAD_ROUTE)):
+        if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith(cls._EXCLUDED_API_SUFFIXES):
             return True
         if path.startswith(("/api/node/", "/api/workspace/")) and "/map/worlds/" in path and "/tiles/" in path:
             return True
         if not path.startswith(("/api/node/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
             return False
-        return any(part in path for part in cls._EXCLUDED_API_PATH_PARTS)
+        return "/download" in path
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -204,13 +203,6 @@ class ModWebRoutesMixin(
         )
 
     @staticmethod
-    def _minecraft_item_icon_remote_path(*, app_name: str, item_id: str) -> str:
-        return (
-            f"/apps/{quote(app_name, safe='')}/minecraft/recipes/item-icon"
-            f"?{urlencode({'item_id': item_id})}"
-        )
-
-    @staticmethod
     def _is_self_redirect_target(*, request: Request, location: str) -> bool:
         if not location:
             return False
@@ -254,6 +246,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_update_router(self))
         nicegui_app.include_router(create_blueprint_router(self))
         nicegui_app.include_router(create_generation_router(self))
+        nicegui_app.include_router(create_recipe_router(self))
         nicegui_app.include_router(create_name_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))
@@ -634,38 +627,6 @@ class ModWebRoutesMixin(
             node = self._remote_node_link(node_name)
             apps = await self._remote_apps_async(node, user)
             return {"node": node.node_name, "apps": [entry.to_mapping() for entry in apps]}
-
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/minecraft/recipes/item-icon")
-        async def _proxy_minecraft_recipe_item_icon(
-            node_name: str,
-            app_name: str,
-            item_id: str,
-            request: Request,
-        ) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            try:
-                return await self._remote_stream_response_async(
-                    node=node,
-                    app_name=app_name,
-                    path=self._minecraft_item_icon_remote_path(app_name=app_name, item_id=item_id),
-                    scopes=(NodeApiScope.MODS_READ,),
-                    user=user,
-                    timeout=60.0,
-                )
-            except Exception as xcp:
-                log.warning(
-                    "Minecraft item icon proxy failed: node=%s app=%s item=%s error=%s",
-                    node_name,
-                    app_name,
-                    item_id,
-                    xcp,
-                )
-                return StarletteResponse(
-                    content=self._node_api.minecraft_item_icon_placeholder_svg(item_id),
-                    media_type="image/svg+xml",
-                    headers={"Cache-Control": "private, max-age=30"},
-                )
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/mods")
         async def _proxy_mods(node_name: str, app_name: str, request: Request) -> dict[str, object]:

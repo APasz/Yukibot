@@ -44,8 +44,6 @@ from .runtime_imports import (
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebBasePageModel,
-    ModWebMinecraftItemRegistrySummary,
-    ModWebMinecraftRecipeBookSummary,
     ModWebNodeLink,
     ModWebNodeStatus,
     ModWebPageLoadWarning,
@@ -97,8 +95,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         raw_requested_tab_id = get_query_value("tab") if callable(get_query_value) else None
         requested_tab_id = raw_requested_tab_id.strip().casefold() if isinstance(raw_requested_tab_id, str) else ""
         app_scope = _resolve_app_scope(app_name=app_entry.name, app_scope=app_entry.scope)
-        if requested_tab_id == "recipes" and app_scope == "minecraft":
-            return requested_tab_id
         if requested_tab_id == "names" and app_entry.supports_mods and app_scope in NAMES_EDITOR_APP_SCOPES:
             return requested_tab_id
         if requested_tab_id in available_tab_ids:
@@ -383,17 +379,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
                 },
             ).with_client_pack_state(current_entry)
-        elif normalized_tab_id == "recipes" and isinstance(model, ModWebPageModel):
-            recipes, item_registry = await self._remote_minecraft_recipe_summaries_async(
-                node,
-                app_name,
-                user,
-            )
-            loaded_model = replace(
-                loaded_model,
-                minecraft_recipes=recipes,
-                minecraft_item_registry=item_registry,
-            )
         elif normalized_tab_id == "names" and self._user_has_level(user, model.config_read_level):
             groups = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).names()
             loaded_model = replace(loaded_model, name_groups=groups)
@@ -462,7 +447,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             )
             if app_entry.supports_mods:
                 empty_mods = self._empty_remote_mod_list(app_entry=app_entry, node=node)
-                load_mods = active_tab_id in {"mods", "recipes", "names"} or resolved_app_scope == "minecraft"
+                load_mods = active_tab_id in {"mods", "names"}
                 mods_job = (
                     self._remote_mod_list_async(node, app_name, user)
                     if load_mods
@@ -566,14 +551,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 system_summary = cast(NodeSystemSummary | None, remote_results[7])
                 if remote_results[8] is not None:
                     mods = replace(mods, app_stats=cast(NodeAppRuntimeSummary, remote_results[8]))
-                minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
-                minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
-                if resolved_app_scope == "minecraft" and active_tab_id == "recipes":
-                    minecraft_recipes, minecraft_item_registry = await self._remote_minecraft_recipe_summaries_async(
-                        node,
-                        app_name,
-                        user,
-                    )
                 name_groups = () if app_entry.supports_names else None
                 if (
                     app_entry.supports_names
@@ -607,8 +584,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         ),
                         load_warnings=tuple(load_warnings),
                         factorio_mod_settings=factorio_mod_settings,
-                        minecraft_recipes=minecraft_recipes,
-                        minecraft_item_registry=minecraft_item_registry,
                         name_groups=name_groups,
                     ),
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),

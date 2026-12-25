@@ -25,7 +25,7 @@ from apps._settings import (
 from apps._structured_settings import StructuredField, project_setting_schema
 from apps.beammp import BeamMP_Settings
 from apps.gmod import Gmod_Settings, ensure_gmod_managed_files, gmod_settings_path
-from apps.minecraft import Minecraft, Minecraft_Config, MinecraftItemRegistrySnapshot
+from apps.minecraft import Minecraft, Minecraft_Config, recipes
 from apps.sevendays import SevenDays_Settings
 from checks.app_settings_check import _submit_structured, settings_fixture
 from checks.node_api_check import _DummySettingsApp, _attach_settings
@@ -515,10 +515,10 @@ def test_minecraft_uses_live_players_managed_mod_ids_and_cached_registry(tmp_pat
     mod.name = "sample.jar"
     with patch.object(app.mod_catalog, "list_entries", return_value=(mod,)):
         assert settings.reference_options("mods") == {mod.reference.id: "Sample (sample.jar)"}
-    path = app._yukibot_item_registry_path()
+    path = app.directory / recipes.REGISTRY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"schema_version": 1, "item_ids": ["mod:gold"]}))
-    with patch.object(MinecraftItemRegistrySnapshot, "read", wraps=MinecraftItemRegistrySnapshot.read) as read:
+    with patch.object(recipes, "read_registry", wraps=recipes.read_registry) as read:
         assert settings.reference_options("items") == {"mod:gold": "mod:gold"}
         assert settings.reference_options("items") == {"mod:gold": "mod:gold"}
         read.assert_called_once()

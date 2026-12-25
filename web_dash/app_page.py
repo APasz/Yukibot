@@ -19,18 +19,6 @@ from web_api.workspace_shell import (
     WorkspaceRuntime,
 )
 
-
-from .app_page_minecraft import (
-    ModWebAppPageMinecraftMixin,
-    _MinecraftRecipeBrowserEntry,
-    _MinecraftRecipeDragPayload,
-    _MinecraftRecipeEditorArea,
-    _MinecraftRecipeEditorIngredientKind,
-    _MinecraftRecipeEditorIngredientState,
-    _MinecraftRecipeEditorOperation,
-    _MinecraftRecipeEditorSelection,
-    _MinecraftRecipeEditorState,
-)
 from .app_page_names import ModWebAppPageNamesMixin
 from .app_properties import title_font_style
 from .app_runtime import AppRuntimeToolbar
@@ -150,21 +138,10 @@ class _ModActionAvailability(Protocol):
     ) -> tuple[NodeModMutationAction, ...]: ...
 
 
-__all__ = (
-    "ModWebAppPageMixin",
-    "_MinecraftRecipeBrowserEntry",
-    "_MinecraftRecipeDragPayload",
-    "_MinecraftRecipeEditorArea",
-    "_MinecraftRecipeEditorIngredientKind",
-    "_MinecraftRecipeEditorIngredientState",
-    "_MinecraftRecipeEditorOperation",
-    "_MinecraftRecipeEditorSelection",
-    "_MinecraftRecipeEditorState",
-)
+__all__ = ("ModWebAppPageMixin",)
 
 
 class ModWebAppPageMixin(
-    ModWebAppPageMinecraftMixin,
     ModWebAppPageNamesMixin,
     ModWebServiceSupport,
     ABC,

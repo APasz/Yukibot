@@ -16,13 +16,12 @@ from apps._config_models import MAX_CONFIG_FILE_BYTES
 from apps._generation_models import GenerationPreview, GenerationState
 from apps.factorio import Factorio, FactorioMapExchangeData, Matchers, Mod_Factorio
 from apps.minecraft import Minecraft
-from checks.storage_helpers import concurrent_edit, game, workspace
+from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, workspace
 from checks.workspace_shell_check import BASE, NODE, USER, _workspace_acl
 from mod_web_auth import ModWebAuthService
 from node_auth import NodeApiScope
 from web_api.browser import BrowserBodyLimitMiddleware, MAX_BROWSER_JSON_BYTES
 from web_api.generation_routes import create_generation_router
-from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
 
 _PATH = "/api/node/apps/example/factorio/generation"
@@ -459,16 +458,7 @@ def test_portal_forwards_only_typed_authorised_operations(factorio: Factorio) ->
         patch.object(service, "_remote_node_link", return_value=NODE),
         patch.object(service, "_remote_json_async", new_callable=AsyncMock) as send,
     ):
-        def forward(*, method: str, path: str, json_payload: dict[str, object] | None, **kwargs: object) -> dict[str, object]:
-            assert kwargs["user"] == USER and kwargs["node"] == NODE and kwargs["app_name"] == "example"
-            assert kwargs["passthrough_errors"] is True
-            response = node.request(method, "/api/node" + path, json=json_payload)
-            assert kwargs["scopes"] == access.call_args.kwargs["scopes"]
-            if not response.is_success:
-                raise NodeHttpError(url=path, status_code=response.status_code, detail=response.json()["detail"])
-            return response.json()
-
-        send.side_effect = forward
+        send.side_effect = forward_workspace_json(node, access)
         assert browser.get(_PORTAL).status_code == 401
         viewer.return_value = USER
         acl._roles[USER.discord_id] = Power_Level.admin

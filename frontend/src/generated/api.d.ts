@@ -2023,6 +2023,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/minecraft/recipes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read */
+        get: operations["workspace_recipes"];
+        put?: never;
+        /** Save */
+        post: operations["workspace_save_recipe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/minecraft/recipes/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Items */
+        get: operations["workspace_recipe_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/minecraft/recipes/item-icon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Icon */
+        get: operations["workspace_recipe_item_icon"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/names": {
         parameters: {
             query?: never;
@@ -2216,6 +2268,17 @@ export interface components {
             repository_url: string;
         };
         ActionUrl: string;
+        /** AddRecipe */
+        AddRecipe: {
+            /** Expected Revision */
+            expected_revision: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "add";
+            mutation: components["schemas"]["RecipeMutation"];
+        };
         /**
          * AlcoholAmountRange
          * @description An inclusive alcohol amount interval, expressed in grams or drinks.
@@ -3164,6 +3227,20 @@ export interface components {
         /** @enum {string} */
         ControlField: "frequency" | "size" | "richness";
         ControlValue: number;
+        /** CookingRecipe */
+        CookingRecipe: {
+            id?: components["schemas"]["ResourceId"] | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "blasting" | "campfire_cooking" | "smelting" | "smoking";
+            output: components["schemas"]["RecipeOutput"];
+            ingredient: components["schemas"]["SingleIngredient"];
+            /** Experience */
+            experience?: number | null;
+            cooking_time_ticks?: components["schemas"]["NonNegativeInt"] | null;
+        };
         /**
          * Country
          * @enum {string}
@@ -3255,6 +3332,17 @@ export interface components {
              * @enum {string}
              */
             status: "browser_delayed";
+        };
+        /** DeleteRecipe */
+        DeleteRecipe: {
+            /** Expected Revision */
+            expected_revision: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "delete";
+            index: components["schemas"]["NonNegativeInt"];
         };
         /** DeterminateNotificationProgress */
         DeterminateNotificationProgress: {
@@ -3991,6 +4079,21 @@ export interface components {
              * @enum {string}
              */
             action: "start" | "stop" | "kill" | "enable" | "disable" | "delete" | "clear_steam_game_server_login_token";
+        };
+        /** ItemRegistry */
+        ItemRegistry: {
+            schema_version: components["schemas"]["SchemaVersion"];
+            generated_at_epoch_ms?: components["schemas"]["NonNegativeInt"] | null;
+            /** Item Ids */
+            item_ids: components["schemas"]["ResourceId"][];
+            /** Block Item Ids */
+            block_item_ids?: components["schemas"]["ResourceId"][] | null;
+        };
+        /** ItemRegistryState */
+        ItemRegistryState: {
+            /** App Name */
+            app_name: string;
+            snapshot: components["schemas"]["ItemRegistry"] | null;
         };
         /** LauncherProviderUrls */
         LauncherProviderUrls: {
@@ -5912,6 +6015,7 @@ export interface components {
             ram: components["schemas"]["UsageThreshold"];
             storage: components["schemas"]["UsageThreshold"];
         };
+        NonNegativeInt: number;
         NotificationAction: components["schemas"]["NotificationLinkAction"] | components["schemas"]["NotificationCommandAction"];
         /** NotificationCatalog */
         NotificationCatalog: {
@@ -6409,6 +6513,72 @@ export interface components {
          * @enum {string}
          */
         Provider: "MODRINTH" | "CURSEFORGE" | "NEXUSMODS" | "WUBE" | "MODIO" | "STEAM" | "TRANSPORTFEVERNET";
+        /**
+         * RecipeAddon
+         * @enum {string}
+         */
+        RecipeAddon: "KubeJS Create" | "KubeJS Immersive Engineering";
+        /** RecipeBook */
+        RecipeBook: {
+            schema_version: components["schemas"]["SchemaVersion"];
+            /** Mutations */
+            mutations: components["schemas"]["RecipeMutation"][];
+        };
+        /** RecipeIngredient */
+        RecipeIngredient: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "item" | "tag";
+            id: components["schemas"]["ResourceId"];
+            /** @default 1 */
+            count: components["schemas"]["StackCount"];
+        };
+        /**
+         * RecipeKind
+         * @enum {string}
+         */
+        RecipeKind: "shapeless" | "shaped" | "smelting" | "blasting" | "smoking" | "campfire_cooking" | "stonecutting";
+        RecipeMutation: components["schemas"]["ShapelessRecipe"] | components["schemas"]["ShapedRecipe"] | components["schemas"]["StonecuttingRecipe"] | components["schemas"]["CookingRecipe"] | components["schemas"]["RecipeRemoval"];
+        /** RecipeOutput */
+        RecipeOutput: {
+            item: components["schemas"]["ResourceId"];
+            /** @default 1 */
+            count: components["schemas"]["StackCount"];
+        };
+        /** RecipeRemoval */
+        RecipeRemoval: {
+            id?: components["schemas"]["ResourceId"] | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "remove";
+            filter: components["schemas"]["RemovalFilter"];
+        };
+        /** RecipeState */
+        RecipeState: {
+            /** App Name */
+            app_name: string;
+            book: components["schemas"]["RecipeBook"];
+            /** Revision */
+            revision: string;
+            /** Addons */
+            addons: components["schemas"]["RecipeAddon"][];
+            unification_mode: components["schemas"]["RecipeUnificationMode"];
+            /** Can Edit */
+            can_edit: boolean;
+            /** Can Delete */
+            can_delete: boolean;
+            /** Warning */
+            warning?: string | null;
+        };
+        /**
+         * RecipeUnificationMode
+         * @enum {string}
+         */
+        RecipeUnificationMode: "disabled" | "expected_present";
         /** RecordedContext */
         RecordedContext: {
             /** Offset Ms */
@@ -6418,6 +6588,16 @@ export interface components {
             error?: "unavailable" | null;
         };
         ReferenceSourceName: string;
+        /** RemovalFilter */
+        RemovalFilter: {
+            id?: components["schemas"]["ResourceId"] | null;
+            output?: components["schemas"]["SingleIngredient"] | null;
+            input?: components["schemas"]["SingleIngredient"] | null;
+            /** Recipe Type */
+            recipe_type?: components["schemas"]["RecipeKind"] | components["schemas"]["ResourceId"] | null;
+            /** Mod */
+            mod?: string | null;
+        };
         /** RemoveValue */
         RemoveValue: {
             /**
@@ -6426,6 +6606,19 @@ export interface components {
              */
             op: "remove";
         };
+        /** ReplaceRecipe */
+        ReplaceRecipe: {
+            /** Expected Revision */
+            expected_revision: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "replace";
+            index: components["schemas"]["NonNegativeInt"];
+            mutation: components["schemas"]["RecipeMutation"];
+        };
+        ResourceId: string;
         ResourcePointValue: number;
         /**
          * RestartKind
@@ -6618,6 +6811,7 @@ export interface components {
             action: "save" | "skip" | "disable";
             plan?: components["schemas"]["RestartPlan"] | null;
         };
+        SchemaVersion: number;
         /** SetToken */
         SetToken: {
             /**
@@ -6902,6 +7096,34 @@ export interface components {
             /** Options */
             options: components["schemas"]["SevenDaysSandboxOption"][];
         };
+        /** ShapedRecipe */
+        ShapedRecipe: {
+            id?: components["schemas"]["ResourceId"] | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "shaped";
+            output: components["schemas"]["RecipeOutput"];
+            /** Pattern */
+            pattern: string[];
+            /** Key */
+            key: {
+                [key: string]: components["schemas"]["SingleIngredient"];
+            };
+        };
+        /** ShapelessRecipe */
+        ShapelessRecipe: {
+            id?: components["schemas"]["ResourceId"] | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "shapeless";
+            output: components["schemas"]["RecipeOutput"];
+            /** Ingredients */
+            ingredients: components["schemas"]["RecipeIngredient"][];
+        };
         /**
          * SiblingCondition
          * @description An omitted selector never matches, even when null is an allowed value.
@@ -6993,6 +7215,7 @@ export interface components {
              */
             kind: "signin";
         };
+        SingleIngredient: components["schemas"]["RecipeIngredient"];
         /**
          * SpawnAbundanceKey
          * @enum {string}
@@ -7051,6 +7274,7 @@ export interface components {
             /** Replacements */
             replacements: string[];
         };
+        StackCount: number;
         /** StandardDrinkCalculation */
         StandardDrinkCalculation: {
             pure_alcohol_grams: components["schemas"]["AlcoholAmountRange"];
@@ -7193,6 +7417,17 @@ export interface components {
             can_edit: boolean;
             /** Management Url */
             management_url: string;
+        };
+        /** StonecuttingRecipe */
+        StonecuttingRecipe: {
+            id?: components["schemas"]["ResourceId"] | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "stonecutting";
+            output: components["schemas"]["RecipeOutput"];
+            ingredient: components["schemas"]["SingleIngredient"];
         };
         /** StructuredEdits */
         StructuredEdits: {
@@ -11835,6 +12070,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GenerationState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_recipes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipeState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_save_recipe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddRecipe"] | components["schemas"]["ReplaceRecipe"] | components["schemas"]["DeleteRecipe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipeState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_recipe_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemRegistryState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_recipe_item_icon: {
+        parameters: {
+            query: {
+                item_id: string;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                    "image/svg+xml": string;
                 };
             };
             /** @description Validation Error */
