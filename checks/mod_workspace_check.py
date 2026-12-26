@@ -458,7 +458,9 @@ def test_pack_preview_and_publication_share_a_reviewed_revision(workspace: tuple
         revision = client.get(f"{MODS}/catalogue").json()["catalogue"]["revision"]
         preview = f"{MODS}/pack/preview"
         payload = {"revision": revision, "changelog": ""}
-        initial = client.post(preview, json=payload)
+        with patch.object(_TestMod, "download_archive_path_rewrites") as rewrites:
+            initial = client.post(preview, json=payload)
+            rewrites.assert_not_called()
         assert initial.status_code == 200
         assert initial.json()["automation"] == "available"
         notes = initial.json()["changelog"]
@@ -471,8 +473,10 @@ def test_pack_preview_and_publication_share_a_reviewed_revision(workspace: tuple
         rejected = client.post(f"{MODS}/publish", json=payload)
         assert rejected.status_code == 400
         assert rejected.json()["detail"] == "Client pack publication requires a changelog."
-        (manager.folder / "late.jar").write_bytes(b"late arrival")
-        assert client.post(preview, json=payload).status_code == 412
+        lock = AsyncMock()
+        lock.__aenter__.side_effect = lambda: (manager.folder / "late.jar").write_bytes(b"late arrival")
+        with patch.object(NodeClientPackService, "_client_pack_lock", return_value=lock):
+            assert client.post(preview, json=payload).status_code == 412
         acl.level_of.return_value = Power_Level.user
         assert client.post(preview, json=payload).status_code == 403
 

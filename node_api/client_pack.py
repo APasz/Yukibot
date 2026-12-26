@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 import authority_service
 import config
-from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
+from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned, wait_with_deferred_cancellation
 from _authority import AuthorityResource, read_json_object
 from _mod_ops import (
     ArchiveDataEntry,
@@ -34,6 +34,7 @@ from _mod_ops import (
     client_pack_source_fingerprint,
     compress_mod_archive_entries,
     require_downloadable,
+    select_client_pack_mods,
 )
 from _mod_ops import (
     download_entries as build_mod_download_entries,
@@ -48,9 +49,10 @@ from apps._config import (
     ClientPackModSnapshot,
     ClientPackPolicy,
     ModType,
+    normalise_client_pack_mod_snapshots,
 )
 from apps._mod import Mod, RunningModClassificationError
-from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS, ModPackPreview
+from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS, ModPackPreview, normalise_client_pack_changelog
 from apps.minecraft import Minecraft
 from apps.minecraft.pack_export import (
     MinecraftPackExportError,
@@ -89,6 +91,13 @@ type _PackEntries = tuple[WritableArchiveEntry, ...]
 class _ClientPackHashCache:
     source_fingerprint: str
     content_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedPack:
+    entries: _PackEntries
+    default_mods: tuple[ClientPackModSnapshot, ...]
+    changelog: str
 
 
 class NodeClientPackService:
@@ -348,21 +357,18 @@ class NodeClientPackService:
             ),
         )
 
-    def default_mod_snapshots(self, app: App) -> tuple[ClientPackModSnapshot, ...]:
-        entries = build_client_pack_entries(
-            app.has_mod_manager, ClientPackSelection(), client_overrides_dir=None,
-        )
+    @staticmethod
+    def default_mod_snapshots(app: App) -> tuple[ClientPackModSnapshot, ...]:
+        manager = app.has_mod_manager
+        mods = select_client_pack_mods(manager, ClientPackSelection())
         if isinstance(app, SevenDays) and (installation := app.undead_legacy_installation) is not None:
-            entries = (
-                *(ModArchiveEntry.from_mod(app.has_mod_manager.get(name)) for name in installation.mod_names),
-                *entries,
+            mods.extend(manager.get(name) for name in installation.mod_names)
+        try:
+            return normalise_client_pack_mod_snapshots(
+                ClientPackModSnapshot(name=mod.name, friendly=mod.friendly, version=mod.version) for mod in mods
             )
-        snapshots: list[ClientPackModSnapshot] = []
-        for entry in entries:
-            if isinstance(entry, ModArchiveEntry):
-                mod = app.has_mod_manager.get(entry.mod_name)
-                snapshots.append(ClientPackModSnapshot(name=mod.name, friendly=mod.friendly, version=mod.version))
-        return tuple(sorted(snapshots, key=lambda mod: mod.friendly.casefold()))
+        except ValueError as error:
+            raise ClientPackValidationError(str(error)) from error
 
     def preview_changelog(self, app: App, update: NodeClientPackPublishRequest) -> ModPackPreview:
         try:
@@ -501,6 +507,19 @@ class NodeClientPackService:
             ),
         }
 
+    def _prepare_publication(self, app: App, update: NodeClientPackPublishRequest) -> _PreparedPack:
+        """Validate the final notes before assembling, hashing or checking the pack with providers."""
+        snapshots = self.default_mod_snapshots(app)
+        preview = client_pack_changelog(app.cfg, snapshots, update.changelog, include_automatic=update.include_automatic)
+        try:
+            normalise_client_pack_changelog(preview.changelog, required=True)
+        except ValueError as error:
+            raise self._http_exception(400, str(error)) from error
+        entries = self.entries(selection=None, app=app, include_kubejs_scripts=True)
+        if not entries:
+            raise ClientPackValidationError("The client pack has no content to publish.")
+        return _PreparedPack(entries, snapshots, preview.changelog)
+
     async def publish_config(
         self,
         *,
@@ -521,13 +540,10 @@ class NodeClientPackService:
                 await self._load_mods(app, None)
             inventory_loaded_at = perf_counter()
             try:
-                entries = await run_blocking(
-                    self.entries, selection=None, app=app, include_kubejs_scripts=True,
-                )
+                pack = await run_blocking_owned(self._prepare_publication, app, update)
                 entries_built_at = perf_counter()
-                content_hash = await self.content_hash(app=app, entries=entries)
+                content_hash = await self.content_hash(app=app, entries=pack.entries)
                 content_hashed_at = perf_counter()
-                snapshots = await run_blocking(self.default_mod_snapshots, app)
             except (
                 ClientPackValidationError,
                 ModuleNotFoundError,
@@ -540,10 +556,8 @@ class NodeClientPackService:
                     xcp,
                 )
                 raise http_exception(409, str(xcp)) from xcp
-            if not entries:
-                raise http_exception(409, "The client pack has no content to publish.")
             try:
-                await self._preflight_curseforge_client_pack(app=app, entries=entries)
+                await self._preflight_curseforge_client_pack(app=app, entries=pack.entries)
             except (MinecraftPackExportError, ValueError) as xcp:
                 self._log.warning(
                     "Client-pack CurseForge preflight rejected publication: app=%s actor=%s error=%s",
@@ -559,9 +573,9 @@ class NodeClientPackService:
             try:
                 version = app.publish_client_pack(
                     content_hash,
-                    changelog=update.changelog,
-                    include_automatic=update.include_automatic,
-                    mods=snapshots,
+                    changelog=pack.changelog,
+                    include_automatic=False,
+                    mods=pack.default_mods,
                 )
             except ValidationError as error:
                 message = error.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
@@ -574,7 +588,7 @@ class NodeClientPackService:
             "Client-pack published: app=%s version=%s entries=%s actor=%s "
             "wait_ms=%.1f reload_ms=%.1f prepare_ms=%.1f hash_ms=%.1f validate_ms=%.1f "
             "persist_ms=%.1f total_ms=%.1f",
-            app.name, version, len(entries), actor_user_id,
+            app.name, version, len(pack.entries), actor_user_id,
             (lock_acquired_at - started_at) * 1000,
             (inventory_loaded_at - lock_acquired_at) * 1000,
             (entries_built_at - inventory_loaded_at) * 1000,

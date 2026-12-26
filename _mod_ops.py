@@ -364,12 +364,10 @@ def download_paths(
     )
 
 
-def build_client_pack_entries(
+def select_client_pack_mods(
     manager: Mod_Manager,
     selection: ClientPackSelection | None,
-    *,
-    client_overrides_dir: Path | None,
-) -> tuple[ArchiveEntry, ...]:
+) -> list[Mod]:
     """None collects every publishable choice. A selection resolves the requested subset."""
     selected_names = selection.selected_mod_names if selection is not None else frozenset()
     try:
@@ -432,7 +430,16 @@ def build_client_pack_entries(
         names = ", ".join(duplicate_names)
         raise ClientPackValidationError(f"Client pack contains duplicate mods: {names}")
 
-    entries: list[ArchiveEntry] = [ModArchiveEntry.from_mod(mod) for mod in selected_mods]
+    return selected_mods
+
+
+def build_client_pack_entries(
+    manager: Mod_Manager,
+    selection: ClientPackSelection | None,
+    *,
+    client_overrides_dir: Path | None,
+) -> tuple[ArchiveEntry, ...]:
+    entries: list[ArchiveEntry] = [ModArchiveEntry.from_mod(mod) for mod in select_client_pack_mods(manager, selection)]
     if client_overrides_dir is not None:
         overrides_path = client_overrides_dir.resolve()
         if not overrides_path.exists() or not overrides_path.is_dir():

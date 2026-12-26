@@ -5142,6 +5142,14 @@ export interface components {
             available_version?: string | null;
             update?: components["schemas"]["FactorioModPlan"] | null;
         };
+        /**
+         * ModPackConflict
+         * @description A newer shared draft, or a node error explaining why the pack cannot be published.
+         */
+        ModPackConflict: {
+            /** Detail */
+            detail: components["schemas"]["ModPackDraft"] | string;
+        };
         /** ModPackDetails */
         ModPackDetails: {
             /** Releases */
@@ -12181,6 +12189,15 @@ export interface operations {
                     "application/json": components["schemas"]["ModPackDraft"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackConflict"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12251,6 +12268,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModPublished"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackConflict"];
                 };
             };
             /** @description Validation Error */

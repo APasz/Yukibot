@@ -25,6 +25,12 @@ class ModPackDraft(BaseModel):
     changelog: DraftText
 
 
+class ModPackConflict(BaseModel):
+    """A newer shared draft, or a node error explaining why the pack cannot be published."""
+
+    detail: ModPackDraft | str
+
+
 class ModPackPublication(ModRequest):
     draft_revision: DraftRevision | None
     include_automatic: StrictBool

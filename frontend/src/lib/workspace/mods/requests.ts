@@ -6,7 +6,7 @@ import type { WorkshopEdit } from './workshop';
 
 export type Run = (
   request: () => Promise<string | void>,
-  options?: { pending?: () => boolean; refresh?: boolean },
+  options?: { pending?: () => boolean; refresh?: boolean; draftOnly?: boolean },
 ) => Promise<void>;
 
 export async function saveWorkshop(path: InstancePath, body: WorkshopEdit) {

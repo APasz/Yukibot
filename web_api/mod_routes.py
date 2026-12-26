@@ -53,7 +53,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
-from .mod_models import ModListOptions, ModPackDetails, ModPackDraft, ModPackPublication, ModPanelFeed
+from .mod_models import ModListOptions, ModPackConflict, ModPackDetails, ModPackDraft, ModPackPublication, ModPanelFeed
 
 if TYPE_CHECKING:
     from web_dash.app_mods import ModWebModsMixin
@@ -64,6 +64,7 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
         prefix=MODS_PREFIX, tags=["mods"], route_class=BrowserFormRoute, dependencies=[Depends(no_browser_cache)]
     )
     write = [Depends(require_same_origin)]
+    pack_conflicts: dict[int | str, dict[str, type[ModPackConflict]]] = {409: {"model": ModPackConflict}}
 
     def service() -> "ModWebModsMixin":
         if backend is None:
@@ -174,7 +175,7 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
             level=Power_Level.admin,
         )
 
-    @router.put("/pack/draft", operation_id="workspace_save_client_pack_draft", dependencies=write)
+    @router.put("/pack/draft", operation_id="workspace_save_client_pack_draft", dependencies=write, responses=pack_conflicts)
     async def save_draft(request: Request, node_name: str, app_name: str, payload: ModPackDraft) -> ModPackDraft:
         return await service().save_pack_draft(request, node_name, app_name, payload)
 
@@ -186,7 +187,7 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
             request, node_name, app_name, "pack/preview", ModPackPreview, payload, level=Power_Level.admin, read_only=True,
         )
 
-    @router.post("/publish", operation_id="workspace_publish_client_pack", dependencies=write)
+    @router.post("/publish", operation_id="workspace_publish_client_pack", dependencies=write, responses=pack_conflicts)
     async def publish(request: Request, node_name: str, app_name: str, payload: ModPackPublication) -> ModPublished:
         return await service().publish_pack(request, node_name, app_name, payload)
 

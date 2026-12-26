@@ -95,7 +95,9 @@ def test_portal_draft_access_and_preview(portal: _Portal) -> None:
         assert access.await_args is not None and load.await_args is not None
         assert access.await_args.kwargs["level"] == Power_Level.admin
         assert load.await_args.kwargs["properties_only"]
-        assert client.put(DRAFT, json=change).status_code == 409
+        conflict = client.put(DRAFT, json=change)
+        assert conflict.status_code == 409 and conflict.json()["detail"] == response.json()
+        assert conflict.headers["cache-control"] == "no-store"
         assert client.get(PACK).json()["draft"] == response.json()
         remote.assert_not_awaited()
         remote.return_value = {"automation": "unchanged", "changelog": "Notes"}
@@ -120,9 +122,12 @@ def test_publication_keeps_drafts_on_failure_and_clears_only_the_reviewed_draft(
     publish = dict(revision=REVISION, draft_revision=initial.revision, include_automatic=False)
     with (
         patch.object(service, "workspace_access", return_value=(USER, NODE)) as access,
+        patch.object(service, "_remote_app_entry_async", return_value=replace(ENTRY, name="example")) as load,
         patch.object(service, "_remote_json_async") as remote,
     ):
-        assert client.post(PUBLISH, json=dict(publish, draft_revision=None)).status_code == 409
+        conflict = client.post(PUBLISH, json=dict(publish, draft_revision=None))
+        assert conflict.status_code == 409 and conflict.json()["detail"] == initial.model_dump()
+        load.assert_awaited_once_with(NODE, "example", USER, properties_only=True)
         assert client.post(PUBLISH, json=dict(publish, changelog="Override")).status_code == 422
         remote.assert_not_awaited()
         remote.side_effect = HTTPException(412, "Review changes.")
@@ -207,3 +212,26 @@ def test_generated_notes_explain_only_distinct_changes_and_recognise_older_headi
     manual = "Updated names lists:\n- Eko"
     merged = client_pack_changelog(cfg, current, manual, include_automatic=True)
     assert merged.changelog == manual + "\n\nUpdated mods:\n- Alpha — version 1 to 2\n- Beta — file old.jar to beta.jar"
+
+
+def test_generated_lists_stay_separate_from_manual_bullets_and_metadata() -> None:
+    cfg = _app_config()
+    mods = (
+        ClientPackModSnapshot(name="alpha.jar", friendly="Alpha"),
+        ClientPackModSnapshot(name="beta.jar", friendly="Beta\n- Extra"),
+    )
+    notes = "Initial mods:\r\n- Alpha\r\n\r\n- Restart the game."
+    result = client_pack_changelog(cfg, mods, notes, include_automatic=True)
+    assert result.changelog == "Initial mods:\n- Alpha\n- Beta - Extra\n\n- Restart the game."
+    assert client_pack_changelog(cfg, mods, result.changelog, include_automatic=True) == result
+
+
+def test_duplicate_display_names_identify_the_files_only_when_needed() -> None:
+    cfg = _app_config()
+    mods = tuple(ClientPackModSnapshot(name=name, friendly="Alpha", version="1") for name in ("a.jar", "b.jar"))
+    initial = client_pack_changelog(cfg, mods, "", include_automatic=True)
+    assert initial.changelog == "Initial mods:\n- Alpha (1) — file a.jar\n- Alpha (1) — file b.jar"
+    cfg.client_pack_published_mods = mods
+    changes = tuple(mod.model_copy(update={"version": "2"}) for mod in mods)
+    updates = client_pack_changelog(cfg, changes, "", include_automatic=True)
+    assert updates.changelog == "Updated mods:\n- Alpha — version 1 to 2 — file a.jar\n- Alpha — version 1 to 2 — file b.jar"

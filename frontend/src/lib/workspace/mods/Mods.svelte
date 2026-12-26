@@ -74,7 +74,7 @@
     | { kind: 'editor'; mode: Editor; row: Row; draft: LauncherDraft }
     | { kind: 'confirm'; action: Batch; rows: Row[] }
     | { kind: 'packs' | 'upload' | 'list' };
-  type Review = Panel & { catalogue: Catalogue };
+  type Review = Panel & { catalogue: Catalogue; outdated?: boolean };
   const titles = {
     properties: 'Properties',
     notes: 'Notes',
@@ -111,7 +111,10 @@
   let barHeight = $state(0);
 
   const blocked = $derived(!connected || unavailable || busy || !!progress);
-  const stale = $derived(panel && panel.catalogue.revision !== catalogue?.revision);
+  const stale = $derived(
+    panel && (panel.outdated || panel.catalogue.revision !== catalogue?.revision),
+  );
+  const canSaveDraft = $derived(panel?.kind === 'packs' && catalogue?.can_publish_pack);
   const rows = $derived(catalogue?.mods ?? []);
   const sources = $derived(catalogue?.sources ?? []);
   const exported = $derived(sources.length === 1 && sources[0]?.source === 'scs_server_packages');
@@ -346,15 +349,20 @@
     error = '';
   }
 
+  function reviewChanges() {
+    if (panel?.kind === 'packs') panel = { ...panel, outdated: true };
+    reload();
+  }
+
   const run: Run = async (request, options) => {
-    if (blocked || stale) return;
+    if (blocked || (stale && !(options?.draftOnly && canSaveDraft))) return;
     busy = true;
     error = '';
     try {
       const message = await request();
       if (stopReason) return;
       if (message) center.notify({ message: truncateMessage(message), tone: 'positive' });
-      if (options?.pending?.()) return;
+      if (options?.draftOnly || options?.pending?.()) return;
       close();
       if (options?.refresh !== false) reload();
     } catch (cause) {
@@ -371,7 +379,7 @@
       )
         error = message;
       else center.notify({ tone: 'negative', message: truncateMessage(message) });
-      if (outdated) reload();
+      if (outdated) reviewChanges();
     } finally {
       clearCheck();
       busy = false;
@@ -765,9 +773,10 @@
   >
     {#if error}<div class="notice error" role="alert">{error}</div>{/if}
     {#if stale}<div class="notice warning" role="alert">
-        The catalogue changed. Close this dialog and review the latest mods before retrying.
+        The catalogue changed. {#if canSaveDraft}You can still save your draft.{/if}
+        Close this dialog and review the latest mods before retrying.
       </div>{/if}
-    <fieldset disabled={blocked || stale}>
+    <fieldset disabled={blocked || (stale && !canSaveDraft)}>
       {#if review.kind === 'editor'}
         <ModEditor
           {notices}
@@ -808,7 +817,14 @@
       {:else if review.kind === 'upload'}
         <Upload {path} catalogue={review.catalogue} {run} />
       {:else if review.kind === 'packs'}
-        <Packs {path} catalogue={review.catalogue} {run} disabled={blocked || !!stale} />
+        <Packs
+          {path}
+          catalogue={review.catalogue}
+          {run}
+          {blocked}
+          stale={!!stale}
+          onstale={reviewChanges}
+        />
       {:else}
         <ModList {path} catalogue={review.catalogue} />
       {/if}

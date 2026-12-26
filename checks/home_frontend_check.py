@@ -136,8 +136,7 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
         try:
             yield client, service
         finally:
-            service._auth.close()
-            service._backend._client_pack_drafts.close()
+            service.begin_shutdown()
 
 
 def test_new_home_routes_keep_portal_ownership(

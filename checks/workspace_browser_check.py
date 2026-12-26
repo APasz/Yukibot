@@ -3027,6 +3027,8 @@ def test_workspace_mods_pack_shared_notes(workspace_preview: str, page: Page) ->
         save.click()
     draft = saved.value.json()
     expect(save).to_be_disabled()
+    details_reads: list[str] = []
+    page.on("request", lambda request: details_reads.append(request.url) if request.url == base else None)
     assert page.request.put(f"{base}/draft", data=dict(draft, changelog="Other admin.")).ok
     notes.fill("Keep this change.")
     save.click()
@@ -3052,12 +3054,39 @@ def test_workspace_mods_pack_shared_notes(workspace_preview: str, page: Page) ->
     publish.click()
     expect(dialog.get_by_text("Preflight failed.")).to_be_visible()
     expect(notes).to_have_value("Manual release.")
-    assert page.request.get(base).json()["draft"]["changelog"] == "Manual release."
+    saved_notes = page.request.get(base).json()["draft"]
+    assert saved_notes["changelog"] == "Manual release."
+    assert page.request.put(f"{base}/draft", data=dict(saved_notes, changelog="Revised release.")).ok
+    publish.click()
+    dialog.get_by_role("button", name="Load shared draft").click()
+    expect(notes).to_have_value("Revised release.")
+    assert not details_reads
     with page.expect_request("**/mods/publish") as publication:
         publish.click()
     assert not ModPackPublication.model_validate(publication.value.post_data_json).include_automatic
     expect(dialog).not_to_be_visible()
     assert page.request.get(base).json()["draft"]["revision"] is None
+
+
+def test_workspace_mods_pack_stale_preview_allows_draft_save(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?tab=mods")
+    page.get_by_role("button", name="Client pack", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Mod packs")
+    dialog.get_by_text("Changelog and publication").click()
+    expect(dialog.get_by_text("Include automatic changes")).to_be_visible()
+    page.route("**/pack/preview", lambda route: route.fulfill(status=412, json={"detail": "Review changes."}))
+    notes = dialog.get_by_label("Changelog", exact=True)
+    with page.expect_request("**/mods/catalogue?*"):
+        notes.fill("Save this after a catalogue change.")
+    expect(dialog.get_by_role("alert")).to_contain_text("You can still save your draft.")
+    expect(dialog.get_by_role("button", name="Publish pack")).to_be_disabled()
+    save = dialog.get_by_role("button", name="Save draft")
+    with page.expect_response("**/pack/draft") as saved:
+        save.click()
+    assert saved.value.json()["changelog"] == notes.input_value()
+    expect(save).to_be_disabled()
 
 
 def test_workspace_mods_long_dialog_title(workspace_preview: str, page: Page) -> None:

@@ -39,7 +39,6 @@ from .workspace import ModWebWorkspaceMixin
 
 _CATALOGUE_POLL_SECONDS = 5.0
 _PROGRESS_POLL_SECONDS = 1.0
-_DRAFT_CONFLICT = "The shared draft changed. Reload it before saving or publishing."
 
 
 def _path(app_name: str, suffix: str) -> str:
@@ -114,9 +113,11 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
     ) -> ModPackDraft:
         user, node = await self.workspace_access(request, node_name, level=Power_Level.admin)
         entry = await self._pack_entry(node, app_name, user, properties_only=True)
-        saved = await run_blocking(self._backend.client_pack_drafts.save, node.node_name, entry.name, draft)
+        drafts = self._backend.client_pack_drafts
+        saved = await run_blocking(drafts.save, node.node_name, entry.name, draft)
         if saved is None:
-            raise HTTPException(409, _DRAFT_CONFLICT)
+            current = await run_blocking(drafts.get, node.node_name, entry.name)
+            raise HTTPException(409, current.model_dump())
         return saved
 
     async def publish_pack(
@@ -126,7 +127,8 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         drafts = self._backend.client_pack_drafts
         draft = await run_blocking(drafts.get, node.node_name, app_name)
         if draft.revision != publication.draft_revision:
-            raise HTTPException(409, _DRAFT_CONFLICT)
+            await self._pack_entry(node, app_name, user, properties_only=True)
+            raise HTTPException(409, draft.model_dump())
         payload = ModPublishRequest(
             revision=publication.revision, changelog=draft.changelog, include_automatic=publication.include_automatic,
         )

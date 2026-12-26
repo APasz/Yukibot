@@ -8,31 +8,31 @@
   let {
     draft,
     configurationChanged,
+    stale,
+    onstale,
     run,
   }: {
     draft: PackDraft;
     configurationChanged: boolean;
+    stale: boolean;
+    onstale: () => void;
     run: Run;
   } = $props();
 
   const id = $props.id();
+  const canPreview = $derived(!stale && !configurationChanged && !draft.conflict && !draft.tooLong);
   const preview = resource(
     'changelog preview',
-    () => draft.automatic && !configurationChanged && !draft.conflict && !draft.tooLong,
-    (signal) => draft.preview(signal),
+    () => draft.automatic && canPreview,
+    (signal) => draft.preview(signal, onstale),
   );
   const merged = $derived(
-    draft.automatic && !preview.failed && !preview.loading ? preview.data : null,
+    canPreview && draft.automatic && !preview.failed && !preview.loading ? preview.data : null,
   );
   const release = $derived(draft.automatic ? merged?.changelog : draft.notes);
-  const length = $derived(release ? Array.from(release).length : 0);
+  const length = $derived(merged ? Array.from(merged.changelog).length : draft.length);
   const ready = $derived(
-    !configurationChanged &&
-      !draft.conflict &&
-      !draft.tooLong &&
-      !!release &&
-      length <= draft.limit &&
-      merged?.automation !== 'unavailable',
+    canPreview && !!release && length <= draft.limit && merged?.automation !== 'unavailable',
   );
 
   function save() {
@@ -40,7 +40,7 @@
       async () => {
         if (await draft.save()) return 'Shared draft saved.';
       },
-      { pending: () => true },
+      { draftOnly: true },
     );
   }
 </script>
@@ -61,6 +61,11 @@
   <p id={`${id}-hint`} class="muted">
     Saved notes are shared with other admins. Publishing saves your edits first.
   </p>
+  {#if draft.tooLong}
+    <p class="notice warning" role="alert">
+      The draft exceeds the character limit. Shorten it before saving.
+    </p>
+  {/if}
 </div>
 {#if draft.conflict}
   <div class="review">
@@ -71,7 +76,7 @@
       <button onclick={() => draft.resolve('local')}>Keep my edits</button>
     </div>
   </div>
-{:else}
+{:else if !stale}
   <label class="selection-row">
     <input type="checkbox" bind:checked={draft.automatic} />
     <SelectionLabel text="Include automatic changes" />
@@ -79,10 +84,6 @@
   <div class="review">
     {#if configurationChanged}
       <p class="notice warning">Save configuration changes before publishing.</p>
-    {:else if draft.tooLong}
-      <p class="notice warning" role="alert">
-        The draft exceeds the character limit. Shorten it before saving.
-      </p>
     {:else if !draft.automatic}
       <p class="muted">Only your notes will be published.</p>
     {:else if preview.loading}

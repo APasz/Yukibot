@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import { api, readSignal } from '../../api';
+import { api } from '../../api';
 import { pause } from '../../async';
 import { modsPath, type InstancePath } from '../api';
 import { result } from '../requests';
@@ -39,17 +39,21 @@ export class PackDraft {
     return this.length > this.limit;
   }
 
-  async preview(signal: AbortSignal) {
+  async preview(signal: AbortSignal, onstale: () => void) {
     const changelog = this.notes;
     if (untrack(() => this.dirty)) await pause(previewDelayMs, signal);
     signal.throwIfAborted();
-    return result(
-      await api.POST(`${modsPath}/pack/preview`, {
-        params: { path: this.path },
-        body: { revision: this.revision, changelog, include_automatic: this.automatic },
-        signal,
-      }),
-    );
+    const reply = await api.POST(`${modsPath}/pack/preview`, {
+      params: { path: this.path },
+      body: { revision: this.revision, changelog, include_automatic: this.automatic },
+      signal,
+    });
+    signal.throwIfAborted();
+    if (reply.response.status === 412) {
+      onstale();
+      return null;
+    }
+    return result(reply);
   }
 
   resolve(choice: 'shared' | 'local') {
@@ -59,12 +63,19 @@ export class PackDraft {
     this.conflict = undefined;
   }
 
-  private async changedElsewhere(response: Response) {
-    // Node publication checks can also return 409. Only ask for review if the draft changed.
-    if (response.status !== 409) return false;
-    const latest = (await packDetails(this.path, readSignal())).draft;
-    if (!latest || latest.revision === this.saved.revision) return false;
-    this.conflict = latest;
+  private changedElsewhere(reply: {
+    response: Response;
+    error?: Schema['ModPackConflict'] | Schema['HTTPValidationError'];
+  }) {
+    const detail = reply.error?.detail;
+    if (
+      reply.response.status !== 409 ||
+      !detail ||
+      typeof detail !== 'object' ||
+      !('changelog' in detail)
+    )
+      return false;
+    this.conflict = detail;
     return true;
   }
 
@@ -75,7 +86,7 @@ export class PackDraft {
       params: { path: this.path },
       body: { revision: this.saved.revision, changelog: this.notes },
     });
-    if (await this.changedElsewhere(reply.response)) return false;
+    if (this.changedElsewhere(reply)) return false;
     this.saved = result(reply);
     this.text = this.saved.changelog;
     return true;
@@ -91,7 +102,7 @@ export class PackDraft {
         include_automatic: this.automatic,
       },
     });
-    if (await this.changedElsewhere(reply.response)) return;
+    if (this.changedElsewhere(reply)) return;
     return result(reply).message;
   }
 }

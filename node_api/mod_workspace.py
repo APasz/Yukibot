@@ -332,10 +332,10 @@ class NodeModWorkspace:
             return ModPackSaved.model_validate(result)
 
     async def preview_pack(self, app: App, actor: int, payload: ModPublishRequest) -> ModPackPreview:
-        async with self.service.scope_lock(app):
+        async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
+            # Name edits also hold the pack lock and can change the reviewed notes.
             await self._pack_inventory(app, actor, payload.revision)
-            async with self.packs._client_pack_lock(app.name):
-                return await run_blocking(self.packs.preview_changelog, app, payload)
+            return await run_blocking_owned(self.packs.preview_changelog, app, payload)
 
     async def publish(self, app: App, actor: int, payload: ModPublishRequest) -> ModPublished:
         async with self.service.scope_lock(app):

@@ -5394,10 +5394,10 @@ class NodeApiTests(unittest.TestCase):
         service.set_acl(acl)
         changes = app.cfg.client_pack_name_changes
         with (
-            patch.object(service._client_packs, "entries", return_value=(ArchiveDataEntry(PurePosixPath("mod.bin"), b"mod"),)),
-            patch.object(service._client_packs, "content_hash", new=AsyncMock(return_value="a" * 64)),
+            patch.object(service._client_packs, "entries") as entries,
+            patch.object(service._client_packs, "content_hash") as content_hash,
             patch.object(service._client_packs, "default_mod_snapshots", return_value=()),
-            patch.object(service._client_packs, "_preflight_curseforge_client_pack", new=AsyncMock()),
+            patch.object(service._client_packs, "_preflight_curseforge_client_pack") as preflight,
         ):
             with self.assertRaisesRegex(HTTPException, "must be at most") as invalid:
                 asyncio.run(service.publish_client_pack_config(
@@ -5405,6 +5405,9 @@ class NodeApiTests(unittest.TestCase):
                     update=NodeClientPackPublishRequest(changelog="x" * CLIENT_PACK_CHANGELOG_MAX_LENGTH), actor_user_id=42,
                 ))
         self.assertEqual(invalid.exception.status_code, 400)
+        entries.assert_not_called()
+        content_hash.assert_not_awaited()
+        preflight.assert_not_awaited()
         self.assertEqual(app.cfg.client_pack_name_changes, changes)
         self.assertIsNone(app.cfg.client_pack_published_hash)
 

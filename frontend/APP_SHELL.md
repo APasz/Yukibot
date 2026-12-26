@@ -260,14 +260,14 @@ The first local scan assigns IDs to existing JSONL records. An external rename p
 
 ### Client pack changelogs
 
-Open **Client pack → Changelog and publication**. **Save draft** shares the manual notes with other admins. **Save configuration and draft** saves edited notes first, so the draft survives a failed configuration update. If another admin has saved changes, review their text and choose **Load shared draft** or **Keep my edits** before trying again.
+Open **Client pack → Changelog and publication**. **Save draft** shares the manual notes with other admins. **Save configuration and draft** saves edited notes first, so the draft survives a failed configuration update. If another admin has saved changes, review their text and choose **Load shared draft** or **Keep my edits** before trying again. If the catalogue changes, you can still save your draft. Reopen the dialog to review the latest mods before publishing.
 
 The preview shows the release notes for the saved configuration. **Include automatic changes** adds concise entries for mods and name lists. A release can contain just these entries. If the preview exceeds the limit, shorten the notes or turn off automatic changes for this publication. **Publish pack** saves your edits first. Failed publications retain the shared draft.
 
 Admins share one manual draft per node and instance. Portal stores it under the existing session cache in `client_pack_drafts`. Draft edits do not change the pack or its catalogue revision.
 
 - `GET /pack` returns the draft to admins only. A null draft revision means no saved notes. Saving an empty draft creates a revision.
-- `PUT /pack/draft` accepts the last draft revision and the manual changelog. Keep the returned revision for the next save or publish. A stale draft returns HTTP 409.
+- `PUT /pack/draft` accepts the last draft revision and the manual changelog. Keep the returned revision for the next save or publish. Both operations return HTTP 409 with the current draft in `detail` if the draft changed. A string in `detail` explains a pack error.
 - `POST /pack/preview` takes the catalogue revision, manual changelog and `include_automatic`. The node compares the default selection with the last published snapshot and merges changed name lists. Disabled, unchanged and unavailable states stay separate from the text.
 - `POST /publish` takes the catalogue revision, draft revision and `include_automatic`. Portal reads the reviewed draft. The node recomputes the notes from the publication snapshots and requires a non-empty result within `changelog_limit`. Only a successful publication clears the matching draft. A later edit survives.
 

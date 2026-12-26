@@ -28,8 +28,20 @@ type _Snapshots = tuple[ClientPackModSnapshot, ...]
 type _Sections = dict[_Heading, list[str]]
 
 
-def _label(mod: ClientPackModSnapshot) -> str:
-    return mod.friendly if mod.version is None else f"{mod.friendly} ({mod.version})"
+def _distinct_labels(labels: dict[str, str]) -> list[str]:
+    """Identify files only when two changes would otherwise look identical."""
+    counts = Counter(labels.values())
+    return [
+        label if counts[label] == 1 else f"{label} — file {name}"
+        for name, label in labels.items()
+    ]
+
+
+def _labels(mods: Collection[ClientPackModSnapshot]) -> list[str]:
+    return _distinct_labels({
+        mod.name: mod.friendly if mod.version is None else f"{mod.friendly} ({mod.version})"
+        for mod in mods
+    })
 
 
 def _update(before: ClientPackModSnapshot, after: ClientPackModSnapshot) -> str:
@@ -59,35 +71,41 @@ def _mod_changes(current: _Snapshots, published: _Snapshots, has_published_pack:
         if not current:
             return {}
         heading = _Heading.CURRENT if has_published_pack else _Heading.INITIAL
-        return {heading: [_label(mod) for mod in current]}
+        return {heading: _labels(current)}
 
-    added = {mod.name.casefold(): mod for mod in current}
+    added: dict[str, ClientPackModSnapshot] = {}
     removed = {mod.name.casefold(): mod for mod in published}
-    pairs: list[tuple[ClientPackModSnapshot, ClientPackModSnapshot]] = []
-    for key in added.keys() & removed.keys():
-        pairs.append((removed.pop(key), added.pop(key)))
+    updates: list[tuple[ClientPackModSnapshot, ClientPackModSnapshot]] = []
+    for after in current:
+        key = after.name.casefold()
+        before = removed.pop(key, None)
+        if before is None:
+            added[key] = after
+        elif before != after:
+            updates.append((before, after))
 
     # A version bump often renames the file. Match display names only when unambiguous.
     if added and removed:
         old_names = _unique_by_friendly(removed.values())
         new_names = _unique_by_friendly(added.values())
         for key in old_names.keys() & new_names.keys():
-            pairs.append((removed.pop(old_names[key].name.casefold()), added.pop(new_names[key].name.casefold())))
+            before, after = old_names[key], new_names[key]
+            del removed[before.name.casefold()], added[after.name.casefold()]
+            updates.append((before, after))
 
     sections: _Sections = {}
     for heading, mods in ((_Heading.ADDED, added), (_Heading.REMOVED, removed)):
         if mods:
-            sections[heading] = [_label(mod) for mod in mods.values()]
-    updates = [(before, after) for before, after in pairs if before != after]
+            sections[heading] = _labels(mods.values())
     if updates:
         updates.sort(key=lambda pair: (pair[1].friendly.casefold(), pair[1].name))
-        sections[_Heading.UPDATED] = [_update(before, after) for before, after in updates]
+        sections[_Heading.UPDATED] = _distinct_labels({after.name: _update(before, after) for before, after in updates})
     return sections
 
 
 def _merge(notes: str, sections: _Sections) -> str:
     """Extend matching sections without treating unrelated manual bullets as generated entries."""
-    lines = notes.split("\n") if notes else []
+    lines = notes.splitlines()
     additions: list[str] = []
     for heading, items in sections.items():
         existing: set[str] = set()
@@ -101,9 +119,10 @@ def _merge(notes: str, sections: _Sections) -> str:
             elif in_section and line.startswith("- "):
                 existing.add(line)
                 insert_at = index + 1
-            elif line:
+            else:
                 in_section = False
-        bullets = (f"- {item}" for item in items)
+        # A mod's display name or version can come from multiline third-party metadata.
+        bullets = ("- " + " ".join(item.splitlines()) for item in items)
         missing = [bullet for bullet in bullets if bullet not in existing]
         if not missing:
             continue

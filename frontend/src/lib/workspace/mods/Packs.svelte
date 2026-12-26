@@ -17,8 +17,18 @@
     path,
     catalogue,
     run,
-    disabled,
-  }: { path: InstancePath; catalogue: Catalogue; run: Run; disabled: boolean } = $props();
+    blocked,
+    stale,
+    onstale,
+  }: {
+    path: InstancePath;
+    catalogue: Catalogue;
+    run: Run;
+    blocked: boolean;
+    stale: boolean;
+    onstale: () => void;
+  } = $props();
+  const disabled = $derived(blocked || stale);
   const reviewed = untrack(() => catalogue);
   const { capabilities, revision, pack_settings: settings } = reviewed;
   const details = resource(
@@ -216,6 +226,7 @@
       <summary>Configure client pack</summary>
       {#if configuring}
         <form
+          inert={stale}
           onsubmit={(e) => {
             e.preventDefault();
             save();
@@ -262,7 +273,7 @@
               />
             </div>
           {/each}
-          <button class="primary" disabled={!dirty || draft?.tooLong || !!draft?.conflict}
+          <button class="primary" disabled={stale || !dirty || draft?.tooLong || !!draft?.conflict}
             ><Icon name="save" />{draft?.dirty
               ? 'Save configuration and draft'
               : 'Save configuration'}</button
@@ -275,12 +286,13 @@
     <details bind:open={editingNotes}>
       <summary
         >Changelog and publication
-        {#if draft.conflict}<span>Review draft</span>
+        {#if draft.tooLong}<span>Draft too long</span>
+        {:else if draft.conflict}<span>Review draft</span>
         {:else if draft.dirty}<span>Unsaved notes</span>
         {:else if draft.saved.revision}<span>Draft saved</span>{/if}
       </summary>
       {#if editingNotes}
-        <PackChangelog {draft} configurationChanged={dirty} {run} />
+        <PackChangelog {draft} configurationChanged={dirty} {run} {stale} {onstale} />
       {/if}
     </details>
   {/if}

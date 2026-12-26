@@ -777,12 +777,13 @@ class App(Generic[ConfigT], ABC):
         include_automatic: bool = True,
     ) -> str:
         published_mods = None if mods is None else normalise_client_pack_mod_snapshots(mods)
-        preview = client_pack_changelog(self.cfg, published_mods, changelog, include_automatic=include_automatic)
+        if include_automatic:
+            changelog = client_pack_changelog(self.cfg, published_mods, changelog, include_automatic=True).changelog
         releases = list(self.client_pack_releases)
         published_version = self.cfg.client_pack_published_version
         if published_version is None or self.cfg.client_pack_published_hash != content_hash:
             published_version = next_client_pack_version(published_version)
-        release = ClientPackRelease(version=published_version, changelog=preview.changelog)
+        release = ClientPackRelease(version=published_version, changelog=changelog)
         for index, existing_release in enumerate(releases):
             if existing_release.version == published_version:
                 releases[index] = release
