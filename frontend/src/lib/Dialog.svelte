@@ -9,6 +9,7 @@
     layout = 'modal',
     expandable = false,
     flush = false,
+    scrollBody = true,
     outsideScrollbar = false,
     closeLabel = 'Close dialog',
     footer,
@@ -24,6 +25,7 @@
     layout?: 'modal' | 'drawer';
     expandable?: boolean;
     flush?: boolean;
+    scrollBody?: boolean;
     outsideScrollbar?: boolean;
     closeLabel?: string;
     footer?: Snippet;
@@ -112,7 +114,9 @@
       >
     </div>
   </div>
-  <div class="dialog-body">{@render children()}</div>
+  <div class="dialog-body" class:drawer-scroll={layout === 'drawer' && scrollBody}>
+    {@render children()}
+  </div>
   {@render footer?.()}
 </dialog>
 
@@ -151,9 +155,11 @@
   .dialog-body {
     --body-padding: var(--panel-padding);
     min-height: 0;
-    overflow-y: var(--dialog-body-overflow, auto);
-    scrollbar-gutter: stable both-edges;
     padding: var(--body-padding);
+  }
+  dialog:where(:not(.drawer)) .dialog-body {
+    overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
   }
   .outside-scrollbar {
     container-type: inline-size;
@@ -203,6 +209,8 @@
     flex: 1 1 auto;
   }
   .drawer {
+    container: drawer / inline-size;
+    overflow: visible;
     position: fixed;
     inset: 0 0 0 auto;
     width: min(480px, 100%);
@@ -232,7 +240,23 @@
   .drawer .dialog-body {
     --body-padding: 16px;
     flex: 1;
+  }
+  .drawer :global(.drawer-scroll) {
+    overflow-y: auto;
     overscroll-behavior: contain;
+  }
+  /* Keep the native scrollbar outside the left border only when the viewport has room. */
+  @container drawer (width <= calc(100vw - 24px)) {
+    .drawer :global(.drawer-scroll) {
+      direction: rtl;
+      margin-left: calc(-1 * var(--dialog-inset));
+      display: grid;
+      grid-template-columns: min(100%, 100cqi - 2 * var(--body-padding));
+      align-content: start;
+    }
+    .drawer :global(.drawer-scroll > *) {
+      direction: ltr;
+    }
   }
   @media (max-width: 600px) {
     .drawer {

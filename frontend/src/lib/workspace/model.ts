@@ -36,20 +36,20 @@ export function activityIcon(id: string): IconName {
   return Object.hasOwn(activityIcons, id) ? activityIcons[id]! : 'activity';
 }
 
-/** Preserve provider order on screen, giving warnings first claim on space. */
-export function visibleReadings(
-  readings: readonly { width: number; urgent: boolean }[],
+/** Fit higher-priority items first, preserving the source order on screen. */
+export function fitItems(
+  items: readonly { width: number; priority: boolean; overflowOnly?: boolean }[],
   available: number,
   more: number,
 ): boolean[] {
-  const total = readings.reduce((sum, item) => sum + item.width, 0);
-  if (total <= available) return readings.map(() => true);
+  const total = items.reduce((sum, item) => sum + item.width, 0);
+  if (total <= available && !items.some((item) => item.overflowOnly)) return items.map(() => true);
 
   let remaining = available - more;
-  const visible = readings.map(() => false);
+  const visible = items.map(() => false);
   for (const priority of [true, false]) {
-    for (const [index, item] of readings.entries()) {
-      if (item.urgent !== priority || item.width > remaining) continue;
+    for (const [index, item] of items.entries()) {
+      if (item.overflowOnly || item.priority !== priority || item.width > remaining) continue;
       visible[index] = true;
       remaining -= item.width;
     }

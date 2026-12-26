@@ -32,6 +32,7 @@ from apps._scs_truck_simulator import (
 )
 from checks.node_api_check import _build_app, _TestMod
 from checks.workspace_shell_check import BASE, NODE, USER
+from node_api.app_routes import register_app_routes
 from node_api.app_state import ClientPackFilePreview
 from node_api.client_pack import NodeClientPackService
 from node_api.mod_routes import register_mod_routes
@@ -77,10 +78,11 @@ def local_workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
 def _node_workspace(app: App, *, actor: Callable[[], int] = lambda: 42) -> tuple[FastAPI, Mock]:
     acl = Mock(perm_check=AsyncMock())
     acl.level_of.return_value = Power_Level.sudo
+    runtime = AsyncMock(return_value=None)
     service = NodeModService(
         node_name=lambda: "test",
         require_acl=lambda: acl,
-        build_runtime_summary=AsyncMock(),
+        build_runtime_summary=runtime,
         invalidate_client_pack_content=Mock(),
         invalidate_mod_inventory=lambda name: service.invalidate_inventory(name),
     )
@@ -102,6 +104,11 @@ def _node_workspace(app: App, *, actor: Callable[[], int] = lambda: 42) -> tuple
     auth.require_access.return_value.web_user = USER
     auth.require_actor.return_value.require_actor_user_id.side_effect = actor
     api = FastAPI()
+    register_app_routes(
+        api, auth=auth, resolve_app=lambda _: app, mod_service=service,
+        build_cached_runtime_summary=runtime, build_process_summary=Mock(), mutations=Mock(), realtime=Mock(),
+        api_prefix="/api/node", http_exception=HTTPException, traffic_log=Mock(),
+    )
     register_mod_routes(
         api,
         auth=auth,
@@ -695,7 +702,9 @@ def test_batch_keeps_lock_through_pending_mutations(
                 try:
                     await started.wait()
                     feed = (await client.get(f"{MODS}/catalogue")).json()
-                    assert feed == {"catalogue": None, "progress": {"action": "disable", "completed": 0, "total": 3}}
+                    assert feed == {"catalogue": None, "progress": {
+                        "action": "disable", "completed": 0, "total": 3, "current_name": catalogue["mods"][0]["friendly"],
+                    }}
                     if cancel:
                         running.cancel()
                         await asyncio.sleep(0)

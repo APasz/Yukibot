@@ -1,12 +1,43 @@
 import { api, ApiError } from '../../api';
 import { modsPath, type InstancePath } from '../api';
-import { result } from '../requests';
+import { multipartUpload, previewGone, result } from '../requests';
 import type { Schema } from './catalogue';
 
 export type Run = (
   request: () => Promise<string | void>,
   options?: { pending?: () => boolean; refresh?: boolean },
 ) => Promise<void>;
+
+export async function uploadMods(
+  path: InstancePath,
+  files: readonly File[],
+  {
+    inspect,
+    placement = 'server_enabled',
+    signal,
+  }: { inspect: boolean; placement?: Schema['ModPlacement']; signal?: AbortSignal },
+) {
+  return result(
+    await api.POST(`${modsPath}/upload`, {
+      params: { path, query: { inspect, placement } },
+      signal,
+      ...multipartUpload(files),
+    }),
+  );
+}
+
+export async function discardUpload(path: InstancePath, upload_id: string) {
+  const reply = await api.POST(`${modsPath}/upload/{upload_id}/discard`, {
+    params: { path: { ...path, upload_id } },
+  });
+  if (!previewGone(reply.response)) result(reply);
+}
+
+export function releaseUpload(path: InstancePath, upload_id: string) {
+  void discardUpload(path, upload_id).catch((cause) =>
+    console.warn('Upload will expire on the node.', cause),
+  );
+}
 
 function filename(header: string | null) {
   const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];

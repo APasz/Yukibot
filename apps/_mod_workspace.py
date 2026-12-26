@@ -192,9 +192,16 @@ class FactorioModLookup(ModRequest):
     target: FactorioModLink | InstalledMod
 
 
-class FactorioModSelection(FactorioModLookup):
+class FactorioModUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    upload_id: UploadId
+
+
+class FactorioModSelection(ModRequest):
+    target: FactorioModLink | InstalledMod | FactorioModUpload
     version: FactorioVersion | None = None
     skip: tuple[FactorioModId, ...] = ()
+    prune_skips: StrictBool = False
 
     @field_validator("skip")
     @classmethod
@@ -203,27 +210,42 @@ class FactorioModSelection(FactorioModLookup):
             raise ValueError("Select each dependency only once.")
         return values
 
+    @model_validator(mode="after")
+    def pinned_upload(self) -> Self:
+        if isinstance(self.target, FactorioModUpload) and self.version is not None:
+            raise ValueError("The ZIP files specify the selected versions.")
+        return self
+
+
+class FactorioModAction(StrEnum):
+    INSTALL = "install"
+    REPLACE = "replace"
+    UPDATE = "update"
+    DOWNGRADE = "downgrade"
+    KEEP = "keep"
+    SKIP = "skip"
+    BLOCKED = "blocked"
+
+
+FactorioReleaseAction = Literal[
+    FactorioModAction.INSTALL, FactorioModAction.UPDATE, FactorioModAction.KEEP, FactorioModAction.DOWNGRADE,
+]
+
 
 class FactorioModVersion(BaseModel, frozen=True):
     version: FactorioVersion
     file_name: str
     released_at: str | None
     factorio_version: str
+    action: FactorioReleaseAction
 
 
 class FactorioModVersions(BaseModel):
     mod_id: FactorioModId
+    title: str
+    installed_version: str | None
     game_version: str
     versions: tuple[FactorioModVersion, ...]
-
-
-class FactorioModAction(StrEnum):
-    INSTALL = "install"
-    UPDATE = "update"
-    DOWNGRADE = "downgrade"
-    KEEP = "keep"
-    SKIP = "skip"
-    BLOCKED = "blocked"
 
 
 class VersionOperator(StrEnum):
@@ -269,6 +291,7 @@ class FactorioModChange(BaseModel, frozen=True):
 class FactorioModPlan(BaseModel, frozen=True):
     game_version: str
     root: FactorioModChange
+    additional_roots: tuple[FactorioModChange, ...] = ()
     dependencies: tuple[FactorioModChange, ...]
     conflicts: tuple[FactorioDependency, ...]
     warning: str | None
@@ -394,6 +417,7 @@ class ModCatalogue(BaseModel):
     upload_limits: NodeModUploadLimits | None
     inspect_uploads: bool
     can_refresh: bool
+    can_use_mod_portal: bool
     pack_settings: ModPackSettings | None
     can_publish_pack: bool
     can_download_private_packs: bool = False
@@ -405,6 +429,7 @@ class ModProgress(BaseModel):
     action: ModAction
     completed: int
     total: int
+    current_name: str | None
 
 
 class ModFeed(BaseModel):

@@ -120,4 +120,8 @@
     font-family: monospace;
     line-height: 1.45;
   }
+  textarea:focus {
+    border-color: var(--mod-accent-border);
+    outline: none;
+  }
 </style>

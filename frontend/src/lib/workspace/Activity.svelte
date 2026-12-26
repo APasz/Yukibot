@@ -1,7 +1,7 @@
 <script lang="ts">
   import Detail from './Detail.svelte';
   import Icon from '../Icon.svelte';
-  import { activityIcon, visibleReadings, type Runtime } from './model';
+  import { activityIcon, fitItems, type Runtime } from './model';
   let { runtime }: { runtime: Runtime } = $props();
   let readings = $derived(
     runtime.activity.map((item) => ({
@@ -18,8 +18,8 @@
   let moreWidth = $state(0);
   let widths = $state<Record<string, number>>({});
   const visible = $derived(
-    visibleReadings(
-      readings.map(({ id, urgent }) => ({ width: widths[id] ?? 0, urgent })),
+    fitItems(
+      readings.map(({ id, urgent }) => ({ width: widths[id] ?? 0, priority: urgent })),
       available,
       moreWidth,
     ),

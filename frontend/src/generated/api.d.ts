@@ -3609,7 +3609,7 @@ export interface components {
          * FactorioModAction
          * @enum {string}
          */
-        FactorioModAction: "install" | "update" | "downgrade" | "keep" | "skip" | "blocked";
+        FactorioModAction: "install" | "replace" | "update" | "downgrade" | "keep" | "skip" | "blocked";
         /** FactorioModApply */
         FactorioModApply: {
             /** Revision */
@@ -3664,6 +3664,11 @@ export interface components {
             /** Game Version */
             game_version: string;
             root: components["schemas"]["FactorioModChange"];
+            /**
+             * Additional Roots
+             * @default []
+             */
+            additional_roots: components["schemas"]["FactorioModChange"][];
             /** Dependencies */
             dependencies: components["schemas"]["FactorioModChange"][];
             /** Conflicts */
@@ -3686,7 +3691,7 @@ export interface components {
             /** Revision */
             revision: string;
             /** Target */
-            target: components["schemas"]["FactorioModLink"] | components["schemas"]["InstalledMod"];
+            target: components["schemas"]["FactorioModLink"] | components["schemas"]["InstalledMod"] | components["schemas"]["FactorioModUpload"];
             /** Version */
             version?: string | null;
             /**
@@ -3694,6 +3699,16 @@ export interface components {
              * @default []
              */
             skip: string[];
+            /**
+             * Prune Skips
+             * @default false
+             */
+            prune_skips: boolean;
+        };
+        /** FactorioModUpload */
+        FactorioModUpload: {
+            /** Upload Id */
+            upload_id: string;
         };
         /** FactorioModVersion */
         FactorioModVersion: {
@@ -3705,11 +3720,20 @@ export interface components {
             released_at: string | null;
             /** Factorio Version */
             factorio_version: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "install" | "update" | "keep" | "downgrade";
         };
         /** FactorioModVersions */
         FactorioModVersions: {
             /** Mod Id */
             mod_id: string;
+            /** Title */
+            title: string;
+            /** Installed Version */
+            installed_version: string | null;
             /** Game Version */
             game_version: string;
             /** Versions */
@@ -4676,6 +4700,8 @@ export interface components {
             inspect_uploads: boolean;
             /** Can Refresh */
             can_refresh: boolean;
+            /** Can Use Mod Portal */
+            can_use_mod_portal: boolean;
             pack_settings: components["schemas"]["ModPackSettings"] | null;
             /** Can Publish Pack */
             can_publish_pack: boolean;
@@ -4837,6 +4863,8 @@ export interface components {
             completed: number;
             /** Total */
             total: number;
+            /** Current Name */
+            current_name: string | null;
         };
         /** ModPropertiesEdit */
         ModPropertiesEdit: {

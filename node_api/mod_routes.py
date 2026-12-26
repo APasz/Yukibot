@@ -66,7 +66,7 @@ from .mod import (
     reject_download_publication,
     required_mod_download_level,
 )
-from .mod_service import NodeModService
+from .mod_service import NodeModService, upload_inspection
 from .mod_workspace import NodeModWorkspace
 from .route_contracts import NodeAuthenticatedRouteService
 
@@ -458,7 +458,9 @@ def register_mod_routes(
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
         try:
-            mod_service.require_mod_upload_allowed(app=app, placement=placement, inspect=inspect)
+            manager = mod_service.require_mod_upload_allowed(app=app, placement=placement, inspect=inspect)
+            if not inspect and upload_inspection(manager) == "factorio":
+                raise HTTPException(409, "Upload the ZIP files for review before installing Factorio mods.")
             async with request.form() as form:
                 raw_uploads = form.getlist("upload")
                 if not raw_uploads or any(not isinstance(value, StarletteUploadFile) for value in raw_uploads):

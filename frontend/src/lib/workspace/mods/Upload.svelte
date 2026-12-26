@@ -7,8 +7,8 @@
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
   import type { Catalogue, Schema } from './catalogue';
-  import { multipartUpload, previewGone, result } from '../requests';
-  import type { Run } from './requests';
+  import { previewGone, result } from '../requests';
+  import { discardUpload, releaseUpload, uploadMods, type Run } from './requests';
 
   let { path, catalogue, run }: { path: InstancePath; catalogue: Catalogue; run: Run } = $props();
   const inspect = untrack(() => catalogue.inspect_uploads);
@@ -24,14 +24,9 @@
     const uploads = Array.from(files);
     void run(
       async () => {
-        const response = result(
-          await api.POST(`${modsPath}/upload`, {
-            params: { path, query: { inspect, placement } },
-            ...multipartUpload(uploads),
-          }),
-        );
+        const response = await uploadMods(path, uploads, { inspect, placement });
         if ('message' in response) return response.message;
-        if (disposed) return discard(response.upload_id);
+        if (disposed) return discardUpload(path, response.upload_id);
         preview = response;
         for (const part of response.components) {
           if (part.status === 'new' || part.status === 'update') picked.add(part.name);
@@ -60,19 +55,9 @@
     return result(reply).message;
   }
 
-  async function discard(upload_id: string) {
-    const reply = await api.POST(`${modsPath}/upload/{upload_id}/discard`, {
-      params: { path: { ...path, upload_id } },
-    });
-    if (!previewGone(reply.response)) result(reply);
-  }
-
   onDestroy(() => {
     disposed = true;
-    if (preview)
-      void discard(preview.upload_id).catch((cause) =>
-        console.warn('Upload will expire on the node.', cause),
-      );
+    if (preview) releaseUpload(path, preview.upload_id);
   });
 </script>
 
@@ -105,7 +90,7 @@
       onclick={() =>
         run(
           async () => {
-            await discard(staged.upload_id);
+            await discardUpload(path, staged.upload_id);
             preview = undefined;
           },
           { refresh: false },

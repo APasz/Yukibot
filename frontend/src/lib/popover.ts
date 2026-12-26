@@ -79,3 +79,25 @@ export function positionTooltip(hint: HTMLElement, trigger: HTMLElement, above =
   hint.style.top = `${useTop ? bounds.top - hint.offsetHeight - gap : bounds.bottom + gap}px`;
   return scrollable;
 }
+
+export function positionPanel(
+  panel: HTMLElement,
+  button: HTMLElement,
+  alignment: 'activity' | 'center' | 'end',
+) {
+  const rect = button.getBoundingClientRect();
+  const { width, height } = panel.getBoundingClientRect();
+  const gutter = 8;
+  const header = document.querySelector<HTMLElement>('[data-pinned-header]');
+  const top =
+    alignment === 'activity' ? 0 : Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
+  if (rect.top < top - 1 || rect.bottom < 0 || rect.top >= innerHeight) {
+    panel.hidePopover();
+    return;
+  }
+  const left = alignment === 'end' ? rect.right - width : rect.left + (rect.width - width) / 2;
+  panel.style.left = Math.max(gutter, Math.min(innerWidth - width - gutter, left)) + 'px';
+  const below = rect.bottom + 4;
+  const y = below + height + gutter <= innerHeight ? below : rect.top - height - 4;
+  panel.style.top = Math.max(gutter, Math.min(y, innerHeight - height - gutter)) + 'px';
+}

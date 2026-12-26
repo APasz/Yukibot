@@ -180,6 +180,7 @@
   <DeferredPanel {active} {label} load={() => import('./lib/workspace/mods/Mods.svelte')}>
     {#snippet children(Mods)}
       <Mods
+        {runtime}
         {path}
         {unavailable}
         {active}

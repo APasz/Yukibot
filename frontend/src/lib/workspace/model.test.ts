@@ -1,25 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { workspaceArtwork, type ArtworkState } from './artwork';
-import { visibleReadings } from './model';
+import { fitItems } from './model';
 
-describe('live activity', () => {
-  const regular = { width: 90, urgent: false };
-  const warning = { width: 130, urgent: true };
+describe('fitting toolbar actions and live activity', () => {
+  const regular = { width: 90, priority: false };
+  const warning = { width: 130, priority: true };
 
   it('uses the full row before reserving room for overflow', () => {
-    expect(visibleReadings([regular, warning], 220, 45)).toEqual([true, true]);
-    expect(visibleReadings([regular, warning], 219, 45)).toEqual([false, true]);
+    expect(fitItems([regular, warning], 220, 45)).toEqual([true, true]);
+    expect(fitItems([regular, warning], 219, 45)).toEqual([false, true]);
+  });
+
+  it('always reserves room for actions restricted to the overflow menu', () => {
+    const items = [regular, { ...regular, overflowOnly: true }, warning];
+    expect(fitItems(items, 500, 45)).toEqual([true, false, true]);
+    expect(fitItems(items, 264, 45)).toEqual([false, false, true]);
   });
 
   it('keeps warnings and then the first providers in their original positions', () => {
-    expect(visibleReadings([regular, regular, warning], 265, 45)).toEqual([true, false, true]);
-    expect(visibleReadings([{ width: 300, urgent: false }, regular, warning], 265, 45)).toEqual([
+    expect(fitItems([regular, regular, warning], 265, 45)).toEqual([true, false, true]);
+    expect(fitItems([{ width: 300, priority: false }, regular, warning], 265, 45)).toEqual([
       false,
       true,
       true,
     ]);
-    expect(visibleReadings([regular, warning], 100, 45)).toEqual([false, false]);
-    expect(visibleReadings([], 100, 45)).toEqual([]);
+    expect(fitItems([regular, warning], 100, 45)).toEqual([false, false]);
+    expect(fitItems([], 100, 45)).toEqual([]);
   });
 });
 

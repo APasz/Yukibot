@@ -4,6 +4,7 @@
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { bytes } from '../../metrics';
   import { offered } from '../api';
+  import type { CheckSummary, UpdateChecks } from './factorio';
   import {
     operations,
     placements,
@@ -17,6 +18,8 @@
 
   let {
     items,
+    checks,
+    portal,
     pack,
     exported,
     workshopOnly,
@@ -25,6 +28,8 @@
     act,
   }: {
     items: Item[];
+    checks: UpdateChecks | undefined;
+    portal: boolean;
     pack: boolean;
     exported: boolean;
     workshopOnly: boolean;
@@ -38,6 +43,24 @@
   const showPlayer = $derived(pack || workshopOnly || exported);
 </script>
 
+{#snippet status(check: CheckSummary | undefined)}
+  {#if check && !check.availableVersion}
+    <span class="mark" class:off={check.warning} class:muted={check.status === 'current'}>
+      {check.label}
+      {#if check.warning}<Icon name="alert" />{/if}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet version(row: Row, check: CheckSummary | undefined)}
+  {row.version || '—'}{#if check?.availableVersion}{' '}
+    <span class="target" class:off={check.warning}
+      >→ {check.availableVersion}
+      {#if check.warning}<Icon name="alert" />{/if}
+    </span>
+  {/if}
+{/snippet}
+
 {#snippet properties(row: Row)}
   {#if offered(row, 'update_properties') || offered(row, 'update_description')}
     <button
@@ -50,6 +73,7 @@
 
 <div
   class="table"
+  class:portal
   class:exported
   class:players={showPlayer}
   class:workshop={workshopOnly}
@@ -64,6 +88,7 @@
   </div>
   {#each items as item, index (item.row.id)}
     {@const { row, title, pages, position, workshop } = item}
+    {@const check = checks?.rows.get(row.id)}
     {@const open = !selection && row.id === expanded}
     {@const requirement = showPlayer ? playerPolicy(row) : undefined}
     {@const player = requirement ? policies[requirement] : ''}
@@ -71,10 +96,16 @@
       exported && !workshop
         ? 'Manual'
         : (row.download_block_label ?? (row.mod_type === 'builtin' ? types.builtin : null))}
-    {@const fields = [row.version, row.size_bytes === null ? '' : bytes(row.size_bytes), player]
+    {@const fields = [row.size_bytes === null ? '' : bytes(row.size_bytes), player]
       .filter(Boolean)
       .join(' · ')}
     {@const file = workshop?.id ?? row.name}
+    {#snippet metadata()}
+      {#if row.version || check?.availableVersion}
+        {@render version(row, check)}{fields ? ' · ' : ''}
+      {/if}
+      {fields}
+    {/snippet}
     <section class:open class="entry">
       {#if selection}
         <label class="selection-row">
@@ -87,9 +118,9 @@
           />
           <SelectionLabel text={title}>
             <span class="muted"
-              >{fields}{row.placement !== 'server_enabled'
+              >{@render metadata()}{row.placement !== 'server_enabled'
                 ? ' · ' + placements[row.placement]
-                : ''}</span
+                : ''}{@render status(check)}</span
             >
           </SelectionLabel>
         </label>
@@ -115,14 +146,16 @@
                   </span>
                 {/if}
                 {#if row.notes}<Icon name="document" />{/if}
+                {@render status(check)}
                 {#if locked}<span class="compact-reason">{locked}</span>{/if}
-                <span class="mobile">{fields}</span>
+                <span class="mobile">{@render metadata()}</span>
               </span>
             </span>
             {#if showPlayer}<span class="column" class:optional={requirement === 'optional'}
                 >{player || '—'}</span
               >{/if}
-            {#if !exported}<span class="column number version">{row.version || '—'}</span>{/if}
+            {#if !exported}<span class="column number version">{@render version(row, check)}</span
+              >{/if}
             {#if !exported && !workshopOnly}<span class="column number"
                 >{bytes(row.size_bytes)}</span
               >{/if}
@@ -182,6 +215,25 @@
             {/each}
             {#if exported}{@render properties(row)}{/if}
           </div>
+          {#if offered(row, 'check_update')}
+            {@const locked = disabled || !!row.disabled.check_update}
+            {#if check?.message}<div class="reason" class:off={check.warning}>
+                {check.message}
+              </div>{/if}
+            <div class="action-group">
+              <button disabled={locked} onclick={() => act('versions', row)}
+                ><Icon name="history" />Versions</button
+              >
+              <button disabled={locked} onclick={() => act('check_update', row)}
+                ><Icon name="refresh" />Check for updates</button
+              >
+              {#if check?.review}
+                <button class="primary" disabled={locked} onclick={() => act('review', row)}
+                  >{check.review}</button
+                >
+              {/if}
+            </div>
+          {/if}
           {#if !exported}
             <div class="action-group">
               {@render properties(row)}
@@ -196,15 +248,6 @@
                 <button
                   disabled={disabled || !!row.disabled.update_client_required}
                   onclick={() => act('requirement', row)}>Player requirement</button
-                >
-              {/if}
-              {#if offered(row, 'check_update')}
-                <button
-                  aria-label="Check for updates"
-                  title="Check for updates"
-                  class="small"
-                  disabled={disabled || !!row.disabled.check_update}
-                  onclick={() => act('check_update', row)}><Icon name="refresh" /></button
                 >
               {/if}
               {#each toggles as action}
@@ -244,10 +287,13 @@
 <style>
   .table {
     --target: clamp(116px, 15cqi, 148px);
-    --numeric: clamp(86px, 12cqi, 120px) 82px;
+    --numeric: var(--version-width, clamp(86px, 12cqi, 120px)) 82px;
     --row: 36px;
     --columns: minmax(0, 1fr) var(--numeric) var(--target);
     font-size: 0.8rem;
+  }
+  .portal {
+    --version-width: clamp(116px, 15cqi, 160px);
   }
   .players {
     --columns: minmax(0, 1fr) 106px var(--numeric) var(--target);
@@ -355,8 +401,15 @@
     opacity: 0.85;
   }
   .optional,
+  .target,
   .mark {
     color: var(--mod-info);
+  }
+  .target {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 670;
   }
   .mark {
     display: inline-flex;
@@ -364,6 +417,9 @@
     gap: 4px;
     margin-left: 6px;
     font-size: 0.72rem;
+  }
+  .mark.muted {
+    color: var(--mod-muted);
   }
   .off {
     color: var(--mod-warning);
@@ -432,6 +488,9 @@
     color: var(--mod-muted);
     font-size: 0.76rem;
   }
+  .reason.off {
+    color: var(--mod-warning);
+  }
   .facts {
     display: flex;
     flex-wrap: wrap;
@@ -488,7 +547,7 @@
   @container mods (width <= 760px) {
     .table {
       --target: 112px;
-      --numeric: 80px 76px;
+      --numeric: var(--version-width, 80px) 76px;
     }
     .line {
       gap: 8px;

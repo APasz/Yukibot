@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import secrets
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
@@ -37,7 +39,9 @@ from apps._mod_workspace import (
     FactorioModLookup,
     FactorioModPreview,
     FactorioModSelection,
+    FactorioModUpload,
     FactorioModVersions,
+    InstalledMod,
     ModBatch,
     ModCatalogue,
     ModClientRequirement,
@@ -59,7 +63,8 @@ from apps._mod_workspace import (
     factorio_link_id,
 )
 from apps.factorio import Mod_Factorio, factorio_mod_page, mod_portal
-from apps.factorio.mod_portal import ModPortal, ModState, PortalError, Resolution
+from apps.factorio.mod_portal import ModPortal, ModState, PortalError, Resolution, UploadedRelease
+from apps.factorio.portal_http import MAX_CONCURRENT_LOOKUPS
 from apps.minecraft.pack_export import PackPurpose
 
 from .client_pack import NodeClientPackService
@@ -75,7 +80,7 @@ from .mod import (
     required_mod_mutation_level,
 )
 from .mod_files import reviewed_mod
-from .mod_service import NodeModService, supports_bundle_inspection
+from .mod_service import NodeModService, upload_inspection
 
 log = logging.getLogger(__name__)
 _STALE = "The mod catalogue changed. Review the latest inventory before retrying."
@@ -88,7 +93,6 @@ _WORKSPACE_ACTIONS = _FILE_ACTIONS | {
 }
 _PREVIEW_LIFETIME = timedelta(minutes=15)
 _MAX_PREVIEWS = 32
-_MAX_UPDATE_CHECKS = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +103,7 @@ class _PortalPreview:
     expires: datetime
     state: ModState
     resolution: Resolution
+    upload_id: str | None
 
 
 @contextmanager
@@ -107,13 +112,17 @@ def _portal_errors() -> Generator[None]:
         yield
     except PortalError as error:
         raise HTTPException(502, str(error)) from None
-    except InsufficientDiskSpaceError as error:
-        raise HTTPException(507, "Insufficient disk space for the selected mods.") from error
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
-    except OSError as error:
+    except (ValueError, OSError) as error:
+        if isinstance(error, InsufficientDiskSpaceError) or (isinstance(error, OSError) and error.errno == errno.ENOSPC):
+            raise HTTPException(507, "Insufficient disk space for the selected mods.") from error
+        if isinstance(error, ValueError):
+            raise HTTPException(409, str(error)) from error
         log.exception("Factorio mod file operation failed")
         raise HTTPException(500, "Cannot read or write the Factorio mod files.") from error
+
+
+def _can_use_mod_portal(app: App, level: Power_Level) -> bool:
+    return app.mod_capabilities.supports_mod_updates and app.mods is not None and level >= Power_Level.user
 
 
 def _actions(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -> dict[ModAction, str | None]:
@@ -125,12 +134,7 @@ def _actions(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -
     ):
         actions[ModAction.UPDATE_DESCRIPTION] = None
     capabilities = app.mod_capabilities
-    if (
-        local
-        and capabilities.supports_mod_updates
-        and level >= Power_Level.user
-        and entry.placement is ModPlacement.SERVER_ENABLED
-    ):
+    if local and entry.placement is ModPlacement.SERVER_ENABLED and _can_use_mod_portal(app, level):
         actions[ModAction.CHECK_UPDATE] = None
     for action in entry.available_actions:
         if action not in _WORKSPACE_ACTIONS:
@@ -220,8 +224,9 @@ class NodeModWorkspace:
     def __init__(self, service: NodeModService, packs: NodeClientPackService) -> None:
         self.service = service
         self.packs = packs
-        self._progress: dict[str, ModProgress] = {}
+        self._progress: dict[str, Callable[[], ModProgress]] = {}
         self._previews: dict[str, _PortalPreview] = {}
+        self._portal_projects: mod_portal.ProjectCache = OrderedDict()
 
     def _level(self, actor: int) -> Power_Level:
         level = self.service.actor_level(actor)
@@ -233,7 +238,7 @@ class NodeModWorkspace:
         self._level(actor)
         progress = self._progress.get(app.name)
         if progress is not None:
-            return ModFeed(catalogue=None, progress=progress)
+            return ModFeed(catalogue=None, progress=progress())
         async with self.service.scope_lock(app):
             inventory = await self.service.inventory(app)
             level = self._level(actor)
@@ -251,8 +256,9 @@ class NodeModWorkspace:
                 mods=tuple(_row(app, entry, level, running) for entry in inventory.mods),
                 capabilities=app.mod_capabilities,
                 upload_limits=self.service.upload_limits() if can_upload else None,
-                inspect_uploads=can_upload and supports_bundle_inspection(app.has_mod_manager),
+                inspect_uploads=can_upload and upload_inspection(app.has_mod_manager) is not None,
                 can_refresh=level >= Power_Level.sudo,
+                can_use_mod_portal=_can_use_mod_portal(app, level),
                 pack_settings=ModPackSettings(
                     metadata=NodeClientPackService.metadata(app),
                     kubejs_scripts=await run_blocking(NodeClientPackService.kubejs_scripts, app)
@@ -393,11 +399,11 @@ class NodeModWorkspace:
             return ModOutcome(id=edit.id, success=True, message=result.message)
 
     def _portal_access(self, app: App, actor: int) -> Power_Level:
-        if not app.mod_capabilities.supports_mod_updates or app.mods is None:
-            raise HTTPException(404, "This instance does not support the Factorio Mod Portal.")
         level = self._level(actor)
-        if level < Power_Level.user:
-            raise HTTPException(403, "User access is required for the Factorio Mod Portal.")
+        if not _can_use_mod_portal(app, level):
+            if level < Power_Level.user:
+                raise HTTPException(403, "User access is required for the Factorio Mod Portal.")
+            raise HTTPException(404, "This instance does not support the Factorio Mod Portal.")
         return level
 
     async def _portal_state(self, app: App, actor: int) -> ModState:
@@ -411,32 +417,46 @@ class NodeModWorkspace:
             raise HTTPException(409, "The selected mod is not a Factorio mod.")
         return ModState.portal_id(mod)
 
-    async def _portal_target(self, app: App, actor: int, lookup: FactorioModLookup) -> tuple[ModState, str]:
+    async def _portal_target(
+        self, app: App, actor: int, revision: str, target: FactorioModLink | InstalledMod,
+    ) -> tuple[ModState, str]:
         async with self.service.scope_lock(app):
             self._portal_access(app, actor)
-            if isinstance(lookup.target, FactorioModLink):
-                await self._review(app, actor, lookup.revision)
-                name = factorio_link_id(lookup.target.url)
+            if isinstance(target, FactorioModLink):
+                await self._review(app, actor, revision)
+                name = factorio_link_id(target.url)
             else:
-                (entry,) = await self._select(app, actor, lookup.revision, (lookup.target.id,), ModAction.CHECK_UPDATE)
+                (entry,) = await self._select(app, actor, revision, (target.id,), ModAction.CHECK_UPDATE)
                 name = await run_blocking_owned(self._installed_id, app, entry)
             return await self._portal_state(app, actor), name
 
     async def factorio_versions(self, app: App, actor: int, lookup: FactorioModLookup) -> FactorioModVersions:
         with _portal_errors():
-            state, name = await self._portal_target(app, actor, lookup)
-            async with ModPortal.open(state) as portal:
+            state, name = await self._portal_target(app, actor, lookup.revision, lookup.target)
+            async with ModPortal.open(state, self._portal_projects) as portal:
                 return await portal.versions(name)
 
     async def factorio_preview(self, app: App, actor: int, selection: FactorioModSelection) -> FactorioModPreview:
+        upload_id = None
+        target: str | tuple[UploadedRelease, ...]
         with _portal_errors():
-            state, name = await self._portal_target(app, actor, selection)
-            async with ModPortal.open(state) as portal:
-                resolution = await portal.resolve(name, selection.version, selection.skip)
+            if isinstance(selection.target, FactorioModUpload):
+                upload_id = selection.target.upload_id
+                async with self.service.scope_lock(app):
+                    self._portal_access(app, actor)
+                    await self._review(app, actor, selection.revision)
+                    target = self.service.factorio_upload(app, actor, upload_id).releases
+                    state = await self._portal_state(app, actor)
+            else:
+                state, target = await self._portal_target(app, actor, selection.revision, selection.target)
+            async with ModPortal.open(state, self._portal_projects) as portal:
+                resolution = await portal.resolve(
+                    target, selection.version, selection.skip, prune_skips=selection.prune_skips,
+                )
         plan = resolution.plan
         if app.check_running() and not plan.blocked:
             plan = plan.model_copy(update={"blocked": "Stop the server before changing mod files."})
-        if plan.blocked or not resolution.downloads:
+        if plan.blocked or not (upload_id or resolution.downloads):
             return FactorioModPreview(plan=plan, preview_id=None, expires_at=None)
         now = datetime.now(UTC)
         self._previews = {
@@ -445,8 +465,12 @@ class NodeModWorkspace:
         if len(self._previews) >= _MAX_PREVIEWS:
             del self._previews[next(iter(self._previews))]
         key = secrets.token_hex(16)
-        expires = now + _PREVIEW_LIFETIME
-        self._previews[key] = _PortalPreview(ref(app), actor, selection.revision, expires, state, resolution)
+        lifetime = _PREVIEW_LIFETIME
+        if upload_id:
+            # The upload can expire or be discarded while the Portal resolves dependencies.
+            lifetime = min(lifetime, self.service.factorio_upload(app, actor, upload_id).remaining)
+        expires = now + lifetime
+        self._previews[key] = _PortalPreview(ref(app), actor, selection.revision, expires, state, resolution, upload_id)
         return FactorioModPreview(plan=plan, preview_id=key, expires_at=expires)
 
     @asynccontextmanager
@@ -483,17 +507,25 @@ class NodeModWorkspace:
                 manager = app.has_mod_manager
                 settings_dir = app.directory
             # Stage on the mods filesystem without holding the game lock during network I/O.
-            async with self.service.stage_downloads(manager) as directory:
-                await mod_portal.download(directory, settings_dir, item.resolution.downloads)
+            upload = self.service.factorio_upload(app, actor, item.upload_id, consume=True) if item.upload_id else None
+            async with self.service.stage_downloads(manager, upload) as directory:
+                files = upload.releases if upload else ()
+                if item.resolution.downloads:
+                    await mod_portal.download(
+                        directory, settings_dir, item.resolution.downloads, uploaded_bytes=sum(file.size_bytes for file in files),
+                    )
                 async with self._reviewed_install(app, item):
-                    return await self._install_reviewed(app, item, directory, node_name)
+                    if files and not await run_blocking_owned(lambda: all(file.unchanged(directory) for file in files)):
+                        raise HTTPException(412, "A staged ZIP file changed. Upload the files again.")
+                    return await self._install_reviewed(app, item, directory, node_name, files)
 
     async def _install_reviewed(
-        self, app: App, item: _PortalPreview, directory: Path, node_name: str,
+        self, app: App, item: _PortalPreview, directory: Path, node_name: str, files: tuple[UploadedRelease, ...],
     ) -> ModUploadResult:
         manager = app.has_mod_manager
         plan = item.resolution.plan
-        sources = {name: directory / release.file_name for name, release in item.resolution.downloads.items()}
+        sources = {file.mod_id: directory / file.file_name for file in files}
+        sources.update({name: directory / release.file_name for name, release in item.resolution.downloads.items()})
         replacements = {
             source: manager.index[local.file_name]
             for name, source in sources.items()
@@ -505,7 +537,9 @@ class NodeModWorkspace:
         try:
             await manager.add_batch(
                 tuple(sources.values()), placement=ModPlacement.SERVER_ENABLED, replacing=replacements,
-                source_pages={source: factorio_mod_page(name) for name, source in sources.items()},
+                # Leave external page discovery for local ZIPs to the normal catalogue refresh.
+                resolve_pages=False,
+                source_pages={sources[name]: factorio_mod_page(name) for name in item.resolution.downloads},
             )
         except FileExistsError:
             raise HTTPException(409, "A mod file already exists. Review the catalogue.") from None
@@ -513,7 +547,7 @@ class NodeModWorkspace:
             self.service.invalidate_mod_content(app)
         filenames = [source.name for source in sources.values()]
         audit_log(
-            "mod.updated" if plan.root.installed_version else "mod.link_installed",
+            "mod.file_uploaded" if files else "mod.updated" if plan.root.installed_version else "mod.link_installed",
             actor_user_id=item.actor, node_name=node_name, app_name=app.name, required_level=required.name,
             mod_name=",".join(filenames), skipped=plan.skipped,
             conflicts=[item.model_dump(mode="json") for item in plan.conflicts],
@@ -533,7 +567,7 @@ class NodeModWorkspace:
                 state = await self._portal_state(app, actor)
 
         # Keep one snapshot for the whole check. Other instances can change files during portal requests.
-        async with ModPortal.open(state) as portal:
+        async with ModPortal.open(state, self._portal_projects) as portal:
             by_file = {mod.file_name: name for name, mod in state.mods.items() if mod.file_name}
 
             async def check(entry: NodeModEntry) -> ModOutcome:
@@ -566,12 +600,22 @@ class NodeModWorkspace:
         if app.name in self._progress:
             raise HTTPException(409, "A mod batch is already active for this instance.")
         results: dict[str, ModOutcome] = {}
+        active: dict[str, str] = {}
         pending = iter(entries)
         dirty = False
+
+        def progress() -> ModProgress:
+            # Checks finish out of order. Report the newest worker still active at poll time.
+            return ModProgress(
+                action=action, completed=len(results), total=len(entries),
+                current_name=next(reversed(active.values()), None),
+            )
 
         async def worker() -> None:
             nonlocal dirty
             for entry in pending:
+                key = entry.id
+                active[key] = entry.friendly.strip() or entry.name
                 try:
                     if action in _FILE_ACTIONS and entry.source is ModSourceKind.LOCAL:
                         # Keep the lock through the current mutation and persist it before cancellation.
@@ -586,18 +630,20 @@ class NodeModWorkspace:
                         dirty = True
                     else:
                         result = await execute(entry)
-                except (HTTPException, OSError, ValueError, RuntimeError, ModuleNotFoundError) as error:
-                    log.warning("Mod operation failed for %s/%s", app.name, entry.id, exc_info=True)
-                    detail = error.detail if isinstance(error, HTTPException) else "Could not complete this action."
-                    result = ModOutcome(id=entry.id, success=False, message=str(detail))
-                results[entry.id] = result
-                self._progress[app.name] = ModProgress(action=action, completed=len(results), total=len(entries))
+                except HTTPException as error:
+                    result = ModOutcome(id=key, success=False, message=str(error.detail))
+                except (OSError, ValueError, RuntimeError, ModuleNotFoundError):
+                    log.warning("Mod operation failed for %s/%s", app.name, key, exc_info=True)
+                    result = ModOutcome(id=key, success=False, message="Could not complete this action.")
+                finally:
+                    del active[key]
+                results[key] = result
 
-        self._progress[app.name] = ModProgress(action=action, completed=0, total=len(entries))
+        self._progress[app.name] = progress
         try:
             if action is ModAction.CHECK_UPDATE and len(entries) > 1:
                 async with asyncio.TaskGroup() as group:
-                    for _ in range(min(_MAX_UPDATE_CHECKS, len(entries))):
+                    for _ in range(min(MAX_CONCURRENT_LOOKUPS, len(entries))):
                         group.create_task(worker())
             else:
                 await worker()

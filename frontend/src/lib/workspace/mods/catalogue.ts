@@ -9,7 +9,7 @@ export type PackPolicy = PackConfig['policy'] | 'excluded';
 export type Edit = Schema['ModEdit']['change'];
 export type Operation = Batch | 'download';
 export type Editor = 'notes' | 'properties' | 'requirement';
-export type RowAction = Operation | Editor;
+export type RowAction = Operation | Editor | 'versions' | 'review';
 
 export const types = {
   regular: 'Regular',

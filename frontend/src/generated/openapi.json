@@ -11317,6 +11317,7 @@
         "type": "string",
         "enum": [
           "install",
+          "replace",
           "update",
           "downgrade",
           "keep",
@@ -11499,6 +11500,14 @@
           "root": {
             "$ref": "#/components/schemas/FactorioModChange"
           },
+          "additional_roots": {
+            "items": {
+              "$ref": "#/components/schemas/FactorioModChange"
+            },
+            "type": "array",
+            "title": "Additional Roots",
+            "default": []
+          },
           "dependencies": {
             "items": {
               "$ref": "#/components/schemas/FactorioModChange"
@@ -11599,6 +11608,9 @@
               },
               {
                 "$ref": "#/components/schemas/InstalledMod"
+              },
+              {
+                "$ref": "#/components/schemas/FactorioModUpload"
               }
             ],
             "title": "Target"
@@ -11625,6 +11637,11 @@
             "type": "array",
             "title": "Skip",
             "default": []
+          },
+          "prune_skips": {
+            "type": "boolean",
+            "title": "Prune Skips",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -11634,6 +11651,21 @@
           "target"
         ],
         "title": "FactorioModSelection"
+      },
+      "FactorioModUpload": {
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Upload Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "upload_id"
+        ],
+        "title": "FactorioModUpload"
       },
       "FactorioModVersion": {
         "properties": {
@@ -11661,6 +11693,16 @@
           "factorio_version": {
             "type": "string",
             "title": "Factorio Version"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "install",
+              "update",
+              "keep",
+              "downgrade"
+            ],
+            "title": "Action"
           }
         },
         "type": "object",
@@ -11668,7 +11710,8 @@
           "version",
           "file_name",
           "released_at",
-          "factorio_version"
+          "factorio_version",
+          "action"
         ],
         "title": "FactorioModVersion"
       },
@@ -11679,6 +11722,21 @@
             "maxLength": 256,
             "pattern": "^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$",
             "title": "Mod Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "installed_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Version"
           },
           "game_version": {
             "type": "string",
@@ -11695,6 +11753,8 @@
         "type": "object",
         "required": [
           "mod_id",
+          "title",
+          "installed_version",
           "game_version",
           "versions"
         ],
@@ -14678,6 +14738,10 @@
             "type": "boolean",
             "title": "Can Refresh"
           },
+          "can_use_mod_portal": {
+            "type": "boolean",
+            "title": "Can Use Mod Portal"
+          },
           "pack_settings": {
             "anyOf": [
               {
@@ -14722,6 +14786,7 @@
           "upload_limits",
           "inspect_uploads",
           "can_refresh",
+          "can_use_mod_portal",
           "pack_settings",
           "can_publish_pack",
           "published_version",
@@ -15199,13 +15264,25 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "current_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Name"
           }
         },
         "type": "object",
         "required": [
           "action",
           "completed",
-          "total"
+          "total",
+          "current_name"
         ],
         "title": "ModProgress"
       },

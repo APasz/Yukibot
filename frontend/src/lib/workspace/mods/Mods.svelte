@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { validateModFeed } from '../../../generated/mod-feed-validator';
   import { api, ApiError, errorMessage } from '../../api';
@@ -10,6 +10,10 @@
   import { minimumPageSize, pageSizeOptions, type AppSettingsPageSize } from '../../user-settings';
   import { modsPath, offered, workspaceEvents, type InstancePath } from '../api';
   import { result } from '../requests';
+  import type { Runtime } from '../model';
+  import { checkPosition, checkSequence, updateChecks, type UpdateChecks } from './factorio';
+  import OverflowActions, { type ToolbarAction } from '../OverflowActions.svelte';
+  import FactorioDrawer from './FactorioDrawer.svelte';
   import { download, type Run } from './requests';
   import {
     indexCatalogue,
@@ -41,12 +45,14 @@
 
   let {
     path,
+    runtime,
     active,
     unavailable,
     userId,
     defaultPageSize,
   }: {
     path: InstancePath;
+    runtime: Runtime;
     active: boolean;
     unavailable: boolean;
     userId: string;
@@ -54,6 +60,7 @@
   } = $props();
 
   type Panel =
+    | { kind: 'portal'; row?: Row; review: boolean }
     | { kind: 'editor'; mode: Editor; row: Row }
     | { kind: 'confirm'; action: Batch; rows: Row[] }
     | { kind: 'packs' | 'upload' | 'list' };
@@ -63,7 +70,7 @@
     notes: 'Notes',
     requirement: 'Player requirement',
     packs: 'Mod packs',
-    upload: 'Upload mods',
+    upload: 'Install mods',
     list: 'Mod list',
   };
   const formId = $props.id();
@@ -71,16 +78,20 @@
   const url = untrack(() => workspaceEvents(path, '/mods'));
   const center = untrack(() => notificationsFor(userId));
   let catalogue = $state.raw<Catalogue>();
-  let progress = $state.raw<Schema['ModProgress'] | null>(null);
+  let reportedProgress = $state.raw<Schema['ModProgress'] | null>(null);
+  let displayedCheck = $state.raw<Schema['ModProgress']>();
+  let sequence: ReturnType<typeof checkSequence> | undefined;
+  const progress = $derived(displayedCheck ?? reportedProgress);
   let panel = $state.raw<Review>();
   let stopReason = $state('');
   let connected = $state(false);
   let busy = $state(false);
   let error = $state('');
   let selecting = $state(false);
+  let checks = $state.raw<UpdateChecks>();
   let outcomes = $state.raw<{ title: string; outcome: Schema['ModOutcome'] }[]>([]);
   let search = $state('');
-  let filter = $state<Filter>('all');
+  let filter = $state<Filter | 'review'>('all');
   let origin = $state<Origin>('all');
   let order = $state<Order>('source');
   let pageSize = $state(untrack(() => defaultPageSize));
@@ -99,7 +110,17 @@
   const counts = $derived(summary(rows));
   const steam = $derived(exported ? items.filter((item) => item.workshop).length : 0);
   const ordered = $derived(orderedMods(items, exported ? 'source' : order));
-  const visible = $derived(visibleMods(ordered, search, filter, origin));
+  const matches = $derived(
+    visibleMods(ordered, search, filter === 'review' ? 'all' : filter, origin),
+  );
+  const visible = $derived(
+    filter === 'review' && checks
+      ? matches.filter(({ row }) => {
+          const check = checks?.rows.get(row.id);
+          return check && check.status !== 'current';
+        })
+      : matches,
+  );
   const limit = $derived(pageSize === 'all' ? Math.max(1, visible.length) : pageSize);
   const last = $derived(Math.max(0, Math.ceil(visible.length / limit) - 1));
   const start = $derived(Math.min(last, page) * limit);
@@ -115,12 +136,101 @@
   );
   const checkable = $derived(rows.filter((row) => row.actions.includes('check_update')));
 
+  const toolbar = $derived.by((): ToolbarAction[] => {
+    if (!catalogue) return [];
+    if (selecting) {
+      return [
+        {
+          label: selectedPage ? 'Clear page' : 'Select page',
+          placement: 'priority',
+          disabled: !current.length || busy,
+          run: togglePage,
+        },
+        ...multi.map((action): ToolbarAction => ({
+          label: operations[action],
+          tone: action === 'delete' ? 'danger' : undefined,
+          disabled: blocked || !selectionAllowed(picks, action),
+          run: () => perform(action, picks),
+        })),
+        {
+          label: 'Cancel',
+          placement: 'priority',
+          disabled: busy,
+          run: () => {
+            selecting = false;
+            selected.clear();
+          },
+        },
+      ];
+    }
+    const actions: ToolbarAction[] = [];
+    if (multi.length)
+      actions.push({
+        label: 'Select',
+        icon: 'checklist',
+        placement: 'priority',
+        disabled: blocked,
+        run: () => (selecting = true),
+      });
+    actions.push({
+      label: 'Mod list',
+      icon: 'document',
+      disabled: blocked,
+      run: () => show({ kind: 'list' }),
+    });
+    if (checkable.length)
+      actions.push({
+        label: 'Check updates',
+        icon: 'refresh',
+        placement: 'priority',
+        disabled: blocked,
+        run: () => perform('check_update', checkable),
+      });
+    if (hasPack || catalogue.can_download_private_packs)
+      actions.push({
+        label: hasPack ? 'Client pack' : 'Packs',
+        icon: 'package',
+        disabled: blocked,
+        placement: hasPack ? undefined : 'overflow',
+        run: () => show({ kind: 'packs' }),
+      });
+    const portal = catalogue.can_use_mod_portal;
+    if (portal || catalogue.upload_limits)
+      actions.push({
+        label: 'Install',
+        icon: 'plus',
+        tone: 'primary',
+        placement: 'priority',
+        disabled: blocked,
+        run: () => show(portal ? { kind: 'portal', review: false } : { kind: 'upload' }),
+      });
+    return actions;
+  });
+
+  function setChecks(next?: UpdateChecks) {
+    checks = next;
+    if (filter === 'review' && !next?.needsReview) {
+      filter = 'all';
+      page = 0;
+    }
+  }
+
+  function clearCheck() {
+    sequence?.cancel();
+    sequence = undefined;
+    displayedCheck = undefined;
+  }
+
+  onDestroy(clearCheck);
+
   function receive(value: unknown) {
     if (!validateModFeed(value)) throw new Error('Invalid mod catalogue.');
     requirePanelViewer(userId, value.user_id);
-    progress = value.progress;
+    reportedProgress = value.progress;
+    if (reportedProgress) sequence?.report(reportedProgress);
     if (value.catalogue) {
       catalogue = value.catalogue;
+      if (checks && checks.revision !== catalogue.revision) setChecks();
       if (selected.size) {
         const ids = new Set(value.catalogue.mods.map((row) => row.id));
         for (const id of selected) if (!ids.has(id)) selected.delete(id);
@@ -153,7 +263,9 @@
     },
     onStop(message) {
       catalogue = undefined;
-      progress = null;
+      setChecks();
+      reportedProgress = null;
+      clearCheck();
       error = '';
       panel = undefined;
       stopReason = message;
@@ -195,6 +307,7 @@
       error = errorMessage(cause);
       if (cause instanceof ApiError && cause.status === 412) reload();
     } finally {
+      clearCheck();
       busy = false;
     }
   };
@@ -220,6 +333,9 @@
 
   function batch(action: Batch, targets: Row[], revision: string) {
     void run(async () => {
+      if (action === 'check_update') {
+        sequence = checkSequence(targets.map(modTitle), (step) => (displayedCheck = step));
+      }
       const { results } = result(
         await api.POST(`${modsPath}/batch`, {
           params: { path },
@@ -227,12 +343,23 @@
         }),
       );
       if (stopReason) return;
+      if (action === 'check_update') {
+        await sequence?.finish();
+        if (!sequence) return;
+        // The shared feed can still hold an earlier snapshot when the local check ends.
+        if (reportedProgress?.action === 'check_update') reportedProgress = null;
+        outcomes = [];
+        if (revision === catalogue?.revision) {
+          const updated = updateChecks(revision, results, checks);
+          setChecks(updated.checks);
+          center.notify(updated.notice);
+        }
+        return;
+      }
       const names = new Map(targets.map((row) => [row.id, row.friendly]));
       outcomes = results.map((outcome) => ({ outcome, title: names.get(outcome.id) ?? 'Mod' }));
-      if (action !== 'check_update') {
-        for (const outcome of results) if (outcome.success) selected.delete(outcome.id);
-        selecting = !!selected.size;
-      }
+      for (const outcome of results) if (outcome.success) selected.delete(outcome.id);
+      selecting = !!selected.size;
     });
   }
 
@@ -250,6 +377,8 @@
   function act(action: RowAction, row: Row) {
     if (action === 'properties' || action === 'notes' || action === 'requirement')
       show({ kind: 'editor', mode: action, row });
+    else if (action === 'versions' || action === 'review')
+      show({ kind: 'portal', row, review: action === 'review' });
     else perform(action, [row]);
   }
 
@@ -270,14 +399,29 @@
   }
 </script>
 
+{#snippet activity()}
+  <strong class="activity">
+    <Icon name="spinner" spin />
+    {#if progress?.action === 'check_update'}
+      Checking {checkPosition(progress)}{progress.current_name ? ':' : ''}
+      {#if progress.current_name}<span title={progress.current_name}>{progress.current_name}</span
+        >{/if}
+    {:else if progress}
+      <span>{progress.action.replaceAll('_', ' ')}</span>
+      {progress.completed} of {progress.total}
+    {:else}Working…{/if}
+  </strong>
+{/snippet}
+
 <div class="mods">
   {#if !catalogue}
-    <div class="panel" role="status">
-      {stopReason || (progress ? 'Waiting for the current mod operation…' : 'Loading mods…')}
+    <div class="panel summary" role="status">
+      {#if progress}{@render activity()}{:else}{stopReason || 'Loading mods…'}{/if}
     </div>
   {:else}
     <div class="bar panel" class:selecting bind:offsetHeight={barHeight}>
-      <div class="summary" aria-live="polite">
+      <div class="summary" role="status">
+        {#if progress || (busy && !panel)}{@render activity()}{/if}
         {#if selecting}
           <strong><Icon name="checklist" />{picks.length} selected</strong>
         {:else if exported}
@@ -296,51 +440,7 @@
             >{/if}
         {/if}
       </div>
-      <div class="action-group">
-        {#if selecting}
-          <button disabled={!current.length || busy} onclick={togglePage}
-            >{selectedPage ? 'Clear page' : 'Select page'}</button
-          >
-          {#each multi as action}
-            <button
-              class:danger={action === 'delete'}
-              disabled={blocked || !selectionAllowed(picks, action)}
-              onclick={() => perform(action, picks)}>{operations[action]}</button
-            >
-          {/each}
-          <button
-            disabled={busy}
-            onclick={() => {
-              selecting = false;
-              selected.clear();
-            }}>Cancel</button
-          >
-        {:else}
-          {#if multi.length}
-            <button disabled={blocked} onclick={() => (selecting = true)}
-              ><Icon name="checklist" />Select</button
-            >
-          {/if}
-          <button disabled={blocked} onclick={() => show({ kind: 'list' })}
-            ><Icon name="document" />Mod list</button
-          >
-          {#if checkable.length}
-            <button disabled={blocked} onclick={() => perform('check_update', checkable)}
-              ><Icon name="refresh" />Check updates</button
-            >
-          {/if}
-          {#if hasPack || catalogue.can_download_private_packs}
-            <button disabled={blocked} onclick={() => show({ kind: 'packs' })}
-              ><Icon name="package" />{hasPack ? 'Client pack' : 'Packs'}</button
-            >
-          {/if}
-          {#if catalogue.upload_limits}
-            <button class="primary" disabled={blocked} onclick={() => show({ kind: 'upload' })}
-              ><Icon name="upload" />Upload</button
-            >
-          {/if}
-        {/if}
-      </div>
+      <OverflowActions actions={toolbar} label="More mod actions" {active} />
     </div>
     {#each sources as source}
       {#if source.warning || !source.healthy || source.using_cached_entries}
@@ -350,16 +450,11 @@
         </div>
       {/if}
     {/each}
-    {#if progress}
-      <div role="status" class="notice">
-        {progress.action.replaceAll('_', ' ')} · {progress.completed} of {progress.total}
-      </div>
-    {:else if busy && !panel}<div class="notice" role="status">Working…</div>{/if}
     {#if error && !panel}<div class="notice error" role="alert">{error}</div>{/if}
     {#if outcomes.length}
       {@const failed = outcomes.filter((item) => !item.outcome.success).length}
       <div class="results panel">
-        <details open={!!failed || outcomes.some((item) => item.outcome.available_version)}>
+        <details open={!!failed}>
           <summary>{outcomes.length - failed} of {outcomes.length} succeeded</summary>
           {#each outcomes as { outcome, title } (outcome.id)}
             <div class:off={!outcome.success}>
@@ -391,6 +486,8 @@
       {/if}
       <select aria-label="Filter mods" bind:value={filter} onchange={() => (page = 0)}>
         <option value="all">{exported ? 'All packages' : 'All mods'}</option>
+        {#if checks?.needsReview}<option value="review">Needs review ({checks.needsReview})</option
+          >{/if}
         {#if !exported}
           {#each Object.entries(placements) as [key, label]}
             {#if key !== 'client_only' || counts.client_only || catalogue.capabilities.supports_client_only}<option
@@ -436,6 +533,8 @@
       {#if current.length}
         <ModTable
           items={current}
+          {checks}
+          portal={catalogue.can_use_mod_portal}
           pack={hasPack}
           {exported}
           {workshopOnly}
@@ -490,7 +589,20 @@
   {/if}
 </div>
 
-{#if panel}
+{#if panel?.kind === 'portal'}
+  <FactorioDrawer
+    {path}
+    {runtime}
+    revision={panel.catalogue.revision}
+    limits={panel.catalogue.upload_limits}
+    row={panel.row}
+    review={panel.review}
+    {blocked}
+    stale={!!stale}
+    onclose={close}
+    {reload}
+  />
+{:else if panel}
   {@const review = panel}
   <Dialog
     titlePrefix={review.kind === 'editor' ? modTitle(review.row) : undefined}
@@ -500,7 +612,9 @@
         ? operations[review.action] + ' mods'
         : titles[review.kind]}
     {busy}
+    layout={review.kind === 'upload' ? 'drawer' : 'modal'}
     flush
+    outsideScrollbar={review.kind === 'list'}
     expandable
     closeOnBackdrop
     onclose={close}
@@ -623,6 +737,29 @@
     color: var(--mod-muted);
     font-size: 0.78rem;
   }
+  .summary {
+    position: relative;
+    flex: 0 0 min(36%, 26rem);
+    min-width: 0;
+  }
+  /* Keep the counts in flow so even a wrapped summary retains its height. */
+  .bar .summary:has(.activity) > :not(.activity) {
+    visibility: hidden;
+  }
+  .bar .activity {
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+  }
+  .activity {
+    min-width: 0;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .activity span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .summary strong {
     display: inline-flex;
     align-items: center;
@@ -630,7 +767,7 @@
     color: var(--mod-text);
     font-size: 0.875rem;
   }
-  .summary span::before {
+  .summary > span::before {
     content: '·';
     margin-right: 7px;
     color: var(--mod-muted);
@@ -644,10 +781,6 @@
   .action-group {
     border: 0;
     border-left: 1px solid var(--mod-border);
-  }
-  .bar button {
-    min-height: 44px;
-    font-size: 0.8rem;
   }
   .toolbar {
     display: flex;
@@ -720,17 +853,6 @@
   .footer button {
     flex: 0 0 104px;
   }
-  @container mods (max-width:860px) {
-    .bar .action-group {
-      width: 100%;
-      border: 0;
-      border-top: 1px solid var(--mod-border);
-    }
-    .bar button {
-      padding: 6px;
-      font-size: 0.76rem;
-    }
-  }
   @container mods (max-width:710px) {
     .toolbar label {
       order: -2;
@@ -744,14 +866,11 @@
       padding-inline: 6px;
       font-size: 0.8rem;
     }
-    .bar button :global(svg) {
-      display: none;
-    }
+  }
+  @container mods (width < 560px) {
     .summary {
+      flex-basis: 100%;
       padding-block: 10px;
-    }
-    .bar button {
-      flex: 1 1 70px;
     }
   }
 </style>

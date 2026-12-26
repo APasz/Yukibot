@@ -6,6 +6,7 @@
   import type { Runtime, WorkspaceSnapshot } from '../model';
   import { recoveryMessage, type Review, type Target } from './model';
   import type { UpdateSession } from './session.svelte';
+  import ReleaseSteps from './ReleaseSteps.svelte';
   import ReleasePicker from './ReleasePicker.svelte';
   import ReviewTarget from './ReviewTarget.svelte';
   import AttemptDetails from './AttemptDetails.svelte';
@@ -46,16 +47,9 @@
 </script>
 
 {#snippet layout(content: Snippet, actions?: Snippet)}
-  <div class="update-content">
+  <div class="update-content drawer-scroll">
     {#if step}
-      <ol aria-label="Update steps">
-        {#each ['Release', 'Review', 'Result'] as label, i}
-          <li aria-current={step === i ? 'step' : undefined}>
-            {#if i < step}<Icon name="check" />{:else}{i + 1}{/if}
-            {label}
-          </li>
-        {/each}
-      </ol>
+      <ReleaseSteps {step} />
     {/if}
     {#if data && !session.report}
       {#if data.info.recovery_required}
@@ -93,7 +87,7 @@
   busy={session.submitting}
   {onclose}
   --drawer-width="574px"
-  --dialog-body-overflow="clip"
+  scrollBody={false}
   --notification-bottom-offset="{data ? actionHeight : 0}px"
   --notification-top-offset="52px"
 >
@@ -199,8 +193,7 @@
 
 <style>
   .properties,
-  .status,
-  li {
+  .status {
     display: flex;
     gap: 7px;
     align-items: center;
@@ -245,9 +238,6 @@
   }
   .update-content {
     flex: 1;
-    overflow-y: auto;
-    scrollbar-gutter: stable both-edges;
-    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
   }
@@ -286,22 +276,6 @@
   .message button {
     margin-left: auto;
     font-size: 0.75rem;
-  }
-  ol {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    padding: 0;
-    margin: 0;
-    border-bottom: 1px solid var(--mod-border);
-  }
-  li {
-    font-weight: 700;
-    min-height: 40px;
-  }
-  li[aria-current] {
-    color: var(--mod-accent-text);
-    background: var(--mod-accent-surface);
-    box-shadow: inset 0 2px var(--mod-accent);
   }
   @media (max-width: 480px) {
     .properties {

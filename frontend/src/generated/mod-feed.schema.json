@@ -258,6 +258,10 @@
           "title": "Can Refresh",
           "type": "boolean"
         },
+        "can_use_mod_portal": {
+          "title": "Can Use Mod Portal",
+          "type": "boolean"
+        },
         "pack_settings": {
           "anyOf": [
             {
@@ -301,6 +305,7 @@
         "upload_limits",
         "inspect_uploads",
         "can_refresh",
+        "can_use_mod_portal",
         "pack_settings",
         "can_publish_pack",
         "published_version",
@@ -475,12 +480,24 @@
         "total": {
           "title": "Total",
           "type": "integer"
+        },
+        "current_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Current Name"
         }
       },
       "required": [
         "action",
         "completed",
-        "total"
+        "total",
+        "current_name"
       ],
       "title": "ModProgress",
       "type": "object"

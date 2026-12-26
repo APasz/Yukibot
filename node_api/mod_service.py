@@ -25,7 +25,7 @@ import apps._node_api as app_node_api
 import config
 from . import mod as mod_contracts
 from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
-from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX
+from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, require_free_disk_space
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
 from _security import Access_Control, Power_Level
 from _utils import Utilities
@@ -55,6 +55,8 @@ from apps._mod import Mod, Mod_Manager, ModUploadRollbackError, RunningModClassi
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
 from apps._mod_metadata import ModIdentity, ModIdentityKind, ScopeModMetadataStore
 from apps._mod_models import ModReference
+from apps.factorio import Mod_Factorio
+from apps.factorio.mod_portal import UploadedRelease
 from apps.sevendays import Mod_7D2D
 from apps.sevendays.mod_upload import PreparedModComponent, prepare_mod_archive
 from apps.gmod import Gmod
@@ -107,8 +109,13 @@ def _get_mod_or_404(manager: Mod_Manager, mod_name: str) -> Mod:
         raise _http_exception(404, str(xcp)) from xcp
 
 
-def supports_bundle_inspection(manager: Mod_Manager) -> bool:
-    return issubclass(manager.mod_cls, Mod_7D2D)
+def upload_inspection(manager: Mod_Manager) -> Literal["bundle", "factorio"] | None:
+    """Select the review workflow independently of pack and update support."""
+    if issubclass(manager.mod_cls, Mod_7D2D):
+        return "bundle"
+    if issubclass(manager.mod_cls, Mod_Factorio):
+        return "factorio"
+    return None
 
 
 def _mod_directory_times(app: App) -> tuple[int | None, ...]:
@@ -176,14 +183,28 @@ class _MetadataOutcome:
 
 
 @dataclass(frozen=True, slots=True)
-class _StagedModUpload:
+class _StagedUpload:
     app_name: str
     actor_user_id: int
-    placement: ModPlacement
     directory: Path
+    expires_at: float
+
+    @property
+    def remaining(self) -> timedelta:
+        return timedelta(seconds=self.expires_at - time.monotonic())
+
+
+@dataclass(frozen=True, slots=True)
+class _StagedBundle(_StagedUpload):
+    placement: ModPlacement
     components: tuple[PreparedModComponent, ...]
     existing_targets: Mapping[str, tuple[str, str]]
-    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class FactorioUpload(_StagedUpload):
+    app: ref[App]
+    releases: tuple[UploadedRelease, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,7 +245,7 @@ class NodeModService:
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._inventory_cache_locks: dict[str, asyncio.Lock] = {}
         self._gmod_workshop_mutation_locks: dict[str, asyncio.Lock] = {}
-        self._staged_mod_uploads: dict[str, _StagedModUpload] = {}
+        self._staged_mod_uploads: dict[str, _StagedBundle | FactorioUpload] = {}
         self._active_downloads: set[Path] = set()
         self._mod_upload_locks: dict[str, asyncio.Lock] = {}
 
@@ -793,7 +814,7 @@ class NodeModService:
         require_single_component: bool = False,
     ) -> mod_contracts.NodeModUploadBatchResult:
         manager = self.require_mod_upload_allowed(app=app, placement=placement)
-        if supports_bundle_inspection(manager):
+        if upload_inspection(manager) == "bundle":
             preview = await self.inspect_mod_uploads(
                 app=app, uploads=uploads, upload_names=upload_names, actor_user_id=actor_user_id, placement=placement,
             )
@@ -851,8 +872,8 @@ class NodeModService:
         if app.mods is None:
             raise _http_exception(409, f"{app.friendly} does not support mods.")
         manager = app.has_mod_manager
-        if inspect and not supports_bundle_inspection(manager):
-            raise _http_exception(400, "Bundle inspection is available for 7D2D mods.")
+        if inspect and upload_inspection(manager) is None:
+            raise _http_exception(400, "Mod upload inspection is unavailable for this game.")
         if placement is ModPlacement.SERVER_DISABLED:
             raise _http_exception(400, "New mod uploads cannot start server-disabled.")
         if placement is ModPlacement.CLIENT_ONLY and not app.mod_capabilities.supports_client_only:
@@ -922,8 +943,9 @@ class NodeModService:
         apps = tuple(apps)
         for upload_id, staged in tuple(self._staged_mod_uploads.items()):
             lock = self._lock_for_app(locks=self._mod_upload_locks, app_key=staged.app_name)
-            if not lock.locked() and staged.expires_at <= time.monotonic():
-                self._staged_mod_uploads.pop(upload_id)
+            if lock.locked() or staged.expires_at > time.monotonic():
+                continue
+            if self._staged_mod_uploads.pop(upload_id, None):
                 await self._remove_mod_upload_directory(staged.directory)
         active_directories = {staged.directory for staged in self._staged_mod_uploads.values()} | self._active_downloads
         cutoff = time.time() - _MOD_UPLOAD_PREVIEW_TTL_SECONDS
@@ -969,10 +991,13 @@ class NodeModService:
         return recovery
 
     @asynccontextmanager
-    async def stage_downloads(self, manager: Mod_Manager) -> AsyncGenerator[Path]:
+    async def stage_downloads(self, manager: Mod_Manager, upload: FactorioUpload | None = None) -> AsyncGenerator[Path]:
         """Retain recovery files if the mod manager cannot complete a rollback."""
-        staging = await run_blocking(self._mod_upload_staging_root, manager, create=True)
-        directory = Path(tempfile.mkdtemp(prefix=MOD_UPLOAD_STAGING_PREFIX, dir=staging))
+        if upload:
+            directory = upload.directory
+        else:
+            staging = await run_blocking(self._mod_upload_staging_root, manager, create=True)
+            directory = Path(tempfile.mkdtemp(prefix=MOD_UPLOAD_STAGING_PREFIX, dir=staging))
         self._active_downloads.add(directory)
         preserve = False
         try:
@@ -985,6 +1010,62 @@ class NodeModService:
             self._active_downloads.discard(directory)
             if not preserve:
                 await self._remove_mod_upload_directory(directory)
+
+    @staticmethod
+    def _staged_upload_size(requests: Sequence[mod_contracts.ResolvedModUploadFile]) -> int:
+        """Check the whole batch before copying or extracting any spooled file."""
+        size = sum(request.upload.file.seek(0, 2) for request in requests)
+        if size > config.NODE_API_MOD_UPLOAD_MAX_BYTES:
+            raise _http_exception(413, "The selected mod files exceed the mod upload limit.")
+        return size
+
+    @staticmethod
+    def _prepare_factorio_upload(
+        requests: Sequence[mod_contracts.ResolvedModUploadFile], directory: Path, size: int,
+    ) -> tuple[UploadedRelease, ...]:
+        """Keep each original ZIP intact. Only read its bounded info.json."""
+        if len({request.upload_name.casefold() for request in requests}) != len(requests):
+            raise ValueError("Select each ZIP file only once.")
+        require_free_disk_space(directory, size)
+        releases: list[UploadedRelease] = []
+        for request in requests:
+            path = directory / request.upload_name
+            Mod_Factorio.name_from_upload(path)
+            stream = request.upload.file
+            stream.seek(0)
+            with path.open("xb") as destination:
+                shutil.copyfileobj(stream, destination)
+            releases.append(UploadedRelease.read(path))
+        return tuple(releases)
+
+    @staticmethod
+    async def _prepare_bundles(
+        requests: Sequence[mod_contracts.ResolvedModUploadFile], directory: Path,
+    ) -> tuple[PreparedModComponent, ...]:
+        components: list[PreparedModComponent] = []
+        cancelled = Event()
+        limits = config.NODE_API_MOD_ARCHIVE_LIMITS
+        for index, request in enumerate(requests):
+            archive_directory = directory / str(index)
+            archive_directory.mkdir()
+            prepared = await run_blocking_cancellable(
+                cancelled, prepare_mod_archive, request.upload.file, request.upload_name, archive_directory,
+                limits=limits, cancelled=cancelled, validate_root=Mod_7D2D._validate_archive_root,
+            )
+            components.extend(prepared.components)
+            if index + 1 == len(requests):
+                break
+            remaining = limits.extracted_bytes - prepared.extracted_bytes
+            files = limits.file_count - prepared.file_count
+            members = limits.member_count - prepared.member_count
+            if min(remaining, files, members) <= 0:
+                raise ValueError("The selected mod archives exceed their extraction limits.")
+            limits = replace(
+                limits, extracted_bytes=remaining, file_count=files, member_count=members,
+            )
+        if len({component.name.casefold() for component in components}) != len(components):
+            raise ValueError("The selected archives contain duplicate mod names.")
+        return tuple(components)
 
     async def inspect_mod_uploads(
         self, *, app: App, uploads: Sequence[UploadFile], upload_names: Sequence[str] | None,
@@ -1001,54 +1082,39 @@ class NodeModService:
                     await self._remove_mod_upload_directory(previous.directory)
             destination = self._mod_upload_staging_root(manager, create=True)
             directory = Path(tempfile.mkdtemp(prefix=MOD_UPLOAD_STAGING_PREFIX, dir=destination))
-            components: list[PreparedModComponent] = []
-            cancelled = Event()
             try:
-                received_bytes = 0
-                extracted_bytes = 0
-                file_count = 0
-                member_count = 0
-                for index, request in enumerate(requests):
-                    stream = request.upload.file
-                    stream.seek(0, 2)
-                    received_bytes += stream.tell()
-                    if received_bytes > config.NODE_API_MOD_UPLOAD_MAX_BYTES:
-                        raise _http_exception(413, "The selected mod files exceed the mod upload limit.")
-                    remaining = config.NODE_API_MOD_ARCHIVE_LIMITS.extracted_bytes - extracted_bytes
-                    if remaining <= 0 or file_count >= config.NODE_API_MOD_ARCHIVE_LIMITS.file_count or member_count >= config.NODE_API_MOD_ARCHIVE_LIMITS.member_count:
-                        raise ValueError("The selected mod archives exceed their extraction limits.")
-                    archive_directory = directory / str(index)
-                    archive_directory.mkdir()
-                    limits = config.NODE_API_MOD_ARCHIVE_LIMITS
-                    prepared = await run_blocking_cancellable(
-                        cancelled, prepare_mod_archive, stream, request.upload_name, archive_directory,
-                        limits=replace(limits, extracted_bytes=remaining, file_count=limits.file_count - file_count, member_count=limits.member_count - member_count), cancelled=cancelled,
-                        validate_root=Mod_7D2D._validate_archive_root,
+                size = await run_blocking_owned(self._staged_upload_size, requests)
+                releases: tuple[UploadedRelease, ...] = ()
+                if upload_inspection(manager) == "factorio":
+                    releases = await run_blocking_owned(self._prepare_factorio_upload, requests, directory, size)
+                    components = tuple(
+                        PreparedModComponent(item.file_name, directory, item.size_bytes, item.mod_id, item.version)
+                        for item in releases
                     )
-                    components.extend(prepared.components)
-                    extracted_bytes += prepared.extracted_bytes
-                    file_count += prepared.file_count
-                    member_count += prepared.member_count
-                if len({component.name.casefold() for component in components}) != len(components):
-                    raise ValueError("The selected archives contain duplicate mod names.")
+                else:
+                    components = await self._prepare_bundles(requests, directory)
                 native_ids = [component.native_id.casefold() for component in components if component.native_id]
                 if len(set(native_ids)) != len(native_ids):
                     raise ValueError("The selected archives contain duplicate native mod identities.")
-                await manager.reload_mods()
+                if not releases:
+                    await manager.reload_mods()
                 targets = await run_blocking(self._resolve_upload_targets, manager, components, placement)
+                upload_id = uuid4().hex
+                expires = time.monotonic() + _MOD_UPLOAD_PREVIEW_TTL_SECONDS
+                if releases:
+                    staged = FactorioUpload(app.name, actor_user_id, directory, expires, ref(app), releases)
+                else:
+                    staged = _StagedBundle(
+                        app.name, actor_user_id, directory, expires, placement, components,
+                        existing_targets={
+                            target.component.name: target.state for target in targets if target.state is not None
+                        },
+                    )
                 preview = mod_contracts.NodeModUploadPreview(
-                    upload_id=uuid4().hex,
-                    components=tuple(target.preview for target in targets),
-                    expires_at=datetime.now(timezone.utc) + timedelta(seconds=_MOD_UPLOAD_PREVIEW_TTL_SECONDS),
+                    upload_id=upload_id, components=tuple(target.preview for target in targets),
+                    expires_at=datetime.now(timezone.utc) + staged.remaining,
                 )
-                self._staged_mod_uploads[preview.upload_id] = _StagedModUpload(
-                    app_name=app.name, actor_user_id=actor_user_id, placement=placement,
-                    directory=directory, components=tuple(components),
-                    existing_targets={
-                        target.component.name: target.state for target in targets if target.state is not None
-                    },
-                    expires_at=time.monotonic() + _MOD_UPLOAD_PREVIEW_TTL_SECONDS,
-                )
+                self._staged_mod_uploads[upload_id] = staged
                 return preview
             except BaseException:
                 await self._remove_mod_upload_directory(directory)
@@ -1057,12 +1123,20 @@ class NodeModService:
                 for upload in uploads:
                     await upload.close()
 
-    def _require_staged_upload(self, app: App, actor_user_id: int, upload_id: str) -> _StagedModUpload:
+    def _require_staged_upload(self, app: App, actor_user_id: int, upload_id: str) -> _StagedBundle | FactorioUpload:
         staged = self._staged_mod_uploads.get(upload_id)
         if staged is None or staged.app_name != app.name or staged.actor_user_id != actor_user_id:
             raise _http_exception(404, "The staged mod upload was not found. Upload the archive again.")
         if staged.expires_at <= time.monotonic():
             raise _http_exception(410, "The mod upload preview expired. Upload the archive again.")
+        return staged
+
+    def factorio_upload(self, app: App, actor: int, upload_id: str, *, consume: bool = False) -> FactorioUpload:
+        staged = self._require_staged_upload(app, actor, upload_id)
+        if not isinstance(staged, FactorioUpload) or staged.app() is not app:
+            raise _http_exception(404, "The staged Factorio upload was not found.")
+        if consume:
+            del self._staged_mod_uploads[upload_id]
         return staged
 
     async def discard_mod_upload(self, *, app: App, actor_user_id: int, upload_id: str) -> None:
@@ -1077,6 +1151,8 @@ class NodeModService:
     ) -> mod_contracts.NodeModUploadBatchResult:
         async with self._lock_for_app(locks=self._mod_upload_locks, app_key=app.name):
             staged = self._require_staged_upload(app, actor_user_id, upload_id)
+            if isinstance(staged, FactorioUpload):
+                raise _http_exception(409, "Review Factorio dependencies before installation.")
             try:
                 selection = mod_contracts.NodeModUploadSelection(names=names, replace_names=replace_names)
             except ValueError as xcp:
@@ -1180,7 +1256,7 @@ class NodeModService:
         except RunningAppModMutationError as error:
             raise _http_exception(409, str(error)) from error
         resolved_upload_sources = self._validated_mod_upload_sources(upload_sources)
-        if supports_bundle_inspection(manager):
+        if upload_inspection(manager) == "bundle":
             uploads: list[UploadFile] = []
             try:
                 for source in resolved_upload_sources:

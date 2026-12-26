@@ -499,6 +499,14 @@ class Mod(ABC):
     async def install(self, src: Path, atomic: bool = True):
         raise NotImplementedError
 
+    async def install_in_batch(self, src: Path, atomic: bool) -> None:
+        """Install one server file, deferring shared settings to finish_installation."""
+        await self.install(src, atomic)
+
+    @classmethod
+    def finish_installation(cls, mods: tuple["Mod", ...]) -> None:
+        """Commit shared adapter settings after the batch passes identity checks."""
+
     async def uninstall(self, override_coremod: bool = False) -> bool:
         self.require_file_mutation()
         if not override_coremod:
@@ -918,8 +926,10 @@ class Mod_Manager:
                     self._inherit_installation(mod, missing[native])
         return original
 
-    async def _enrich_metadata(self, mods: tuple[Mod, ...]) -> None:
+    async def _enrich_metadata(self, mods: tuple[Mod, ...], *, resolve_pages: bool = True) -> None:
         await run_blocking_owned(self._migrate_shared_metadata, mods)
+        if not resolve_pages:
+            return
         pages = tuple(mod.cfg.mod_pages for mod in mods)
         await self.mod_cls.sync_external_metadata_batch(mods)
         enriched = tuple(mod for mod, original in zip(mods, pages, strict=True) if mod.cfg.mod_pages != original)
@@ -993,6 +1003,7 @@ class Mod_Manager:
         placement: ModPlacement,
         replacing: Mapping[Path, Mod] | None = None,
         source_pages: Mapping[Path, ModPageLink] | None = None,
+        resolve_pages: bool = True,
         atomic: bool = False,
     ) -> tuple[Mod, ...]:
         """Install staged files together. Explicit updates can change the archive filename."""
@@ -1014,7 +1025,9 @@ class Mod_Manager:
             if source_pages and source in source_pages:
                 mod.cfg.mod_pages = (source_pages[source],)
             mods.append(mod)
-        return await self._install_batch(tuple(mods), sources, replacements, prepared=False, atomic=atomic)
+        return await self._install_batch(
+            tuple(mods), sources, replacements, prepared=False, atomic=atomic, resolve_pages=resolve_pages,
+        )
 
     def new_upload_mod(self, mod_name: str, *, placement: ModPlacement) -> Mod:
         """Build the same placement and metadata configuration for every upload path."""
@@ -1099,6 +1112,7 @@ class Mod_Manager:
         replacements: Mapping[Path, Mod],
         *,
         prepared: bool,
+        resolve_pages: bool = True,
         atomic: bool = False,
     ) -> tuple[Mod, ...]:
         """Move staged content, run adapter hooks and publish a single database update."""
@@ -1111,6 +1125,7 @@ class Mod_Manager:
                 raise ValueError("The installation to replace has changed.")
             previous.require_file_mutation()
         uploads = tuple(zip(mods, sources, strict=True))
+        server_install = not prepared and mods[0].cfg.placement.server_loadable
         self._require_available_upload_paths(
             mod for mod, source in uploads if source not in replacements or replacements[source].name != mod.name
         )
@@ -1128,6 +1143,8 @@ class Mod_Manager:
                 previous = replacements.get(source)
                 if previous and previous.cfg.native_id and previous.cfg.native_id != mod.cfg.native_id:
                     raise ValueError(f"Replacement does not match the installed mod: {mod.name}")
+            if server_install:
+                self.mod_cls.finish_installation(mods)
             return tuple(identity for mod in mods for identity in mod.metadata_identities(scope=self.scope))
 
         try:
@@ -1140,17 +1157,17 @@ class Mod_Manager:
                 if prepared:
                     source.rename(mod.storage_path)
                 else:
-                    install = mod.install_client if mod.cfg.placement is ModPlacement.CLIENT_ONLY else mod.install
+                    install = mod.install_in_batch if server_install else mod.install_client
                     try:
                         await install(source, atomic)
                     except BaseException:
-                        # An adapter can fail after moving the archive, e.g. updating mod-list.json.
+                        # An adapter can fail after moving the archive.
                         if not source.exists() and mod.storage_path.exists():
                             moved.append((source, mod))
                         raise
                 moved.append((source, mod))
             metadata_identities = await run_blocking_owned(identify)
-            await self._enrich_metadata(mods)
+            await self._enrich_metadata(mods, resolve_pages=resolve_pages)
             for previous in replacements.values():
                 del self.index[previous.name]
             await self._register_uploaded_mods(mods)

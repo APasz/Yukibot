@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import lzma
 import os
 import re
 import shutil
@@ -10,8 +11,10 @@ import subprocess
 import tempfile
 import threading
 import zipfile
+import zlib
 from codecs import utf_8_decode
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from compression.zstd import ZstdError
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import chain
@@ -19,11 +22,13 @@ from pathlib import Path
 from re import Pattern
 from types import MappingProxyType
 from typing import ClassVar, Generic, TypeAlias, TypeVar, assert_never, cast, overload
+from urllib.parse import unquote
 
 import hikari
+import httpx
 from modmux import Muxer, parse_url
 from modmux.models import ModID, Provider
-from modmux.modmux_errors import ModMuxError
+from modmux.modmux_errors import ModMuxError, RateLimited
 
 import config
 from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
@@ -67,7 +72,7 @@ from apps._generation_models import normalise_factorio_map_exchange_string
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import AppInstallInput, FACTORIO_DEFAULT_SAVE_FILE
 from apps._mod import Mod, humanise_mod_identifier
-from apps._mod_models import factorio_mod_url
+from apps._mod_models import ModPlacement, factorio_mod_url
 from apps._platform import AppPlatform
 from apps._rcon import RconClient, rcon_password
 from apps._rcon_app import RconApp
@@ -120,6 +125,7 @@ from apps.factorio.map_exchange import (
     ExchangeCommand, FactorioMapExchangeData, MapExchangeConsentRequired, MapSnapshot, bridge_commands, bridge_result,
     exchange_object, parse_offline,
 )
+from apps.factorio.portal_http import MAX_CONCURRENT_LOOKUPS, portal_requests
 from apps.factorio.releases import (
     _FACTORIO_PLATFORM_BUILDS,
     _json_object,
@@ -473,13 +479,18 @@ class FactorioModList:
         entry = self.mods.get(mod_id)
         return entry.enabled if entry else None
 
-    def set_enabled(self, mod_id: str, enabled: bool) -> "FactorioModList":
-        entry = self.mods.get(mod_id)
-        if entry and entry.enabled == enabled:
-            return self
-        updated = dict(self.mods)
-        updated[mod_id] = FactorioModListEntry(enabled, entry.extra if entry else MappingProxyType({}))
-        return replace(self, mods=MappingProxyType(updated))
+    def set_enabled(self, mod_ids: str | Iterable[str], enabled: bool) -> "FactorioModList":
+        if isinstance(mod_ids, str):
+            mod_ids = (mod_ids,)
+        updated = None
+        for mod_id in mod_ids:
+            entry = self.mods.get(mod_id)
+            if entry and entry.enabled == enabled:
+                continue
+            if updated is None:
+                updated = dict(self.mods)
+            updated[mod_id] = FactorioModListEntry(enabled, entry.extra if entry else MappingProxyType({}))
+        return self if updated is None else replace(self, mods=MappingProxyType(updated))
 
     def remove(self, mod_id: str) -> "FactorioModList":
         if mod_id not in self.mods:
@@ -528,7 +539,10 @@ def _factorio_mod_metadata_from_archive(pointer: Path) -> FactorioModMetadata | 
                 raise ValueError(f"{label} exceeds the metadata size limit.")
             payload = _load_json_object(archive.read(members[0]), label=label)
             return FactorioModMetadata.from_mapping(payload, label=label)
-    except (zipfile.BadZipFile, RuntimeError) as error:
+    except (zipfile.BadZipFile, RuntimeError, EOFError, lzma.LZMAError, zlib.error, ZstdError, OSError) as error:
+        # BZ2 reports a corrupt stream as OSError without an errno. Preserve actual filesystem errors.
+        if isinstance(error, OSError) and error.errno is not None:
+            raise
         raise ValueError(f"Invalid Factorio ZIP archive: {pointer.name}") from error
 
 
@@ -545,26 +559,13 @@ def factorio_mod_page(mod_id: str) -> ModPageLink:
     return ModPageLink(name=KnownModPageProvider.FACTORIO_MODS.value, url=factorio_mod_url(mod_id))
 
 
-def _factorio_mod_page(raw_url: str | None) -> ModPageLink | None:
-    if raw_url is None:
-        return None
-    mod_id = parse_url(raw_url)
-    if mod_id is None or mod_id.provider is not Provider.WUBE:
-        return None
-    return factorio_mod_page(mod_id.id)
-
-
 async def _find_factorio_mod_page_via_modmux(*, mod_id: str, muxer: Muxer) -> ModPageLink:
     resolved_mod = await muxer.get_mod(
         Provider.WUBE,
         ModID(provider=Provider.WUBE, id=mod_id),
         author_resolution=False,
     )
-    resolved_id = resolved_mod.slug or resolved_mod.id.id
-    page = _factorio_mod_page(factorio_mod_url(resolved_id))
-    if page is None:
-        raise ValueError(f"modmux returned an invalid Factorio mod ID: {resolved_id!r}")
-    return page
+    return factorio_mod_page(resolved_mod.slug or resolved_mod.id.id)
 
 
 class Mod_Factorio(Mod):
@@ -647,7 +648,21 @@ class Mod_Factorio(Mod):
         return self.factorio_mod_id.casefold()
 
     def detect_mod_page(self) -> ModPageLink | None:
-        return _factorio_mod_page(self.metadata.homepage)
+        info = self.metadata
+        if not info.homepage:
+            return None
+        try:
+            page = parse_url(info.homepage)
+        except ValueError:
+            log.warning("Ignoring invalid homepage in %s", self.name)
+            return None
+        if page is None or page.provider is not Provider.WUBE:
+            return None
+        name = unquote(page.id)
+        # Forks can retain the upstream homepage. Do not merge their shared metadata.
+        if info.name and info.name != name:
+            return None
+        return factorio_mod_page(name)
 
     def _has_factorio_mod_page(self) -> bool:
         return any(
@@ -674,21 +689,35 @@ class Mod_Factorio(Mod):
         if not factorio_mods:
             return
 
-        async with Muxer() as muxer:
-            async def resolve_page(mod: "Mod_Factorio") -> None:
-                try:
-                    page = await _find_factorio_mod_page_via_modmux(mod_id=mod.factorio_mod_id, muxer=muxer)
-                except (ModMuxError, ValueError) as xcp:
-                    log.warning("Factorio mod page lookup failed for %s: %s", mod.name, xcp)
-                    return
-                mod._add_factorio_mod_page(page)
+        async with portal_requests.client() as http, Muxer(http=http) as muxer:
+            pending = iter(factorio_mods)
 
-            await asyncio.gather(*(resolve_page(mod) for mod in factorio_mods))
+            async def resolve_pages() -> None:
+                for mod in pending:
+                    try:
+                        page = await _find_factorio_mod_page_via_modmux(mod_id=mod.factorio_mod_id, muxer=muxer)
+                    except RateLimited:
+                        return
+                    except (ModMuxError, ValueError, httpx.HTTPError, TimeoutError) as xcp:
+                        log.warning("Factorio mod page lookup failed for %s: %s", mod.name, xcp)
+                    else:
+                        mod._add_factorio_mod_page(page)
 
-    async def install(self, src: Path, atomic: bool = True):
+            async with asyncio.TaskGroup() as group:
+                for _ in range(min(MAX_CONCURRENT_LOOKUPS, len(factorio_mods))):
+                    group.create_task(resolve_pages())
+
+    async def install_in_batch(self, src: Path, atomic: bool) -> None:
         await self._handle_drop(src, atomic)
         self._detected_metadata = None
-        await run_blocking_owned(self._set_mod_list_enabled, True)
+
+    @classmethod
+    def finish_installation(cls, mods: tuple[Mod, ...]) -> None:
+        cls._set_mod_list_enabled(mods, True)
+
+    async def install(self, src: Path, atomic: bool = True) -> None:
+        await self.install_in_batch(src, atomic)
+        await run_blocking_owned(self.finish_installation, (self,))
 
     async def uninstall(self, override_coremod: bool = False) -> bool:
         removed = await super().uninstall(override_coremod)
@@ -698,22 +727,33 @@ class Mod_Factorio(Mod):
     async def _enable_file(self, override_coremod: bool = False) -> Path:
         if not override_coremod:
             self.is_coremod()
-        await run_blocking_owned(self._set_mod_list_enabled, True)
-        self.cfg.enabled = True
+        await run_blocking_owned(self._set_mod_list_enabled, (self,), True)
         return self.path
 
     async def _disable_file(self, override_coremod: bool = False) -> Path:
         if not override_coremod:
             self.is_coremod()
-        await run_blocking_owned(self._set_mod_list_enabled, False)
-        self.cfg.enabled = False
+        await run_blocking_owned(self._set_mod_list_enabled, (self,), False)
         return self.path
 
-    def _set_mod_list_enabled(self, enabled: bool) -> None:
-        mod_list = self._load_mod_list()
-        updated = mod_list.set_enabled(self.factorio_mod_id, enabled)
+    @classmethod
+    def _set_mod_list_enabled(cls, mods: tuple[Mod, ...], enabled: bool) -> None:
+        if not mods:
+            return
+        directory = mods[0].directory
+        ids: list[str] = []
+        for mod in mods:
+            if not isinstance(mod, cls) or mod.directory != directory:
+                raise ValueError("All mods must belong to the same Factorio installation.")
+            ids.append(mod.factorio_mod_id)
+        path = directory / FACTORIO_MOD_LIST
+        mod_list = FactorioModList.load(path)
+        updated = mod_list.set_enabled(ids, enabled)
         if updated is not mod_list:
-            updated.save(self.mod_list_path)
+            updated.save(path)
+        placement = ModPlacement.SERVER_ENABLED if enabled else ModPlacement.SERVER_DISABLED
+        for mod in mods:
+            mod.cfg.set_placement(placement)
 
     def _remove_mod_list_entry(self) -> None:
         mod_list = self._load_mod_list()

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from 'svelte';
-  import { observePopoverPosition } from '../popover';
+  import { observePopoverPosition, positionPanel } from '../popover';
 
   let {
     title,
@@ -19,26 +19,14 @@
   let open = $state(false);
   let stop: (() => void) | undefined;
 
-  function position() {
-    const rect = button.getBoundingClientRect();
-    const { width, height } = panel.getBoundingClientRect();
-    const gutter = 8;
-    const header = document.querySelector<HTMLElement>('[data-pinned-header]');
-    const top = activity ? 0 : Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
-    if (rect.top < top - 1 || rect.bottom < 0 || rect.top >= innerHeight) {
-      panel.hidePopover();
-      return;
-    }
-    const left = rect.left + (rect.width - width) / 2;
-    panel.style.left = Math.max(gutter, Math.min(innerWidth - width - gutter, left)) + 'px';
-    const below = rect.bottom + 4;
-    const y = below + height + gutter <= innerHeight ? below : rect.top - height - 4;
-    panel.style.top = Math.max(gutter, Math.min(y, innerHeight - height - gutter)) + 'px';
-  }
   function toggle() {
     stop?.();
     open = panel.matches(':popover-open');
-    stop = open ? observePopoverPosition(panel, button, position) : undefined;
+    stop = open
+      ? observePopoverPosition(panel, button, () =>
+          positionPanel(panel, button, activity ? 'activity' : 'center'),
+        )
+      : undefined;
   }
   onDestroy(() => stop?.());
 </script>

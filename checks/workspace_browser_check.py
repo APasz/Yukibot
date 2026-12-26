@@ -271,10 +271,14 @@ def _hold_request(page: Page, pattern: str, trigger: Callable[[], None]) -> Rout
     """Let the test switch panels or edit again before completing a request."""
     pending: list[Route] = []
     page.route(pattern, lambda route: pending.append(route), times=1)
-    with page.expect_request(pattern):
-        trigger()
-    (route,) = pending
-    return route
+    trigger()
+    # Playwright can emit the request event before it delivers the route.
+    deadline = time.monotonic() + 5
+    while not pending:
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Did not intercept {pattern}")
+        page.wait_for_timeout(10)
+    return pending[0]
 
 
 CONFIG_SERVER_ID = "opaque&server"
@@ -2297,6 +2301,336 @@ def _mod_feed(body: bytes) -> tuple[ModPanelFeed, ModCatalogue]:
     return feed, feed.catalogue
 
 
+def test_workspace_mods_overflow(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 1360, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+    bar = page.locator(".mods .bar")
+    more = bar.get_by_role("button", name="More mod actions")
+    panel = bar.get_by_role("group", name="More mod actions")
+    expect(bar.get_by_role("button", name="Mod list")).to_be_visible()
+    expect(bar.get_by_role("button", name="Packs")).to_be_hidden()
+    more.press("Enter")
+    expect(panel.get_by_role("button")).to_have_text(["Packs"])
+    page.set_viewport_size({"width": 390, "height": 900})
+    expect(panel.get_by_role("button")).to_have_text(["Mod list", "Packs"])
+    expect(bar.get_by_role("button", name="Install")).to_be_visible()
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path="/tmp/yukibot-factorio-overflow-390.png")
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    expect(more).to_be_focused()
+    more.click()
+    panel.get_by_role("button", name="Packs").click()
+    expect(panel).to_be_hidden()
+    expect(page.get_by_role("dialog", name="Mod packs")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(more).to_be_focused()
+    for width in (320, 360, 414, 580, 590, 640, 700, 768, 1024):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_function("""() => {
+            const strip = document.querySelector('.mods .bar .strip');
+            const bounds = strip.getBoundingClientRect();
+            const buttons = Array.from(strip.children).filter(el => getComputedStyle(el).visibility === 'visible');
+            return buttons.length && buttons.every(button => {
+                const rect = button.getBoundingClientRect();
+                return rect.top === bounds.bottom - rect.height && rect.left >= bounds.left - 1 &&
+                    rect.right <= bounds.right + 1;
+            });
+        }""", timeout=2000)
+    page.set_viewport_size({"width": 1360, "height": 900})
+    expect(bar.get_by_role("button", name="Mod list")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_workspace_mods_list_layout_and_focus(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+    if width == 390:
+        page.get_by_role("button", name="More mod actions").click()
+    page.get_by_role("button", name="Mod list", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Mod list")
+    listing = dialog.get_by_role("textbox", name="Mod list")
+    copy = dialog.get_by_role("button", name="Copy list")
+    expect(listing).to_have_value(re.compile("Rail Logistics"))
+    _assert_connected(dialog.locator(".choices"), listing, copy, stacked=True)
+    header = dialog.locator(".dialog-heading").bounding_box()
+    box = listing.bounding_box()
+    assert box and header and box["x"] == header["x"] and box["width"] == header["width"]
+    listing.hover()
+    hover = listing.evaluate("el => getComputedStyle(el).borderTopColor")
+    copy.hover()
+    listing.focus()
+    expect(listing).to_be_focused()
+    expect(listing).to_have_css("outline-style", "none")
+    expect(listing).to_have_css("border-top-color", hover)
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-list-{width}.png")
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_workspace_mods_portal_review(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+    row = page.locator(".entry").filter(has_text="Rail Logistics")
+    expect(row.get_by_role("button", name=re.compile("Download"))).to_be_visible()
+    expect(row.get_by_role("button", name="Versions")).to_have_count(0)
+    summary = page.locator(".mods .summary")
+    toolbar = page.locator(".mods .toolbar")
+    bounds = toolbar.bounding_box()
+    expect(summary).to_have_text("4 enabled mods")
+    summary.evaluate("""el => {
+        window.checkNames = [];
+        new MutationObserver(() => {
+            const name = el.querySelector('.activity')?.textContent.trim().replace(/\\s+/g, ' ');
+            if (name && name !== window.checkNames.at(-1)) window.checkNames.push(name);
+        }).observe(el, {childList: true, characterData: true, subtree: true});
+    }""")
+    request = _hold_request(page, "**/mods/batch", page.get_by_role("button", name="Check updates").click)
+    expect(summary.locator(".activity")).to_have_text("Checking 01/04: Factory Core")
+    expect(summary.get_by_text("4 enabled mods")).to_be_hidden()
+    assert toolbar.bounding_box() == bounds
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-working-{width}.png", animations="disabled")
+    request.continue_()
+    notices = page.get_by_role("region", name="Notifications")
+    expect(notices.get_by_text("4 mods checked · 1 update · 1 blocked · 2 current")).to_be_visible()
+    expect(summary.get_by_text("4 enabled mods")).to_be_visible()
+    assert page.evaluate("window.checkNames") == [
+        "Checking 01/04: Factory Core", "Checking 02/04: Rail Logistics",
+        "Checking 03/04: Signal Library", "Checking 04/04: Station Planner",
+    ]
+    assert toolbar.bounding_box() == bounds
+    updated = page.locator(".entry").filter(has_text="Signal Library")
+    version = updated.locator(".version:visible, .mobile:visible")
+    expect(version).to_contain_text("1.5.2 → 1.7.0")
+    expect(updated.locator(".disclosure .mark")).to_have_count(0)
+    expect(page.locator(".mods .results")).to_have_count(0)
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-toast-{width}.png", animations="disabled")
+    current = page.locator(".entry").filter(has_text="Factory Core")
+    current.get_by_role("button", expanded=False).click()
+    expect(current.get_by_text("Current", exact=True)).to_be_visible()
+    expect(current.locator(".reason")).to_have_count(0)
+    page.get_by_label("Filter mods").select_option(label="Needs review (2)")
+    expect(page.locator(".entry")).to_have_count(2)
+    row.get_by_role("button", expanded=False).click()
+    row.get_by_role("button", name="Check for updates").click()
+    expect(notices.get_by_text("1 mod checked · 1 blocked")).to_be_visible()
+    expect(page.get_by_label("Filter mods")).to_have_value("review")
+    expect(page.locator(".entry")).to_have_count(2)
+    expect(version).to_contain_text("1.5.2 → 1.7.0")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-mods-{width}.png")
+    row.get_by_role("button", name="Versions").click()
+    dialog = page.get_by_role("dialog", name="Mod Portal")
+    expect(dialog.get_by_role("button", name=re.compile("2.1.0"))).to_have_attribute("aria-pressed", "true")
+    toast = notices.bounding_box()
+    footer = dialog.locator("footer").bounding_box()
+    assert toast is not None and footer is not None
+    assert toast["y"] + toast["height"] <= footer["y"]
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-versions-{width}.png")
+    dialog.get_by_role("button", name=re.compile("1.7.4.*Downgrade")).click()
+    dialog.get_by_role("button", name="Review changes").click()
+    expect(dialog.get_by_role("button", name="Downgrade mod")).to_be_enabled()
+    dialog.get_by_role("button", name="Back").click()
+    dialog.get_by_role("button", name="Cancel").click()
+    row.get_by_role("button", name="Review", exact=True).click()
+    apply = dialog.get_by_role("button", name="Apply changes")
+    skip = dialog.get_by_role("button", name=re.compile("Skip StationLabels", re.I))
+    expect(skip).to_be_enabled()
+    expect(apply).to_be_disabled()
+    preview_url = "**/mods/factorio/preview"
+    page.route(preview_url, lambda route: route.fulfill(status=502, json={"detail": "Lookup failed."}), times=1)
+    with page.expect_request(preview_url) as edit:
+        skip.click()
+    selection = edit.value.post_data_json
+    assert selection["skip"] == ["StationLabels"] and selection["version"] == "2.1.0" and selection["prune_skips"]
+    expect(dialog.get_by_text("Lookup failed.")).to_be_visible()
+    with page.expect_request(preview_url) as retry:
+        dialog.get_by_role("button", name="Refresh preview").click()
+    assert retry.value.post_data_json == selection
+    skipped = dialog.get_by_label("I accept the skipped dependencies.")
+    conflict = dialog.get_by_label("I accept the new conflicts with enabled mods.")
+    expect(skipped).to_be_visible()
+    expect(conflict).to_be_visible()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-review-{width}.png")
+    dialog.get_by_text("I accept the skipped dependencies.").click()
+    expect(apply).to_be_disabled()
+    dialog.get_by_text("I accept the new conflicts with enabled mods.").click()
+    expect(apply).to_be_enabled()
+    dialog.get_by_role("button", name=re.compile("Include StationLabels", re.I)).click()
+    skip.click()
+    expect(skipped).not_to_be_checked()
+    expect(conflict).not_to_be_checked()
+    expect(apply).to_be_disabled()
+    dialog.get_by_text("I accept the new conflicts with enabled mods.").click()
+    expect(apply).to_be_disabled()
+    dialog.get_by_text("I accept the skipped dependencies.").click()
+    apply_url = "**/mods/factorio/apply"
+    page.route(apply_url, lambda route: route.fulfill(status=412, json={"detail": "Preview unavailable."}), times=1)
+    with page.expect_request(apply_url) as request:
+        apply.click()
+    body = request.value.post_data_json
+    assert body["acknowledge_skipped"] and body["acknowledge_conflicts"]
+    dialog.get_by_role("button", name="Refresh preview").click()
+    expect(skipped).not_to_be_checked()
+    expect(conflict).not_to_be_checked()
+    expect(apply).to_be_disabled()
+
+
+def test_workspace_drawer_native_scrollbar(workspace_preview: str, browser: Browser) -> None:
+    from playwright.sync_api import expect
+
+    with browser.browser_type.launch(
+        executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
+        ignore_default_args=["--hide-scrollbars"],
+    ) as native, native.new_page() as page:
+        page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+        row = page.locator(".entry").filter(has_text="Rail Logistics")
+        row.get_by_role("button", expanded=False).click()
+        row.get_by_role("button", name="Versions").click()
+        dialog = page.get_by_role("dialog", name="Mod Portal")
+        dialog.get_by_role("button", name="Review changes").click()
+        expect(dialog.get_by_role("button", name="Skip StationLabels")).to_be_enabled()
+        body = dialog.locator(".dialog-body")
+        for width, outside in ((1360, True), (390, False), (590, False)):
+            page.set_viewport_size({"width": width, "height": 420})
+            expect(body).to_have_css("direction", "rtl" if outside else "ltr")
+            expect(dialog.locator(".portal")).to_have_css("direction", "ltr")
+            assert body.evaluate("""(el, outside) => {
+                const header = el.parentElement.querySelector('.dialog-heading').getBoundingClientRect();
+                const content = el.firstElementChild.getBoundingClientRect();
+                const scrollbar = el.offsetWidth - el.clientWidth;
+                return el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth &&
+                    el.clientLeft === (outside ? scrollbar : 0) && content.left === header.left &&
+                    content.right === header.right - (outside ? 0 : scrollbar);
+            }""", outside)
+            if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+                page.screenshot(path=f"/tmp/yukibot-factorio-scroll-{width}.png")
+
+
+def test_workspace_mods_portal_install(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+    page.get_by_role("button", name="Install", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Install mods")
+    link = dialog.get_by_label("Factorio Mod Portal link")
+    link.fill("https://example.org/mod/CircuitTools")
+    expect(dialog.get_by_label("Choose ZIP files")).to_be_disabled()
+    dialog.get_by_role("button", name="Find mod").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("Enter a Factorio Mod Portal link")
+    link.fill("https://mods.factorio.com/mod/CircuitTools")
+    dialog.get_by_role("button", name="Find mod").click()
+    dialog.get_by_role("button", name="Review changes").click()
+    dialog.get_by_role("button", name="Install mod").click()
+    dialog.get_by_role("button", name="Done").click()
+    row = page.locator(".entry").filter(has_text="Circuit Tools")
+    row.get_by_role("button", expanded=False).click()
+    row.get_by_role("button", name="Versions").click()
+    dialog = page.get_by_role("dialog", name="Mod Portal")
+    dialog.get_by_role("button", name=re.compile("1.2.0.*Downgrade")).click()
+    dialog.get_by_role("button", name="Review changes").click()
+    dialog.get_by_role("button", name="Downgrade mod").click()
+    dialog.get_by_role("button", name="Done").click()
+    expect(row.locator(".disclosure")).to_contain_text("1.2.0")
+    row.get_by_role("button", name="Check for updates").click()
+    notice = page.get_by_role("region", name="Notifications").get_by_text("1 mod checked · 1 update")
+    expect(notice).to_be_visible()
+    filters = page.get_by_label("Filter mods")
+    filters.select_option(label="Needs review (1)")
+    expect(page.locator(".entry")).to_have_count(1)
+    expect(notice).to_be_hidden(timeout=8000)
+    row.get_by_role("button", name="Review update").click()
+    dialog.get_by_role("button", name="Apply changes").click()
+    dialog.get_by_role("button", name="Done").click()
+    expect(row.locator(".disclosure")).to_contain_text("1.2.1")
+    expect(filters).to_have_value("all")
+    expect(filters.locator("option[value=review]")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_workspace_mods_zip_install(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from checks.factorio_mod_portal_check import mod_zip
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+    page.get_by_role("button", name="Install", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Install mods")
+    link = dialog.get_by_label("Factorio Mod Portal link")
+    expect(link).to_be_enabled()
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-install-{width}.png")
+    files: list[FilePayload] = [
+        {"name": f"{name}_1.0.0.zip", "mimeType": "application/zip", "buffer": mod_zip(name, "1.0.0", deps)}
+        for name, deps in (("RailSignals", ("TrainLibrary", "Unavailable")), ("TrainLibrary", ()))
+    ]
+    picker = dialog.get_by_label("Choose ZIP files")
+    picker.set_input_files(files)
+    expect(link).to_be_disabled()
+    uploads: list[str] = []
+    page.on("request", lambda request: uploads.append(request.url) if "/mods/upload?" in request.url else None)
+    review = dialog.get_by_role("button", name="Review changes")
+    review.click()
+    skip = dialog.get_by_role("button", name="Skip Unavailable")
+    expect(skip).to_be_enabled()
+    expect(dialog.get_by_role("button", name=re.compile("^Skip "))).to_have_count(1)
+    expect(dialog.locator(".dependency code")).to_have_text([f["name"] for f in files])
+    apply = dialog.get_by_role("button", name="Apply changes")
+    expect(apply).to_be_disabled()
+    skip.click()
+    accept = dialog.get_by_text("I accept the skipped dependencies.")
+    accept.click()
+    expect(apply).to_be_enabled()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-factorio-zip-{width}.png")
+    assert len(uploads) == 1
+    if width == 390:
+        dialog.get_by_role("button", name="Back").click()
+        with page.expect_response("**/mods/upload/*/discard") as discard:
+            dialog.get_by_role("button", name="Clear files").click()
+        assert discard.value.ok
+        expect(link).to_be_enabled()
+        dialog.get_by_role("button", name="Cancel").click()
+        expect(page.locator(".entry").filter(has_text="Rail Signals")).to_have_count(0)
+    else:
+        apply.click()
+        dialog.get_by_role("button", name="Done").click()
+        for title in ("Rail Signals", "Train Library"):
+            expect(page.locator(".entry").filter(has_text=title)).to_be_visible()
+
+
+def test_workspace_mods_cancel_zip_transfer(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.factorio_mod_portal_check import mod_zip
+
+    page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
+    page.get_by_role("button", name="Install", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Install mods")
+    dialog.get_by_label("Choose ZIP files").set_input_files({
+        "name": "TrainLibrary_1.0.0.zip", "mimeType": "application/zip", "buffer": mod_zip("TrainLibrary", "1.0.0", ()),
+    })
+    transfer = _hold_request(page, "**/mods/upload?*", dialog.get_by_role("button", name="Review changes").click)
+    with page.expect_event("requestfailed", predicate=lambda request: request == transfer.request, timeout=5000):
+        dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_have_count(0)
+    expect(page.get_by_role("button", name="Install", exact=True)).to_be_enabled()
+
+
 def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -2325,8 +2659,8 @@ def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> Non
     page.route(apply_url, lambda route: route.fulfill(json={"message": "Installed."}))
     page.route(apply_url, lambda route: route.fulfill(status=410, json={"detail": "Preview expired."}), times=1)
     page.goto(f"{workspace_preview}/?tab=mods")
-    page.get_by_role("button", name="Upload", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Upload mods")
+    page.get_by_role("button", name="Install", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Install mods")
     files = dialog.get_by_label("Mod files")
     upload = dialog.get_by_role("button", name="Upload", exact=True)
     files.set_input_files({"name": "mods.zip", "mimeType": "application/zip", "buffer": b"placeholder"})
@@ -2350,7 +2684,17 @@ def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
     from apps._mod_workspace import ModPackEdit
 
     page.goto(f"{workspace_preview}/?tab=mods")
-    page.get_by_role("button", name="Client pack", exact=True).click()
+    client = page.get_by_role("button", name="Client pack", exact=True)
+    more = page.get_by_role("button", name="More mod actions")
+    expect(client).to_be_visible()
+    expect(more).to_be_hidden()
+    page.set_viewport_size({"width": 320, "height": 720})
+    expect(more).to_be_visible()
+    more.click()
+    expect(page.get_by_role("group", name="More mod actions").get_by_text("Client pack")).to_be_visible()
+    page.set_viewport_size({"width": 1280, "height": 900})
+    expect(more).to_be_hidden()
+    client.click()
     dialog = page.get_by_role("dialog", name="Mod packs")
     expect(dialog.get_by_text("The current pack must be published before download.")).to_be_visible()
     dialog.get_by_text("Configure client pack").click()
@@ -5623,6 +5967,7 @@ def _serve_preview(port: int) -> None:
     from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
     from checks.app_settings_check import settings_fixture
     from checks.computercraft_check import minecraft_fixture
+    from checks.factorio_mod_portal_check import Lab
     from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
     from checks.workspace_shell_check import workspace_map_app
     from mod_web_auth import ModWebUser
@@ -5982,11 +6327,26 @@ def _serve_preview(port: int) -> None:
 
     service._remote_stream_response_async = AsyncMock(side_effect=stream_file)
 
+    async def stream_upload[T: BaseModel](
+        request: Request, _node: object, app_name: str, _user: object, *,
+        path: str, params: dict[str, str], result: type[T], **_kwargs: object,
+    ) -> T:
+        api = mod_apis.get(app_name, local_api)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
+            response = await client.post(
+                "/api/node" + path, params=params, content=request.stream(),
+                headers={"content-type": request.headers["content-type"]},
+            )
+            response.raise_for_status()
+            return result.model_validate_json(response.content)
+
+    service.stream_workspace_upload = AsyncMock(side_effect=stream_upload)
+
     async def profiles(
         *, path: str, json_payload: object = None, **_kwargs: object
     ) -> dict[str, object]:
-        if "/mods/" in path:
-            api = export_api if path.startswith("/apps/ets/") else local_api
+        if path.endswith("/mods") or "/mods/" in path:
+            api = mod_apis.get(path.split("/")[2], local_api)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
                 response = await client.request(str(_kwargs.get("method", "GET")), "/api/node" + path, json=json_payload)
                 response.raise_for_status()
@@ -6180,7 +6540,24 @@ def _serve_preview(port: int) -> None:
             (manager.folder / f"example-{index}.jar").write_bytes(b"test")
         install_export(root)
         export_api = export_workspace(root)
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
+        portal_root = root / "factorio"
+        portal_root.mkdir()
+        portal = Lab(portal_root)
+        portal.add("RailLogistics", "1.7.4")
+        portal.add("RailLogistics", "1.8.0", installed=True)
+        portal.add(
+            "RailLogistics", "2.1.0", "FactoryCore >= 3.2.0", "SignalLibrary >= 1.7.0", "StationLabels", "FreightIcons",
+        )
+        portal.add("SignalLibrary", "1.5.2", installed=True)
+        portal.add("SignalLibrary", "1.7.0")
+        portal.add("FreightIcons", "1.3.0")
+        portal.add("FactoryCore", "3.4.1", installed=True)
+        portal.add("StationPlanner", "1.6.0", "RailLogistics < 2.0.0", installed=True)
+        portal.add("CircuitTools", "1.2.0")
+        portal.add("CircuitTools", "1.2.1")
+        mod_apis = {"ets": export_api, "space_age": portal.api}
+        with portal.simulate_portal():
+            uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
 
 
 if __name__ == "__main__":
