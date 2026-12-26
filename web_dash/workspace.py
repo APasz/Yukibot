@@ -106,6 +106,10 @@ _TAB_RULES: tuple[_TabRule, ...] = (
         lambda app, _: app.supports_sevendays_sandbox_options,
     ),
     (
+        WorkspaceTab(id=WorkspaceSection.RECIPES, label="Recipes"),
+        lambda app, level: app.supports_minecraft_recipes and level >= Power_Level.visitor,
+    ),
+    (
         WorkspaceTab(id=WorkspaceSection.NAMES, label="Names"),
         lambda app, level: app.supports_names and (level >= app.config_read_level or can_download_names(app, level)),
     ),
@@ -344,6 +348,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             identity=self.browser_identity_for(user, settings=settings),
             mode=settings.appearance.workspace_mode,
             app_settings_page_size=settings.appearance.app_settings_page_size,
+            recipe_grid=settings.recipe_grid,
             scope=scope,
             game=_app_display_name(scope, entry.install_profile),
             install_profile=entry.install_profile,

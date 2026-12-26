@@ -15331,6 +15331,10 @@
               "significant_figures": 8,
               "categories": []
             }
+          },
+          "recipe_grid": {
+            "$ref": "#/components/schemas/RecipeGridSettings-Input",
+            "default": {}
           }
         },
         "additionalProperties": false,
@@ -15396,6 +15400,10 @@
               "significant_figures": 8,
               "categories": []
             }
+          },
+          "recipe_grid": {
+            "$ref": "#/components/schemas/RecipeGridSettings-Output",
+            "default": {}
           }
         },
         "additionalProperties": false,
@@ -15407,7 +15415,8 @@
           "timestamp",
           "country",
           "pinned_currencies",
-          "unit_converter"
+          "unit_converter",
+          "recipe_grid"
         ],
         "title": "ModWebUserSettings",
         "description": "Versioned preferences owned by one Discord user across mod-web nodes."
@@ -20002,6 +20011,105 @@
         ],
         "title": "RecipeBook"
       },
+      "RecipeGridSettings-Input": {
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 24.0,
+                "minimum": 4.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 14.0,
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "slot_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 72.0,
+                "minimum": 28.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Size"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RecipeGridSettings",
+        "description": "Preferred desktop inventory geometry. Unset dimensions follow the available space."
+      },
+      "RecipeGridSettings-Output": {
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 24.0,
+                "minimum": 4.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 14.0,
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "slot_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 72.0,
+                "minimum": 28.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Size"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "columns",
+          "rows",
+          "slot_size"
+        ],
+        "title": "RecipeGridSettings",
+        "description": "Preferred desktop inventory geometry. Unset dimensions follow the available space."
+      },
       "RecipeIngredient": {
         "properties": {
           "kind": {
@@ -24300,6 +24408,7 @@
           "map",
           "sandbox",
           "names",
+          "recipes",
           "chat",
           "settings"
         ],
@@ -24315,6 +24424,9 @@
           },
           "app_settings_page_size": {
             "$ref": "#/components/schemas/AppSettingsPageSize"
+          },
+          "recipe_grid": {
+            "$ref": "#/components/schemas/RecipeGridSettings-Output"
           },
           "title": {
             "type": "string",
@@ -24455,6 +24567,7 @@
           "identity",
           "mode",
           "app_settings_page_size",
+          "recipe_grid",
           "title",
           "scope",
           "game",

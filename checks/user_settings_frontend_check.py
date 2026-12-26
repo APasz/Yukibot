@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -191,6 +191,25 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert profile.values == saved
     noop = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
     assert noop.status_code == 200 and not noop.json()["changed"]
+
+
+def test_recipe_grid_is_optional_per_account_and_rejects_invalid_dimensions(settings: SettingsFixture) -> None:
+    client, store, _, _ = settings
+    profile = configuration(settings).profile
+    payload = profile.model_dump(mode="json")
+    automatic = {"columns": None, "rows": None, "slot_size": None}
+    assert payload["values"].pop("recipe_grid") == automatic
+    assert UserSettingsProfile.model_validate(payload) == profile
+    for key, value in (("columns", 25), ("rows", 0), ("slot_size", 27), ("slot_size", "40")):
+        payload["values"]["recipe_grid"] = {key: value}
+        assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+        assert store.get(user_id=42) == profile.values
+    grid = {"columns": 9, "rows": None, "slot_size": 42}
+    payload["values"]["recipe_grid"] = grid
+    saved = client.put("/api/user-settings", headers=AUTH, json=payload)
+    assert saved.status_code == 200
+    assert configuration(settings).profile.values.recipe_grid.model_dump() == grid
+    assert store.get(user_id=43).recipe_grid.model_dump() == automatic
 
 
 def test_stale_save_and_invalid_forms_do_not_write_partial_settings(
@@ -791,7 +810,7 @@ def check_colour_picker(page: Page, width: int) -> None:
 
 
 @contextmanager
-def settings_server(settings: SettingsFixture) -> Iterator[str]:
+def settings_server(settings: SettingsFixture) -> Generator[str]:
     """Serve a compiled Svelte shell with temporary account storage."""
     import shutil
     import socket

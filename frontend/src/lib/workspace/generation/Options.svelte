@@ -1,15 +1,8 @@
 <script lang="ts">
   import Icon from '../../Icon.svelte';
+  import { readNumber, showNumber } from '../number-input';
   import type { Draft } from './draft.svelte';
-  import {
-    canReset,
-    numberError,
-    onNauvis,
-    readNumber,
-    showNumber,
-    stepNumber,
-    type Section,
-  } from './model';
+  import { canReset, numberError, onNauvis, stepNumber, type Section } from './model';
 
   let { draft, section, planet }: { draft: Draft; section: Section; planet: string | null } =
     $props();

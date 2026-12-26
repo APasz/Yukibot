@@ -9,6 +9,23 @@ await writeFile(
   `// Generated from the AppSettingsPageSize schema.\nexport const appSettingsPageSizes = ${JSON.stringify(components.schemas.AppSettingsPageSize.enum)} as const;\n`,
 );
 
+const gridFields = components.schemas['RecipeGridSettings-Output'].properties;
+const gridBounds = Object.fromEntries(
+  Object.entries(gridFields).map(([key, field]) => {
+    const { minimum, maximum } = field.anyOf.find((type) => type.type === 'integer');
+    if (!Number.isInteger(minimum) || !Number.isInteger(maximum) || minimum > maximum)
+      throw new Error(`Invalid recipe grid bounds for ${key}.`);
+    return [key, { minimum, maximum }];
+  }),
+);
+const { ShapedRecipe, ShapelessRecipe, StackCount } = components.schemas;
+const side = ShapedRecipe.properties.pattern.maxItems;
+const capacity = ShapelessRecipe.properties.ingredients.maxItems;
+if (side !== ShapedRecipe.properties.pattern.items.maxLength || side * side !== capacity)
+  throw new Error('Unexpected recipe grid dimensions.');
+const limits = { side, capacity, maxStack: StackCount.maximum, grid: gridBounds };
+await writeFile(new URL('recipe-limits.json', generated), JSON.stringify(limits, null, 2) + '\n');
+
 const definitions = {};
 const contracts = {
   NotificationPayload: 'notification.schema.json',

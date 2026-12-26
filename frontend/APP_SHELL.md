@@ -20,9 +20,9 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Names → Settings → Saves → Blueprints → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
+[Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Recipes → Names → Settings → Generation → Saves → Blueprints → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
 
-Visitors can open Mods, Map, Sandbox and Chat on supported games. Settings, Saves and Blueprints require User level and game support. Names appears for users who can read a supported name list or download the saved 7D2D ZIP. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
+Visitors can open Mods, Map, Sandbox, Recipes and Chat on supported games. Settings, Saves and Blueprints require User level and game support. Names appears for users who can read a supported name list or download the saved 7D2D ZIP. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) loads each panel on first use and keeps drafts in memory while you switch tabs. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
@@ -193,9 +193,19 @@ Conflicting ownership records set `ownership_conflict` on the affected file. Fil
 
 Storage requires file hard links and directory symlinks. The node serialises changes and recovers interrupted operations at setup or before the next write. Keep independent backups for disk failures.
 
-## Minecraft Recipes API
+## Minecraft Recipes
 
-The [workspace routes](../web_api/recipe_routes.py) use `/api/workspace/{node_name}/{app_name}/minecraft/recipes`. The node reports `supports_minecraft_recipes` for Minecraft with KubeJS enabled. The Svelte tab is pending.
+Open [Recipes](src/lib/workspace/recipes/Recipes.svelte) with `?tab=recipes`. Visitors can search the recipe book, inspect saved recipes and browse the item inventory. **Grid** saves columns, rows and slot size to the current account. Each dimension can follow the available space automatically. Small screens use automatic sizing and leave desktop preferences intact.
+
+Choose **New recipe** or open a saved entry. The highlighted action above the inventory tells you what clicking an item will do. Click a slot to target it, click a selected ingredient again to clear it, or drag between slots to swap them. **Item ID** accepts namespaced items even before the first registry snapshot. **Use tag** accepts ingredient tags with or without a leading `#`.
+
+**Review** shows the exact ingredients and output, cooking options or removal conditions before saving. If another editor changes the book, **Resolve changes** offers to keep the draft against the latest entry with the same unique managed ID. Without a unique match, the draft can only be kept as a new entry. Both paths require another review and explicit save.
+
+### Minecraft Recipes API
+
+The workspace configuration includes the account’s `recipe_grid` so the inventory requests only the visible page of textures on first load. Opening **Grid** loads the full settings profile for revision-checked writes. If another session changed the account, **Reload settings** refreshes the grid independently of the recipe draft.
+
+The [workspace routes](../web_api/recipe_routes.py) use `/api/workspace/{node_name}/{app_name}/minecraft/recipes`. The node reports `supports_minecraft_recipes` for Minecraft with KubeJS enabled.
 
 - Visitors can `GET` the ordered `book.mutations`, `revision`, detected add-ons, unification mode and permissions. Use `can_edit` for add and replace, which require sudo and a linked Minecraft username. Deleting an entry requires sudo (`can_delete`).
 - `POST` one [edit](../apps/_recipe_models.py) with `expected_revision`. Use `action: "add"` with a mutation, `"replace"` with its original zero-based index and a mutation, or `"delete"` with just the index. A mutation of kind `"remove"` installs a KubeJS removal filter. Deleting that entry removes the filter.

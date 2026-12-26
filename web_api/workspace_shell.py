@@ -15,7 +15,7 @@ from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, Sett
 from apps._update_models import UpdateProgress
 from apps._sandbox_models import SevenDaysSandboxOptionsSnapshot
 from mod_web_theme import BadgeTone
-from user_preferences import AppSettingsPageSize, WorkspaceMode
+from user_preferences import AppSettingsPageSize, RecipeGridSettings, WorkspaceMode
 
 from .browser_contracts import BrowserIdentity
 
@@ -84,6 +84,7 @@ class WorkspaceSection(StrEnum):
     MAP = "map"
     SANDBOX = "sandbox"
     NAMES = "names"
+    RECIPES = "recipes"
     CHAT = "chat"
     SETTINGS = "settings"
 
@@ -98,6 +99,7 @@ class WorkspaceShell(WorkspaceModel):
     identity: BrowserIdentity
     mode: WorkspaceMode
     app_settings_page_size: AppSettingsPageSize
+    recipe_grid: RecipeGridSettings
     title: str
     scope: str
     game: str

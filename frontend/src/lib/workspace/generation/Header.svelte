@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from '../../Icon.svelte';
+  import { readNumber, showNumber } from '../number-input';
   import type { Draft } from './draft.svelte';
-  import { readNumber, showNumber, type State } from './model';
+  import type { State } from './model';
   let {
     draft,
     state,

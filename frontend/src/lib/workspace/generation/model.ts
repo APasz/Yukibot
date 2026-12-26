@@ -89,21 +89,6 @@ export function percent(value: number) {
   return Number((value * 100).toPrecision(15));
 }
 
-/** Leave partially typed numbers and explicit spellings of an implicit default intact. */
-export function showNumber(value: number | null, implicit?: number | null) {
-  return (input: HTMLInputElement) => {
-    const current = readNumber(input);
-    if (Object.is(current, value)) return;
-    if (input.matches(':focus') && (current ?? implicit) === (value ?? implicit)) return;
-    input.value = value !== null && Number.isFinite(value) ? String(value) : '';
-  };
-}
-
-/** Invalid, partially typed input must never become a request to reset the field. */
-export function readNumber(input: HTMLInputElement, divisor = 1): number | null {
-  return input.value === '' && !input.validity.badInput ? null : input.valueAsNumber / divisor;
-}
-
 /** A suggested increment must not make exact values between steps invalid. */
 export function stepNumber(
   event: KeyboardEvent & { currentTarget: HTMLInputElement },

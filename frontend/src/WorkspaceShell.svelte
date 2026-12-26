@@ -60,6 +60,7 @@
     mods: modsPanel,
     map: mapPanel,
     sandbox: sandboxPanel,
+    recipes: recipesPanel,
     names: namesPanel,
     settings: settingsPanel,
     generation: generationPanel,
@@ -212,6 +213,14 @@
         writeBlock={selectionPending ?? configPending ?? settingsBlock}
         bind:writing={writingSandbox}
       />
+    {/snippet}
+  </DeferredPanel>
+{/snippet}
+
+{#snippet recipesPanel(active: boolean, label: string)}
+  <DeferredPanel {active} {label} load={() => import('./lib/workspace/recipes/Recipes.svelte')}>
+    {#snippet children(Recipes)}
+      <Recipes {path} {active} {unavailable} {userId} initialGrid={initial.recipe_grid} />
     {/snippet}
   </DeferredPanel>
 {/snippet}
@@ -392,7 +401,7 @@
   {/if}
 
   {#if active}
-    <div class="sections">
+    <div class="sections" class:integrated={active === 'recipes'}>
       <Tabs {tabs} {active} onselect={selectTab} id="app" label="App sections" />
     </div>
     {#each tabs as tab (tab.id)}
@@ -559,6 +568,9 @@
     z-index: 4;
     background: var(--mod-card);
     margin-bottom: var(--layout-gap);
+  }
+  .sections.integrated {
+    margin-bottom: 0;
   }
   @media (max-width: 700px) {
     .app-workspace {

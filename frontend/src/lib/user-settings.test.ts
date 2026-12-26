@@ -7,6 +7,7 @@ import {
 } from './user-settings';
 
 const defaults: UserSettings = {
+  recipe_grid: { columns: null, rows: null, slot_size: null },
   appearance: {
     workspace_mode: 'auto',
     app_settings_page_size: 32,
@@ -114,6 +115,15 @@ describe('settings drafts', () => {
     const values = editedSettings();
     values.pinned_currencies.reverse();
     expect(settingsEqual(values, editedSettings())).toBe(false);
+  });
+
+  it('retains the recipe grid when resetting appearance', () => {
+    const values = structuredClone(defaults);
+    values.recipe_grid.slot_size = 42;
+    expect(settingsEqual(values, defaults)).toBe(false);
+    expect(resetSettingsSection(values, defaults, 'appearance').recipe_grid).toEqual(
+      values.recipe_grid,
+    );
   });
 
   it('compares unit precision, remembered sources and pin order independently of category order', () => {

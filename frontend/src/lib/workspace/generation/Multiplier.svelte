@@ -1,14 +1,7 @@
 <script lang="ts">
+  import { readNumber, showNumber } from '../number-input';
   import type { Draft } from './draft.svelte';
-  import {
-    controlError,
-    percent,
-    readNumber,
-    showNumber,
-    sliderPosition,
-    sliderValue,
-    stepNumber,
-  } from './model';
+  import { controlError, percent, sliderPosition, sliderValue, stepNumber } from './model';
 
   let { draft, id, field, label }: { draft: Draft; id: string; field: string; label: string } =
     $props();

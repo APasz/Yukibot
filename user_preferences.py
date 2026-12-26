@@ -171,6 +171,14 @@ class UnitConverterSettings(_UserSettingsModel):
         return tuple(sorted(categories, key=lambda item: item.category))
 
 
+class RecipeGridSettings(_UserSettingsModel):
+    """Preferred desktop inventory geometry. Unset dimensions follow the available space."""
+
+    columns: Annotated[int, Field(strict=True, ge=4, le=24)] | None = None
+    rows: Annotated[int, Field(strict=True, ge=2, le=14)] | None = None
+    slot_size: Annotated[int, Field(strict=True, ge=28, le=72)] | None = None
+
+
 class ModWebUserSettings(_UserSettingsModel):
     """Versioned preferences owned by one Discord user across mod-web nodes."""
 
@@ -181,6 +189,7 @@ class ModWebUserSettings(_UserSettingsModel):
     country: Country | None = None
     pinned_currencies: tuple[Currency, ...] = ()
     unit_converter: UnitConverterSettings = UnitConverterSettings()
+    recipe_grid: RecipeGridSettings = RecipeGridSettings()
 
     @field_validator("pinned_currencies")
     @classmethod

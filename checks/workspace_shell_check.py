@@ -34,7 +34,7 @@ from node_api.app_state import (
 from node_api.console import NodeConsoleStdoutSnapshot
 from node_api.service import NodeApiService
 from node_auth import NodeApiScope
-from user_preferences import ModWebUserSettings
+from user_preferences import ModWebUserSettings, RecipeGridSettings
 from web_api.browser_contracts import BrowserIdentity
 from web_api.update_routes import create_update_router
 from web_api.workspace_routes import create_workspace_router
@@ -242,6 +242,20 @@ def test_every_workspace_section_is_registered_once() -> None:
     assert Counter(tab.id for tab, _ in _TAB_RULES) == Counter(WorkspaceSection)
 
 
+def test_recipes_follow_kubejs_capability_and_read_access() -> None:
+    entry = NodeAppEntry(
+        name="mc_alpha", friendly="Alpha", node="erin", scope="minecraft", running=False, enabled=True,
+        supports_mods=True, supports_configs=True, supports_minecraft_recipes=True, supports_names=True,
+    )
+    for level in Power_Level:
+        tabs = [tab.id for tab in workspace_tabs(entry, level)]
+        assert (WorkspaceSection.RECIPES in tabs) == (level >= Power_Level.visitor)
+        if WorkspaceSection.RECIPES in tabs:
+            assert tabs[:2] == [WorkspaceSection.MODS, WorkspaceSection.RECIPES]
+    without = replace(entry, supports_minecraft_recipes=False)
+    assert all(tab.id != WorkspaceSection.RECIPES for tab in workspace_tabs(without, Power_Level.root))
+
+
 def test_generation_tab_requires_factorio_and_sudo() -> None:
     for scope in ("factorio", None, "satisfactory"):
         entry = NodeAppEntry(
@@ -342,12 +356,13 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
     )
     identity = BrowserIdentity(user_id="42", display_name="Tester", is_admin=False)
     command = {"action_key": "text", "value": "status"}
+    preferences = ModWebUserSettings(recipe_grid=RecipeGridSettings(columns=9, slot_size=38))
     acl = _workspace_acl(service)
     with (
         TestClient(app) as client,
         patch.object(ModWebAuthService, "enabled", True),
         patch.object(service._auth, "current_user", return_value=None) as current_user,
-        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
+        patch.object(service._backend, "user_settings_for", return_value=preferences),
         patch.object(service, "_remote_node_link", return_value=NODE),
         patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=entry)) as read,
         patch.object(service, "_remote_console_action_list_async", new=AsyncMock()) as listing,
@@ -371,6 +386,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
             return WorkspaceShell.model_validate_json(response.content)
 
         visitor = config()
+        assert visitor.recipe_grid == preferences.recipe_grid
         read.assert_awaited_once_with(NODE, "example", USER, properties_only=True)
         assert [tab.id for tab in visitor.tabs] == ["mods", "chat"]
         assert visitor.chat_url == "/mod-web/nodes/erin/chat/example"

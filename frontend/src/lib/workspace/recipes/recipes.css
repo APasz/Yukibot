@@ -1,0 +1,100 @@
+@font-face {
+  font-family: SideCraft;
+  src: url('../../../../../resources/artwork/minecraft/minecraft-regular.ttf') format('truetype');
+  font-display: swap;
+}
+.recipes {
+  container: bench / inline-size;
+  --control-height: 39px;
+  --rule: 1px solid var(--mod-border);
+  --slot: color-mix(in srgb, var(--mod-text) 6%, var(--mod-card-2));
+  --iron: color-mix(in srgb, var(--mod-text) 15%, var(--mod-card-2));
+  --rim: color-mix(in srgb, var(--mod-text) 32%, var(--mod-card-2));
+}
+.recipes .bar {
+  display: flex;
+  align-items: stretch;
+  min-height: var(--control-height);
+  background: var(--mod-card-2);
+  border-bottom: var(--rule);
+}
+.recipes footer.bar {
+  margin-top: auto;
+  border-bottom: 0;
+  border-top: var(--rule);
+}
+.recipes :where(.bar) :is(button, select) {
+  border: 0;
+  border-left: var(--rule);
+  min-height: calc(var(--control-height) - 1px);
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  gap: 6px;
+  white-space: nowrap;
+}
+.recipes .bar > button:first-child {
+  border-left: 0;
+}
+.recipes .bar button[aria-pressed='true'] {
+  background: var(--mod-accent-surface);
+  color: var(--mod-accent-text);
+  box-shadow: inset 0 2px var(--mod-accent);
+}
+.recipes .bar h2 {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 7px;
+  padding: 0 10px;
+  margin: 0;
+  font:
+    17px SideCraft,
+    monospace;
+  white-space: nowrap;
+}
+.recipes .bar h2 img,
+.recipes .book img {
+  width: 22px;
+  height: 22px;
+  image-rendering: pixelated;
+}
+.recipes .notice {
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.recipes code {
+  overflow-wrap: anywhere;
+}
+.recipes small {
+  font: 500 0.7rem var(--mod-font, system-ui);
+  color: var(--mod-muted);
+}
+.recipes .thumb {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
+.recipes .quantity {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font:
+    12px SideCraft,
+    monospace;
+  text-shadow:
+    1px 1px 0 #111,
+    -1px -1px 0 #111;
+  color: white;
+}
+@media (pointer: coarse) {
+  .recipes {
+    --control-height: 45px;
+  }
+}
+@container bench (width < 800px) {
+  .recipes :where(.bar) :is(button, select) {
+    padding-inline: 7px;
+  }
+}

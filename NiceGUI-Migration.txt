@@ -12,7 +12,7 @@ A. [x] 7D2D Sandbox tab with saved options and manual refresh. Move the Sandbox 
 B. [x] Satisfactory blueprint list, paired uploads and deletion.
 C. [x] Minecraft and 7D2D name editors. Include 7D2D downloads.
 D. [x] Factorio world generation, map exchange and running-world sync.
-E. [ ] Minecraft KubeJS recipe editor and item browser.
+E. [x] Minecraft KubeJS recipe editor and item browser.
 F. [ ] Factorio mod installation from links, dependency checks, versions and updates.
 G. [ ] Minecraft mod page search and individual and bulk launcher metadata updates.
 H. [ ] GMod Workshop collections, automatic updates and client content.

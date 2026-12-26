@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from apps._generation_models import GenerationPreview, GenerationState, PreviewSource
     from apps._mod_workspace import ModCatalogue
     from apps._names import NameGroupEntry
+    from apps._recipe_models import RecipeEdit
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
@@ -968,6 +969,340 @@ def test_names_download_only_and_read_only(workspace_preview: str, page: Page) -
     expect(panel.get_by_label("Name groups")).to_have_count(0)
     expect(panel.get_by_role("button", name="Save group")).to_have_count(0)
     expect(link).to_have_count(0)
+
+
+_RECIPES_PATH = "**/minecraft/recipes"
+
+
+def _recipe_edit(body: object) -> RecipeEdit:
+    from pydantic import TypeAdapter
+
+    from apps._recipe_models import RecipeEdit
+
+    return TypeAdapter(RecipeEdit).validate_python(body)
+
+
+def _confirm_recipe_save(page: Page) -> RecipeEdit:
+    with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/recipes")) as posted:
+        page.get_by_role("dialog").get_by_role("button", name="Save recipe").click()
+    return _recipe_edit(posted.value.post_data_json)
+
+
+def _open_recipes(workspace_preview: str, page: Page, *, editable: bool = True, registry: bool = True) -> Locator:
+    from hashlib import sha256
+
+    from apps._recipe_models import ItemRegistry, RecipeState
+    from apps.minecraft.recipes import _apply
+    from user_preferences import ModWebUserSettings, user_settings_revision
+    from web_api.user_settings_models import UserSettingsProfile
+    from web_api.workspace_shell import WorkspaceShell
+
+    settings = ModWebUserSettings()
+    profile = UserSettingsProfile(values=settings, revision=user_settings_revision(42, settings))
+
+    def workspace_config(route: Route) -> None:
+        response = route.fetch()
+        config = WorkspaceShell.model_validate_json(response.body())
+        updated = config.model_copy(update={"recipe_grid": profile.values.recipe_grid})
+        route.fulfill(response=response, json=updated.model_dump(mode="json"))
+
+    def save_grid(route: Route) -> None:
+        nonlocal profile
+        submitted = UserSettingsProfile.model_validate(route.request.post_data_json)
+        if submitted.revision != profile.revision:
+            route.fulfill(status=409)
+            return
+        values = submitted.values
+        profile = UserSettingsProfile(values=values, revision=user_settings_revision(42, values))
+        route.fulfill(json={"profile": profile.model_dump(mode="json"), "changed": True})
+
+    page.route("**/api/workspace/*/*/config", workspace_config)
+    page.route("**/api/user-settings/config", lambda route: route.fulfill(json={
+        "identity": {"user_id": "42"}, "profile": profile.model_dump(mode="json"),
+    }))
+    page.route("**/api/user-settings", save_grid)
+    state = RecipeState.model_validate({
+        "app_name": "minecraft", "revision": "a" * 64, "can_edit": editable, "can_delete": editable,
+        "addons": [], "unification_mode": "disabled",
+        "book": {"schema_version": 1, "mutations": [{
+            "kind": "shapeless", "id": "yukibot:alex/crystal",
+            "output": {"item": "ae2:certus_quartz_crystal", "count": 1},
+            "ingredients": [
+                {"kind": "item", "id": "minecraft:redstone", "count": 2},
+                {"kind": "item", "id": "minecraft:quartz", "count": 1},
+            ],
+        }]},
+    })
+    snapshot = ItemRegistry(
+        schema_version=1, block_item_ids=("minecraft:stone",),
+        item_ids=("ae2:certus_quartz_crystal", "minecraft:quartz", "minecraft:redstone", "minecraft:stone",
+                  *(f"yuki:fixture_{i}" for i in range(300))),
+    )
+
+    def recipes(route: Route) -> None:
+        nonlocal state
+        if route.request.method == "POST":
+            edit = _recipe_edit(route.request.post_data_json)
+            assert edit.expected_revision == state.revision
+            assert editable
+            book = _apply(state.book, edit, "alex")
+            state = state.model_copy(update={"book": book, "revision": sha256(book.model_dump_json().encode()).hexdigest()})
+        route.fulfill(json=state.model_dump(mode="json"))
+
+    page.route(_RECIPES_PATH, recipes)
+    page.route(_RECIPES_PATH + "/items", lambda route: route.fulfill(json={
+        "app_name": "minecraft", "snapshot": snapshot.model_dump(mode="json") if registry else None,
+    }))
+    sprite = (Path(__file__).resolve().parents[1] / "resources/artwork/minecraft/chest.png").read_bytes()
+    page.route(_RECIPES_PATH + "/item-icon?*", lambda route: route.fulfill(body=sprite, content_type="image/png"))
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=recipes")
+    return page.get_by_role("tabpanel", name="Recipes")
+
+
+def test_recipe_inventory_and_grid_preferences(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 1024, "height": 880})
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    panel = _open_recipes(workspace_preview, page)
+    tiles = panel.locator("button.tile")
+    expect(tiles.first).to_be_visible()
+    assert not any(url.endswith("/user-settings/config") for url in requests)
+    panel.get_by_role("button", name="Grid settings").click()
+    panel.get_by_label("Columns").select_option("8")
+    panel.get_by_label("Rows").select_option("5")
+    panel.get_by_label("Slot size").select_option("40")
+    expect(panel.get_by_role("status").filter(has_text="8 × 5 · 40 px")).to_be_visible()
+    expect(tiles).to_have_count(40)
+    page.reload()
+    expect(tiles).to_have_count(40)
+    assert sum(url.endswith("/user-settings/config") for url in requests) == 1
+    panel.get_by_role("button", name="Next items").click()
+    expect(tiles.first).to_have_attribute("aria-label", re.compile("^yuki:fixture_"))
+    panel.get_by_role("button", name="Blocks", exact=True).click()
+    expect(tiles).to_have_count(1)
+    tiles.first.click()
+    expect(panel.get_by_role("button", name="Slot 4 · minecraft:stone")).to_be_visible()
+    panel.get_by_role("button", name="Set output").click()
+    tiles.first.click()
+    expect(panel.get_by_role("button", name="Output · minecraft:stone")).to_be_visible()
+    panel.get_by_role("button", name="Review").click()
+    expect(page.get_by_role("dialog")).to_contain_text("yukibot:alex/crystal")
+    page.get_by_role("button", name="Cancel").click()
+    for width in (768, 390, 320):
+        page.set_viewport_size({"width": width, "height": 1100})
+        expect(panel.get_by_role("button", name="Grid settings")).to_have_count(int(width == 768))
+        page.wait_for_function("document.documentElement.scrollWidth <= window.innerWidth", timeout=2000)
+    page.set_viewport_size({"width": 1024, "height": 880})
+    panel.get_by_role("button", name="All", exact=True).click()
+    expect(tiles).to_have_count(40)
+
+
+def test_recipe_grid_conflict_does_not_clobber_account_or_draft(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    panel = _open_recipes(workspace_preview, page)
+    panel.get_by_role("button", name="Increase output quantity").click()
+    panel.get_by_role("button", name="Grid settings").click()
+    columns = panel.get_by_label("Columns")
+    page.route("**/api/user-settings", lambda route: route.fulfill(status=409), times=1)
+    columns.select_option("7")
+    expect(columns).to_be_disabled()
+    panel.get_by_role("button", name="Reload settings").click()
+    expect(columns).to_have_value("")
+    expect(columns).to_be_enabled()
+    expect(panel.locator(".status")).to_have_text("Unsaved")
+    expect(panel.get_by_role("button", name="Review")).to_be_enabled()
+
+
+def test_recipe_registry_refresh_retries_failed_icons(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    panel = _open_recipes(workspace_preview, page)
+    page.route(_RECIPES_PATH + "/item-icon?*fixture_299", lambda route: route.fulfill(status=503), times=1)
+    panel.get_by_label("Search items").fill("fixture 299")
+    tile = panel.get_by_role("button", name="yuki:fixture_299", exact=True)
+    expect(tile.locator("svg")).to_be_visible()
+    panel.get_by_label("Refresh items").click()
+    expect(tile.locator("img")).to_be_visible()
+
+
+def test_recipe_auto_grid_keeps_visible_items_when_adding_ingredients(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 1024, "height": 980})
+    panel = _open_recipes(workspace_preview, page)
+    tiles = panel.locator("button.tile")
+    panel.get_by_label("Next items").click()
+    expect(tiles.first).to_have_attribute("aria-label", re.compile("^yuki:fixture_"))
+    first = tiles.first.get_attribute("aria-label")
+    assert first
+    before = tiles.count()
+    tiles.first.click()
+    page.wait_for_function(
+        "count => document.querySelectorAll('#app-recipes-panel button.tile').length > count", arg=before,
+    )
+    expect(tiles.first).to_have_attribute("aria-label", first)
+    expect(tiles.first).to_contain_text("1")
+    panel.get_by_label("Previous items").click()
+    expect(tiles.first).to_have_attribute("aria-label", "ae2:certus_quartz_crystal")
+
+
+def test_recipe_read_only_book_and_inventory(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 390, "height": 850})
+    panel = _open_recipes(workspace_preview, page, editable=False)
+    expect(panel.get_by_label("Recipe type")).to_be_disabled()
+    expect(panel.get_by_role("button", name="New recipe")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Delete recipe")).to_have_count(0)
+    panel.get_by_role("button", name="Recipe book").first.click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("searchbox").fill("crystal")
+    dialog.get_by_role("button", name="Certus Quartz Crystal").click()
+    panel.get_by_role("searchbox").fill("stone")
+    expect(panel.locator("button.tile")).to_have_count(2)
+    panel.get_by_role("button", name="minecraft:stone", exact=True).click()
+    expect(panel.locator(".inspector code")).to_be_visible()
+    expect(panel.locator(".inspector code")).to_have_text("minecraft:stone")
+    expect(panel.get_by_role("button", name="Review")).to_have_count(0)
+    panel.get_by_role("button", name="Details").click()
+    expect(dialog).to_contain_text("yukibot:alex/crystal")
+    expect(dialog.get_by_role("button", name="Save recipe")).to_have_count(0)
+
+
+def test_recipe_edit_across_tabs_and_delete(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._recipe_models import CookingRecipe
+
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    panel = _open_recipes(workspace_preview, page)
+    kind = panel.get_by_label("Recipe type")
+    kind.select_option("shaped")
+    panel.get_by_role("button", name="Slot 3").drag_to(panel.get_by_role("button", name="Slot 7"))
+    expect(panel.get_by_role("button", name="Slot 7 · minecraft:quartz")).to_be_visible()
+    kind.select_option("smelting")
+    experience = panel.get_by_label("Experience")
+    experience.press_sequentially("-.35")
+    expect(experience).to_have_value("-.35")
+    review = panel.get_by_role("button", name="Review")
+    expect(review).to_be_disabled()
+    experience.fill("")
+    experience.press_sequentially("0.25")
+    ticks = panel.get_by_label("Time in ticks")
+    ticks.press_sequentially("1e")
+    expect(review).to_be_disabled()
+    ticks.fill("0")
+    page.get_by_role("tab", name="Settings", exact=True).click()
+    page.get_by_role("tab", name="Recipes", exact=True).click()
+    expect(panel.get_by_label("Experience")).to_have_value("0.25")
+    panel.get_by_role("button", name="Review").click()
+    dialog = page.get_by_role("dialog")
+    edit = _confirm_recipe_save(page)
+    assert edit.action == "replace" and edit.index == 0
+    assert isinstance(edit.mutation, CookingRecipe) and edit.mutation.cooking_time_ticks == 0
+    assert edit.mutation.experience == 0.25 and "id" not in edit.mutation.model_fields_set
+    expect(panel.locator(".status")).to_have_text("Saved")
+    panel.get_by_role("button", name="Delete recipe").click()
+    expect(dialog).to_contain_text("yukibot:alex/crystal")
+    dialog.get_by_role("button", name="Delete recipe").click()
+    expect(panel.locator(".status")).to_have_text("New recipe")
+    kind.select_option("remove")
+    panel.get_by_label("Recipe ID", exact=True).fill("minecraft:stick")
+    panel.get_by_role("button", name="Review").click()
+    expect(dialog).to_contain_text("minecraft:stick")
+    dialog.get_by_role("button", name="Save recipe").click()
+    expect(panel.locator(".status")).to_have_text("Saved")
+    expect(panel.get_by_label("Recipe ID", exact=True)).to_have_value("minecraft:stick")
+    assert not errors
+
+
+@pytest.mark.parametrize("status", [400, 403])
+def test_recipe_refresh_follows_managed_id_and_rechecks_permissions(
+    workspace_preview: str, page: Page, status: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    from apps._recipe_models import RecipeState
+
+    panel = _open_recipes(workspace_preview, page)
+    panel.get_by_role("button", name="Increase output quantity").click()
+    latest = RecipeState.model_validate({
+        "app_name": "minecraft", "revision": "b" * 64, "can_edit": True, "can_delete": True,
+        "addons": [], "unification_mode": "disabled", "book": {"schema_version": 1, "mutations": [
+            {"kind": "remove", "filter": {"mod": "fixture"}},
+            {"kind": "remove", "id": "yukibot:alex/crystal", "filter": {"mod": "ae2"}},
+        ]},
+    })
+
+    def changed(route: Route) -> None:
+        if route.request.method == "POST":
+            route.fulfill(status=status, json={"detail": "Username unlinked" if status == 400 else "No longer sudo"})
+        else:
+            route.fulfill(json=latest.model_dump(mode="json"))
+
+    page.route(_RECIPES_PATH, changed)
+    panel.get_by_role("button", name="Refresh recipe book").click()
+    panel.get_by_role("button", name="Resolve changes").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text("yukibot:alex/crystal")
+    dialog.get_by_role("button", name="Keep draft").click()
+    panel.get_by_role("button", name="Review").click()
+    latest = latest.model_copy(update={"can_edit": False, "can_delete": status == 400})
+    edit = _confirm_recipe_save(page)
+    assert edit.action == "replace" and edit.index == 1 and edit.expected_revision == "b" * 64
+    assert edit.mutation.kind == "shapeless" and edit.mutation.output.count == 2
+    expect(panel.get_by_role("button", name="New recipe")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Delete recipe")).to_have_count(int(status == 400))
+    expect(panel.get_by_label("Recipe type", exact=True)).to_be_disabled()
+
+
+def test_recipe_manual_entry_and_revision_conflict(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    panel = _open_recipes(workspace_preview, page, registry=False)
+    expect(panel).to_contain_text("No registry snapshot")
+    panel.get_by_role("button", name="New recipe").click()
+    page.get_by_role("tab", name="Settings", exact=True).click()
+    page.get_by_role("tab", name="Recipes", exact=True).click()
+    expect(panel.get_by_label("Recipe type")).to_be_enabled()
+    expect(panel.locator(".status")).to_have_text("New recipe")
+    panel.get_by_role("button", name="Item ID").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("textbox").fill("extra:ingot")
+    dialog.get_by_role("button", name="Set output").click()
+    panel.get_by_role("button", name="Use tag").click()
+    dialog.get_by_role("textbox").fill("forge:ingots/iron")
+    dialog.get_by_role("button", name="Use tag").click()
+    panel.get_by_role("button", name="Review").click()
+
+    def changed(route: Route) -> None:
+        if route.request.method == "POST":
+            route.fulfill(status=412, json={"detail": "Book changed"})
+        else:
+            route.fulfill(json={
+                "app_name": "minecraft", "revision": "b" * 64, "can_edit": True, "can_delete": True,
+                "addons": [], "unification_mode": "disabled", "book": {"schema_version": 1, "mutations": []},
+            })
+
+    page.route(_RECIPES_PATH, changed)
+    assert _confirm_recipe_save(page).model_dump(mode="json", exclude_unset=True) == {
+        "action": "add", "expected_revision": "a" * 64,
+        "mutation": {"kind": "shapeless", "output": {"item": "extra:ingot", "count": 1},
+                     "ingredients": [{"kind": "tag", "id": "forge:ingots/iron", "count": 1}]},
+    }
+    expect(panel.get_by_role("alert")).to_contain_text("book changed")
+    expect(panel.get_by_role("button", name="Review")).to_be_disabled()
+    expect(panel).to_contain_text("extra:ingot")
+    panel.get_by_role("button", name="Resolve changes").click()
+    dialog.get_by_role("button", name="Keep as new").click()
+    expect(panel.get_by_role("button", name="Review")).to_be_enabled()
+    panel.get_by_role("button", name="Discard").click()
+    dialog.get_by_role("button", name="Discard changes").click()
+    expect(panel).not_to_contain_text("extra:ingot")
 
 
 _GENERATION_PATH = "**/factorio/generation"
@@ -5394,7 +5729,9 @@ def _serve_preview(port: int) -> None:
     with TemporaryDirectory() as map_root:
         properties = settings_node.build_property_entry(workspace_map_app(Path(map_root)))
         outdoor = replace(properties, name="outdoor", node=node.node_name, supports_names=True)
-    minecraft = replace(editable, name="minecraft", scope="minecraft", supports_names=True)
+    minecraft = replace(
+        editable, name="minecraft", scope="minecraft", supports_names=True, supports_minecraft_recipes=True,
+    )
     ets = replace(entry, name="ets", scope="ets")
     factory = replace(
         editable, name="factory", scope="satisfactory", friendly="Prime",

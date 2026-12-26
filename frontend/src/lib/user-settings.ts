@@ -43,11 +43,21 @@ function sameUnitSettings(
   );
 }
 
+export function sameRecipeGrid(
+  left: UserSettings['recipe_grid'],
+  right: UserSettings['recipe_grid'],
+) {
+  return (
+    left.columns === right.columns && left.rows === right.rows && left.slot_size === right.slot_size
+  );
+}
+
 export function settingsEqual(left: UserSettings, right: UserSettings): boolean {
   return (
     left.country === right.country &&
     samePins(left.pinned_currencies, right.pinned_currencies) &&
     sameUnitSettings(left.unit_converter, right.unit_converter) &&
+    sameRecipeGrid(left.recipe_grid, right.recipe_grid) &&
     left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&
     left.timestamp.timezone_name === right.timestamp.timezone_name &&
     left.timestamp.style === right.timestamp.style &&

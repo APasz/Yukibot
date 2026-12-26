@@ -4991,6 +4991,8 @@ export interface components {
              *     }
              */
             unit_converter: components["schemas"]["UnitConverterSettings-Input"];
+            /** @default {} */
+            recipe_grid: components["schemas"]["RecipeGridSettings-Input"];
         };
         /**
          * ModWebUserSettings
@@ -5042,6 +5044,8 @@ export interface components {
              *     }
              */
             unit_converter: components["schemas"]["UnitConverterSettings-Output"];
+            /** @default {} */
+            recipe_grid: components["schemas"]["RecipeGridSettings-Output"];
         };
         /** MonitorAction */
         MonitorAction: {
@@ -6524,6 +6528,30 @@ export interface components {
             /** Mutations */
             mutations: components["schemas"]["RecipeMutation"][];
         };
+        /**
+         * RecipeGridSettings
+         * @description Preferred desktop inventory geometry. Unset dimensions follow the available space.
+         */
+        "RecipeGridSettings-Input": {
+            /** Columns */
+            columns?: number | null;
+            /** Rows */
+            rows?: number | null;
+            /** Slot Size */
+            slot_size?: number | null;
+        };
+        /**
+         * RecipeGridSettings
+         * @description Preferred desktop inventory geometry. Unset dimensions follow the available space.
+         */
+        "RecipeGridSettings-Output": {
+            /** Columns */
+            columns: number | null;
+            /** Rows */
+            rows: number | null;
+            /** Slot Size */
+            slot_size: number | null;
+        };
         /** RecipeIngredient */
         RecipeIngredient: {
             /**
@@ -7941,12 +7969,13 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "generation" | "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "names" | "chat" | "settings";
+        WorkspaceSection: "generation" | "mods" | "saves" | "blueprints" | "configs" | "console" | "map" | "sandbox" | "names" | "recipes" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];
             mode: components["schemas"]["WorkspaceMode"];
             app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
+            recipe_grid: components["schemas"]["RecipeGridSettings-Output"];
             /** Title */
             title: string;
             /** Scope */

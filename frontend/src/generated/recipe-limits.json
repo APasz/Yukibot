@@ -1,0 +1,19 @@
+{
+  "side": 3,
+  "capacity": 9,
+  "maxStack": 64,
+  "grid": {
+    "columns": {
+      "minimum": 4,
+      "maximum": 24
+    },
+    "rows": {
+      "minimum": 2,
+      "maximum": 14
+    },
+    "slot_size": {
+      "minimum": 28,
+      "maximum": 72
+    }
+  }
+}

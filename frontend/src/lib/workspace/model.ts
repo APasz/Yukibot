@@ -12,6 +12,7 @@ export const tabIcons = {
   mods: 'package',
   map: 'map',
   sandbox: 'gamepad',
+  recipes: 'crafting',
   names: 'tag',
   settings: 'settings',
   generation: 'globe',
