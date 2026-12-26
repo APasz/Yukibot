@@ -681,3 +681,28 @@ def test_hiding_the_page_cancels_an_inflight_status_request(
             assert requests == 2 and not errors
         finally:
             browser.close()
+
+
+def test_root_signin_returns_to_private_chat_preview(browser_server: BrowserFixture) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    base_url, service = browser_server
+    service._auth._config = replace(service._auth._config, bypass_enabled=True)
+    destination = "/mod-web/dev/chat"
+    with (
+        patch.object(config, "INDEV", True),
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")) as browser,
+    ):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(base_url + destination)
+        sign_in = page.get_by_role("button", name="Sign in Root", exact=True)
+        expect(sign_in).to_be_visible()
+        assert parse_qs(urlsplit(page.url).query)["next_path"] == [destination]
+        expect(page.get_by_role("link", name="Dev Previews")).to_have_count(0)
+        sign_in.click()
+        expect(page).to_have_url(base_url + destination)
+        expect(page.locator(".chat-message")).to_have_count(1)
+        page.get_by_role("link", name="Dev Previews").click()
+        expect(page.get_by_role("link", name="Chat preview")).to_have_attribute("href", destination)

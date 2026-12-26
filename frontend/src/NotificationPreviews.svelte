@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
+  import PreviewHeader from './lib/PreviewHeader.svelte';
+  import { DEV_PREVIEWS_PATH } from './lib/pages';
   import Dialog from './lib/Dialog.svelte';
   import {
     NotificationCenter,
@@ -103,7 +105,7 @@
                 kind: 'link',
                 id: 'preview.docs',
                 label: 'Preview hub',
-                url: '/mod-web/dev/previews',
+                url: DEV_PREVIEWS_PATH,
                 new_tab: false,
               },
             ]
@@ -169,15 +171,11 @@
   }
 </script>
 
-<svelte:head><title>Notification Previews · Yukibot</title></svelte:head>
 <AppShell identity={null} notificationCenter={center}>
-  <header class="page-hero">
-    <h1>Notification Previews</h1>
-    <p class="hero-description">
-      Exercise the Svelte notification core with local sample data. No application events or jobs
-      are connected.
-    </p>
-  </header>
+  <PreviewHeader
+    title="Notification Previews"
+    description="Test toast messages, actions and progress with local sample data."
+  />
   <section class="panel" aria-labelledby="message-title">
     <div class="panel-heading"><h2 id="message-title">Messages</h2></div>
     <div class="control-grid">
@@ -305,10 +303,6 @@
       History survives reloads in this tab; archived notifications do not reappear as toasts.
     </p>
   </section>
-  <div class="actions">
-    <a class="text-button" href="/mod-web/dev/previews">Back to Dev Previews</a>
-    <a class="text-button" href="/mod-web/dev/toasts">Legacy NiceGUI toast controls</a>
-  </div>
 </AppShell>
 {#if modal}
   <Dialog
@@ -344,9 +338,5 @@
   }
   .wide {
     grid-column: 1 / -1;
-  }
-  .text-button {
-    font-size: 0.8rem;
-    text-decoration: underline;
   }
 </style>

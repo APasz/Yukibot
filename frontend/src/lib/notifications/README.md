@@ -90,4 +90,4 @@ Python owns the contracts in `web_api/notification_models.py`. `pnpm api:generat
 
 There is no live notification endpoint, stream, or backend bus yet. Future adapters own authentication, account routing, reconnects, and source-specific cancellation. The receiver's owner check supplements transport authorisation.
 
-In development, `/mod-web/dev/notifications` exercises messages, operations, grouping, queues, actions, modal layering, simulated backend events, and history. The legacy NiceGUI controls remain linked separately.
+In `INDEV`, root users can open **Utilities → Dev Previews → Toast previews** to test messages, operations, grouping, queues, actions, modal layering, simulated backend events and history. Legacy toast URLs redirect to `/mod-web/dev/notifications`.

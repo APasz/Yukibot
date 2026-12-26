@@ -17,6 +17,7 @@ describe('standalone page routing', () => {
     ['/mod-web/frontend/', '?page=home', 'home'],
     ['/mod-web/dev/previews', '', 'dev-previews'],
     ['/mod-web/dev/notifications', '', 'notification-preview'],
+    ['/mod-web/dev/chat', '', 'chat-preview'],
     ['/mod-web/dev/inline-previews', '?scenario=aliases-conflict', 'previews'],
     ['/mod-web/dev/error/access-denied', '', 'status'],
     ['/mod-web/frontend/', '?page=previews', 'network'],

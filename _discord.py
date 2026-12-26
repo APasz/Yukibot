@@ -2585,23 +2585,6 @@ class DC_Relay(metaclass=Singleton):
             reply_to_event_id=reply_to_event_id,
         )
 
-    async def publish_chat_event(self, *, event: ChatEvent) -> ChatEvent:
-        relay_loop = cast(asyncio.AbstractEventLoop | None, getattr(self, "_relay_loop", None))
-        current_loop = asyncio.get_running_loop()
-        if relay_loop is not None and relay_loop is not current_loop:
-            if relay_loop.is_closed():
-                raise RuntimeError("Discord relay event loop is closed.")
-            future = asyncio.run_coroutine_threadsafe(
-                self._publish_chat_event_on_loop(event=event),
-                relay_loop,
-            )
-            return await asyncio.wrap_future(future)
-        return await self._publish_chat_event_on_loop(event=event)
-
-    async def _publish_chat_event_on_loop(self, *, event: ChatEvent) -> ChatEvent:
-        await self._deliver_chat_event(event, fallback_app=self._chat_apps.get(event.room_id))
-        return event
-
     async def _publish_web_chat_on_loop(
         self,
         *,

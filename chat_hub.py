@@ -9,6 +9,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from chat_contracts import (
+    ChatAuthorKind as ChatAuthorKind,
+    ChatEndpointKind as ChatEndpointKind,
+    ChatReferenceKind as ChatReferenceKind,
+)
 from config import Singleton
 from relay_notices import (
     RelayNotice,
@@ -53,27 +58,6 @@ def _optional_text(value: object, key: str) -> str | None:
         raise ValueError(f"{key} is invalid.")
     text = value.strip()
     return text or None
-
-
-class ChatEndpointKind(StrEnum):
-    APP = "app"
-    DISCORD_CHANNEL = "discord_channel"
-    DISCORD_TTS = "discord_tts"
-    WEB_SESSION = "web_session"
-    SYSTEM = "system"
-
-
-class ChatAuthorKind(StrEnum):
-    DISCORD_USER = "discord_user"
-    GAME_PLAYER = "game_player"
-    WEB_USER = "web_user"
-    SYSTEM = "system"
-
-
-class ChatReferenceKind(StrEnum):
-    NONE = "none"
-    REPLY = "reply"
-    FORWARD = "forward"
 
 
 class ChatMediaProvider(StrEnum):

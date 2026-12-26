@@ -14,6 +14,7 @@ const pageLoaders = {
   'dev-previews': () => import('./DevPreviews.svelte'),
   status: () => import('./ErrorPage.svelte'),
   'notification-preview': () => import('./NotificationPreviews.svelte'),
+  'chat-preview': () => import('./ChatPreview.svelte'),
   about: () => import('./About.svelte'),
   aliases: () => import('./Aliases.svelte'),
   installer: () => import('./AppInstaller.svelte'),

@@ -294,6 +294,48 @@
         }
       }
     },
+    "/api/dev/chat": {
+      "post": {
+        "summary": "Preview Chat",
+        "operationId": "preview_chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatPreviewConversation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChatPreviewResult"
+                  },
+                  "type": "array",
+                  "title": "Response Preview Chat"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/aliases/config": {
       "get": {
         "tags": [
@@ -8480,6 +8522,16 @@
         ],
         "title": "AppInstallProfile"
       },
+      "AppLifecycleState": {
+        "type": "string",
+        "enum": [
+          "started",
+          "stopped",
+          "unexpected_stop",
+          "crashed"
+        ],
+        "title": "AppLifecycleState"
+      },
       "AppModCapabilities": {
         "properties": {
           "mode": {
@@ -9398,6 +9450,15 @@
         ],
         "title": "BlueprintSelection"
       },
+      "BotLifecycleStage": {
+        "type": "string",
+        "enum": [
+          "started",
+          "stopping",
+          "error"
+        ],
+        "title": "BotLifecycleStage"
+      },
       "BrowserDeployment": {
         "properties": {
           "revision": {
@@ -9562,7 +9623,8 @@
           "straighten",
           "badge",
           "info",
-          "logout"
+          "logout",
+          "terminal"
         ]
       },
       "BrowserUtilityLink": {
@@ -9695,6 +9757,16 @@
         ],
         "title": "ChatAsset"
       },
+      "ChatAuthorKind": {
+        "type": "string",
+        "enum": [
+          "discord_user",
+          "game_player",
+          "web_user",
+          "system"
+        ],
+        "title": "ChatAuthorKind"
+      },
       "ChatBadge": {
         "properties": {
           "text": {
@@ -9802,6 +9874,31 @@
         ],
         "title": "ChatConfiguration"
       },
+      "ChatEndpointKind": {
+        "type": "string",
+        "enum": [
+          "app",
+          "discord_channel",
+          "discord_tts",
+          "web_session",
+          "system"
+        ],
+        "title": "ChatEndpointKind"
+      },
+      "ChatGrouping": {
+        "type": "string",
+        "enum": [
+          "first",
+          "notice",
+          "embed",
+          "system",
+          "author",
+          "source",
+          "time",
+          "grouped"
+        ],
+        "title": "ChatGrouping"
+      },
       "ChatMediaPreviewKind": {
         "type": "string",
         "enum": [
@@ -9901,6 +9998,241 @@
           "group_with_previous"
         ],
         "title": "ChatMessage"
+      },
+      "ChatPreview": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9-]+$",
+            "title": "Id"
+          },
+          "timestamp": {
+            "type": "integer",
+            "maximum": 253402300799.0,
+            "minimum": 0.0,
+            "title": "Timestamp"
+          },
+          "app_name": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "App Name"
+          },
+          "app_color": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "title": "App Color"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ChatEndpointKind"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/ChatAuthorKind"
+          },
+          "author": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Author"
+          },
+          "author_color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Color"
+          },
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Url"
+          },
+          "link_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Label"
+          },
+          "attachment_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Url"
+          },
+          "attachment_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Name"
+          },
+          "body": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PreviewText"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewEmbed"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewSession"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewDeath"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewProgress"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewGameEvent"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewApp"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewMaintenance"
+              },
+              {
+                "$ref": "#/components/schemas/PreviewBot"
+              }
+            ],
+            "title": "Body",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "app": "#/components/schemas/PreviewApp",
+                "bot": "#/components/schemas/PreviewBot",
+                "death": "#/components/schemas/PreviewDeath",
+                "embed": "#/components/schemas/PreviewEmbed",
+                "event": "#/components/schemas/PreviewGameEvent",
+                "maintenance": "#/components/schemas/PreviewMaintenance",
+                "progress": "#/components/schemas/PreviewProgress",
+                "session": "#/components/schemas/PreviewSession",
+                "text": "#/components/schemas/PreviewText"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "timestamp",
+          "app_name",
+          "app_color",
+          "source",
+          "author_kind",
+          "author",
+          "body"
+        ],
+        "title": "ChatPreview",
+        "description": "Construct an isolated event. The caller cannot supply a relay destination."
+      },
+      "ChatPreviewConversation": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ChatPreview"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Events"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "title": "ChatPreviewConversation"
+      },
+      "ChatPreviewResult": {
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/ChatMessage"
+          },
+          "grouping": {
+            "$ref": "#/components/schemas/ChatGrouping"
+          },
+          "event_json": {
+            "type": "string",
+            "title": "Event Json"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message",
+          "grouping",
+          "event_json"
+        ],
+        "title": "ChatPreviewResult"
       },
       "ChatReference": {
         "properties": {
@@ -10016,8 +10348,7 @@
           "system",
           "game",
           "discord",
-          "web",
-          "unknown"
+          "web"
         ]
       },
       "ClientPackConfig": {
@@ -11256,6 +11587,11 @@
             "type": "string",
             "title": "Toast Previews Href",
             "default": "/mod-web/dev/notifications"
+          },
+          "chat_previews_href": {
+            "type": "string",
+            "title": "Chat Previews Href",
+            "default": "/mod-web/dev/chat"
           }
         },
         "type": "object",
@@ -11617,12 +11953,12 @@
             "type": "string",
             "title": "Url"
           },
-          "page": {
-            "$ref": "#/components/schemas/StatusPageConfiguration"
-          },
           "kind": {
             "type": "string",
-            "const": "status",
+            "enum": [
+              "status",
+              "http"
+            ],
             "title": "Kind",
             "default": "status"
           }
@@ -11630,8 +11966,7 @@
         "type": "object",
         "required": [
           "label",
-          "url",
-          "page"
+          "url"
         ],
         "title": "ErrorPagePreview"
       },
@@ -11651,6 +11986,7 @@
           "propertyName": "kind",
           "mapping": {
             "frontend": "#/components/schemas/FrontendFailurePreview",
+            "http": "#/components/schemas/ErrorPagePreview",
             "signin": "#/components/schemas/SignInPagePreview",
             "status": "#/components/schemas/ErrorPagePreview"
           }
@@ -12424,6 +12760,27 @@
           "phase"
         ],
         "title": "FrontendFailurePreview"
+      },
+      "GameDeathKind": {
+        "type": "string",
+        "enum": [
+          "pve",
+          "pvp",
+          "unknown"
+        ],
+        "title": "GameDeathKind"
+      },
+      "GameProgressKind": {
+        "type": "string",
+        "enum": [
+          "advancement",
+          "goal",
+          "challenge",
+          "achievement",
+          "research",
+          "generic"
+        ],
+        "title": "GameProgressKind"
       },
       "GenerationApply": {
         "properties": {
@@ -14502,6 +14859,15 @@
           "Updates"
         ],
         "title": "LogSource"
+      },
+      "MaintenanceStage": {
+        "type": "string",
+        "enum": [
+          "warning",
+          "executing",
+          "completed"
+        ],
+        "title": "MaintenanceStage"
       },
       "MapAnnotation": {
         "properties": {
@@ -21773,6 +22139,343 @@
         ],
         "title": "PlayerProfile"
       },
+      "PlayerSessionAction": {
+        "type": "string",
+        "enum": [
+          "joined",
+          "left"
+        ],
+        "title": "PlayerSessionAction"
+      },
+      "PreviewApp": {
+        "properties": {
+          "with_embed": {
+            "type": "boolean",
+            "title": "With Embed",
+            "default": true
+          },
+          "kind": {
+            "type": "string",
+            "const": "app",
+            "title": "Kind"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppLifecycleState"
+          },
+          "uptime": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "state"
+        ],
+        "title": "PreviewApp"
+      },
+      "PreviewBot": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "bot",
+            "title": "Kind"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/BotLifecycleStage"
+          },
+          "debug": {
+            "type": "boolean",
+            "title": "Debug"
+          },
+          "uptime": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "stage",
+          "debug"
+        ],
+        "title": "PreviewBot"
+      },
+      "PreviewDeath": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "death",
+            "title": "Kind"
+          },
+          "cause": {
+            "$ref": "#/components/schemas/GameDeathKind"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "cause",
+          "detail"
+        ],
+        "title": "PreviewDeath"
+      },
+      "PreviewEmbed": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "embed",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "description"
+        ],
+        "title": "PreviewEmbed"
+      },
+      "PreviewGameEvent": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "event",
+            "title": "Kind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/RelayNoticeSeverity"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "severity",
+          "label"
+        ],
+        "title": "PreviewGameEvent"
+      },
+      "PreviewMaintenance": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "maintenance",
+            "title": "Kind"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/MaintenanceStage"
+          },
+          "target": {
+            "$ref": "#/components/schemas/RestartTarget"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
+          "scheduled_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled Time"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "stage",
+          "target"
+        ],
+        "title": "PreviewMaintenance"
+      },
+      "PreviewProgress": {
+        "properties": {
+          "with_embed": {
+            "type": "boolean",
+            "title": "With Embed",
+            "default": true
+          },
+          "kind": {
+            "type": "string",
+            "const": "progress",
+            "title": "Kind"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/GameProgressKind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "progress",
+          "label",
+          "title"
+        ],
+        "title": "PreviewProgress"
+      },
+      "PreviewReference": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "reply",
+              "forward"
+            ],
+            "title": "Kind"
+          },
+          "author": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Author"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "author",
+          "content"
+        ],
+        "title": "PreviewReference"
+      },
+      "PreviewSession": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "session",
+            "title": "Kind"
+          },
+          "action": {
+            "$ref": "#/components/schemas/PlayerSessionAction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "action"
+        ],
+        "title": "PreviewSession"
+      },
       "PreviewSource": {
         "type": "string",
         "enum": [
@@ -21780,6 +22483,28 @@
           "running-world",
           "repair"
         ]
+      },
+      "PreviewText": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "text",
+            "title": "Kind"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "content"
+        ],
+        "title": "PreviewText"
       },
       "ProfileBackend": {
         "type": "string",
@@ -22614,6 +23339,15 @@
         "type": "string",
         "maxLength": 64,
         "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "RelayNoticeSeverity": {
+        "type": "string",
+        "enum": [
+          "info",
+          "warning",
+          "error"
+        ],
+        "title": "RelayNoticeSeverity"
       },
       "RemovalFilter": {
         "properties": {
@@ -24343,17 +25077,6 @@
             },
             "type": "array",
             "title": "Information Links"
-          },
-          "dev_previews_href": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dev Previews Href"
           },
           "callback_url": {
             "anyOf": [

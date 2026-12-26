@@ -49,7 +49,6 @@ class SignInConfiguration(BaseModel):
     development_levels: tuple[SignInDevelopmentLevel, ...] = ()
     administrator_groups: tuple[SignInAdministratorGroup, ...] = ()
     information_links: tuple[BrowserUtilityLink, ...]
-    dev_previews_href: str | None = None
     callback_url: str | None = None
 
 

@@ -48,7 +48,8 @@ from web_dash.user_plate import user_plate_action_icons_by_label
 
 
 @pytest.mark.parametrize("level", [Power_Level.visitor, Power_Level.user, Power_Level.admin, Power_Level.sudo, Power_Level.root])
-def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Level, tmp_path: Path) -> None:
+@pytest.mark.parametrize("indev", [False, True])
+def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Level, indev: bool, tmp_path: Path) -> None:
     service = ModWebService()
     user = ModWebUser(123, "Player", None, None)
     with (
@@ -57,6 +58,7 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
         patch.object(service, "_user_avatar_uri", return_value="https://example.invalid/avatar.png"),
         patch.object(service, "_user_level", return_value=level),
         patch.object(service, "_user_has_level", side_effect=lambda _user, required: level >= required),
+        patch.object(config, "INDEV", indev),
         patch.object(config, "mirror_hosting_enabled", return_value=True),
     ):
         names.by_id[user.discord_id] = identity.UserNames(
@@ -69,7 +71,12 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
     assert account.level_label == level.name.title()
     utilities = {link.label: link.href for link in account.utilities}
     icons = user_plate_action_icons_by_label()
+    assert ("Dev Previews" in utilities) == (indev and level is Power_Level.root)
+    if "Dev Previews" in utilities:
+        assert utilities["Dev Previews"] == "/mod-web/dev/previews"
+        icons["Dev Previews"] = "terminal"
     assert all(link.icon == icons[link.label] for link in account.utilities)
+    assert all(link.label != "Dev Previews" for link in account.pinned_utilities)
     assert utilities["Log out"] == "/auth/logout"
     for label, dialog in (
         ("Standard drinks", "standard_drinks"), ("Currency", "currency"),

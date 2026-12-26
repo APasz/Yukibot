@@ -169,7 +169,8 @@
         "straighten",
         "badge",
         "info",
-        "logout"
+        "logout",
+        "terminal"
       ],
       "type": "string"
     },

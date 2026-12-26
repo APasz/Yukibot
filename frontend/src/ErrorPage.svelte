@@ -56,7 +56,7 @@
     recovery={page.recovery_url ? recovery : undefined}
     preview={Boolean(configuration.preview_href)}
   />
-  {#if configuration.preview_href}
+  {#if configuration.preview_href && window.self === window.top}
     <a class="text-button" href={configuration.preview_href}>Back to Dev Previews</a>
   {/if}
 </AppShell>

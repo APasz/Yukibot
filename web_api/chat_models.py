@@ -1,6 +1,8 @@
 """Browser contracts for the game chat relay."""
 
+from enum import StrEnum
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -12,6 +14,18 @@ from chat_contracts import (
 )
 from mod_web_theme import BadgeTone
 from .browser_contracts import BrowserIdentity
+
+
+def is_chat_media_url(url: str) -> bool:
+    """Require an explicit HTTP(S) host without rewriting the relay's URL."""
+    if not url.startswith(("http://", "https://")):
+        return False
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port  # urlsplit defers port validation until access.
+        return bool(parsed.hostname) and not any(char.isspace() for char in parsed.netloc)
+    except ValueError:
+        return False
 
 
 class ChatModel(BaseModel):
@@ -34,7 +48,18 @@ class ChatReference(ChatModel):
     html: str
 
 
-type ChatSourceKind = Literal["system", "game", "discord", "web", "unknown"]
+type ChatSourceKind = Literal["system", "game", "discord", "web"]
+
+
+class ChatGrouping(StrEnum):
+    FIRST = "first"
+    NOTICE = "notice"
+    EMBED = "embed"
+    SYSTEM = "system"
+    AUTHOR = "author"
+    SOURCE = "source"
+    TIME = "time"
+    GROUPED = "grouped"
 
 
 class ChatMessage(ChatModel):

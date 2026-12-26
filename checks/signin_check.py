@@ -180,7 +180,7 @@ def test_configuration_preserves_contacts_without_exposing_auth_secrets(
     payload = response.json()
     assert payload["mode"] == "discord"
     assert payload["next_path"] == "/mod-web?dev_api=1&tab=apps"
-    assert payload["development_levels"] == [] and payload["dev_previews_href"] is None
+    assert payload["development_levels"] == [] and "dev_previews_href" not in payload
     assert [group["label"] for group in payload["administrator_groups"]] == [
         "Root",
         "Sudo",
@@ -205,7 +205,7 @@ def test_development_options_come_from_the_auth_service(signin: SignInFixture) -
     assert [level["name"] for level in payload["development_levels"]] == [
         level.name for level in service._auth.bypass_levels
     ]
-    assert payload["dev_previews_href"] == "/mod-web/dev/previews"
+    assert "dev_previews_href" not in payload
 
 
 @pytest.mark.parametrize(

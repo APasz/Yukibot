@@ -7,13 +7,13 @@ from user_preferences import ModWebUserSettings
 
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
-from web_api.preview_routes import DevPreviewConfiguration
 from web_api.signin_routes import SignInConfiguration, SignInNode
 from web_api.status_models import StatusRecoveryState
 from web_api.workspace_shell import WorkspaceRuntime
 
 from mirror_service import MirrorService
 from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
+from node_api.chat_service import WebChatRelayPublisher
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
 from apps._mod_catalog import ModSourceKind
@@ -21,7 +21,7 @@ from apps._mod_catalog import ModSourceKind
 from .app_control_contracts import AppMutationHandler, LoadingButtonHandler
 from .backend import ModWebDashboardBackend
 from .constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
-from .nicegui_protocols import AsyncRefresh, ModWebFastApiApp, ModWebRouteUi, WebChatRelayPublisher
+from .nicegui_protocols import AsyncRefresh, ModWebFastApiApp, ModWebRouteUi
 from .node_transport import NodeHttpTransport
 from .page_data import AppPageModelBuilder
 from .runtime_imports import (
@@ -329,9 +329,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["begin_shutdown"]) -> Callable[[], None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_fake_chat_preview_control"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_on_shutdown"]) -> Callable[[], Awaitable[None]]: ...
@@ -862,13 +859,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_subscribe_remote_node_monitor"]) -> Callable[..., Callable[[], None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_app_node_badge"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_chat_preview_event"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_chat_section", "_render_app_chat_preview"]) -> Callable[..., None]: ...
+    def __getattr__(self, name: Literal["_render_chat_section"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_config_editor"]) -> Callable[..., None]: ...
@@ -905,16 +896,13 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["about_configuration"]) -> Callable[[Request], AboutConfiguration]: ...
 
     @overload
-    def __getattr__(self, name: Literal["dev_preview_configuration"]) -> Callable[[], DevPreviewConfiguration]: ...
+    def __getattr__(self, name: Literal["dev_error_page"]) -> Callable[[str], _ModWebStatusPageConfig]: ...
 
     @overload
     def __getattr__(self, name: Literal["sign_in_configuration"]) -> Callable[[str], SignInConfiguration]: ...
 
     @overload
     def __getattr__(self, name: Literal["sign_in_nodes"]) -> Callable[[], Awaitable[tuple[SignInNode, ...]]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_login_dev_error_preview_card"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_app_installer_page"]) -> Callable[..., Awaitable[None]]: ...

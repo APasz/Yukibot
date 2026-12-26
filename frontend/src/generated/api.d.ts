@@ -124,6 +124,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Chat */
+        post: operations["preview_chat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/aliases/config": {
         parameters: {
             query?: never;
@@ -2573,6 +2590,11 @@ export interface components {
          * @enum {string}
          */
         AppInstallProfile: "standard" | "undead_legacy";
+        /**
+         * AppLifecycleState
+         * @enum {string}
+         */
+        AppLifecycleState: "started" | "stopped" | "unexpected_stop" | "crashed";
         /** AppModCapabilities */
         AppModCapabilities: {
             mode: components["schemas"]["ModDistributionMode"];
@@ -2883,6 +2905,11 @@ export interface components {
             /** Revision */
             revision?: string | null;
         };
+        /**
+         * BotLifecycleStage
+         * @enum {string}
+         */
+        BotLifecycleStage: "started" | "stopping" | "error";
         /** BrowserDeployment */
         BrowserDeployment: {
             /** Revision */
@@ -2943,7 +2970,7 @@ export interface components {
             };
         };
         /** @enum {string} */
-        BrowserUtilityIcon: "cloud_sync" | "download" | "settings" | "network_check" | "local_bar" | "currency_exchange" | "schedule" | "straighten" | "badge" | "info" | "logout";
+        BrowserUtilityIcon: "cloud_sync" | "download" | "settings" | "network_check" | "local_bar" | "currency_exchange" | "schedule" | "straighten" | "badge" | "info" | "logout" | "terminal";
         /** BrowserUtilityLink */
         BrowserUtilityLink: {
             /** Label */
@@ -2988,6 +3015,11 @@ export interface components {
             url: string | null;
             kind?: components["schemas"]["ChatMediaPreviewKind"] | null;
         };
+        /**
+         * ChatAuthorKind
+         * @enum {string}
+         */
+        ChatAuthorKind: "discord_user" | "game_player" | "web_user" | "system";
         /** ChatBadge */
         ChatBadge: {
             /** Text */
@@ -3032,6 +3064,16 @@ export interface components {
             heartbeat_seconds: number;
             snapshot: components["schemas"]["ChatSnapshot"];
         };
+        /**
+         * ChatEndpointKind
+         * @enum {string}
+         */
+        ChatEndpointKind: "app" | "discord_channel" | "discord_tts" | "web_session" | "system";
+        /**
+         * ChatGrouping
+         * @enum {string}
+         */
+        ChatGrouping: "first" | "notice" | "embed" | "system" | "author" | "source" | "time" | "grouped";
         /** @enum {string} */
         ChatMediaPreviewKind: "image" | "video" | "audio";
         /** ChatMessage */
@@ -3060,6 +3102,53 @@ export interface components {
             assets: components["schemas"]["ChatAsset"][];
             /** Group With Previous */
             group_with_previous: boolean;
+        };
+        /**
+         * ChatPreview
+         * @description Construct an isolated event. The caller cannot supply a relay destination.
+         */
+        ChatPreview: {
+            /** Id */
+            id: string;
+            /** Timestamp */
+            timestamp: number;
+            /** App Name */
+            app_name: string;
+            /** App Color */
+            app_color: string;
+            source: components["schemas"]["ChatEndpointKind"];
+            /** Source Label */
+            source_label?: string | null;
+            author_kind: components["schemas"]["ChatAuthorKind"];
+            /** Author */
+            author: string;
+            /** Author Color */
+            author_color?: string | null;
+            /** Avatar */
+            avatar?: string | null;
+            reference?: components["schemas"]["PreviewReference"] | null;
+            /** Link Url */
+            link_url?: string | null;
+            /** Link Label */
+            link_label?: string | null;
+            /** Attachment Url */
+            attachment_url?: string | null;
+            /** Attachment Name */
+            attachment_name?: string | null;
+            /** Body */
+            body: components["schemas"]["PreviewText"] | components["schemas"]["PreviewEmbed"] | components["schemas"]["PreviewSession"] | components["schemas"]["PreviewDeath"] | components["schemas"]["PreviewProgress"] | components["schemas"]["PreviewGameEvent"] | components["schemas"]["PreviewApp"] | components["schemas"]["PreviewMaintenance"] | components["schemas"]["PreviewBot"];
+        };
+        /** ChatPreviewConversation */
+        ChatPreviewConversation: {
+            /** Events */
+            events: components["schemas"]["ChatPreview"][];
+        };
+        /** ChatPreviewResult */
+        ChatPreviewResult: {
+            message: components["schemas"]["ChatMessage"];
+            grouping: components["schemas"]["ChatGrouping"];
+            /** Event Json */
+            event_json: string;
         };
         /** ChatReference */
         ChatReference: {
@@ -3093,7 +3182,7 @@ export interface components {
             revision: number;
         };
         /** @enum {string} */
-        ChatSourceKind: "system" | "game" | "discord" | "web" | "unknown";
+        ChatSourceKind: "system" | "game" | "discord" | "web";
         /** ClientPackConfig */
         ClientPackConfig: {
             /**
@@ -3548,6 +3637,11 @@ export interface components {
              * @default /mod-web/dev/notifications
              */
             toast_previews_href: string;
+            /**
+             * Chat Previews Href
+             * @default /mod-web/dev/chat
+             */
+            chat_previews_href: string;
         };
         /** DialogNotificationScope */
         DialogNotificationScope: {
@@ -3679,12 +3773,11 @@ export interface components {
             label: string;
             /** Url */
             url: string;
-            page: components["schemas"]["StatusPageConfiguration"];
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            kind: "status";
+            kind: "http" | "status";
         };
         ErrorPreview: components["schemas"]["ErrorPagePreview"] | components["schemas"]["SignInPagePreview"] | components["schemas"]["FrontendFailurePreview"];
         ExchangeText: string;
@@ -3932,6 +4025,16 @@ export interface components {
              */
             kind: "frontend";
         };
+        /**
+         * GameDeathKind
+         * @enum {string}
+         */
+        GameDeathKind: "pve" | "pvp" | "unknown";
+        /**
+         * GameProgressKind
+         * @enum {string}
+         */
+        GameProgressKind: "advancement" | "goal" | "challenge" | "achievement" | "research" | "generic";
         /** GenerationApply */
         GenerationApply: {
             revision: components["schemas"]["FactorioGenerationRevision"];
@@ -4594,6 +4697,11 @@ export interface components {
          * @enum {string}
          */
         LogSource: "Yukibot" | "Game" | "Mods" | "Crash reports" | "Updates";
+        /**
+         * MaintenanceStage
+         * @enum {string}
+         */
+        MaintenanceStage: "warning" | "executing" | "completed";
         /** MapAnnotation */
         MapAnnotation: {
             shape: components["schemas"]["MapAnnotationShape"];
@@ -7037,8 +7145,145 @@ export interface components {
              */
             ul_repair_only: boolean;
         };
+        /**
+         * PlayerSessionAction
+         * @enum {string}
+         */
+        PlayerSessionAction: "joined" | "left";
+        /** PreviewApp */
+        PreviewApp: {
+            /**
+             * With Embed
+             * @default true
+             */
+            with_embed: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "app";
+            state: components["schemas"]["AppLifecycleState"];
+            /** Uptime */
+            uptime?: number | null;
+            /** Summary */
+            summary?: string | null;
+        };
+        /** PreviewBot */
+        PreviewBot: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "bot";
+            stage: components["schemas"]["BotLifecycleStage"];
+            /** Debug */
+            debug: boolean;
+            /** Uptime */
+            uptime?: number | null;
+            /** Summary */
+            summary?: string | null;
+        };
+        /** PreviewDeath */
+        PreviewDeath: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "death";
+            cause: components["schemas"]["GameDeathKind"];
+            /** Detail */
+            detail: string;
+        };
+        /** PreviewEmbed */
+        PreviewEmbed: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "embed";
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+        };
+        /** PreviewGameEvent */
+        PreviewGameEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "event";
+            severity: components["schemas"]["RelayNoticeSeverity"];
+            /** Label */
+            label: string;
+            /** Detail */
+            detail?: string | null;
+        };
+        /** PreviewMaintenance */
+        PreviewMaintenance: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "maintenance";
+            stage: components["schemas"]["MaintenanceStage"];
+            target: components["schemas"]["RestartTarget"];
+            /** Minutes */
+            minutes?: number | null;
+            /** Scheduled Time */
+            scheduled_time?: string | null;
+        };
+        /** PreviewProgress */
+        PreviewProgress: {
+            /**
+             * With Embed
+             * @default true
+             */
+            with_embed: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "progress";
+            progress: components["schemas"]["GameProgressKind"];
+            /** Label */
+            label: string;
+            /** Title */
+            title: string;
+        };
+        /** PreviewReference */
+        PreviewReference: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "reply" | "forward";
+            /** Author */
+            author: string;
+            /** Content */
+            content: string;
+        };
+        /** PreviewSession */
+        PreviewSession: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "session";
+            action: components["schemas"]["PlayerSessionAction"];
+        };
         /** @enum {string} */
         PreviewSource: "exchange" | "running-world" | "repair";
+        /** PreviewText */
+        PreviewText: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "text";
+            /** Content */
+            content: string;
+        };
         /** @enum {string} */
         ProfileBackend: "Steam" | "EOS";
         /** ProfileConflict */
@@ -7300,6 +7545,11 @@ export interface components {
             error?: "unavailable" | null;
         };
         ReferenceSourceName: string;
+        /**
+         * RelayNoticeSeverity
+         * @enum {string}
+         */
+        RelayNoticeSeverity: "info" | "warning" | "error";
         /** RemovalFilter */
         RemovalFilter: {
             id?: components["schemas"]["ResourceId"] | null;
@@ -7886,8 +8136,6 @@ export interface components {
             administrator_groups: components["schemas"]["SignInAdministratorGroup"][];
             /** Information Links */
             information_links: components["schemas"]["BrowserUtilityLink"][];
-            /** Dev Previews Href */
-            dev_previews_href?: string | null;
             /** Callback Url */
             callback_url?: string | null;
         };
@@ -8994,6 +9242,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DevPreviewConfiguration"];
+                };
+            };
+        };
+    };
+    preview_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatPreviewConversation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatPreviewResult"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

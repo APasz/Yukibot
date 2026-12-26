@@ -9,6 +9,14 @@ await writeFile(
   `// Generated from the AppSettingsPageSize schema.\nexport const appSettingsPageSizes = ${JSON.stringify(components.schemas.AppSettingsPageSize.enum)} as const;\n`,
 );
 
+const chatHistoryLimit = components.schemas.ChatPreviewConversation.properties.events.maxItems;
+if (!Number.isInteger(chatHistoryLimit) || chatHistoryLimit < 1)
+  throw new Error('Invalid chat history limit.');
+await writeFile(
+  new URL('chat-history-limit.ts', generated),
+  `// Generated from the ChatPreviewConversation schema.\nexport const chatHistoryLimit = ${chatHistoryLimit};\n`,
+);
+
 const gridFields = components.schemas['RecipeGridSettings-Output'].properties;
 const gridBounds = Object.fromEntries(
   Object.entries(gridFields).map(([key, field]) => {

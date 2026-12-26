@@ -46,7 +46,7 @@ from .constants import _PORTAL_HEALTH_PATH, log
 from .remote_node_monitor import RemoteNodeAvailability
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
-from .user_plate import available_user_plate_actions
+from .user_plate import DEV_PREVIEWS_LEVEL, DEV_PREVIEWS_UTILITY, available_user_plate_actions
 
 _APP_TELEMETRY_TIMEOUT_SECONDS: Final[float] = 3.0
 
@@ -92,6 +92,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             )
             for spec in actions
         )
+        show_previews = config.INDEV and self._user_has_level(user, DEV_PREVIEWS_LEVEL)
         names = identity.Name_Cache()
         return BrowserIdentity(
             user_id=str(user.discord_id),
@@ -102,7 +103,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             avatar_uri=self._user_avatar_uri(user),
             level_label=self._user_level_label(user),
             level_tone=self._user_level_tone(user),
-            utilities=utilities,
+            utilities=(DEV_PREVIEWS_UTILITY, *utilities) if show_previews else utilities,
             pinned_utilities=tuple(
                 link for spec, link in zip(actions, utilities, strict=True)
                 if spec.action in settings.user_plate.visible_actions

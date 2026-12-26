@@ -75,11 +75,16 @@ _CONFIG_EDITOR_LANGUAGE_BY_SUFFIX: dict[str, "SUPPORTED_LANGUAGES"] = {
 _CHAT_MEDIA_IMAGE_EXTENSIONS: set[str] = {".apng", ".avif", ".gif", ".jpg", ".jpeg", ".png", ".svg", ".webp"}
 _CHAT_MEDIA_VIDEO_EXTENSIONS: set[str] = {".m4v", ".mov", ".mp4", ".ogg", ".ogv", ".webm"}
 _CHAT_MEDIA_AUDIO_EXTENSIONS: set[str] = {".aac", ".flac", ".m4a", ".mp3", ".oga", ".ogg", ".opus", ".wav", ".weba"}
-_CHAT_MARKUP_CODE_BLOCK_RE: Pattern[str] = re.compile(r"```(?:[^\n`]*)\n?(.*?)```", re.DOTALL)
-_CHAT_MARKUP_INLINE_CODE_RE: Pattern[str] = re.compile(r"`([^`\n]+)`")
-_CHAT_MARKUP_ESCAPE_RE: Pattern[str] = re.compile(r"\\(?P<escaped>[\\`*_{}\[\]()#+\-.!>|~])")
-_CHAT_MARKUP_LINK_RE: Pattern[str] = re.compile(r"(?<!!)\[(?P<label>[^\]\n]+)\]\((?P<url>[^)\s]+)\)")
-_CHAT_MARKUP_RAW_URL_RE: Pattern[str] = re.compile(r"(?P<url>https?://[^\s<]+)")
+_CHAT_MARKUP_LITERAL_RE: Pattern[str] = re.compile(
+    r"```(?:[^\n`]*\n)?(?P<block>.*?)```"
+    r"|`(?P<inline>[^`\n]+)`"
+    r"|\\(?P<escaped>[\\`*_{}\[\]()#+\-.!>|~])",
+    re.DOTALL,
+)
+_CHAT_MARKUP_LINK_RE: Pattern[str] = re.compile(
+    r"(?<!!)\[(?P<label>[^\]\n]+)\]\((?P<url>(?:[^()\s]|\([^()\s]*\))+)\)"
+)
+_CHAT_MARKUP_RAW_URL_RE: Pattern[str] = re.compile(r'(?P<url>https?://[^\s<>"\x00]+)')
 _CHAT_MARKUP_BOLD_RE: Pattern[str] = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
 _CHAT_MARKUP_UNDERLINE_RE: Pattern[str] = re.compile(r"__(?=\S)(.+?)(?<=\S)__")
 _CHAT_MARKUP_STRIKETHROUGH_RE: Pattern[str] = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
@@ -91,6 +96,7 @@ _CHAT_MARKUP_DISCORD_MENTION_RE: Pattern[str] = re.compile(
 )
 _CHAT_MARKUP_DISCORD_CHANNEL_RE: Pattern[str] = re.compile(r"<#(?P<channel_id>\d+)>")
 _CHAT_MARKUP_DISCORD_ROLE_RE: Pattern[str] = re.compile(r"<@&(?P<role_id>\d+)>")
+_CHAT_MARKUP_FRAGMENT_RE: Pattern[str] = re.compile(r"\x00[0-9]+\x00")
 _CHAT_MARKUP_HEADER_RE: Pattern[str] = re.compile(r"^(?P<level>#{1,3}) (?P<content>.+)$")
 _CHAT_MARKUP_ORDERED_LIST_RE: Pattern[str] = re.compile(r"^(?P<indent> *)(?P<number>\d+)\. (?P<content>.+)$")
 _CHAT_MARKUP_SUBTEXT_RE: Pattern[str] = re.compile(r"^-# (?P<content>.+)$")
@@ -108,14 +114,13 @@ __all__: tuple[str, ...] = (
     "_CHAT_GROUP_WINDOW_SECONDS",
     "_CHAT_HISTORY_REFRESH_INTERVAL_SECONDS",
     "_CHAT_MARKUP_BOLD_RE",
-    "_CHAT_MARKUP_CODE_BLOCK_RE",
     "_CHAT_MARKUP_DISCORD_MENTION_RE",
     "_CHAT_MARKUP_DISCORD_CHANNEL_RE",
     "_CHAT_MARKUP_DISCORD_ROLE_RE",
-    "_CHAT_MARKUP_ESCAPE_RE",
+    "_CHAT_MARKUP_FRAGMENT_RE",
     "_CHAT_MARKUP_HEADER_RE",
-    "_CHAT_MARKUP_INLINE_CODE_RE",
     "_CHAT_MARKUP_LINK_RE",
+    "_CHAT_MARKUP_LITERAL_RE",
     "_CHAT_MARKUP_ORDERED_LIST_RE",
     "_CHAT_MARKUP_RAW_URL_RE",
     "_CHAT_MARKUP_SUBTEXT_RE",

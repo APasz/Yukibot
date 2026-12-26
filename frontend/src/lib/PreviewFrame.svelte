@@ -27,7 +27,6 @@
     display: block;
     box-sizing: content-box;
     width: calc(100% - 2px);
-    min-width: 320px;
     height: 600px;
     flex-shrink: 0;
     border: 1px solid var(--mod-border);
@@ -38,5 +37,14 @@
   }
   iframe.stretch {
     height: max(520px, calc(100dvh - 280px));
+  }
+  @media (max-width: 420px) {
+    .preview-viewport {
+      margin-inline: calc(-1 * var(--layout-gutter));
+    }
+    iframe:not(.phone) {
+      width: 100%;
+      border-inline: none;
+    }
   }
 </style>

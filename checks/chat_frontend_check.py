@@ -136,14 +136,14 @@ def test_chat_configuration_reuses_escaped_markup_and_media(chat: ChatFixture) -
     message = config["snapshot"]["messages"][0]
     assert "<strong>world</strong>" in message["html"]
     assert message["assets"] == [{"label": "Picture", "url": "https://example.com/image.png", "kind": "image"}]
-    dangerous = chat.service._browser_chat_message(event("<script>alert(1)</script>"), None)
+    dangerous = chat.service._browser_chat_message(event("<script>alert(1)</script>"))
     assert "<script>" not in dangerous.html
     assert "&lt;script&gt;" in dangerous.html
 
 
 def test_chat_preserves_out_of_range_timestamps_as_text(chat: ChatFixture) -> None:
     token = "<t:9999999999999999999999:R>"
-    message = chat.service._browser_chat_message(event(token), None)
+    message = chat.service._browser_chat_message(event(token))
     assert "&lt;t:9999999999999999999999:R&gt;" in message.html
     assert message.copy_text == token
 
@@ -253,3 +253,71 @@ def test_stream_bounds_history_and_resets_grouping(chat: ChatFixture) -> None:
         await stream.aclose()
 
     asyncio.run(exercise())
+
+
+def test_chat_renders_code_and_escapes_inside_link_labels_once() -> None:
+    text = r"[`a<b` and \*](https://example.org/?a=1&b=2) [a & b](invalid)"
+    html = ModWebService._chat_markup_html(text)
+    assert 'href="https://example.org/?a=1&amp;b=2"' in html
+    assert '<code class="mod-chat-inline-code">a&lt;b</code> and *</a>' in html
+    assert "[a &amp; b](invalid)" in html
+    assert "\x00" not in html
+
+
+def test_chat_resolves_mentions_in_labels_without_rewriting_urls() -> None:
+    url = "https://example.org/?user=@42"
+    html = ModWebService._chat_markup_html(
+        f"[**@42**]({url}) and {url} for @42",
+        text_transform=lambda text: text.replace("@42", "@Alice"),
+    )
+    assert html.count(f'href="{url}"') == 2
+    assert "<strong>@Alice</strong></a>" in html
+    assert f">{url}</a> for @Alice" in html
+
+
+def test_chat_renders_literal_tokens_and_single_line_code_blocks() -> None:
+    literal = "MODWEBCHATPLACEHOLDER0TOKEN"
+    html = ModWebService._chat_markup_html(f"{literal} ```**literal**```\n\x000\x00")
+    assert literal in html
+    assert html.count("<code>**literal**</code>") == 1
+    assert "\x00" not in html
+
+
+def test_chat_keeps_formatting_and_punctuation_outside_urls() -> None:
+    html = ModWebService._chat_markup_html("||https://example.org|| and **https://example.org/b(a)**.")
+    assert 'class="mod-chat-spoiler" tabindex="0"><a href="https://example.org"' in html
+    assert '<strong><a href="https://example.org/b(a)"' in html
+    assert "</a></strong>." in html
+
+
+def test_chat_preserves_links_inside_nested_formatting() -> None:
+    html = ModWebService._chat_markup_html(
+        "**||https://example.org.||** and ||*https://example.org/a(b)*||\n"
+        "[Wiki](https://example.org/Page_(game)) <https://example.org>."
+    )
+    assert '<strong><span class="mod-chat-spoiler" tabindex="0"><a href="https://example.org"' in html
+    assert "</a>.</span></strong>" in html
+    assert '<em><a href="https://example.org/a(b)"' in html
+    assert "</a></em></span>" in html
+    assert 'href="https://example.org/Page_(game)"' in html
+    assert ">Wiki</a> &lt;<a " in html
+    assert "https://example.org</a>&gt;." in html
+
+
+def test_chat_keeps_unpaired_markers_in_url_paths() -> None:
+    html = ModWebService._chat_markup_html("**bold** https://example.org/path**\n*other\nhttps://example.org/path*")
+    assert 'href="https://example.org/path**"' in html
+    assert 'href="https://example.org/path*"' in html
+
+
+def test_chat_respects_escaped_backticks_and_literal_code_contents() -> None:
+    html = ModWebService._chat_markup_html(r"\`plain\` and `\*code\*`")
+    assert r'`plain` and <code class="mod-chat-inline-code">\*code\*</code>' in html
+
+
+def test_plain_chat_messages_skip_room_lookups() -> None:
+    service = ModWebService()
+    with patch.object(service, "_chat_room_app") as lookup:
+        message = service._browser_chat_message(event("Hello"))
+    lookup.assert_not_called()
+    assert message.copy_text == "Hello"

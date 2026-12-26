@@ -171,7 +171,6 @@ from node_api.app_state import (
     required_app_mutation_scope,
 )
 from node_api.chat import (
-    NodeChatInjectionRequest,
     NodeChatRoomSnapshot,
     NodeChatStreamEvent,
     NodeChatStreamEventKind,
@@ -1563,6 +1562,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertIn("/api/node/apps/{app_name}/mods/sources/{source}/refresh", handlers)
         self.assertIn("/api/node/apps/{app_name}/mods/workshop", handlers)
         self.assertFalse(any("/mods/sources/steam_workshop/" in path for path in handlers))
+        self.assertIn("/api/node/apps/{app_name}/chat", handlers)
+        self.assertNotIn("/api/node/apps/{app_name}/chat/inject", handlers)
         self.assertIn("/api/node/ping", handlers)
         self.assertIn("/api/node/bandwidth/sessions", handlers)
         self.assertIn("/api/node/presence/stream", handlers)
@@ -3649,66 +3650,6 @@ class NodeApiTests(unittest.TestCase):
                     "reply_to_event_id": "   ",
                 }
             )
-
-    def test_node_chat_injection_request_accepts_a_chat_event(self) -> None:
-        event = ChatEvent(
-            room_id="minecraft_alpha",
-            source=ChatEndpointId.app("minecraft_alpha"),
-            author=ChatAuthor(ChatAuthorKind.GAME_PLAYER, "Yoko"),
-            content="hello",
-        )
-
-        request = NodeChatInjectionRequest.model_validate({"event": event.to_mapping()})
-
-        self.assertEqual(request.to_chat_event(), event)
-
-    def test_node_chat_injection_request_rejects_invalid_event(self) -> None:
-        with self.assertRaises(ValueError):
-            NodeChatInjectionRequest.model_validate({"event": {"room_id": "minecraft_alpha"}})
-
-    def test_chat_injection_scope_requires_root(self) -> None:
-        service = NodeApiService()
-
-        self.assertEqual(
-            service.request_auth.required_web_level(app_name="minecraft_alpha", scopes=(NodeApiScope.CHAT_INJECT,)),
-            Power_Level.root,
-        )
-
-    def test_publish_app_fake_chat_targets_the_selected_app_relay(self) -> None:
-        app = _build_app(Mock())
-        app.am_receiver = _DummyReceiver()
-        app.chat_relay_outbound = True
-        event = ChatEvent(
-            room_id=app.name,
-            source=ChatEndpointId.app(app.name),
-            author=ChatAuthor(ChatAuthorKind.GAME_PLAYER, "Yoko"),
-            content="hello",
-        )
-        relay = SimpleNamespace(publish_chat_event=AsyncMock(return_value=event))
-        service = NodeApiService()
-        service.chat.set_relay(cast(Any, relay))
-
-        result = asyncio.run(service.chat.publish_fake_chat(app=app, event=event))
-
-        self.assertEqual(result, event)
-        relay.publish_chat_event.assert_awaited_once_with(event=event)
-
-    def test_publish_app_fake_chat_rejects_another_apps_room(self) -> None:
-        app = _build_app(Mock())
-        app.am_receiver = _DummyReceiver()
-        app.chat_relay_outbound = True
-        event = ChatEvent(
-            room_id="other_app",
-            source=ChatEndpointId.app("other_app"),
-            author=ChatAuthor(ChatAuthorKind.GAME_PLAYER, "Yoko"),
-            content="hello",
-        )
-        service = NodeApiService()
-
-        with self.assertRaises(HTTPException) as raised:
-            asyncio.run(service.chat.publish_fake_chat(app=app, event=event))
-
-        self.assertEqual(raised.exception.status_code, 400)
 
     def test_serve_chat_stream_ignores_disconnect_while_closing_websocket(self) -> None:
         class _DisconnectingWebSocket:

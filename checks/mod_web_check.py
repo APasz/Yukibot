@@ -20,7 +20,6 @@ import aiohttp
 import requests
 from aiohttp.client_reqrep import RequestInfo
 from multidict import CIMultiDict, CIMultiDictProxy
-from nicegui.elements.link import Link
 from nicegui.elements.upload_files import FileUpload, SmallFileUpload
 from nicegui.props import Props
 from starlette.responses import Response
@@ -70,10 +69,8 @@ from chat_hub import (
     ChatAuthorKind,
     ChatEmbed,
     ChatEndpointId,
-    ChatEndpointKind,
     ChatEvent,
     ChatLink,
-    ChatMediaProvider,
     ChatMessageReference,
     ChatReferenceKind,
 )
@@ -81,6 +78,7 @@ from checks.mod_page_helpers import mod_entry, mod_list, page_context
 from checks.storage_helpers import name_group
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
 from deployment_metadata import DeploymentMetadata
+from web_api.chat_models import ChatBadge, ChatGrouping
 from web_dash.browser import browser_deployment
 from font_assets import FontAssetEntry, font_assets
 from mod_web_auth import ModWebUser
@@ -158,10 +156,6 @@ from relay_notices import (
     AppLifecycleState,
     GameDeathKind,
     GameDeathNotice,
-    GameProgressKind,
-    GameProgressNotice,
-    MaintenanceNotice,
-    MaintenanceStage,
     PlayerSessionAction,
     PlayerSessionNotice,
     RelayNoticeSource,
@@ -227,11 +221,8 @@ from web_dash.types import (
     RemoteNodeCircuitOpenError,
     _ModWebBadgeSpec,
     _ModWebChatPanelSignal,
-    _ModWebFakeChatMessageMode,
-    _ModWebFakeChatPreviewState,
     _ModWebLoginAdministrator,
     _ModWebNodePresenceBadgeSpec,
-    _ModWebNotificationPreviewSpec,
     _ModWebNotificationTrayItem,
     _ModWebTabActionSpec,
 )
@@ -3161,37 +3152,6 @@ class ModWebTests(unittest.TestCase):
         self.assertIn("gzip_middleware_factory", ui.run_kwargs)
         self.assertIsNone(ui.run_kwargs["gzip_middleware_factory"])
 
-    def test_external_chat_link_opens_in_new_tab(self) -> None:
-        class FakeLink:
-            props_value: str | None = None
-
-            def props(self, value: str) -> "FakeLink":
-                self.props_value = value
-                return self
-
-        class FakeUi:
-            label: str | None = None
-            url: str | None = None
-            link_object: FakeLink = FakeLink()
-
-            def link(self, label: str, url: str) -> FakeLink:
-                self.label = label
-                self.url = url
-                return self.link_object
-
-        ui: FakeUi = FakeUi()
-
-        link: Link = ModWebService._external_chat_link(
-            ui=cast(ModWebUi, cast(object, ui)),
-            label="cat.png",
-            url="https://example.invalid/cat.png",
-        )
-
-        self.assertIs(link, ui.link_object)
-        self.assertEqual(ui.label, "cat.png")
-        self.assertEqual(ui.url, "https://example.invalid/cat.png")
-        self.assertEqual(ui.link_object.props_value, 'target="_blank" rel="noopener noreferrer"')
-
     def test_action_link_can_open_in_new_tab(self) -> None:
         class FakeLink:
             class_value: str | None = None
@@ -5021,279 +4981,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(service._chat_event_content(event), "Stone Age")
 
-    def test_user_can_use_fake_chat_preview_requires_root_level(self) -> None:
-        service = ModWebService()
-        with TemporaryDirectory() as tmp:
-            pointer = Path(tmp) / "users.json"
-            pointer.write_text('{"root": [42], "user": [7]}')
-            service.set_acl(Access_Control(pointer))
-
-        root_user = ModWebUser(discord_id=42, username="rooty", global_name=None, avatar_hash=None)
-        normal_user = ModWebUser(discord_id=7, username="norm", global_name=None, avatar_hash=None)
-
-        self.assertTrue(service._user_can_use_fake_chat_preview(root_user))
-        self.assertFalse(service._user_can_use_fake_chat_preview(normal_user))
-
-    def test_build_fake_chat_preview_event_creates_join_notice_event(self) -> None:
-        service = ModWebService()
-        state = _ModWebFakeChatPreviewState(
-            app_name="minecraft_alpha",
-            source_kind=ChatEndpointKind.APP,
-            author_kind=ChatAuthorKind.GAME_PLAYER,
-            author_name="Yoko",
-            message_mode=_ModWebFakeChatMessageMode.JOIN,
-        )
-
-        event = service._build_fake_chat_preview_event(state)
-
-        self.assertEqual(event.room_id, "minecraft_alpha")
-        self.assertEqual(event.source, ChatEndpointId.app("minecraft_alpha"))
-        self.assertEqual(event.author.kind, ChatAuthorKind.GAME_PLAYER)
-        self.assertEqual(event.author.display_name, "Yoko")
-        self.assertEqual(event.content, "Yoko joined minecraft_alpha")
-        self.assertIsNone(event.embed)
-        self.assertIsInstance(event.notice, PlayerSessionNotice)
-        assert isinstance(event.notice, PlayerSessionNotice)
-        self.assertIs(event.notice.action, PlayerSessionAction.JOINED)
-
-    def test_build_fake_chat_preview_event_creates_embed_with_app_color_and_source_kind(
-        self,
-    ) -> None:
-        service = ModWebService()
-        service.set_manager(
-            _manager_stub(
-                apps={
-                    "factorio_lab": SimpleNamespace(
-                        name="factorio_lab",
-                        friendly="Factorio Lab",
-                        manage_embed_color=0xDC6B0F,
-                    )
-                }
-            )
-        )
-        state = _ModWebFakeChatPreviewState(
-            app_name="factorio_lab",
-            source_kind=ChatEndpointKind.DISCORD_CHANNEL,
-            author_kind=ChatAuthorKind.DISCORD_USER,
-            author_name="Operator",
-            message_mode=_ModWebFakeChatMessageMode.EMBED,
-            content_text="",
-            embed_title="Research",
-            embed_description="Automation",
-            source_label="Bridge",
-        )
-
-        event = service._build_fake_chat_preview_event(state)
-
-        self.assertEqual(event.room_id, "factorio_lab")
-        self.assertEqual(event.source, ChatEndpointId.discord_channel("preview"))
-        self.assertEqual(event.author.kind, ChatAuthorKind.DISCORD_USER)
-        self.assertEqual(event.author.display_name, "Operator")
-        self.assertEqual(event.content, "Research: Automation")
-        self.assertEqual(event.source_label, "Bridge")
-        self.assertIsNotNone(event.embed)
-        assert event.embed is not None
-        self.assertEqual(event.embed.title, "Research")
-        self.assertEqual(event.embed.description, "Automation")
-        self.assertEqual(event.embed.color, 0xDC6B0F)
-
-    def test_build_fake_chat_preview_event_for_room_overrides_room_and_app_source(
-        self,
-    ) -> None:
-        service = ModWebService()
-        state = _ModWebFakeChatPreviewState(
-            app_name="minecraft_alpha",
-            source_kind=ChatEndpointKind.APP,
-            author_kind=ChatAuthorKind.GAME_PLAYER,
-            author_name="Yoko",
-            message_mode=_ModWebFakeChatMessageMode.JOIN,
-        )
-
-        event = service._build_fake_chat_preview_event_for_room(state, room_id="factorio_lab")
-
-        self.assertEqual(event.room_id, "factorio_lab")
-        self.assertEqual(event.source, ChatEndpointId.app("factorio_lab"))
-        self.assertEqual(event.content, "Yoko joined factorio_lab")
-
-    def test_build_fake_chat_preview_event_normalises_room_ids(self) -> None:
-        service = ModWebService()
-        state = _ModWebFakeChatPreviewState(
-            app_name="  minecraft_alpha  ",
-            source_kind=ChatEndpointKind.APP,
-            author_kind=ChatAuthorKind.GAME_PLAYER,
-            author_name="Yoko",
-        )
-
-        preview_event = service._build_fake_chat_preview_event(state)
-        target_event = service._build_fake_chat_preview_event_for_room(state, room_id="  factorio_lab  ")
-
-        self.assertEqual(preview_event.room_id, "minecraft_alpha")
-        self.assertEqual(preview_event.source, ChatEndpointId.app("minecraft_alpha"))
-        self.assertEqual(target_event.room_id, "factorio_lab")
-        self.assertEqual(target_event.source, ChatEndpointId.app("factorio_lab"))
-        with self.assertRaisesRegex(ValueError, "room id must not be empty"):
-            service._build_fake_chat_preview_event_for_room(state, room_id=" \t ")
-
-    def test_build_fake_chat_preview_event_creates_advancement_notice_event(
-        self,
-    ) -> None:
-        service = ModWebService()
-        state = _ModWebFakeChatPreviewState(
-            app_name="minecraft_alpha",
-            source_kind=ChatEndpointKind.APP,
-            author_kind=ChatAuthorKind.GAME_PLAYER,
-            author_name="Yoko",
-            message_mode=_ModWebFakeChatMessageMode.ADVANCEMENT,
-            embed_title="Advancement",
-            embed_description="Stone Age",
-        )
-
-        event = service._build_fake_chat_preview_event(state)
-
-        self.assertEqual(event.content, "Yoko: Advancement: Stone Age")
-        self.assertIsInstance(event.notice, GameProgressNotice)
-        assert isinstance(event.notice, GameProgressNotice)
-        self.assertIs(event.notice.progress_kind, GameProgressKind.ADVANCEMENT)
-        self.assertEqual(event.notice.title, "Stone Age")
-
-    def test_build_fake_chat_preview_event_creates_app_started_notice_with_friendly_app_name(
-        self,
-    ) -> None:
-        service = ModWebService()
-        service.set_manager(
-            _manager_stub(
-                apps={
-                    "factorio_lab": SimpleNamespace(
-                        name="factorio_lab",
-                        friendly="Factorio Lab",
-                        supports_chat_relay=True,
-                    )
-                }
-            )
-        )
-        state = _ModWebFakeChatPreviewState(
-            app_name="factorio_lab",
-            source_kind=ChatEndpointKind.SYSTEM,
-            author_kind=ChatAuthorKind.SYSTEM,
-            author_name="System",
-            message_mode=_ModWebFakeChatMessageMode.APP_STARTED,
-            detail_text="127.0.0.1:34197",
-            embed_description="Mods synced\nAutosave restored",
-        )
-
-        event = service._build_fake_chat_preview_event(state)
-
-        self.assertEqual(event.content, "Factorio Lab started")
-        self.assertIsInstance(event.notice, AppLifecycleNotice)
-        assert isinstance(event.notice, AppLifecycleNotice)
-        self.assertIs(event.notice.state, AppLifecycleState.STARTED)
-        self.assertEqual(event.notice.join_address, "127.0.0.1:34197")
-        self.assertEqual(event.notice.detail_lines, ("Mods synced", "Autosave restored"))
-
-    def test_build_fake_chat_preview_event_includes_reference_media_and_author_decoration(
-        self,
-    ) -> None:
-        service = ModWebService()
-        state = _ModWebFakeChatPreviewState(
-            app_name="minecraft_alpha",
-            source_kind=ChatEndpointKind.WEB_SESSION,
-            author_kind=ChatAuthorKind.WEB_USER,
-            author_name="Avery",
-            author_color_hex="#336699",
-            author_avatar_uri="https://cdn.example.com/avatar.png",
-            message_mode=_ModWebFakeChatMessageMode.TEXT,
-            content_text="look at this",
-            reference_kind=ChatReferenceKind.REPLY,
-            reference_author_name="Taylor",
-            reference_content="earlier message",
-            link_url="https://cdn.example.com/cat.png",
-            link_label="cat.png",
-            attachment_url="https://cdn.example.com/clip.mp4",
-            attachment_name="clip.mp4",
-        )
-
-        event = service._build_fake_chat_preview_event(state)
-
-        self.assertEqual(event.author.color_hex, "#336699")
-        self.assertEqual(event.author.avatar_uri, "https://cdn.example.com/avatar.png")
-        self.assertIs(event.reference_kind, ChatReferenceKind.REPLY)
-        self.assertEqual(event.reference, ChatMessageReference("Taylor", "earlier message"))
-        self.assertEqual(
-            event.links,
-            (
-                ChatLink(
-                    url="https://cdn.example.com/cat.png",
-                    label="cat.png",
-                    is_media=True,
-                    extension=".png",
-                    provider=ChatMediaProvider.DIRECT,
-                ),
-            ),
-        )
-        self.assertEqual(
-            event.attachments,
-            (ChatAttachment(uri="https://cdn.example.com/clip.mp4", name="clip.mp4"),),
-        )
-
-    def test_build_fake_chat_preview_event_creates_maintenance_warning_notice(
-        self,
-    ) -> None:
-        service = ModWebService()
-        state = _ModWebFakeChatPreviewState(
-            app_name="minecraft_alpha",
-            source_kind=ChatEndpointKind.SYSTEM,
-            author_kind=ChatAuthorKind.SYSTEM,
-            author_name="System",
-            message_mode=_ModWebFakeChatMessageMode.MAINTENANCE_WARNING,
-            detail_text="30",
-            embed_description="Drain players first",
-        )
-
-        event = service._build_fake_chat_preview_event(state)
-
-        self.assertEqual(event.content, "Scheduled maintenance: restart in 30m.")
-        self.assertIsInstance(event.notice, MaintenanceNotice)
-        assert isinstance(event.notice, MaintenanceNotice)
-        self.assertIs(event.notice.stage, MaintenanceStage.WARNING)
-        self.assertEqual(event.notice.lead_minutes, 30)
-        self.assertEqual(event.notice.summary_lines, ("Drain players first",))
-
-    def test_fake_chat_preview_mode_help_text_covers_every_mode(self) -> None:
-        for mode in _ModWebFakeChatMessageMode:
-            with self.subTest(mode=mode):
-                self.assertTrue(ModWebService._fake_chat_preview_mode_help_text(mode))
-
-    def test_fake_chat_preview_rejects_invalid_app_embed_colour(self) -> None:
-        service = ModWebService()
-        service.set_manager(
-            _manager_stub(
-                apps={
-                    "factorio_lab": SimpleNamespace(
-                        name="factorio_lab",
-                        friendly="Factorio Lab",
-                        manage_embed_color=True,
-                    )
-                }
-            )
-        )
-        state = _ModWebFakeChatPreviewState(
-            app_name="factorio_lab",
-            message_mode=_ModWebFakeChatMessageMode.EMBED,
-        )
-
-        with self.assertRaisesRegex(ValueError, "app colour is invalid"):
-            service._build_fake_chat_preview_event(state)
-
-    def test_fake_chat_select_props_use_dark_popup_menu_class(self) -> None:
-        self.assertEqual(
-            ModWebService._fake_chat_select_props(clearable=True),
-            "filled square dense clearable hide-bottom-space color=accent options-dense popup-content-class=mod-fake-chat-menu",
-        )
-        self.assertEqual(
-            ModWebService._fake_chat_select_props(clearable=False),
-            "filled square dense hide-bottom-space color=accent options-dense popup-content-class=mod-fake-chat-menu",
-        )
-
     def test_framework_http_error_config_formats_server_error_page(self) -> None:
         service = ModWebService()
 
@@ -5410,30 +5097,6 @@ class ModWebTests(unittest.TestCase):
             "RuntimeError: Remote mod web attempted to redirect this request back to the same URL.",
         )
         self.assertIsNotNone(config.icon_markup)
-
-    def test_dev_error_preview_actions_list_expected_preview_routes(self) -> None:
-        actions = ModWebService._dev_error_preview_actions()
-        urls = {action.url for action in actions}
-        self.assertEqual(len(actions), len(urls))
-        for preview_id in (
-            "access-denied", "sign-in-unavailable", "oauth-failure", "page-unavailable",
-            "chat-unavailable", "node-unavailable", "remote-json-invalid", "remote-timeout",
-            "remote-rejected", "redirect-loop", "nicegui-exception", "refresh-shutdown",
-            "config-failure", "chat-stream-websocket", "frontend-startup", "frontend-chunk",
-            "frontend-render", "frontend-effect",
-        ):
-            self.assertIn(f"/mod-web/dev/error/{preview_id}", urls)
-        for code in (400, 401, 403, 404, 405, 408, 409, 410, 413, 422, 429, 500, 502, 503, 504):
-            self.assertIn(f"/mod-web/dev/error/framework-{code}", urls)
-
-    def test_oauth_failure_preview_uses_the_signin_workflow(self) -> None:
-        from web_api.preview_routes import SignInPagePreview
-
-        previews = ModWebService().dev_preview_configuration().errors
-        preview = next(item for item in previews if item.url.endswith("/oauth-failure"))
-        self.assertIsInstance(preview, SignInPagePreview)
-        assert isinstance(preview, SignInPagePreview)
-        self.assertEqual(preview.scenario, "signin-oauth")
 
     def test_login_administrators_lists_admin_and_above_with_cached_names(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -5590,168 +5253,6 @@ class ModWebTests(unittest.TestCase):
             },
         )
 
-    def test_dev_notification_preview_actions_cover_every_notification_type(
-        self,
-    ) -> None:
-        actions = ModWebService._dev_notification_preview_actions()
-
-        self.assertEqual(
-            actions,
-            (
-                _ModWebNotificationPreviewSpec(
-                    label="Positive Toast",
-                    message="Positive notification preview.",
-                    notification_type="positive",
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Negative Toast",
-                    message="Negative notification preview.",
-                    notification_type="negative",
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Warning Toast",
-                    message="Warning notification preview.",
-                    notification_type="warning",
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Info Toast",
-                    message="Info notification preview.",
-                    notification_type="info",
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Ongoing Toast",
-                    message="Ongoing notification preview.",
-                    notification_type="ongoing",
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Grouped Duplicate",
-                    message="Intentional grouped duplicate preview.",
-                    notification_type="info",
-                    repeat_count=2,
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Long Multiline",
-                    message=(
-                        "Long multiline notification preview for checking wrapping, spacing, and readability "
-                        "when a toast contains more detail than usual."
-                    ),
-                    notification_type="warning",
-                    multi_line=True,
-                ),
-                _ModWebNotificationPreviewSpec(
-                    label="Persistent Dismissible",
-                    message="Persistent notification preview; dismiss it with the button.",
-                    notification_type="ongoing",
-                    close_button="Dismiss",
-                    timeout_milliseconds=0,
-                ),
-            ),
-        )
-
-        self.assertEqual(
-            {action.notification_type for action in actions},
-            {"positive", "negative", "warning", "info", "ongoing"},
-        )
-
-    def test_notification_preview_spec_rejects_invalid_repeat_count_and_timeout(
-        self,
-    ) -> None:
-        with self.assertRaisesRegex(ValueError, "repeat count must be positive"):
-            _ModWebNotificationPreviewSpec(
-                label="Invalid",
-                message="Invalid",
-                notification_type="info",
-                repeat_count=0,
-            )
-        with self.assertRaisesRegex(ValueError, "timeout must not be negative"):
-            _ModWebNotificationPreviewSpec(
-                label="Invalid",
-                message="Invalid",
-                notification_type="info",
-                timeout_milliseconds=-1,
-            )
-
-    def test_login_dev_preview_card_buttons_emit_configured_notifications(self) -> None:
-        class FakeElement:
-            def __enter__(self) -> "FakeElement":
-                return self
-
-            def __exit__(
-                self,
-                exc_type: type[BaseException] | None,
-                exc: BaseException | None,
-                traceback: object | None,
-            ) -> bool:
-                del exc_type, exc, traceback
-                return False
-
-            def classes(self, value: str) -> "FakeElement":
-                del value
-                return self
-
-        class FakeUi:
-            def __init__(self) -> None:
-                self.button_handlers: dict[str, Callable[[object | None], None]] = {}
-                self.notifications: list[dict[str, object]] = []
-
-            def card(self) -> FakeElement:
-                return FakeElement()
-
-            def column(self) -> FakeElement:
-                return FakeElement()
-
-            def row(self) -> FakeElement:
-                return FakeElement()
-
-            def label(self, text: str) -> FakeElement:
-                del text
-                return FakeElement()
-
-            def button(
-                self,
-                label: str,
-                *,
-                on_click: Callable[[object | None], None],
-            ) -> FakeElement:
-                self.button_handlers[label] = on_click
-                return FakeElement()
-
-            def notify(
-                self,
-                message: str,
-                *,
-                close_button: bool | str = False,
-                multi_line: bool = False,
-                type: str | None = None,
-                timeout: int | None = None,
-            ) -> None:
-                self.notifications.append(
-                    {
-                        "message": message,
-                        "close_button": close_button,
-                        "multi_line": multi_line,
-                        "type": type,
-                        "timeout": timeout,
-                    }
-                )
-
-        service = ModWebService()
-        ui = FakeUi()
-        with patch.object(service, "_action_link"):
-            service._render_login_dev_error_preview_card(ui=cast(ModWebUi, cast(object, ui)))
-
-        ui.button_handlers["Grouped Duplicate"](None)
-        self.assertEqual(len(ui.notifications), 2)
-        self.assertEqual(ui.notifications[0], ui.notifications[1])
-        self.assertIsNone(ui.notifications[0]["timeout"])
-
-        ui.button_handlers["Long Multiline"](None)
-        self.assertIs(ui.notifications[-1]["multi_line"], True)
-
-        ui.button_handlers["Persistent Dismissible"](None)
-        self.assertEqual(ui.notifications[-1]["close_button"], "Dismiss")
-        self.assertEqual(ui.notifications[-1]["timeout"], 0)
-
     def test_exception_detail_text_formats_class_and_message(self) -> None:
         self.assertEqual(
             ModWebService._exception_detail_text(RuntimeError("boom")),
@@ -5821,8 +5322,8 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(service._browser_chat_message(join_event, None).html, "")
-        self.assertEqual(service._browser_chat_message(leave_event, None).html, "")
+        self.assertEqual(service._browser_chat_message(join_event).html, "")
+        self.assertEqual(service._browser_chat_message(leave_event).html, "")
 
     def test_chat_event_display_content_keeps_typed_death_body_text(self) -> None:
         service = ModWebService()
@@ -5838,7 +5339,7 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        message = service._browser_chat_message(death_event, None)
+        message = service._browser_chat_message(death_event)
         self.assertEqual(message.copy_text, "Yoko died to Skeleton")
         self.assertEqual(message.html, service._chat_markup_html(message.copy_text))
 
@@ -5853,7 +5354,7 @@ class ModWebTests(unittest.TestCase):
             reference=ChatMessageReference(author_display_name="Ken", content="Referenced text"),
         )
 
-        self.assertEqual(service._browser_chat_message(event, None).copy_text, "Hello from chat")
+        self.assertEqual(service._browser_chat_message(event).copy_text, "Hello from chat")
 
     def test_chat_event_copy_text_falls_back_to_reference_content(self) -> None:
         service = ModWebService()
@@ -5866,36 +5367,7 @@ class ModWebTests(unittest.TestCase):
             reference=ChatMessageReference(author_display_name="Ken", content="Referenced text"),
         )
 
-        self.assertEqual(service._browser_chat_message(event, None).copy_text, "Referenced text")
-
-    def test_admin_preview_uses_the_browser_message_and_preserves_copy(self) -> None:
-        service = ModWebService()
-        event = ChatEvent(
-            room_id="minecraft_alpha",
-            source=ChatEndpointId.app("minecraft_alpha"),
-            author=ChatAuthor(kind=ChatAuthorKind.GAME_PLAYER, display_name="Yoko"),
-            content="**Hello**",
-            reference_kind=ChatReferenceKind.REPLY,
-            reference=ChatMessageReference(author_display_name="Ken", content="Previous"),
-            links=(
-                ChatLink(url="https://example.invalid/picture.png"),
-                ChatLink(url="https://example.invalid/site", label="Site"),
-            ),
-        )
-        message = service._browser_chat_message(event, None)
-        self.assertIsNotNone(message.reference)
-        assert message.reference is not None
-        ui = MagicMock()
-        with patch("web_dash.chat.copy_text_to_clipboard") as copy:
-            service._render_chat_preview_event(ui=ui, event=event)
-            ui.menu_item.call_args.kwargs["on_click"]()
-        ui.label.assert_any_call(message.author)
-        ui.label.assert_any_call(message.reference.label)
-        ui.html.assert_any_call(message.reference.html)
-        ui.html.assert_any_call(message.html)
-        ui.html.assert_any_call(service._chat_media_embed_markup(message.assets[0]))
-        ui.link.assert_called_once_with("Site", message.assets[1].url)
-        self.assertEqual(copy.call_args.kwargs["text"], message.copy_text)
+        self.assertEqual(service._browser_chat_message(event).copy_text, "Referenced text")
 
     def test_chat_markup_html_supports_discord_style_formatting(self) -> None:
         markup = ModWebService._chat_markup_html("**bold** _italic_ __underline__ ~~strike~~ ||spoiler||\n> quoted")
@@ -6256,7 +5728,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (_ModWebBadgeSpec(text="Joined", tone="purple"),),
+            (ChatBadge(text="Joined", tone="purple"),),
         )
 
     def test_chat_event_badges_omit_client_pack_badge_for_join_notice(self) -> None:
@@ -6275,7 +5747,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (_ModWebBadgeSpec(text="Joined", tone="purple"),),
+            (ChatBadge(text="Joined", tone="purple"),),
         )
 
     def test_chat_event_badges_prefer_typed_notice_over_embed_title(self) -> None:
@@ -6297,7 +5769,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (_ModWebBadgeSpec(text="Ended", tone="grey"),),
+            (ChatBadge(text="Ended", tone="grey"),),
         )
 
     def test_chat_event_badges_include_embed_title_badge(self) -> None:
@@ -6311,7 +5783,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (_ModWebBadgeSpec(text="Research", tone="black"),),
+            (ChatBadge(text="Research", tone="black"),),
         )
 
     def test_chat_event_badges_treat_ended_embed_titles_as_stopped(self) -> None:
@@ -6329,7 +5801,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (_ModWebBadgeSpec(text="Minecraft Alpha Ended", tone="grey"),),
+            (ChatBadge(text="Minecraft Alpha Ended", tone="grey"),),
         )
 
     def test_chat_event_badges_treat_crashed_embed_titles_as_crash_notices(
@@ -6349,7 +5821,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (_ModWebBadgeSpec(text="Minecraft Alpha Crashed", tone="red"),),
+            (ChatBadge(text="Minecraft Alpha Crashed", tone="red"),),
         )
 
     def test_discord_chat_source_label_uses_guild_name_for_single_guild_channel(
@@ -6378,7 +5850,7 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "Friends")
+        self.assertEqual(service._chat_event_source(event), ("discord", "Friends"))
 
     def test_discord_chat_source_label_includes_channel_when_guild_has_multiple_room_channels(
         self,
@@ -6409,7 +5881,7 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "Friends.relay-main")
+        self.assertEqual(service._chat_event_source(event), ("discord", "Friends.relay-main"))
 
     def test_discord_chat_source_label_uses_serialized_guild_name_without_manager_context(
         self,
@@ -6426,7 +5898,7 @@ class ModWebTests(unittest.TestCase):
             source_label="relay-main",
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "Friends")
+        self.assertEqual(service._chat_event_source(event), ("discord", "Friends"))
 
     def test_discord_chat_source_label_falls_back_to_channel_name_without_manager_context(
         self,
@@ -6441,7 +5913,7 @@ class ModWebTests(unittest.TestCase):
             source_label="relay-main",
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "relay-main")
+        self.assertEqual(service._chat_event_source(event), ("discord", "relay-main"))
 
     def test_discord_chat_source_label_uses_discord_fallback_when_guild_id_has_no_name(
         self,
@@ -6457,7 +5929,7 @@ class ModWebTests(unittest.TestCase):
             source_label="relay-main",
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "Discord")
+        self.assertEqual(service._chat_event_source(event), ("discord", "Discord"))
 
     def test_app_chat_source_label_uses_game_badge_text(self) -> None:
         service = ModWebService()
@@ -6468,7 +5940,7 @@ class ModWebTests(unittest.TestCase):
             content="hello",
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "GAME")
+        self.assertEqual(service._chat_event_source(event), ("game", "GAME"))
 
     def test_app_chat_source_label_uses_source_instance_name_in_other_room(
         self,
@@ -6487,7 +5959,7 @@ class ModWebTests(unittest.TestCase):
             content="hello",
         )
 
-        self.assertEqual(service._chat_event_source_label(event, room_id="sevendays_2"), "7D2D-1")
+        self.assertEqual(service._chat_event_source(event, room_id="sevendays_2"), ("game", "7D2D-1"))
 
     def test_app_chat_source_label_falls_back_to_source_room_id_in_other_room_without_manager_context(
         self,
@@ -6501,8 +5973,8 @@ class ModWebTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            service._chat_event_source_label(event, room_id="sevendays_2"),
-            "sevendays_1",
+            service._chat_event_source(event, room_id="sevendays_2"),
+            ("game", "sevendays_1"),
         )
 
     def test_web_chat_source_label_uses_web_badge_text(self) -> None:
@@ -6514,7 +5986,7 @@ class ModWebTests(unittest.TestCase):
             content="hello",
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "WEB")
+        self.assertEqual(service._chat_event_source(event), ("web", "WEB"))
 
     def test_system_chat_source_label_overrides_app_source(self) -> None:
         service = ModWebService()
@@ -6525,9 +5997,7 @@ class ModWebTests(unittest.TestCase):
             content="Research: Electronics 1",
         )
 
-        self.assertEqual(service._chat_event_source_label(event), "SYSTEM")
-        self.assertEqual(service._chat_event_tone(event), "warn")
-        self.assertEqual(service._chat_event_source_class(event), "system")
+        self.assertEqual(service._chat_event_source(event), ("system", "SYSTEM"))
 
     def test_chat_media_preview_embeds_image_links(self) -> None:
         preview = ModWebService._chat_asset(
@@ -6540,16 +6010,7 @@ class ModWebTests(unittest.TestCase):
         )
 
         self.assertEqual(preview.kind, "image")
-        markup = ModWebService._chat_media_embed_markup(preview)
-        self.assertIn(
-            '<a class="mod-chat-media-link" href="https://example.invalid/cat.gif"',
-            markup,
-        )
-        self.assertIn('target="_blank"', markup)
-        self.assertIn('rel="noopener noreferrer"', markup)
-        self.assertIn('<img class="mod-chat-media-image"', markup)
-        self.assertIn('src="https://example.invalid/cat.gif"', markup)
-        self.assertIn('<span class="mod-chat-media-caption">cat gif</span>', markup)
+        self.assertEqual(preview.url, "https://example.invalid/cat.gif")
 
     def test_chat_media_preview_embeds_video_attachments_by_extension(self) -> None:
         preview = ModWebService._chat_asset(
@@ -6580,8 +6041,8 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(service._browser_chat_message(event, None).html, "")
-        self.assertEqual(service._browser_chat_message(event, None).copy_text, "sticker; Wave")
+        self.assertEqual(service._browser_chat_message(event).html, "")
+        self.assertEqual(service._browser_chat_message(event).copy_text, "sticker; Wave")
 
     def test_chat_event_display_content_hides_previewed_media_link_url(self) -> None:
         service = ModWebService()
@@ -6599,9 +6060,9 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(service._browser_chat_message(event, None).html, "")
+        self.assertEqual(service._browser_chat_message(event).html, "")
         self.assertEqual(
-            service._browser_chat_message(event, None).copy_text,
+            service._browser_chat_message(event).copy_text,
             "https://klipy.com/gifs/frieren-anime-54",
         )
 
@@ -6621,9 +6082,9 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(service._browser_chat_message(event, None).html, "")
+        self.assertEqual(service._browser_chat_message(event).html, "")
         self.assertEqual(
-            service._browser_chat_message(event, None).copy_text,
+            service._browser_chat_message(event).copy_text,
             "https://mods.factorio.com/mod/factorio-rate-calculator-tooltip",
         )
 
@@ -6639,25 +6100,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertIsNone(preview.kind)
         self.assertIsNone(preview.url)
-
-    def test_chat_media_embed_markup_escapes_labels(self) -> None:
-        preview = ModWebService._chat_asset(
-            ChatLink(
-                url="https://example.invalid/cat.png",
-                label='cat "onerror"',
-                media_type="image/png",
-                is_media=True,
-            )
-        )
-
-        self.assertEqual(preview.kind, "image")
-        markup = ModWebService._chat_media_embed_markup(preview)
-        self.assertIn("cat &quot;onerror&quot;", markup)
-        self.assertIn(
-            '<span class="mod-chat-media-caption">cat &quot;onerror&quot;</span>',
-            markup,
-        )
-        self.assertNotIn('cat "onerror"', markup)
 
     def test_chat_app_status_badge_reflects_runtime_state(self) -> None:
         running_stats = NodeAppRuntimeSummary(
@@ -8082,7 +7524,7 @@ class ModWebTests(unittest.TestCase):
             NodeChatRoomSnapshot(room_id=first.room_id, endpoint_count=1, events=(first, second, third)), None,
         )
         self.assertEqual([message.group_with_previous for message in snapshot.messages], [False, True, False])
-        self.assertFalse(ModWebService._can_group_chat_events(second, first))
+        self.assertIs(ModWebService._chat_grouping(second, first), ChatGrouping.TIME)
 
     def test_chat_event_groups_keep_system_and_notice_events_separate(self) -> None:
         first = ChatEvent(
@@ -8108,7 +7550,7 @@ class ModWebTests(unittest.TestCase):
             created_at=110.0,
         )
 
-        self.assertFalse(ModWebService._can_group_chat_events(first, second))
+        self.assertIs(ModWebService._chat_grouping(first, second), ChatGrouping.NOTICE)
 
     def test_chat_reference_label_reflects_reference_kind(self) -> None:
         service = ModWebService()
@@ -14233,7 +13675,6 @@ class ModWebTests(unittest.TestCase):
             patch.object(ModWebService, "_badge_link") as render_badge_link,
             patch.object(ModWebService, "_action_link") as render_action_link,
             patch.object(ModWebService, "_user_has_level", return_value=True),
-            patch.object(ModWebService, "_render_fake_chat_preview_control") as render_fake_chat_preview_control,
             patch.object(ModWebService, "_render_page_section", side_effect=[None, apply_runtime]) as render_page_section,
         ):
             result = service._render_tabbed_page_sections(
@@ -14260,29 +13701,6 @@ class ModWebTests(unittest.TestCase):
             new_tab=True,
         )
         render_action_link.assert_called_once()
-        publish = render_fake_chat_preview_control.call_args.kwargs["publish_event"]
-        event = ChatEvent(
-            room_id=model.app_name,
-            source=ChatEndpointId.app(model.app_name),
-            author=ChatAuthor(kind=ChatAuthorKind.GAME_PLAYER, display_name="Yoko"),
-            content="Preview",
-        )
-        with (
-            patch.object(service, "_remote_node_link") as node_link,
-            patch.object(service, "_remote_publish_chat_injection_async", return_value=event) as inject,
-        ):
-            self.assertIs(asyncio.run(publish(event)), event)
-            node_link.assert_called_once_with(model.node_name)
-            inject.assert_awaited_once_with(
-                node=node_link.return_value, app_name=model.app_name, user=user, event=event,
-            )
-        render_fake_chat_preview_control.assert_called_once_with(
-            ui=ui,
-            user=user,
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            publish_event=publish,
-        )
         self.assertEqual(render_page_section.call_count, 2)
         load_tab.assert_awaited_once_with("configs")
         ui.navigate.to.assert_not_called()
@@ -14989,7 +14407,6 @@ class ModWebTests(unittest.TestCase):
             ),
             patch.object(service, "_user_level_label", return_value="Dev Sudo"),
             patch.object(service, "_user_level_tone", return_value="red"),
-            patch.object(service, "_user_can_use_fake_chat_preview", return_value=False),
             patch.object(
                 service,
                 "_user_has_level",
@@ -15106,7 +14523,6 @@ class ModWebTests(unittest.TestCase):
             patch.object(service, "_user_level_label", return_value="Visitor"),
             patch.object(service, "_user_level_tone", return_value="grey"),
             patch.object(service, "_user_has_level", side_effect=lambda _user, level: level <= Power_Level.visitor),
-            patch.object(service, "_user_can_use_fake_chat_preview", return_value=False),
         ):
             service._render_user_header(ui=cast(ModWebUi, cast(object, ui)), user=user)
 
@@ -15206,7 +14622,6 @@ class ModWebTests(unittest.TestCase):
 
         with (
             patch.object(config, "INDEV", True),
-            patch.object(service, "_user_can_use_fake_chat_preview", return_value=False),
             patch.object(
                 service,
                 "_user_has_level",

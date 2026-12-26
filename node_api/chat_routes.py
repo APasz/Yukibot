@@ -7,9 +7,8 @@ from collections.abc import Callable
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 
-from _security import Power_Level
 from apps._app import App
-from .chat import NodeChatInjectionRequest, NodeWebChatRequest
+from .chat import NodeWebChatRequest
 from .chat_service import NodeChatService
 from .route_contracts import NodeAuthenticatedRouteService
 from node_auth import NodeApiScope
@@ -62,25 +61,6 @@ def register_chat_routes(
                 chat_request=chat_request,
             )
         ).to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/chat/inject")
-    async def _inject_chat_event(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API fake chat injection request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CHAT_INJECT,),
-        )
-        await auth.require_actor_level(context, Power_Level.root)
-        chat_request = NodeChatInjectionRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        return (await chat.publish_fake_chat(app=app, event=chat_request.to_chat_event())).to_mapping()
 
     @nicegui_app.websocket(f"{api_prefix}/apps/{{app_name}}/chat/stream")
     async def _chat_stream(

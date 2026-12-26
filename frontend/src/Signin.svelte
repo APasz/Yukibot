@@ -346,9 +346,6 @@
               rel={link.new_tab ? 'noopener noreferrer' : undefined}>{link.label}</a
             >
           {/each}
-          {#if configuration.dev_previews_href}
-            <a href={configuration.dev_previews_href}>Dev Previews</a>
-          {/if}
         </nav>
       {/if}
     </footer>

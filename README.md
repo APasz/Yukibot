@@ -111,7 +111,7 @@ uv run python main.py
 
 Home (`/`, also `/mod-web`), Monitoring (`/mod-web/nodes/{node_name}/system`), Sign-in (`/auth/signin`), Network (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), App Installer (`/app-installer`, also `/mod-web/app-installer`), Settings (`/mod-web/settings`), and Mirrors (`/mod-web/mirrors`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Protected pages use the existing Discord session and ACL; Sign-in and About remain public.
 
-Chat (`/mod-web/nodes/{node_name}/chat/{app_name}`) uses the same Svelte component in its popout and the app's Chat tab. Existing chat aliases redirect to the node-scoped address. The Portal checks the browser session and visitor access before reading or sending, and rechecks access throughout the live stream. Messages use the node relay, shared formatting rules and the account’s clock preference. Chat pauses its stream when hidden and refreshes history on return. The root-only Fake Chat tool is deferred. Build first, then run `BOT_PROFILE=yuki YUKIBOT_CHAT_BROWSER=1 uv run pytest checks/chat_frontend_check.py checks/chat_browser_check.py -q` for the API and compiled-browser checks.
+Chat (`/mod-web/nodes/{node_name}/chat/{app_name}`) uses the same Svelte component in its popout and the app's Chat tab. Existing chat aliases redirect to the node-scoped address. The Portal checks the browser session and visitor access before reading or sending, and rechecks access throughout the live stream. Messages use the node relay, shared formatting rules and the account’s clock preference. Chat pauses its stream when hidden and refreshes history on return. Build first, then run `BOT_PROFILE=yuki YUKIBOT_CHAT_BROWSER=1 uv run pytest checks/chat_frontend_check.py checks/chat_browser_check.py -q` for the API and compiled-browser checks.
 
 App pages (`/mod-web/nodes/{node_name}/mods/{app_name}`) use the standalone [Svelte workspace](frontend/APP_SHELL.md). Opening an app selects the first available tab, usually Mods. Visitors can open the [Mods table](frontend/APP_SHELL.md#mods), [Map](frontend/APP_SHELL.md#map), [Sandbox](frontend/APP_SHELL.md#7-days-to-die-sandbox) and Chat when the game supports them. [Names](frontend/APP_SHELL.md#names) supports Minecraft and 7 Days to Die name lists, including saved 7D2D downloads for visitors. At User level or higher, Console is available for every game. Supported games also offer Settings and a [Saves tab](frontend/APP_SHELL.md#saves) for downloads, reviewed imports and next-start selection. Satisfactory also offers a [shared Blueprints library](frontend/APP_SHELL.md#satisfactory-blueprints) with paired uploads and per-file delete permissions. The [Configs tab](frontend/APP_SHELL.md#configs) provides file browsing, editing and change review for users with read access to a config source. Switching tabs keeps drafts in memory and closes the hidden panel’s stream. Home and the workspace omit sections awaiting migration. Power controls, Properties and profile migration use the existing node permissions. Build first, then run `BOT_PROFILE=yuki YUKIBOT_BROWSER_CHECKS=1 uv run pytest checks/workspace_shell_check.py checks/app_settings_check.py checks/app_properties_ui_check.py checks/mod_workspace_check.py checks/saves_check.py checks/blueprints_check.py checks/names_workspace_check.py checks/name_mods_check.py checks/configs_check.py checks/workspace_browser_check.py -q` for API and browser coverage.
 
@@ -180,17 +180,9 @@ Standalone pages also include an independent startup recovery view and a Svelte 
 
 Transient node, app and chat failures check the authenticated `/api/status/nodes/{node_name}` endpoint with bounded backoff and reopen the original destination when ready, including its query and fragment. Hidden tabs cancel checks and resume when visible; expired sessions return to sign-in with the original destination. If an automatic reopen returns to the same error within a minute, recovery pauses to prevent a reload loop. **Try again** starts a fresh attempt; successfully opened Svelte pages clear the guard, and old attempts expire for legacy pages. Browsers without session storage retain manual recovery. OAuth failures stay within the existing sign-in workflow.
 
-In `INDEV`, `/mod-web/dev/previews` is the Svelte preview hub. Existing `/mod-web/dev/error/...` links use the production error renderer and shared status content; previews never run live recovery checks. The catalog includes HTTP 400/401/403/404/405/408/409/410/413/422/429/500/502/503/504 plus deliberate startup, missing-chunk, render, and post-load effect failures. Sign-in setup and OAuth-failure links mount the actual sign-in page with isolated sample state. Frontend crash scenarios require a server-provided development bootstrap; query parameters on production pages cannot activate them. `/mod-web/dev/inline-previews` offers a page/scenario picker, desktop and phone viewports, shareable scenario URLs, and reset controls. Page notice previews include inline notices and converted toasts, mounting the actual pages with isolated sample state; page actions use in-memory responses and never call live APIs. `/mod-web/dev/notifications` exercises the Svelte notification core; the legacy NiceGUI controls remain available at `/mod-web/dev/toasts`. Preview pages and their configuration API return 404 outside development mode.
-
 After building, run error delivery and recovery checks with `BOT_PROFILE=yuki uv run pytest checks/status_pages_check.py -q`. Add `YUKIBOT_STATUS_BROWSER=1` and run `checks/status_pages_browser_check.py` for responsive Chromium, automatic/manual recovery, session expiry, and asset-failure checks. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` when using an existing Chrome installation.
 
 The [Svelte notification core](frontend/src/lib/notifications/README.md) provides typed messages and operations, registered actions, grouping, bounded queues, developer presets, and account/tab history. Its shared shell host defaults to bottom-center on desktop and phones. Retryable page failures use persistent toasts with Retry actions, clearing after recovery. Expired sessions redirect to sign-in with the return URL; Network flushes its browser recording draft first, and Aliases preserves its account-specific editor drafts in session storage for the return visit. Python defines the generated contracts and delivery policies; live backend event transports are not connected yet.
-
-Build the frontend, then run the preview route and Chromium checks:
-
-```bash
-BOT_PROFILE=yuki YUKIBOT_PREVIEW_BROWSER=1 uv run pytest checks/preview_check.py checks/preview_browser_check.py checks/notification_check.py checks/notification_browser_check.py -q
-```
 
 Sign-in omits the shared header branding. Centred node badges show bot avatars and fixed-size status icons; hover, focus, or tap a badge for its status tooltip. The top border uses error colour when down, warning colour for high latency, and info colour while connecting. Latency classifications reuse the dashboard's threshold and shared probe batches.
 
@@ -198,6 +190,27 @@ The compiled-page Chromium checks use temporary local servers and test responsiv
 
 ```bash
 BOT_PROFILE=yuki YUKIBOT_SIGNIN_BROWSER=1 uv run pytest checks/signin_browser_check.py -q
+```
+
+#### Dev Previews
+
+In `INDEV`, sign in as root and open **Utilities → Dev Previews** (`/mod-web/dev/previews`). The hub, preview pages and preview APIs require root access. Signed-out page requests return to the requested preview after sign-in. Outside `INDEV`, preview routes return 404.
+
+- **Chat preview** opens an editable conversation at `/mod-web/dev/chat`.
+- **Page notices** uses the actual pages with sample data and isolated requests. Choose a scenario, switch viewport or reset the preview.
+- **Toast previews** opens the Svelte notification controls at `/mod-web/dev/notifications`. Old toast bookmarks redirect here.
+- **Error pages** groups service, sign-in, frontend and HTTP failures. The selected scenario has a shareable URL. Status previews use the normal error renderer with live recovery disabled. Frontend failures require a server-provided preview document.
+
+In **Chat preview**, **Append scenario** adds a conversation or edge case to the timeline. Select a message or use **Selected event** to edit it in place. You can duplicate, move or delete events. **Undo** restores edits and timeline changes, including a cleared timeline. Reloading clears the session.
+
+Set the first event’s start time and the gap before each later event to test grouping. App lifecycle and progress events include the relay embed by default. Clear **Include relay embed** to see the plain notice. Drag the width slider, enter a pixel width or choose a device preset. **Event inspector** shows the grouping decision, badges, HTML and underlying event.
+
+The preview uses the live chat formatter, grouping rules and Svelte timeline. It never publishes to games, Discord or chat history. The browser loads media from the URLs you enter.
+
+Build the frontend, then run the preview route and Chromium checks:
+
+```bash
+BOT_PROFILE=yuki YUKIBOT_PREVIEW_BROWSER=1 uv run pytest checks/preview_check.py checks/preview_browser_check.py checks/notification_check.py checks/notification_browser_check.py -q
 ```
 
 #### Aliases

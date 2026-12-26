@@ -47,8 +47,6 @@ class WebChatRelayPublisher(Protocol):
         reply_to_event_id: str | None = None,
     ) -> ChatEvent: ...
 
-    async def publish_chat_event(self, *, event: ChatEvent) -> ChatEvent: ...
-
 
 class LiveAppRuntimeSummaryBuilder(Protocol):
     """Builds the lightweight runtime summary used by chat stream events."""
@@ -132,18 +130,6 @@ class NodeChatService:
             content=chat_request.content,
             reply_to_event_id=chat_request.reply_to_event_id,
         )
-
-    async def publish_fake_chat(self, *, app: App, event: ChatEvent) -> ChatEvent:
-        self.require_relay_app(app)
-        if event.room_id.casefold() != app.name.casefold():
-            raise self._http_exception(
-                400,
-                "Synthetic chat event room does not match the selected app.",
-            )
-        relay = self._relay
-        if relay is None:
-            raise self._http_exception(503, "Chat relay is not available on this node.")
-        return await relay.publish_chat_event(event=event)
 
     async def serve_stream(
         self,

@@ -19,12 +19,12 @@ H. [x] GMod Workshop collections, automatic updates and client content.
 I. [x] Saved client pack changelog drafts and automatic merging.
 
 3. Move to Svelte or remove
-A. [ ] Root-only Fake Chat.
+A. [x] Root-only Chat preview in Dev Previews (INDEV only). Removed live injection.
 B. [ ] Transfer progress display.
 
 4. Remove NiceGUI
 A. [ ] Keep shared logic, permissions, colours, notification rules and active proxies.
-B. [ ] Redirect both toast previews to /mod-web/dev/notifications.
+B. [x] Redirect both toast previews to /mod-web/dev/notifications.
 C. [ ] Replace ui.run() with FastAPI and Uvicorn.
 D. [ ] Declare FastAPI, Uvicorn, Starlette and python-multipart as direct dependencies.
 E. [ ] Declare httpx2 as a test dependency.
@@ -37,3 +37,4 @@ I. [ ] Test Portal and the node server on a clean installation without NiceGUI.
 A. [ ] Make the latency icon reflect health
 B. [ ] Ensure things line up and are aligned in the integrated/connected style
 C. [ ] Add way to set custom icon/artwork per app
+D. [ ] Make app colour strip animated again

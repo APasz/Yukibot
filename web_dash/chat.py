@@ -1,24 +1,28 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import Literal, TypedDict, assert_never
 
 from fastapi import HTTPException
 
 from discord_time import DISCORD_TIMESTAMP_RE, TimestampStyle, timestamp_preview
 from chat_contracts import CHAT_HEARTBEAT_SECONDS, CHAT_HISTORY_LIMIT, ChatMediaPreviewKind
 from _async_utils import run_blocking
+from web_api.chat_preview import ChatPreviewConversation, ChatPreviewResult
 from web_api.chat_models import (
     ChatAsset,
     ChatBadge,
     ChatConfiguration,
+    ChatGrouping,
     ChatMessage,
     ChatReference,
     ChatSend,
     ChatSnapshot,
     ChatSourceKind,
+    is_chat_media_url,
 )
 
 import identity
@@ -34,16 +38,15 @@ from .constants import (
     _CHAT_GROUP_WINDOW_SECONDS,
     _CHAT_HISTORY_REFRESH_INTERVAL_SECONDS,
     _CHAT_MARKUP_BOLD_RE,
-    _CHAT_MARKUP_CODE_BLOCK_RE,
     _CHAT_MARKUP_DISCORD_CHANNEL_RE,
     _CHAT_MARKUP_DISCORD_MENTION_RE,
     _CHAT_MARKUP_DISCORD_ROLE_RE,
-    _CHAT_MARKUP_ESCAPE_RE,
+    _CHAT_MARKUP_FRAGMENT_RE,
     _CHAT_MARKUP_HEADER_RE,
-    _CHAT_MARKUP_INLINE_CODE_RE,
     _CHAT_MARKUP_ITALIC_STAR_RE,
     _CHAT_MARKUP_ITALIC_UNDERSCORE_RE,
     _CHAT_MARKUP_LINK_RE,
+    _CHAT_MARKUP_LITERAL_RE,
     _CHAT_MARKUP_ORDERED_LIST_RE,
     _CHAT_MARKUP_RAW_URL_RE,
     _CHAT_MARKUP_SPOILER_RE,
@@ -68,13 +71,11 @@ from .runtime_imports import (
     Callable,
     ChatAttachment,
     ChatAuthorKind,
-    ChatEmbed,
     ChatEndpointKind,
     ChatEvent,
     ChatLink,
     ChatMessageReference,
     ChatReferenceKind,
-    Mapping,
     ModWebUser,
     NodeApiScope,
     NodeAppEntry,
@@ -104,13 +105,8 @@ from .types import (
     ModWebBasePageModel,
     ModWebNodeLink,
     RemoteChatBrokerEvent,
-    _ModWebBadgeSpec,
     _ModWebChatPanelSignal,
 )
-from .ui_helpers import copy_text_to_clipboard
-
-if TYPE_CHECKING:
-    from nicegui.elements.link import Link
 
 
 class _ChatNameOptions(TypedDict):
@@ -165,10 +161,26 @@ class ModWebChatMixin(ModWebServiceSupport):
     def browser_chat_authorize(self, request: Request) -> ModWebUser:
         return self._require_http_user(request=request, required_level=Power_Level.visitor)
 
+    def preview_chat_messages(self, conversation: ChatPreviewConversation) -> tuple[ChatPreviewResult, ...]:
+        previous: ChatEvent | None = None
+        results: list[ChatPreviewResult] = []
+        for sample in conversation.events:
+            event = sample.event()
+            grouping = self._chat_grouping(previous, event)
+            results.append(ChatPreviewResult(
+                message=self._browser_chat_message(event, grouping, app_name=sample.app_name),
+                grouping=grouping,
+                event_json=json.dumps(event.to_mapping(), ensure_ascii=False, indent=2),
+            ))
+            previous = event
+        return tuple(results)
+
     def browser_chat_legacy_path(self, app_name: str) -> str:
         return mod_web_node_chat_path(self._default_mod_web_node_name(), app_name)
 
-    def _browser_chat_message(self, event: ChatEvent, previous: ChatEvent | None) -> ChatMessage:
+    def _browser_chat_message(
+        self, event: ChatEvent, grouping: ChatGrouping = ChatGrouping.FIRST, *, app_name: str | None = None,
+    ) -> ChatMessage:
         def markup(text: str) -> str:
             return self._chat_markup_html(
                 text,
@@ -178,8 +190,9 @@ class ModWebChatMixin(ModWebServiceSupport):
                 ),
             )
 
+        source_kind, source = self._chat_event_source(event)
         reference = event.reference
-        content = self._chat_event_content(event).strip()
+        content = self._chat_event_content(event, app_name=app_name).strip()
         attachments = tuple(self._chat_asset(item) for item in event.attachments)
         hide_body = (
             self._chat_event_hides_body_content(event)
@@ -191,9 +204,9 @@ class ModWebChatMixin(ModWebServiceSupport):
             author=self._chat_event_author_display_name(event),
             avatar=self._chat_author_avatar_uri(event),
             color=self._chat_author_color_hex(event),
-            source=self._chat_event_source_label(event, room_id=event.room_id),
-            source_kind=self._chat_event_source_class(event),
-            badges=tuple(ChatBadge(text=badge.text, tone=badge.tone) for badge in self._chat_event_badges(event)),
+            source=source,
+            source_kind=source_kind,
+            badges=self._chat_event_badges(event),
             timestamp=event.created_at,
             html="" if hide_body else markup(content),
             copy_text=content or (reference.content.strip() if reference else ""),
@@ -208,7 +221,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             if reference is not None
             else None,
             assets=tuple(self._chat_asset(link) for link in event.links) + attachments,
-            group_with_previous=previous is not None and self._can_group_chat_events(previous, event),
+            group_with_previous=grouping is ChatGrouping.GROUPED,
         )
 
     def _browser_chat_snapshot(
@@ -226,7 +239,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         for event in snapshot.events[-CHAT_HISTORY_LIMIT:]:
             message = cached.get(event.id)
             if message is None or (prior is None and message.group_with_previous):
-                message = self._browser_chat_message(event, prior)
+                message = self._browser_chat_message(event, self._chat_grouping(prior, event))
             messages.append(message)
             prior = event
         player_badge = self._chat_player_count_badge(stats)
@@ -301,7 +314,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             request=payload,
             author_display_name=self._web_chat_author_display_name(user, **options),
         )
-        return self._browser_chat_message(event, None)
+        return self._browser_chat_message(event)
 
     async def browser_chat_events(
         self,
@@ -601,42 +614,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         )
         return ChatEvent.from_mapping(payload)
 
-    async def _remote_publish_chat_injection_async(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-        event: ChatEvent,
-    ) -> ChatEvent:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/chat/inject",
-            scopes=(NodeApiScope.CHAT_INJECT,),
-            user=user,
-            method="POST",
-            json_payload={"event": event.to_mapping()},
-        )
-        return ChatEvent.from_mapping(payload)
-
-    def _render_app_chat_preview(self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser) -> None:
-        async def publish(event: ChatEvent) -> ChatEvent:
-            return await self._remote_publish_chat_injection_async(
-                node=self._remote_node_link(model.node_name),
-                app_name=model.app_name,
-                user=user,
-                event=event,
-            )
-
-        self._render_fake_chat_preview_control(
-            ui=ui,
-            user=user,
-            app_name=model.app_name,
-            app_friendly=model.app_friendly,
-            publish_event=publish,
-        )
-
     @staticmethod
     def _render_chat_section(*, ui: ModWebUi, model: ModWebBasePageModel) -> None:
         if not model.supports_chat:
@@ -645,22 +622,22 @@ class ModWebChatMixin(ModWebServiceSupport):
         ui.link("Open chat", chat_url, new_tab=True)
 
     @classmethod
-    def _can_group_chat_events(cls, previous: ChatEvent, current: ChatEvent) -> bool:
-        if not cls._is_groupable_chat_event(previous) or not cls._is_groupable_chat_event(current):
-            return False
+    def _chat_grouping(cls, previous: ChatEvent | None, current: ChatEvent) -> ChatGrouping:
+        if previous is None:
+            return ChatGrouping.FIRST
+        if previous.notice is not None or current.notice is not None:
+            return ChatGrouping.NOTICE
+        if previous.embed is not None or current.embed is not None:
+            return ChatGrouping.EMBED
+        if previous.author.kind is ChatAuthorKind.SYSTEM or current.author.kind is ChatAuthorKind.SYSTEM:
+            return ChatGrouping.SYSTEM
         if cls._chat_event_author_key(previous) != cls._chat_event_author_key(current):
-            return False
-        if previous.source.stable_key != current.source.stable_key:
-            return False
-        return 0 <= current.created_at - previous.created_at <= _CHAT_GROUP_WINDOW_SECONDS
-
-    @classmethod
-    def _is_groupable_chat_event(cls, event: ChatEvent) -> bool:
-        if event.author.kind is ChatAuthorKind.SYSTEM:
-            return False
-        if event.notice is not None or event.embed is not None:
-            return False
-        return not cls._chat_event_badges(event)
+            return ChatGrouping.AUTHOR
+        if previous.room_id != current.room_id or previous.source != current.source:
+            return ChatGrouping.SOURCE
+        if not 0 <= current.created_at - previous.created_at <= _CHAT_GROUP_WINDOW_SECONDS:
+            return ChatGrouping.TIME
+        return ChatGrouping.GROUPED
 
     @staticmethod
     def _chat_event_author_key(event: ChatEvent) -> str:
@@ -669,75 +646,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         if event.author.id is not None:
             return f"id:{event.author.id}"
         return f"name:{event.author.display_name.casefold()}"
-
-    def _render_chat_preview_event(self, *, ui: ModWebUi, event: ChatEvent) -> None:
-        message = self._browser_chat_message(event, None)
-        with ui.element("article").classes(f"mod-chat-message {message.source_kind} w-full"):
-            with ui.column().classes("mod-chat-message-inner w-full"):
-                with ui.row().classes("mod-chat-message-head w-full items-center justify-between gap-2 flex-wrap"):
-                    with ui.row().classes("mod-chat-author-row items-center gap-2 min-w-0"):
-                        self._render_chat_author_avatar(ui=ui, message=message)
-                        author_label = ui.label(message.author).classes("mod-chat-author break-all")
-                        author_label.style(f"color: {message.color} !important;")
-                    with ui.row().classes("mod-chat-head-meta items-center gap-2 flex-wrap justify-end ml-auto"):
-                        with ui.row().classes("mod-chat-badge-row items-center gap-1 flex-wrap justify-end"):
-                            for badge in message.badges:
-                                self._badge(
-                                    ui=ui,
-                                    text=badge.text,
-                                    tone=badge.tone,
-                                    extra_classes="mod-chat-source-badge",
-                                )
-                            self._badge(
-                                ui=ui,
-                                text=message.source,
-                                tone=self._chat_event_tone(event),
-                                extra_classes="mod-chat-source-badge",
-                            )
-                with ui.column().classes("mod-chat-entry-list w-full"):
-                    self._render_chat_preview_entry(ui=ui, message=message)
-
-    def _render_chat_preview_entry(self, *, ui: ModWebUi, message: ChatMessage) -> None:
-        with ui.row().classes("mod-chat-entry w-full items-start gap-2"):
-            with ui.column().classes("mod-chat-entry-main min-w-0 grow"):
-                if reference := message.reference:
-                    with ui.column().classes("mod-chat-reference w-full"):
-                        ui.label(reference.label).classes("mod-chat-reference-label")
-                        if reference.html:
-                            ui.html(reference.html).classes(
-                                "mod-chat-reference-content mod-chat-markup break-words"
-                            )
-                if message.html:
-                    ui.html(message.html).classes("mod-chat-content mod-chat-markup break-words")
-                media = [asset for asset in message.assets if asset.kind is not None]
-                if media:
-                    with ui.row().classes("mod-chat-media-grid w-full"):
-                        for asset in media:
-                            ui.html(self._chat_media_embed_markup(asset)).classes("mod-chat-media-card")
-                if len(media) != len(message.assets):
-                    with ui.row().classes("mod-chat-asset-row w-full"):
-                        for asset in message.assets:
-                            if asset.kind is not None:
-                                continue
-                            if asset.url is None:
-                                self._badge(ui=ui, text=asset.label, tone="grey")
-                            else:
-                                self._external_chat_link(ui=ui, label=asset.label, url=asset.url).classes(
-                                    "mod-row-download mod-chat-asset"
-                                )
-            with ui.row().classes("mod-chat-entry-meta items-start justify-end gap-1"):
-                timestamp = self._client_local_time_markup(unix_timestamp=int(message.timestamp), style="T")
-                ui.html(timestamp).classes("mod-chat-entry-time")
-            if message.copy_text:
-                with ui.context_menu().classes("mod-chat-entry-menu"):
-                    ui.menu_item(
-                        "Copy",
-                        on_click=lambda: copy_text_to_clipboard(
-                            ui=ui,
-                            text=message.copy_text,
-                            empty_message="This message has no text to copy.",
-                        ),
-                    ).classes("mod-chat-entry-menu-item")
 
     def _chat_reference_label(
         self,
@@ -763,26 +671,62 @@ class ModWebChatMixin(ModWebServiceSupport):
     ) -> str:
         if not text:
             return ""
-        text_with_placeholders, placeholders = cls._chat_markup_preserve_code(text)
-        text_with_placeholders, placeholders = cls._chat_markup_preserve_escapes(
-            text_with_placeholders, placeholders
-        )
+        # NUL cannot occur in rendered HTML. Restore protected fragments in one pass,
+        # without interpreting literal text in code or rescanning every line per fragment.
+        fragments: dict[str, str] = {}
+
+        def protect(html: str) -> str:
+            token = f"\x00{len(fragments)}\x00"
+            fragments[token] = html
+            return token
+
+        def restore(value: str) -> str:
+            if "\x00" not in value:
+                return value
+            return _CHAT_MARKUP_FRAGMENT_RE.sub(lambda match: fragments[match[0]], value)
+
+        def literal(match: re.Match[str]) -> str:
+            if match["block"] is not None:
+                code = escape(match["block"].strip("\n"))
+                return protect(f'<pre class="mod-chat-code-block"><code>{code}</code></pre>')
+            if match["inline"] is not None:
+                return protect(f'<code class="mod-chat-inline-code">{escape(match["inline"])}</code>')
+            return protect(escape(match["escaped"]))
+
+        def timestamp(match: re.Match[str]) -> str:
+            try:
+                return protect(cls._client_local_time_markup(
+                    unix_timestamp=int(match["unix"]), style=match["style"] or "f",
+                ))
+            except (OverflowError, ValueError, OSError):
+                return match[0]
+
+        def link(match: re.Match[str]) -> str:
+            url = restore(match["url"])
+            if "<" in url or not is_chat_media_url(url):
+                return protect(restore(escape(match[0])))
+            label = match["label"]
+            if text_transform is not None:
+                label = text_transform(label)
+            return protect(cls._chat_anchor(url, restore(cls._chat_markup_inline_html(label))))
+
+        def raw_url(match: re.Match[str]) -> str:
+            url, trailing = cls._split_chat_trailing_url_punctuation(match)
+            if not is_chat_media_url(url):
+                return match[0]
+            return protect(cls._chat_anchor(url, escape(url))) + trailing
+
+        text = _CHAT_MARKUP_LITERAL_RE.sub(literal, text.replace("\x00", "\ufffd"))
+        text = _CHAT_MARKUP_LINK_RE.sub(link, text)
+        text = DISCORD_TIMESTAMP_RE.sub(timestamp, text)
+        text = _CHAT_MARKUP_RAW_URL_RE.sub(raw_url, text)
         if text_transform is not None:
-            text_with_placeholders = text_transform(text_with_placeholders)
-        text_with_placeholders, placeholders = cls._chat_markup_preserve_links(
-            text_with_placeholders,
-            placeholders,
-        )
-        text_with_placeholders, placeholders = cls._chat_markup_preserve_discord_timestamps(
-            text_with_placeholders,
-            placeholders,
-        )
-        text_with_placeholders, placeholders = cls._chat_markup_preserve_raw_urls(
-            text_with_placeholders,
-            placeholders,
-        )
-        segments = cls._chat_markup_segments(text_with_placeholders, placeholders)
-        return "".join(segments)
+            text = text_transform(text)
+        return restore("".join(cls._chat_markup_segments(text)))
+
+    @staticmethod
+    def _chat_anchor(url: str, label_html: str) -> str:
+        return f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{label_html}</a>'
 
     def _resolve_chat_mentions(
         self,
@@ -877,125 +821,35 @@ class ModWebChatMixin(ModWebServiceSupport):
             return False
         return int(raw_user_id) == discord_user_id
 
-    @classmethod
-    def _chat_markup_preserve_code(cls, text: str) -> tuple[str, dict[str, str]]:
-        placeholders: dict[str, str] = {}
-
-        def replace_code_block(match: re.Match[str]) -> str:
-            code_text = match.group(1).strip("\n")
-            return cls._chat_markup_store_fragment(
-                placeholders,
-                f'<pre class="mod-chat-code-block"><code>{escape(code_text)}</code></pre>',
-            )
-
-        def replace_inline_code(match: re.Match[str]) -> str:
-            return cls._chat_markup_store_fragment(
-                placeholders,
-                f'<code class="mod-chat-inline-code">{escape(match.group(1))}</code>',
-            )
-
-        with_code_blocks = _CHAT_MARKUP_CODE_BLOCK_RE.sub(replace_code_block, text)
-        with_inline_code = _CHAT_MARKUP_INLINE_CODE_RE.sub(replace_inline_code, with_code_blocks)
-        return with_inline_code, placeholders
-
-    @classmethod
-    def _chat_markup_preserve_escapes(
-        cls,
-        text: str,
-        placeholders: dict[str, str],
-    ) -> tuple[str, dict[str, str]]:
-        if not text:
-            return text, placeholders
-
-        def replace_escape(match: re.Match[str]) -> str:
-            return cls._chat_markup_store_fragment(placeholders, escape(match.group("escaped")))
-
-        return _CHAT_MARKUP_ESCAPE_RE.sub(replace_escape, text), placeholders
-
     @staticmethod
-    def _chat_markup_store_fragment(placeholders: dict[str, str], fragment_html: str) -> str:
-        placeholder = f"MODWEBCHATPLACEHOLDER{len(placeholders)}TOKEN"
-        placeholders[placeholder] = fragment_html
-        return placeholder
-
-    @classmethod
-    def _chat_markup_preserve_links(
-        cls,
-        text: str,
-        placeholders: dict[str, str],
-    ) -> tuple[str, dict[str, str]]:
-        if not text:
-            return text, placeholders
-
-        def replace_link(match: re.Match[str]) -> str:
-            url = match.group("url")
-            if not cls._is_safe_chat_media_url(url):
-                return escape(match.group(0))
-            safe_url = escape(url, quote=True)
-            safe_label = escape(match.group("label"))
-            return cls._chat_markup_store_fragment(
-                placeholders,
-                f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">{safe_label}</a>'
-            )
-
-        return _CHAT_MARKUP_LINK_RE.sub(replace_link, text), placeholders
-
-    @classmethod
-    def _chat_markup_preserve_raw_urls(
-        cls,
-        text: str,
-        placeholders: dict[str, str],
-    ) -> tuple[str, dict[str, str]]:
-        if not text:
-            return text, placeholders
-
-        def replace_url(match: re.Match[str]) -> str:
-            matched_url = match.group("url")
-            url, trailing_punctuation = cls._split_chat_trailing_url_punctuation(matched_url)
-            if not url or not cls._is_safe_chat_media_url(url):
-                return escape(matched_url)
-            safe_url = escape(url, quote=True)
-            safe_label = escape(url)
-            anchor_html = (
-                f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">{safe_label}</a>'
-            )
-            trailing_html = escape(trailing_punctuation)
-            return cls._chat_markup_store_fragment(placeholders, f"{anchor_html}{trailing_html}")
-
-        return _CHAT_MARKUP_RAW_URL_RE.sub(replace_url, text), placeholders
-
-    @classmethod
-    def _chat_markup_preserve_discord_timestamps(
-        cls,
-        text: str,
-        placeholders: dict[str, str],
-    ) -> tuple[str, dict[str, str]]:
-        if not text:
-            return text, placeholders
-
-        def replace_timestamp(match: re.Match[str]) -> str:
-            try:
-                markup = cls._client_local_time_markup(
-                    unix_timestamp=int(match.group("unix")), style=match.group("style") or "f",
-                )
-            except (OverflowError, ValueError, OSError):
-                # An out-of-range timestamp is literal chat text.
-                return match.group(0)
-            return cls._chat_markup_store_fragment(placeholders, markup)
-
-        return DISCORD_TIMESTAMP_RE.sub(replace_timestamp, text), placeholders
-
-    @staticmethod
-    def _split_chat_trailing_url_punctuation(url: str) -> tuple[str, str]:
-        trimmed_url = url
-        trailing_characters: list[str] = []
-        while trimmed_url and trimmed_url[-1] in ".,!?;:":
-            trailing_characters.append(trimmed_url[-1])
-            trimmed_url = trimmed_url[:-1]
-        while trimmed_url.endswith(")") and trimmed_url.count(")") > trimmed_url.count("("):
-            trailing_characters.append(")")
-            trimmed_url = trimmed_url[:-1]
-        return trimmed_url, "".join(reversed(trailing_characters))
+    def _split_chat_trailing_url_punctuation(match: re.Match[str]) -> tuple[str, str]:
+        url = match["url"]
+        if url[-1].isalnum() or url[-1] == "/":
+            return url, ""
+        end = len(url)
+        excess = url.count(")") - url.count("(")
+        # Only close formatting opened on this line. A marker can also be part of a URL.
+        prefix = match.string
+        start = match.start()
+        line = prefix.rfind("\n", 0, start) + 1
+        closed: set[str] = set()
+        while end:
+            if url[end - 1] in ".,!?;:":
+                end -= 1
+            elif url[end - 1] == ")" and excess > 0:
+                end -= 1
+                excess -= 1
+            else:
+                marker = url[end - 2 : end]
+                if marker not in ("||", "**", "__", "~~"):
+                    marker = url[end - 1]
+                    if marker not in "*_":
+                        break
+                if marker in closed or prefix.count(marker, line, start) % 2 == 0:
+                    break
+                closed.add(marker)
+                end -= len(marker)
+        return url[:end], url[end:]
 
     @staticmethod
     def _client_local_time_markup(*, unix_timestamp: int, style: str) -> str:
@@ -1012,10 +866,10 @@ class ModWebChatMixin(ModWebServiceSupport):
         )
 
     @classmethod
-    def _chat_markup_segments(cls, text: str, placeholders: Mapping[str, str]) -> tuple[str, ...]:
+    def _chat_markup_segments(cls, text: str) -> tuple[str, ...]:
         lines: list[str] = text.splitlines()
         if not lines:
-            inline_html: str = cls._chat_markup_inline_html(text, placeholders)
+            inline_html: str = cls._chat_markup_inline_html(text)
             if not inline_html:
                 return ()
             return (f'<div class="mod-chat-markup-block">{inline_html}</div>',)
@@ -1028,7 +882,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         def flush_normal_lines() -> None:
             if not normal_lines:
                 return
-            rendered_lines: list[str] = [cls._chat_markup_inline_html(line, placeholders) for line in normal_lines]
+            rendered_lines: list[str] = [cls._chat_markup_inline_html(line) for line in normal_lines]
             segments.append(f'<div class="mod-chat-markup-block">{"<br>".join(rendered_lines)}</div>')
             normal_lines.clear()
 
@@ -1037,7 +891,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             header_match = _CHAT_MARKUP_HEADER_RE.fullmatch(line)
             if header_match is not None:
                 flush_normal_lines()
-                content = cls._chat_markup_inline_html(header_match.group("content"), placeholders)
+                content = cls._chat_markup_inline_html(header_match.group("content"))
                 level = len(header_match.group("level"))
                 segments.append(
                     f'<div class="mod-chat-markup-heading mod-chat-markup-heading-{level}">{content}</div>'
@@ -1047,13 +901,13 @@ class ModWebChatMixin(ModWebServiceSupport):
             subtext_match = _CHAT_MARKUP_SUBTEXT_RE.fullmatch(line)
             if subtext_match is not None:
                 flush_normal_lines()
-                content = cls._chat_markup_inline_html(subtext_match.group("content"), placeholders)
+                content = cls._chat_markup_inline_html(subtext_match.group("content"))
                 segments.append(f'<div class="mod-chat-markup-subtext">{content}</div>')
                 index += 1
                 continue
             if cls._chat_markup_list_item_info(line) is not None:
                 flush_normal_lines()
-                list_markup, index = cls._chat_markup_list_html(lines, index, placeholders)
+                list_markup, index = cls._chat_markup_list_html(lines, index)
                 segments.append(list_markup)
                 continue
             if line.startswith(">>>"):
@@ -1061,7 +915,7 @@ class ModWebChatMixin(ModWebServiceSupport):
                 quote_lines = [cls._chat_markup_strip_quote_prefix(line, prefix=">>>")]
                 quote_lines.extend(lines[index + 1 :])
                 rendered_quote = "<br>".join(
-                    cls._chat_markup_inline_html(quote_line, placeholders) for quote_line in quote_lines
+                    cls._chat_markup_inline_html(quote_line) for quote_line in quote_lines
                 )
                 segments.append(f'<blockquote class="mod-chat-quote">{rendered_quote}</blockquote>')
                 break
@@ -1072,7 +926,7 @@ class ModWebChatMixin(ModWebServiceSupport):
                     quote_lines.append(cls._chat_markup_strip_quote_prefix(lines[index], prefix=">"))
                     index += 1
                 rendered_quote: str = "<br>".join(
-                    cls._chat_markup_inline_html(quote_line, placeholders) for quote_line in quote_lines
+                    cls._chat_markup_inline_html(quote_line) for quote_line in quote_lines
                 )
                 segments.append(f'<blockquote class="mod-chat-quote">{rendered_quote}</blockquote>')
                 continue
@@ -1086,7 +940,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         cls,
         lines: list[str],
         start_index: int,
-        placeholders: Mapping[str, str],
     ) -> tuple[str, int]:
         first_item = cls._chat_markup_list_item_info(lines[start_index])
         if first_item is None:
@@ -1094,7 +947,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         return cls._chat_markup_render_list_block(
             lines,
             start_index,
-            placeholders,
             expected_depth=first_item[0],
         )
 
@@ -1103,7 +955,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         cls,
         lines: list[str],
         start_index: int,
-        placeholders: Mapping[str, str],
         *,
         expected_depth: int,
     ) -> tuple[str, int]:
@@ -1134,7 +985,6 @@ class ModWebChatMixin(ModWebServiceSupport):
                 nested_html, index = cls._chat_markup_render_list_block(
                     lines,
                     index,
-                    placeholders,
                     expected_depth=item[0],
                 )
                 html_parts.append(nested_html)
@@ -1144,7 +994,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             if opened_item:
                 html_parts.append("</li>")
             html_parts.append("<li>")
-            html_parts.append(cls._chat_markup_inline_html(item[3], placeholders))
+            html_parts.append(cls._chat_markup_inline_html(item[3]))
             opened_item = True
             index += 1
         if opened_item:
@@ -1185,8 +1035,8 @@ class ModWebChatMixin(ModWebServiceSupport):
             return stripped_line[1:]
         return stripped_line
 
-    @classmethod
-    def _chat_markup_inline_html(cls, text: str, placeholders: Mapping[str, str]) -> str:
+    @staticmethod
+    def _chat_markup_inline_html(text: str) -> str:
         rendered_text = escape(text)
         rendered_text = _CHAT_MARKUP_UNDERLINE_RE.sub(r"<u>\1</u>", rendered_text)
         rendered_text = _CHAT_MARKUP_BOLD_RE.sub(r"<strong>\1</strong>", rendered_text)
@@ -1197,13 +1047,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             r'<span class="mod-chat-spoiler" tabindex="0">\1</span>',
             rendered_text,
         )
-        for placeholder, fragment_html in placeholders.items():
-            rendered_text: str = rendered_text.replace(placeholder, fragment_html)
         return rendered_text
-
-    @staticmethod
-    def _external_chat_link(*, ui: ModWebUi, label: str, url: str) -> "Link":
-        return ui.link(label, url).props('target="_blank" rel="noopener noreferrer"')
 
     @classmethod
     def _chat_asset(cls, source: ChatLink | ChatAttachment) -> ChatAsset:
@@ -1214,22 +1058,13 @@ class ModWebChatMixin(ModWebServiceSupport):
             extension = source.extension
         else:
             label = source.name
-            url = source.source_url if source.source_url and cls._is_safe_chat_media_url(source.source_url) else source.uri
+            url = source.source_url if source.source_url and is_chat_media_url(source.source_url) else source.uri
             media_type = None
             extension = PurePosixPath(label).suffix
-        if not cls._is_safe_chat_media_url(url):
+        if not is_chat_media_url(url):
             return ChatAsset(label=label, url=None)
         kind = cls._chat_media_preview_kind(url=url, label=label, media_type=media_type, extension=extension)
         return ChatAsset(label=label, url=url, kind=kind)
-
-    @staticmethod
-    def _is_safe_chat_media_url(url: str) -> bool:
-        if not url.startswith(("http://", "https://")):
-            return False
-        try:
-            return bool(urlsplit(url).hostname)
-        except ValueError:
-            return False
 
     @staticmethod
     def _chat_media_preview_kind(
@@ -1239,7 +1074,8 @@ class ModWebChatMixin(ModWebServiceSupport):
         media_type: str | None,
         extension: str | None,
     ) -> ChatMediaPreviewKind | None:
-        guessed_type = media_type or mimetypes.guess_type(urlsplit(url).path)[0]
+        path = urlsplit(url).path
+        guessed_type = media_type or mimetypes.guess_type(path)[0]
         if guessed_type is None and label is not None:
             guessed_type: str | None = mimetypes.guess_type(label)[0]
         if guessed_type is not None:
@@ -1253,7 +1089,7 @@ class ModWebChatMixin(ModWebServiceSupport):
 
         extensions: tuple[str | None, str, str | None] = (
             extension,
-            PurePosixPath(urlsplit(url).path).suffix,
+            PurePosixPath(path).suffix,
             PurePosixPath(label).suffix if label is not None else None,
         )
         normalised_extensions: set[str] = {candidate.casefold() for candidate in extensions if candidate}
@@ -1265,34 +1101,14 @@ class ModWebChatMixin(ModWebServiceSupport):
             return "audio"
         return None
 
-    @staticmethod
-    def _chat_media_embed_markup(preview: ChatAsset) -> str:
-        if preview.url is None:
-            raise ValueError("Chat media requires a URL.")
-        safe_url: str = escape(preview.url, quote=True)
-        safe_label: str = escape(preview.label, quote=True)
-        if preview.kind == "image":
-            media = f'<img class="mod-chat-media-image" src="{safe_url}" alt="{safe_label}" loading="lazy">'
-        elif preview.kind == "video":
-            media = f'<video class="mod-chat-media-video" src="{safe_url}" controls preload="metadata"></video>'
-        elif preview.kind == "audio":
-            media: str = f'<audio class="mod-chat-media-audio" src="{safe_url}" controls preload="metadata"></audio>'
-        else:
-            raise ValueError(f"Unsupported chat media preview kind: {preview.kind}")
-        return (
-            f'<a class="mod-chat-media-link" href="{safe_url}" target="_blank" rel="noopener noreferrer">'
-            f'{media}<span class="mod-chat-media-caption">{safe_label}</span></a>'
-        )
-
-    def _chat_event_content(self, event: ChatEvent) -> str:
+    def _chat_event_content(self, event: ChatEvent, *, app_name: str | None = None) -> str:
         if event.embed is not None:
             description: str = event.embed.description.strip()
             if description:
                 return description
-        app: object | None = self._chat_room_app(event.room_id)
-        friendly_value: object = getattr(app, "friendly", event.room_id) if app is not None else event.room_id
-        app_friendly: str = friendly_value if isinstance(friendly_value, str) and friendly_value else event.room_id
-        return event.render_content(app_name=app_friendly)
+        if event.resolved_notice() is None:
+            return event.content
+        return event.render_content(app_name=app_name or self._chat_room_label(event.room_id))
 
     @staticmethod
     def _chat_content_matches_rendered_link(event: ChatEvent, content: str) -> bool:
@@ -1335,31 +1151,16 @@ class ModWebChatMixin(ModWebServiceSupport):
             return False
         return notice_hides_body_content(notice)
 
-    @classmethod
-    def _chat_event_badges(cls, event: ChatEvent) -> tuple[_ModWebBadgeSpec, ...]:
+    @staticmethod
+    def _chat_event_badges(event: ChatEvent) -> tuple[ChatBadge, ...]:
         notice = event.resolved_notice()
         if notice is not None:
-            badges: list[_ModWebBadgeSpec] = []
-            notice_badge = notice_badge_spec(notice)
-            if notice_badge is not None:
-                badges.append(_ModWebBadgeSpec(text=notice_badge.text, tone=notice_badge.tone))
-            for extra_badge in notice_additional_badge_specs(notice):
-                badges.append(_ModWebBadgeSpec(text=extra_badge.text, tone=extra_badge.tone))
-            return tuple(badges)
-        embed: ChatEmbed | None = event.embed
-        if embed is None:
+            badges = (notice_badge_spec(notice), *notice_additional_badge_specs(notice))
+        elif event.embed is not None:
+            badges = (relay_notice_badge_spec_from_label(event.embed.title),)
+        else:
             return ()
-        badge = cls._chat_event_badge_for_label(embed.title)
-        if badge is None:
-            return ()
-        return (badge,)
-
-    @staticmethod
-    def _chat_event_badge_for_label(label: str) -> _ModWebBadgeSpec | None:
-        badge = relay_notice_badge_spec_from_label(label)
-        if badge is None:
-            return None
-        return _ModWebBadgeSpec(text=badge.text, tone=badge.tone)
+        return tuple(ChatBadge(text=badge.text, tone=badge.tone) for badge in badges if badge is not None)
 
     @staticmethod
     def _chat_author_color_hex(event: ChatEvent) -> str:
@@ -1371,25 +1172,11 @@ class ModWebChatMixin(ModWebServiceSupport):
         if avatar_uri is None:
             return None
         normalised_avatar_uri: str = avatar_uri.strip()
-        if normalised_avatar_uri.startswith(("http://", "https://")):
+        if is_chat_media_url(normalised_avatar_uri):
             return normalised_avatar_uri
         if re.fullmatch(r"data:image/(?:png|svg\+xml);base64,[A-Za-z0-9+/=]+", normalised_avatar_uri):
             return normalised_avatar_uri
         return None
-
-    @staticmethod
-    def _render_chat_author_avatar(*, ui: ModWebUi, message: ChatMessage) -> None:
-        avatar_uri = message.avatar
-        if avatar_uri is None:
-            return
-        avatar_alt = f"{message.author} avatar"
-        ui.html(
-            (
-                "<img"
-                f' class="mod-chat-author-avatar" src="{escape(avatar_uri, quote=True)}"'
-                f' alt="{escape(avatar_alt, quote=True)}" loading="lazy" referrerpolicy="no-referrer">'
-            )
-        )
 
     @staticmethod
     def _chat_app_status_badge(app_stats: NodeAppRuntimeSummary | None) -> tuple[str, BadgeTone]:
@@ -1407,16 +1194,18 @@ class ModWebChatMixin(ModWebServiceSupport):
             return app_stats.runtime_fault.status_label, "red"
         return "Stopped", "grey"
 
-    def _chat_event_source_label(self, event: ChatEvent, *, room_id: str | None = None) -> str:
-        if event.author.kind is ChatAuthorKind.SYSTEM:
-            return "SYSTEM"
+    def _chat_event_source(self, event: ChatEvent, *, room_id: str | None = None) -> tuple[ChatSourceKind, str]:
+        if event.author.kind is ChatAuthorKind.SYSTEM or event.source.kind is ChatEndpointKind.SYSTEM:
+            return "system", "SYSTEM"
         if event.source.kind is ChatEndpointKind.APP:
-            return self._app_chat_event_source_label(event, room_id=room_id)
+            return "game", self._app_chat_event_source_label(event, room_id=room_id)
         if event.source.kind is ChatEndpointKind.DISCORD_CHANNEL:
-            return self._discord_chat_event_source_label(event)
+            return "discord", self._discord_chat_event_source_label(event)
+        if event.source.kind is ChatEndpointKind.DISCORD_TTS:
+            return "discord", "Discord TTS"
         if event.source.kind is ChatEndpointKind.WEB_SESSION:
-            return "WEB"
-        return event.source.kind.value.replace("_", " ").title()
+            return "web", "WEB"
+        assert_never(event.source.kind)
 
     def _app_chat_event_source_label(self, event: ChatEvent, *, room_id: str | None = None) -> str:
         source_room_id = event.source.value
@@ -1609,27 +1398,3 @@ class ModWebChatMixin(ModWebServiceSupport):
         if not isinstance(raw_channel, int | str):
             return ()
         return (int(raw_channel),)
-
-    @staticmethod
-    def _chat_event_tone(event: ChatEvent) -> BadgeTone:
-        if event.author.kind is ChatAuthorKind.SYSTEM:
-            return "warn"
-        if event.source.kind is ChatEndpointKind.APP:
-            return "purple"
-        if event.source.kind is ChatEndpointKind.DISCORD_CHANNEL:
-            return "black"
-        if event.source.kind is ChatEndpointKind.WEB_SESSION:
-            return "grey"
-        return "warn"
-
-    @staticmethod
-    def _chat_event_source_class(event: ChatEvent) -> ChatSourceKind:
-        if event.author.kind is ChatAuthorKind.SYSTEM:
-            return "system"
-        if event.source.kind is ChatEndpointKind.APP:
-            return "game"
-        if event.source.kind is ChatEndpointKind.DISCORD_CHANNEL:
-            return "discord"
-        if event.source.kind is ChatEndpointKind.WEB_SESSION:
-            return "web"
-        return "unknown"

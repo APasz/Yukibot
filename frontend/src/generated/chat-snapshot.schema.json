@@ -187,8 +187,7 @@
         "system",
         "game",
         "discord",
-        "web",
-        "unknown"
+        "web"
       ],
       "type": "string"
     }

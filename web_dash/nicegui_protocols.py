@@ -10,7 +10,6 @@ from .runtime_imports import (
     Button,
     Callable,
     Card,
-    ChatEvent,
     Checkbox,
     CodeMirror,
     Column,
@@ -46,7 +45,6 @@ RefreshableFunction = TypeVar("RefreshableFunction", bound=Callable[..., object]
 RefreshableParams = ParamSpec("RefreshableParams")
 RefreshableReturn = TypeVar("RefreshableReturn", covariant=True)
 RefreshableValue = TypeVar("RefreshableValue")
-ModWebRouteCallable = TypeVar("ModWebRouteCallable", bound=Callable[..., object])
 type AsyncRefresh = Callable[[], Coroutine[None, None, None]]
 
 
@@ -199,28 +197,8 @@ class ModWebUi(Protocol):
     def menu_item(self, *args: object, **kwargs: object) -> "Element": ...
 
 
-class ModWebRouteUi(ModWebUi, Protocol):
-    def page(
-        self, path: str, *args: object, **kwargs: object
-    ) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]: ...
-
-    def run(self, **kwargs: object) -> None: ...
-
-
-class WebChatRelayPublisher(Protocol):
-    async def publish_web_chat(
-        self,
-        *,
-        room_id: str,
-        session_id: str,
-        author_display_name: str,
-        author_id: str | None,
-        discord_user_id: int | None,
-        content: str,
-        reply_to_event_id: str | None = None,
-    ) -> ChatEvent: ...
-
-    async def publish_chat_event(self, *, event: ChatEvent) -> ChatEvent: ...
+class ModWebRouteUi(ModWebUi, ModWebRunnerUi, Protocol):
+    """Combined interface for server startup and the remaining NiceGUI views."""
 
 
 def _cast_mod_web_route_ui(value: object) -> ModWebRouteUi:
@@ -259,7 +237,6 @@ __all__: tuple[str, ...] = (
     "ModWebNotificationType",
     "ModWebNavigate",
     "ModWebRefreshable",
-    "ModWebRouteCallable",
     "ModWebRouteUi",
     "ModWebRunnerUi",
     "ModWebUi",
@@ -268,7 +245,6 @@ __all__: tuple[str, ...] = (
     "RefreshableParams",
     "RefreshableReturn",
     "RefreshableValue",
-    "WebChatRelayPublisher",
     "_cast_mod_web_route_ui",
     "_event_args_as_text",
     "_value_as_bool",

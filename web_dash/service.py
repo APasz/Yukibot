@@ -6,6 +6,7 @@ import identity
 
 from _async_utils import run_blocking
 from mirror_service import MirrorService
+from node_api.chat_service import WebChatRelayPublisher
 from node_api.mod import NodeModEntry
 from node_api.realtime_service import NodeRealtimeService
 
@@ -33,7 +34,6 @@ from .nicegui_protocols import (
     ModWebRouteUi,
     ModWebRunnerUi,
     ModWebUi,
-    WebChatRelayPublisher,
     _cast_mod_web_route_ui,
 )
 from .page_handlers import ModWebPageHandlersMixin

@@ -7,12 +7,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import config
+from node_api.chat_service import WebChatRelayPublisher
 from user_preferences import ModWebUserSettings
 from user_settings_store import ModWebUserSettingsStore
 
 from .client_pack_drafts import ClientPackDraftStore
 from .constants import log
-from .nicegui_protocols import ModWebFastApiApp, WebChatRelayPublisher
+from .nicegui_protocols import ModWebFastApiApp
 from .runtime_imports import (
     Access_Control,
     App_Manager,

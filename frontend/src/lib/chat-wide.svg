@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="1024" viewBox="0 0 1024 256">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#8678bf" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect width="1024" height="256" fill="#261f41"/>
+  <rect width="1024" height="256" fill="url(#grid)"/>
+  <path d="M0 0L1024 256M0 256L1024 0" stroke="#ac91ff" stroke-width="3"/>
+  <rect x="320" y="80" width="384" height="96" fill="#261f41"/>
+  <text x="512" y="144" text-anchor="middle" fill="#ede9ff" font-size="48" font-family="monospace">4096 × 1024</text>
+</svg>

@@ -1386,7 +1386,6 @@ class ModWebAppPageMixin(
         ) -> None:
             section_actions = self._page_tab_actions(model=tab_model, user=user, tab=tab)
             is_chat = tab.builtin_kind is ModWebAppSectionKind.CHAT
-            show_preview = is_chat and self._user_has_level(user, Power_Level.root)
             if is_chat:
                 if tab_model.map_url is not None:
                     with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
@@ -1395,15 +1394,13 @@ class ModWebAppPageMixin(
                 with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
                     for badge in section_badges:
                         self._badge(ui=ui, text=badge.text, tone=badge.tone)
-            if section_actions or show_preview:
+            if section_actions:
                 with ui.row().classes("mod-section-chrome-actions items-center justify-start gap-2 flex-wrap"):
                     for action in section_actions:
                         self._action_link(
                             ui=ui, label=action.label, url=action.url, compact=True,
                             extra_classes=action.extra_classes, new_tab=action.new_tab,
                         )
-                    if show_preview:
-                        self._render_app_chat_preview(ui=ui, model=tab_model, user=user)
 
         def render_section(
             *,

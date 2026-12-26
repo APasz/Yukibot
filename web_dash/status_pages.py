@@ -15,10 +15,7 @@ from node_api.route_contracts import high_node_latency
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from web_api.about_routes import AboutApplication, AboutConfiguration
 from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
-from web_api.preview_routes import (
-    FRONTEND_FAILURE_PREVIEWS, HTTP_ERROR_PREVIEW_STATUSES, SIGN_IN_ERROR_PREVIEWS,
-    DevPreviewConfiguration, ErrorPagePreview, FrontendFailurePreview, SignInPagePreview,
-)
+from web_api.preview_routes import HTTP_ERROR_PREVIEW_STATUSES
 from web_api.status_content import exception_detail_text, http_error_configuration
 from web_api.status_models import StatusPageDocument, StatusPageError
 from web_api.status_pages import status_page_response
@@ -40,16 +37,6 @@ from .utils import _app_display_name
 
 
 class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
-    @staticmethod
-    def _fake_chat_preview_notice_source(source_kind: ChatEndpointKind) -> RelayNoticeSource:
-        if source_kind is ChatEndpointKind.APP:
-            return RelayNoticeSource.APP_LOG
-        if source_kind is ChatEndpointKind.DISCORD_CHANNEL:
-            return RelayNoticeSource.DISCORD
-        if source_kind is ChatEndpointKind.WEB_SESSION:
-            return RelayNoticeSource.WEB
-        return RelayNoticeSource.BOT
-
     def _error_page_config(self, *, title: str, detail: str, app_name: str | None = None) -> _ModWebStatusPageConfig:
         return _ModWebStatusPageConfig(
             title=title,
@@ -294,7 +281,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                 BrowserUtilityLink(label=action.label, href=action.url, new_tab=action.new_tab)
                 for action in self._login_information_actions()
             ),
-            dev_previews_href="/mod-web/dev/previews" if config.INDEV else None,
             callback_url=self._auth.redirect_url if not self._auth.enabled else None,
         )
 
@@ -412,21 +398,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             if profile.base_scope is None or profile.base_scope == scope
         )
 
-    def dev_preview_configuration(self) -> DevPreviewConfiguration:
-        special: dict[str, SignInPagePreview | FrontendFailurePreview] = {
-            preview.url: preview for preview in (*SIGN_IN_ERROR_PREVIEWS, *FRONTEND_FAILURE_PREVIEWS)
-        }
-        return DevPreviewConfiguration(errors=tuple(
-            special[action.url] if action.url in special else ErrorPagePreview(
-                label=action.label,
-                url=action.url,
-                page=self._dev_error_page_config(action.url.rsplit("/", 1)[-1]),
-            )
-            for action in self._dev_error_preview_actions()
-            if not action.url.endswith("/config-failure")
-        ))
-
-    def _dev_error_page_config(self, preview_id: str) -> _ModWebStatusPageConfig:
+    def dev_error_page(self, preview_id: str) -> _ModWebStatusPageConfig:
         for status in HTTP_ERROR_PREVIEW_STATUSES:
             if preview_id == f"framework-{status.value}":
                 exception = HTTPException(status.value, f"Development preview: HTTP {status.value} ({status.phrase}).")
@@ -473,139 +445,8 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                     status_code=310,
                     exception=RuntimeError("Remote mod web attempted to redirect this request back to the same URL."),
                 )
-            case "nicegui-exception" | "refresh-shutdown":
-                detail = (
-                    "cannot schedule new futures after shutdown" if preview_id == "refresh-shutdown"
-                    else f"This is a dev preview of the {preview_id} page exception surface."
-                )
-                return replace(
-                    self._framework_http_error_config(status_code=500, exception=RuntimeError(detail)),
-                    retry_url=f"/mod-web/dev/error/{preview_id}",
-                )
             case _:
                 raise ValueError(f"Unknown error preview: {preview_id}")
-
-    def _render_login_dev_error_preview_card(self, *, ui: ModWebUi) -> None:
-        with ui.card().classes("mod-card w-full"):
-            with ui.column().classes("gap-4 p-5"):
-                with ui.column().classes("gap-1"):
-                    ui.label("Dev Previews").classes("text-xl font-bold mod-title-small")
-                    ui.label("Test notification styles and error states without breaking a live app page.").classes(
-                        "text-sm mod-subtitle"
-                    )
-                self._action_link(
-                    ui=ui, label="Inline Notice Previews", url="/mod-web/dev/inline-previews", compact=True
-                )
-                with ui.column().classes("gap-2"):
-                    ui.label("Toast Previews").classes("mod-stat-label")
-
-                    def _show_notification_preview(preview: _ModWebNotificationPreviewSpec) -> None:
-                        for _ in range(preview.repeat_count):
-                            ui.notify(
-                                preview.message,
-                                close_button=preview.close_button,
-                                multi_line=preview.multi_line,
-                                type=preview.notification_type,
-                                timeout=preview.timeout_milliseconds,
-                            )
-
-                    def _notification_preview_handler(
-                        preview: _ModWebNotificationPreviewSpec,
-                    ) -> Callable[[object | None], None]:
-                        def _handle_notification_preview(_: object | None = None) -> None:
-                            _show_notification_preview(preview)
-
-                        return _handle_notification_preview
-
-                    with ui.row().classes("gap-2 flex-wrap"):
-                        for preview in self._dev_notification_preview_actions():
-                            ui.button(
-                                preview.label,
-                                on_click=_notification_preview_handler(preview),
-                            ).classes("mod-list-button")
-                ui.label("Error Page Previews").classes("mod-stat-label")
-                with ui.row().classes("gap-2 flex-wrap"):
-                    for action in self._dev_error_preview_actions():
-                        self._action_link(
-                            ui=ui,
-                            label=action.label,
-                            url=action.url,
-                            compact=True,
-                            new_tab=action.new_tab,
-                        )
-
-    @staticmethod
-    def _dev_notification_preview_actions() -> tuple[_ModWebNotificationPreviewSpec, ...]:
-        return (
-            _ModWebNotificationPreviewSpec(
-                label="Positive Toast",
-                message="Positive notification preview.",
-                notification_type="positive",
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Negative Toast",
-                message="Negative notification preview.",
-                notification_type="negative",
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Warning Toast",
-                message="Warning notification preview.",
-                notification_type="warning",
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Info Toast",
-                message="Info notification preview.",
-                notification_type="info",
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Ongoing Toast",
-                message="Ongoing notification preview.",
-                notification_type="ongoing",
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Grouped Duplicate",
-                message="Intentional grouped duplicate preview.",
-                notification_type="info",
-                repeat_count=2,
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Long Multiline",
-                message=(
-                    "Long multiline notification preview for checking wrapping, spacing, and readability "
-                    "when a toast contains more detail than usual."
-                ),
-                notification_type="warning",
-                multi_line=True,
-            ),
-            _ModWebNotificationPreviewSpec(
-                label="Persistent Dismissible",
-                message="Persistent notification preview; dismiss it with the button.",
-                notification_type="ongoing",
-                close_button="Dismiss",
-                timeout_milliseconds=0,
-            ),
-        )
-
-    @staticmethod
-    def _dev_error_preview_actions() -> tuple[_ModWebLinkSpec, ...]:
-        return (
-            _ModWebLinkSpec(label="Access Denied", url="/mod-web/dev/error/access-denied"),
-            *(_ModWebLinkSpec(label=preview.label, url=preview.url) for preview in SIGN_IN_ERROR_PREVIEWS),
-            _ModWebLinkSpec(label="Page Unavailable", url="/mod-web/dev/error/page-unavailable"),
-            _ModWebLinkSpec(label="Chat Unavailable", url="/mod-web/dev/error/chat-unavailable"),
-            _ModWebLinkSpec(label="Node Unavailable", url="/mod-web/dev/error/node-unavailable"),
-            _ModWebLinkSpec(label="Remote JSON Invalid", url="/mod-web/dev/error/remote-json-invalid"),
-            _ModWebLinkSpec(label="Remote Timeout", url="/mod-web/dev/error/remote-timeout"),
-            _ModWebLinkSpec(label="Remote Rejected", url="/mod-web/dev/error/remote-rejected"),
-            _ModWebLinkSpec(label="Redirect Loop 310", url="/mod-web/dev/error/redirect-loop"),
-            *(_ModWebLinkSpec(label=f"HTTP {status.value} · {status.phrase}", url=f"/mod-web/dev/error/framework-{status.value}")
-              for status in HTTP_ERROR_PREVIEW_STATUSES),
-            *(_ModWebLinkSpec(label=preview.label, url=preview.url) for preview in FRONTEND_FAILURE_PREVIEWS),
-            _ModWebLinkSpec(label="NiceGUI Exception", url="/mod-web/dev/error/nicegui-exception"),
-            _ModWebLinkSpec(label="Refresh Shutdown", url="/mod-web/dev/error/refresh-shutdown"),
-            _ModWebLinkSpec(label="Config Fail Toasts", url="/mod-web/dev/error/config-failure"),
-            _ModWebLinkSpec(label="Chat Stream WS", url="/mod-web/dev/error/chat-stream-websocket"),
-        )
 
     def _forbidden_page_config(
         self, *, current_level: Power_Level, required_level: Power_Level

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from .status_appearance import ModWebUserAppearanceMixin
-from .status_chat_preview import ModWebStatusChatPreviewMixin
 from .status_notifications import ModWebStatusNotificationsMixin
 from .status_pages import ModWebStatusPagesMixin
 from .status_utility_launcher import ModWebStatusUtilityLauncherMixin
@@ -13,7 +12,6 @@ class ModWebStatusMixin(
     ModWebStatusPagesMixin,
     ModWebStatusUtilityLauncherMixin,
     ModWebStatusNotificationsMixin,
-    ModWebStatusChatPreviewMixin,
     ModWebUserAppearanceMixin,
 ):
     """Aggregate feature-specific status UI mixins without changing service callers."""

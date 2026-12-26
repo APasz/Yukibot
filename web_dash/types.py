@@ -14,15 +14,11 @@ from web_api.status_models import (
 
 from apps._install_types import AppInstallProfile
 from apps._names import NameGroupEntry
-from .nicegui_protocols import ModWebNotificationType
 from .runtime_imports import (
     AppTitleFont,
     Button,
     Callable,
-    ChatAuthorKind,
-    ChatEndpointKind,
     ChatEvent,
-    ChatReferenceKind,
     ClientPackFilePreview,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
@@ -155,23 +151,6 @@ class _ModWebLoginAdministrator:
 
 
 @dataclass(frozen=True, slots=True)
-class _ModWebNotificationPreviewSpec:
-    label: str
-    message: str
-    notification_type: ModWebNotificationType
-    repeat_count: int = 1
-    multi_line: bool = False
-    close_button: bool | str = False
-    timeout_milliseconds: int | None = None
-
-    def __post_init__(self) -> None:
-        if self.repeat_count < 1:
-            raise ValueError("Notification preview repeat count must be positive.")
-        if self.timeout_milliseconds is not None and self.timeout_milliseconds < 0:
-            raise ValueError("Notification preview timeout must not be negative.")
-
-
-@dataclass(frozen=True, slots=True)
 class _ModWebTabActionSpec:
     label: str
     url: str
@@ -286,49 +265,6 @@ class RemoteChatBrokerEvent:
     def __post_init__(self) -> None:
         if self.signal is None and self.stream_healthy is None:
             raise ValueError("Remote chat broker events require a signal or health state.")
-
-
-class _ModWebFakeChatMessageMode(Enum):
-    TEXT = "text"
-    JOIN = "join"
-    LEAVE = "leave"
-    DEATH = "death"
-    PVP_KILL = "pvp_kill"
-    ADVANCEMENT = "advancement"
-    GOAL = "goal"
-    CHALLENGE = "challenge"
-    RESEARCH = "research"
-    GAME_EVENT = "game_event"
-    APP_STARTED = "app_started"
-    APP_STOPPED = "app_stopped"
-    APP_CRASHED = "app_crashed"
-    MAINTENANCE_WARNING = "maintenance_warning"
-    BOT_STARTED = "bot_started"
-    BOT_ERROR = "bot_error"
-    EMBED = "embed"
-
-
-@dataclass(slots=True)
-class _ModWebFakeChatPreviewState:
-    app_name: str | None = None
-    source_kind: ChatEndpointKind = ChatEndpointKind.APP
-    author_kind: ChatAuthorKind = ChatAuthorKind.GAME_PLAYER
-    author_name: str = "Yoko"
-    author_color_hex: str = ""
-    author_avatar_uri: str = ""
-    message_mode: _ModWebFakeChatMessageMode = _ModWebFakeChatMessageMode.TEXT
-    content_text: str = "hello from preview"
-    detail_text: str = "Skeleton"
-    embed_title: str = "Advancement"
-    embed_description: str = "Stone Age"
-    source_label: str = ""
-    reference_kind: ChatReferenceKind = ChatReferenceKind.NONE
-    reference_author_name: str = "Taylor"
-    reference_content: str = "Can you check this?"
-    link_url: str = ""
-    link_label: str = "preview.png"
-    attachment_url: str = ""
-    attachment_name: str = "preview.png"
 
 
 class ModDownloadKind(Enum):
@@ -746,14 +682,11 @@ __all__: tuple[str, ...] = (
     "_ModWebAppHeroRuntimeDetails",
     "_ModWebBadgeSpec",
     "_ModWebChatPanelSignal",
-    "_ModWebFakeChatMessageMode",
-    "_ModWebFakeChatPreviewState",
     "_ModWebKillControlState",
     "_ModWebLinkSpec",
     "_ModWebLoginAdministrator",
     "_ModWebModToolbarBindings",
     "_ModWebNodePresenceBadgeSpec",
-    "_ModWebNotificationPreviewSpec",
     "_ModWebNotificationTrayItem",
     "_ModWebRuntimeToolbarBindings",
     "_ModWebStartStopControlState",

@@ -402,27 +402,6 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(event.author.avatar_uri)
         delivered.assert_awaited_once_with(event)
 
-    async def test_publish_chat_event_delivers_existing_event(self) -> None:
-        relay = object.__new__(DC_Relay)
-        delivered = AsyncMock()
-        cast(Any, relay)._deliver_chat_event = delivered
-        cast(Any, relay)._chat_apps = {}
-        event = ChatEvent(
-            room_id="minecraft_alpha",
-            source=ChatEndpointId.app("minecraft_alpha"),
-            author=ChatAuthor(ChatAuthorKind.GAME_PLAYER, "Yoko"),
-            content="Yoko joined minecraft_alpha",
-            notice=PlayerSessionNotice(
-                action=PlayerSessionAction.JOINED,
-                source=RelayNoticeSource.APP_LOG,
-            ),
-        )
-
-        result = await relay.publish_chat_event(event=event)
-
-        self.assertIs(result, event)
-        delivered.assert_awaited_once_with(event, fallback_app=None)
-
     async def test_publish_web_chat_dispatches_to_configured_relay_loop(self) -> None:
         relay = object.__new__(DC_Relay)
         relay_loop = asyncio.new_event_loop()

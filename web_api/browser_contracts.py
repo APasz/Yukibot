@@ -24,7 +24,7 @@ class BrowserDeployment(BaseModel):
 
 type BrowserUtilityIcon = Literal[
     "cloud_sync", "download", "settings", "network_check", "local_bar", "currency_exchange",
-    "schedule", "straighten", "badge", "info", "logout",
+    "schedule", "straighten", "badge", "info", "logout", "terminal",
 ]
 
 

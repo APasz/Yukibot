@@ -745,6 +745,21 @@ main {
   padding: 10px 12px;
   border-top: 1px solid var(--mod-border);
 }
+.chat-badges {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.chat-badges span {
+  overflow-wrap: anywhere;
+  padding: 3px 6px;
+  border: 1px solid var(--mod-border);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
 .badge {
   padding: 3px 7px;
   border: 1px solid var(--mod-border-hot);
@@ -766,6 +781,7 @@ main {
   align-self: start;
 }
 .accent-badge,
+.chat-badges [data-tone='purple'],
 .level-badge.tone-purple {
   background: var(--mod-accent-wash);
   color: var(--mod-accent-text);
@@ -776,11 +792,13 @@ main {
   font-size: 0.58rem;
   line-height: 1.5;
 }
+.chat-badges [data-tone='red'],
 .level-badge.tone-red {
   color: var(--mod-negative-text);
   background: var(--mod-negative-surface);
   border-color: var(--mod-negative-border);
 }
+.chat-badges [data-tone='warn'],
 .level-badge.tone-warn {
   color: var(--mod-warning-text);
   background: var(--mod-warning-surface);

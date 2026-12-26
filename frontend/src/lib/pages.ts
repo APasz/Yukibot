@@ -2,6 +2,7 @@ import { SIGN_IN_PATH } from './signin';
 import { USER_SETTINGS_PATH } from './user-settings';
 
 export const STATUS_DOCUMENT_ID = 'yukibot-status';
+export const DEV_PREVIEWS_PATH = '/mod-web/dev/previews';
 export const INLINE_PREVIEWS_PATH = '/mod-web/dev/inline-previews';
 export const NOTIFICATION_PREVIEWS_PATH = '/mod-web/dev/notifications';
 export type StandalonePageName =
@@ -17,7 +18,12 @@ export type StandalonePageName =
   | 'signin'
   | 'settings';
 export type PageName =
-  StandalonePageName | 'previews' | 'dev-previews' | 'status' | 'notification-preview';
+  | StandalonePageName
+  | 'previews'
+  | 'dev-previews'
+  | 'status'
+  | 'notification-preview'
+  | 'chat-preview';
 
 export function monitorNodeSegment(pathname: string) {
   return pathname.match(/^\/mod-web\/nodes\/([^/]+)\/system\/*$/)?.[1];
@@ -41,7 +47,8 @@ export function resolvePage(pathname: string, search: string): PageName {
   if (app) return app.page;
   if (path === INLINE_PREVIEWS_PATH) return 'previews';
   if (path === NOTIFICATION_PREVIEWS_PATH) return 'notification-preview';
-  if (path === '/mod-web/dev/previews') return 'dev-previews';
+  if (path === '/mod-web/dev/chat') return 'chat-preview';
+  if (path === DEV_PREVIEWS_PATH) return 'dev-previews';
   if (path.startsWith('/mod-web/dev/error/')) return 'status';
   if (path === SIGN_IN_PATH || path === '/auth/error') return 'signin';
   if (path === '/auth/about') return 'about';

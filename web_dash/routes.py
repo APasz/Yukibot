@@ -46,7 +46,7 @@ from web_api.home_routes import create_home_router
 from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
-from web_api.preview_routes import create_preview_router, require_dev_previews
+from web_api.preview_routes import create_preview_router
 from web_api.signin_routes import create_signin_router
 from web_api.standard_drinks_routes import create_standard_drinks_router
 from web_api.status_models import StatusPageError
@@ -76,7 +76,8 @@ from .monitoring import ModWebMonitoringMixin
 from .home_frontend import ModWebHomeFrontendMixin
 from .mirrors import ModWebMirrorsMixin
 from .network_service import ModWebNetworkMixin
-from .nicegui_protocols import ModWebFastApiApp, ModWebLifecycle, ModWebNotificationType, ModWebRouteUi
+from .user_plate import DEV_PREVIEWS_LEVEL
+from .nicegui_protocols import ModWebFastApiApp, ModWebLifecycle, ModWebRouteUi
 from .status_aliases import ModWebStatusAliasesMixin
 from .status_user_settings import ModWebStatusUserSettingsMixin
 from .runtime_imports import (
@@ -232,6 +233,9 @@ class ModWebRoutesMixin(
         app.on_shutdown(self.close_network_reports)
         app.on_shutdown(self._on_shutdown)
 
+    def authorize_dev_previews(self, request: Request) -> None:
+        self._require_http_user(request=request, required_level=DEV_PREVIEWS_LEVEL)
+
     def _register_routes(self, *, nicegui_app: ModWebFastApiApp, ui: ModWebRouteUi) -> None:
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
@@ -250,7 +254,9 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_name_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))
-        nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
+        nicegui_app.include_router(create_preview_router(
+            self.authorize_dev_previews, self.dev_error_page, self.preview_chat_messages,
+        ))
         nicegui_app.include_router(create_status_router(self.status_recovery))
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_user_settings_router(self))
@@ -572,54 +578,6 @@ class ModWebRoutesMixin(
             if payload.stack:
                 log.warning("Map client error stack:\n%s", payload.stack)
             return {"ok": True}
-
-        @ui.page("/mod-web/dev/toasts")
-        async def _dev_toasts() -> None:
-            require_dev_previews()
-            self._apply_theme(ui=ui)
-            with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-                self._render_login_dev_error_preview_card(ui=ui)
-                self._action_link(ui=ui, label="Back to Dev Previews", url="/mod-web/dev/previews", compact=True)
-
-        def _render_dev_notification_preview_page(
-            *,
-            title: str,
-            support_text: str,
-            actions: tuple[tuple[str, str, ModWebNotificationType], ...],
-        ) -> None:
-            def _notify_action(message: str, tone: ModWebNotificationType) -> Callable[[], None]:
-                def notify() -> None:
-                    ui.notify(message, type=tone)
-
-                return notify
-
-            self._apply_theme(ui=ui)
-            with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-                with ui.card().classes("mod-card w-full"):
-                    with ui.column().classes("gap-4 p-5"):
-                        with ui.column().classes("gap-1"):
-                            ui.label(title).classes("text-xl font-bold mod-title-small")
-                            ui.label(support_text).classes("text-sm mod-subtitle")
-                        with ui.row().classes("gap-2 flex-wrap"):
-                            for label, message, tone in actions:
-                                ui.button(
-                                    label,
-                                    on_click=_notify_action(message, tone),
-                                ).classes("mod-list-button")
-                        self._action_link(ui=ui, label="Back to Dev Previews", url="/mod-web/dev/previews", compact=True)
-
-        @ui.page("/mod-web/dev/toasts/config-failure")
-        async def _dev_config_failure(request: Request) -> None:
-            del request
-            require_dev_previews()
-            _render_dev_notification_preview_page(
-                title="Config Failure Toasts",
-                support_text="Preview the negative notifications used when config loads or saves fail.",
-                actions=(
-                    ("Preview Load Fail", "Config load failed: RuntimeError: preview load failure", "negative"),
-                    ("Preview Save Fail", "Config save failed: RuntimeError: preview save failure", "negative"),
-                ),
-            )
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps")
         async def _proxy_apps(node_name: str, request: Request) -> dict[str, object]:

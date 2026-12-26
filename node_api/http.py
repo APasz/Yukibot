@@ -13,13 +13,13 @@ import config
 from _async_utils import run_blocking
 from _manager import App_Manager
 from _security import Access_Control
+from .chat_service import WebChatRelayPublisher
 from .service import NodeApiService
 from .relay import RelayTTSQueue
 from .route_contracts import DiscordHealthSnapshot, DiscordServiceState
 from .system import NodeSystemActionHandler
 from maintenance import MaintenanceService
 from restart_targets import RestartTarget
-from web_dash.nicegui_protocols import WebChatRelayPublisher
 
 log = logging.getLogger(__name__)
 _NODE_API_STARTUP_TIMEOUT_SECONDS = 15.0

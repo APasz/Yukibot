@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
   import { randomId } from './lib/id';
@@ -7,7 +7,7 @@
   import { provideRecovery, useRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import { appSegments } from './lib/pages';
-  import { discordClock } from './lib/time';
+  import ChatTimeline from './lib/ChatTimeline.svelte';
   import {
     chatSnapshot,
     appendSent,
@@ -54,8 +54,6 @@
   let stopReason = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   const recovery = inline ? useRecovery() : provideRecovery(() => config?.identity.user_id ?? null);
-  const use24Hour = $derived(config?.use_24_hour_time);
-  const clock = $derived(use24Hour === undefined ? null : discordClock(use24Hour));
   let connection = $state<'checking' | 'connecting' | 'live'>('checking');
   let sending = $state(false);
   let text = $state('');
@@ -63,41 +61,14 @@
     active && connection !== 'checking' && config?.can_send && !sending && !!text.trim(),
   );
   let reply = $state.raw<Message | null>(null);
-  let scroll = $state<HTMLDivElement>();
+  let timeline = $state<ChatTimeline>();
   let input = $state<HTMLInputElement>();
-  const followThreshold = 40;
-  let stick = true;
 
   function signOut(): void {
     if (embedded && window.top && window.top !== window) {
       const location = window.top.location;
       location.replace(signInHref(location.pathname + location.search + location.hash));
     } else redirectToSignIn();
-  }
-
-  function followLatest() {
-    if (stick && scroll) scroll.scrollTop = scroll.scrollHeight;
-  }
-
-  async function applySnapshot(value: Snapshot) {
-    snapshot = value;
-    await tick();
-    localizeTimes();
-    followLatest();
-  }
-
-  function localizeTimes(relativeOnly = false) {
-    if (!scroll || !clock || document.hidden) return;
-    const selector = relativeOnly
-      ? 'time[data-mod-chat-time-style="R"]'
-      : 'time[data-mod-chat-unix]';
-    const now = Date.now();
-    for (const element of scroll.querySelectorAll<HTMLElement>(selector)) {
-      const ms = Number(element.dataset.modChatUnix) * 1000;
-      if (!Number.isFinite(new Date(ms).getTime())) continue;
-      const label = clock.timestamp(ms, element.dataset.modChatTimeStyle ?? 'f', now);
-      if (element.textContent !== label) element.textContent = label;
-    }
   }
 
   function clearDraft() {
@@ -122,11 +93,11 @@
       if (config && config.identity.user_id !== data.identity.user_id) clearDraft();
       config = data;
       connection = 'connecting';
-      await applySnapshot(initial);
+      snapshot = initial;
       return data.heartbeat_seconds;
     },
     receive(value) {
-      void applySnapshot(chatSnapshot(value));
+      snapshot = chatSnapshot(value);
       connection = 'live';
     },
     onDisconnect() {
@@ -138,12 +109,6 @@
       snapshot = null;
       stopReason = message;
     },
-  });
-
-  $effect(() => {
-    if (!active) return;
-    const timer = setInterval(() => localizeTimes(true), 30_000);
-    return () => clearInterval(timer);
   });
 
   async function send(): Promise<void> {
@@ -165,8 +130,8 @@
       if (text.trim() === content) text = '';
       if (reply?.id === target?.id) reply = null;
       if (snapshot) {
-        stick = true;
-        await applySnapshot(appendSent(snapshot, message, config.history_limit));
+        snapshot = appendSent(snapshot, message, config.history_limit);
+        timeline?.follow();
       }
       if (active) input?.focus();
     } catch (cause) {
@@ -178,57 +143,15 @@
     }
   }
 
-  function closeMenu(event: MouseEvent) {
-    if (event.currentTarget instanceof HTMLElement) {
-      event.currentTarget.closest('details')?.removeAttribute('open');
-    }
-  }
-
-  async function copyMessage(event: MouseEvent, message: Message) {
-    closeMenu(event);
-    try {
-      await navigator.clipboard.writeText(message.copy_text);
-      actionError = null;
-    } catch {
-      actionError = 'Could not copy this message. Select the text to copy it manually.';
-    }
-  }
-
-  function selectReply(event: MouseEvent, message: Message): void {
-    closeMenu(event);
+  function selectReply(message: Message): void {
     reply = message;
     input?.focus();
   }
 </script>
 
-{#snippet attachment(asset: Message['assets'][number])}
-  {#if !asset.url}
-    <span>{asset.label}</span>
-  {:else if asset.kind === 'video'}
-    <!-- svelte-ignore a11y_media_has_caption: Relayed videos do not provide caption tracks. -->
-    <video src={asset.url} controls preload="metadata" aria-label={asset.label}></video>
-  {:else if asset.kind === 'audio'}
-    <audio src={asset.url} controls preload="metadata" aria-label={asset.label}></audio>
-  {:else}
-    <a href={asset.url} target="_blank" rel="noopener noreferrer">
-      {#if asset.kind === 'image'}
-        <img
-          src={asset.url}
-          alt={asset.label}
-          loading="lazy"
-          onload={followLatest}
-          referrerpolicy="no-referrer"
-        />
-      {:else}
-        {asset.label}
-      {/if}
-    </a>
-  {/if}
-{/snippet}
-
 {#snippet content()}
   <section class:embedded class="chat-page panel">
-    {#if config && snapshot && clock}
+    {#if config && snapshot}
       <header class="chat-heading panel-heading">
         <div>
           <h1>
@@ -258,86 +181,15 @@
           </div>
         {/if}
       </header>
-      <div
-        class="chat-scroll"
-        bind:this={scroll}
-        onscroll={() => {
-          if (scroll)
-            stick = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < followThreshold;
-        }}
-        aria-label="Chat messages"
-      >
-        {#if snapshot.messages.length === 0}
-          <p class="chat-empty">No messages yet.</p>
-        {/if}
-        {#each snapshot.messages as message (message.id)}
-          <article
-            class:continued={message.group_with_previous}
-            class="chat-message {message.source_kind}"
-          >
-            {#if !message.group_with_previous}
-              <div class="message-head">
-                <div class="author">
-                  {#if message.avatar}
-                    <img
-                      src={message.avatar}
-                      alt=""
-                      loading="lazy"
-                      onload={followLatest}
-                      referrerpolicy="no-referrer"
-                    />
-                  {/if}
-                  <strong style:color={message.color}>{message.author}</strong>
-                </div>
-                <div class="chat-badges">
-                  {#each message.badges as badge}
-                    <span data-tone={badge.tone}>
-                      {badge.text}
-                    </span>
-                  {/each}
-                  <span>{message.source}</span>
-                </div>
-              </div>
-            {/if}
-            {#if message.reference}
-              <div class="reference">
-                <strong>{message.reference.label}</strong>
-                <div class="markup">{@html message.reference.html}</div>
-              </div>
-            {/if}
-            <div class="message-line">
-              <div class="message-content">
-                <div class="markup">{@html message.html}</div>
-                {#if message.assets.length}
-                  <div class="assets">
-                    {#each message.assets as asset}
-                      {@render attachment(asset)}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-              <time datetime={new Date(message.timestamp * 1000).toISOString()}>
-                {clock.message(message.timestamp * 1000)}
-              </time>
-              <details class="message-menu" name="chat-actions">
-                <summary aria-label="Message actions">⋮</summary>
-                <div>
-                  {#if message.copy_text}
-                    <button type="button" onclick={(event) => copyMessage(event, message)}>
-                      Copy
-                    </button>
-                  {/if}
-                  {#if config.can_send}
-                    <button type="button" onclick={(event) => selectReply(event, message)}>
-                      Reply
-                    </button>
-                  {/if}
-                </div>
-              </details>
-            </div>
-          </article>
-        {/each}
-      </div>
+      <ChatTimeline
+        bind:this={timeline}
+        messages={snapshot.messages}
+        use24Hour={config.use_24_hour_time}
+        {active}
+        {embedded}
+        onreply={config.can_send ? selectReply : undefined}
+        onerror={(message) => (actionError = message)}
+      />
       <form
         class="composer"
         onsubmit={(event) => {
@@ -404,8 +256,7 @@
     padding: 0;
   }
   .chat-heading {
-    display: flex;
-    flex-wrap: wrap;
+    margin: 0;
     align-items: center;
     gap: 12px;
   }
@@ -416,131 +267,6 @@
   .chat-heading small,
   .muted {
     color: var(--mod-dim);
-  }
-  .chat-badges {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    margin-left: auto;
-  }
-  .chat-badges span {
-    padding: 3px 6px;
-    border: 1px solid var(--mod-border);
-    font-size: 0.7rem;
-    font-weight: 700;
-  }
-  .chat-scroll {
-    height: min(60vh, 40rem);
-    min-height: 20rem;
-    overflow: auto;
-    overscroll-behavior: contain;
-    border-block: 1px solid var(--mod-border);
-  }
-  .embedded .chat-scroll {
-    height: min(55vh, 36rem);
-  }
-  .chat-message {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--mod-border);
-    border-left: 3px solid var(--mod-border);
-  }
-  .chat-message.game {
-    border-left-color: var(--mod-accent);
-  }
-  .chat-message.system {
-    border-left-color: var(--mod-warning);
-  }
-  .chat-message.continued {
-    padding-top: 3px;
-    border-top: 0;
-  }
-  .message-head,
-  .message-line,
-  .author {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    min-width: 0;
-  }
-  .message-head {
-    align-items: center;
-    margin-bottom: 5px;
-  }
-  .author {
-    align-items: center;
-  }
-  .author img {
-    width: 25px;
-    height: 25px;
-    object-fit: cover;
-    border-radius: 50%;
-  }
-  .message-content {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .message-line time {
-    color: var(--mod-dim);
-    font-size: 0.7rem;
-    white-space: nowrap;
-  }
-  .markup {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .markup :global(a) {
-    color: var(--mod-accent);
-  }
-  .markup :global(pre) {
-    overflow: auto;
-    white-space: pre-wrap;
-  }
-  .markup :global(.mod-chat-spoiler) {
-    color: transparent;
-    background: var(--mod-border);
-  }
-  .markup :global(.mod-chat-spoiler:hover),
-  .markup :global(.mod-chat-spoiler:focus) {
-    color: inherit;
-    background: transparent;
-  }
-  .assets {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 6px;
-  }
-  .assets img,
-  .assets video {
-    max-width: min(100%, 25rem);
-    max-height: 20rem;
-  }
-  .assets audio {
-    max-width: 100%;
-  }
-  .reference {
-    margin: 4px 0;
-    padding: 6px 10px;
-    border-left: 2px solid var(--mod-accent);
-    color: var(--mod-dim);
-    font-size: 0.85rem;
-  }
-  .message-menu {
-    position: relative;
-  }
-  .message-menu summary {
-    cursor: pointer;
-    list-style: none;
-    padding: 0 5px;
-  }
-  .message-menu div {
-    position: absolute;
-    right: 0;
-    z-index: 2;
-    display: grid;
-    background: var(--mod-card-2);
-    border: 1px solid var(--mod-border);
   }
   .composer {
     padding: 10px;
@@ -572,11 +298,11 @@
     color: var(--mod-warning);
   }
   @media (max-width: 600px) {
-    .chat-badges {
-      margin-left: 0;
-    }
     .chat-heading {
       align-items: flex-start;
+    }
+    .chat-badges {
+      margin-left: 0;
     }
   }
 </style>

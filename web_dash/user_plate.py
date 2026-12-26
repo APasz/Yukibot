@@ -7,7 +7,13 @@ from dataclasses import dataclass
 
 from _security import Power_Level
 from user_preferences import ModWebUserPlateAction
-from web_api.browser import BROWSER_UTILITY_DIALOGS, USER_SETTINGS_PATH, BrowserUtilityDialog, BrowserUtilityIcon
+from web_api.browser import (
+    BROWSER_UTILITY_DIALOGS, USER_SETTINGS_PATH, BrowserUtilityDialog, BrowserUtilityIcon, BrowserUtilityLink,
+)
+from web_api.preview_routes import DEV_PREVIEWS_PATH
+
+DEV_PREVIEWS_LEVEL = Power_Level.root
+DEV_PREVIEWS_UTILITY = BrowserUtilityLink(label="Dev Previews", href=DEV_PREVIEWS_PATH, icon="terminal")
 
 
 @dataclass(frozen=True, slots=True)

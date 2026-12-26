@@ -222,6 +222,3 @@ class ModWebStatusNotificationsMixin(ModWebStatusFeatureSupport):
         if item.kind is ModWebNotificationTrayItemKind.UPLOAD:
             return "#0f766e"
         return item.app_color_hex or item.node_color_hex or "var(--mod-accent)"
-
-    def _user_can_use_fake_chat_preview(self, user: ModWebUser) -> bool:
-        return self._user_has_level(user, Power_Level.root)

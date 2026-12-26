@@ -8,14 +8,15 @@
   import Mirrors from './Mirrors.svelte';
   import Signin from './Signin.svelte';
   import Icon from './lib/Icon.svelte';
+  import PreviewHeader from './lib/PreviewHeader.svelte';
   import PreviewFrame from './lib/PreviewFrame.svelte';
   import { api } from './lib/api';
   import {
-      noticeScenarios,
-      previewFeedback,
-      previewPageLabels,
-      previewResponse,
-      redirectedSigninPreview,
+    noticeScenarios,
+    previewFeedback,
+    previewPageLabels,
+    previewResponse,
+    redirectedSigninPreview,
   } from './lib/notice-previews';
   import { INLINE_PREVIEWS_PATH } from './lib/pages';
 
@@ -68,7 +69,6 @@
   });
 </script>
 
-<svelte:head><title>Page notice previews · Yukibot</title></svelte:head>
 <svelte:document onclickcapture={preventNavigation} onsubmitcapture={preventNavigation} />
 
 {#if !selected}
@@ -90,14 +90,12 @@
   {:else if scenario.page === 'about'}<About preview={scenario.state} />{/if}
 {:else}
   <main class="preview-page">
-    <header class="app-shell preview-controls">
-      <a class="text-button" href="/mod-web/dev/previews"><Icon name="arrow-left" />Dev Previews</a>
-      <div class="preview-heading">
-        <div>
-          <h1>Page notice previews</h1>
-        </div>
-        <span class="badge">{noticeScenarios.length} scenarios</span>
-      </div>
+    <div class="app-shell preview-controls">
+      <PreviewHeader
+        title="Page notices"
+        description={noticeScenarios.length +
+          ' scenarios with local sample data. Reset the preview to repeat a test.'}
+      />
       <div class="preview-picker">
         <label
           >Page
@@ -124,7 +122,7 @@
         <button onclick={() => revision++}><Icon name="refresh" />Reset preview</button>
       </div>
       <p class="muted" role="status">{selected.description}</p>
-    </header>
+    </div>
     <div class="preview-body">
       {#key `${selected.id}:${revision}`}
         <PreviewFrame
@@ -148,18 +146,6 @@
     display: grid;
     gap: 16px;
   }
-  .preview-controls > .text-button {
-    justify-self: start;
-  }
-  .preview-heading {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 16px;
-  }
-  .preview-heading h1 {
-    margin-bottom: 8px;
-  }
   .preview-picker {
     display: grid;
     grid-template-columns: 1fr 1.5fr 1fr auto;
@@ -173,19 +159,10 @@
     .preview-picker {
       grid-template-columns: 1fr 1fr;
     }
-    .preview-heading {
-      align-items: start;
-    }
-    .preview-heading > .badge {
-      white-space: nowrap;
-    }
   }
   @media (max-width: 420px) {
     .preview-picker {
       grid-template-columns: 1fr;
-    }
-    .preview-heading {
-      flex-direction: column;
     }
   }
 </style>
