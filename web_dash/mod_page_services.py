@@ -28,12 +28,6 @@ from apps._config import (
     ModType,
 )
 from apps._mod_catalog import ModAction
-from apps.factorio.node_api import (
-    NodeModDependencyEntry,
-    NodeModDependencyResolutionResult,
-    NodeModPortalVersionList,
-    NodeModUpdateCheckResult,
-)
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from mod_web_auth import ModWebUser
 from mod_web_theme import BadgeTone
@@ -44,15 +38,11 @@ from node_api.mod import (
     NodeModMutationResult,
     NodeModSourceStatus,
     NodeModSummary,
-    NodeModUploadBatchResult,
 )
 from node_api.mod import MetadataJobStatus
 from node_auth import NodeApiScope
 
 from .backend import ModWebDashboardBackend
-from .mod_page_context import (
-    ModDependencySelectionSummary as _ModWebDependencySelectionSummary,
-)
 from .nicegui_protocols import ModWebUi, ModWebValueContainer
 from .types import (
     ModDownloadKind,
@@ -64,7 +54,6 @@ from .types import (
     ModWebPageModel,
     ModWebSearchOption,
     _ModWebModToolbarBindings,
-    _ModWebModUpdateBatchResult,
 )
 
 
@@ -169,19 +158,6 @@ class ModRemoteServices(Protocol):
 
 
 class ModBrowserServices(ModInteractionServices, ModDownloadServices, Protocol):
-    def _cached_mod_update_ids(
-        self, *, model: ModWebPageModel, entries: tuple[NodeModEntry, ...]
-    ) -> frozenset[str]: ...
-
-    async def _check_all_mod_updates(
-        self,
-        *,
-        model: ModWebPageModel,
-        entries: tuple[NodeModEntry, ...],
-        user: ModWebUser,
-        on_checking: Callable[[NodeModEntry], None] | None = ...,
-    ) -> _ModWebModUpdateBatchResult: ...
-
     def _delete_selection_label(self, *, selected_count: int) -> str: ...
 
     def _filter_mod_entries(
@@ -244,7 +220,6 @@ class ModBrowserServices(ModInteractionServices, ModDownloadServices, Protocol):
         app_friendly: str,
         model: ModWebPageModel,
         user: ModWebUser,
-        has_update: bool = ...,
     ) -> Checkbox | None: ...
 
     def _render_mod_info_dialog(
@@ -273,10 +248,8 @@ class ModBrowserServices(ModInteractionServices, ModDownloadServices, Protocol):
         open_modlist: Callable[[], None] | None = ...,
         open_client_pack_config: Callable[[], None] | None = ...,
         find_metadata: Callable[[], None] | None = ...,
-        check_all_updates: Callable[[], Awaitable[None]] | None = ...,
         cancel_metadata: Callable[[], None] | None = ...,
         upload_mod: Callable[[], object] | None = ...,
-        add_mod_link: Callable[[], object] | None = ...,
         show_search: bool = ...,
         search_query: str = ...,
         on_search: Callable[[ModWebValueContainer], None] | None = ...,
@@ -338,48 +311,7 @@ class ModUploadServices(ModInteractionServices, ModRemoteServices, Protocol):
 
     def _ensure_mod_list_dropzone_style(self, *, ui: ModWebUi) -> None: ...
 
-    async def _install_mod_link(
-        self,
-        *,
-        model: ModWebPageModel,
-        url_to_install: str,
-        user: ModWebUser,
-        selected_mod_ids: tuple[str, ...] | None = ...,
-        version: str | None = ...,
-    ) -> NodeModUploadBatchResult: ...
-
-    def _mod_dependency_entries_by_id(
-        self, resolution: NodeModDependencyResolutionResult
-    ) -> dict[str, NodeModDependencyEntry]: ...
-
-    def _mod_dependency_selected_ids(
-        self,
-        *,
-        resolution: NodeModDependencyResolutionResult,
-        dependency_checkboxes: Mapping[str, Checkbox],
-    ) -> tuple[str, ...]: ...
-
-    def _mod_dependency_selection_summary(
-        self,
-        *,
-        resolution: NodeModDependencyResolutionResult,
-        dependency_checkboxes: Mapping[str, Checkbox],
-    ) -> _ModWebDependencySelectionSummary: ...
-
-    async def _mod_link_versions(
-        self, *, model: ModWebPageModel, url_to_install: str, user: ModWebUser
-    ) -> NodeModPortalVersionList: ...
-
     def _register_timer_cleanup(self, *, ui: ModWebUi, timer: object) -> None: ...
-
-    async def _resolve_mod_link(
-        self,
-        *,
-        model: ModWebPageModel,
-        url_to_install: str,
-        user: ModWebUser,
-        version: str | None = ...,
-    ) -> NodeModDependencyResolutionResult: ...
 
     def _start_direct_upload_transfer(
         self,
@@ -458,10 +390,6 @@ class ModPageServices(
 
 
 class ModInfoServices(ModInteractionServices, Protocol):
-    def _actionable_mod_update_result(
-        self, result: NodeModUpdateCheckResult | None
-    ) -> NodeModUpdateCheckResult | None: ...
-
     def _automatic_launcher_urls(
         self, discovery: LauncherMetadataDiscovery
     ) -> dict[Provider, str] | None: ...
@@ -469,19 +397,6 @@ class ModInfoServices(ModInteractionServices, Protocol):
     def _automatic_mod_pages(
         self, discovery: ModPageDiscovery
     ) -> tuple[ModPageLink, ...] | None: ...
-
-    def _cached_mod_update_result(
-        self, *, model: ModWebPageModel, entry: NodeModEntry
-    ) -> NodeModUpdateCheckResult | None: ...
-
-    async def _check_mod_update(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        user: ModWebUser,
-        version: str | None = ...,
-    ) -> NodeModUpdateCheckResult: ...
 
     def _client_pack_default_selected_after_policy_change(
         self,
@@ -535,10 +450,6 @@ class ModInfoServices(ModInteractionServices, Protocol):
 
     def _mod_download_summary(self, entry: NodeModEntry) -> str: ...
 
-    async def _mod_versions(
-        self, *, model: ModWebPageModel, entry: NodeModEntry, user: ModWebUser
-    ) -> NodeModPortalVersionList: ...
-
     def _render_mod_detail_item(
         self, *, ui: ModWebUi, label: str, value: str
     ) -> None: ...
@@ -557,15 +468,6 @@ class ModInfoServices(ModInteractionServices, Protocol):
     def _supports_legacy_local_action(
         self, entry: NodeModEntry, action: ModAction
     ) -> bool: ...
-
-    async def _update_mod(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        user: ModWebUser,
-        version: str | None = ...,
-    ) -> NodeModUploadBatchResult: ...
 
     async def _update_mod_notes(
         self,

@@ -8,15 +8,15 @@ from asyncio import StreamReader
 from collections.abc import Awaitable, Callable
 from io import BufferedIOBase, TextIOBase
 from pathlib import Path
-from typing import IO, Any
+from typing import IO
 
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, run_blocking_owned
 
 log = logging.getLogger(__name__)
 
 type AppAliveResult = bool | asyncio.Event | Awaitable[bool | asyncio.Event]
-type TailPointer = Path | StreamReader | TextIOBase | BufferedIOBase | IO[Any]
+type TailPointer = Path | StreamReader | TextIOBase | BufferedIOBase | IO[str] | IO[bytes]
 
 
 class TailReaderKind(enum.StrEnum):
@@ -92,9 +92,11 @@ class Tailer:
         wait_for_app: bool = True,
     ) -> None:
         log.info(f"{__name__}.start")
-        self._prepare_for_start()
         for matcher in matchers:
             self.register_matcher(matcher)
+        if self.is_running:
+            return
+        self._prepare_for_start()
 
         result = await self._resolve_app_alive()
         if not wait_for_app and not (result.is_set() if isinstance(result, asyncio.Event) else result):
@@ -304,7 +306,9 @@ class Tailer:
             stdout = self.output.open("a" if append_output else "w", encoding=config.STR_ENCODE, buffering=1)
         try:
             while True:
-                await asyncio.sleep(0.01)
+                # Event reads already yield to a worker and back off at EOF.
+                if not self._event_stream:
+                    await asyncio.sleep(0.01)
                 if not self.reader and not self.breader and not self.sreader:
                     await asyncio.sleep(0.1)
                     await self._get_reader()
@@ -328,7 +332,7 @@ class Tailer:
 
                 elif self.reader:
                     if self._event_stream:
-                        line = await run_blocking(self._read_event, self.reader)
+                        line = await run_blocking_owned(self._read_event, self.reader)
                     else:
                         line = await run_blocking(self.reader.readline)
 
@@ -356,13 +360,16 @@ class Tailer:
                 for func, matcher in self._matchers.items():
                     if not config.SILENT_DEBUG:
                         log.debug(f"Running Matcher: {func}")
-                    await matcher(line)
+                    try:
+                        await matcher(line)
+                    except Exception as exc:
+                        if not self._event_stream:
+                            raise
+                        # A failed handler must not stop later events or log private payloads.
+                        log.error("Event handler failed: matcher=%s error=%s", func, type(exc).__name__)
 
         except Exception:
             log.exception("Error in Tailer reader loop")
-            if stdout:
-                stdout.close()
-            await asyncio.sleep(2)
         finally:
             if stdout:
                 stdout.close()
@@ -371,16 +378,20 @@ class Tailer:
     def reader_type(self) -> str:
         return self._pointer_kind.value
 
-    def register_matcher(self, func: Callable[[str], Awaitable[None]]):
+    def register_matcher(self, func: Callable[[str], Awaitable[None]]) -> None:
         name = f"{func.__module__}.{func.__qualname__}"
+        if self._matchers.get(name) == func:
+            return
         if name in self._matchers:
             log.warning(f"Matcher {name} already registered — overwriting")
-        self._matchers[name] = func
+        # Keep the current dispatch stable across awaits without copying on every line.
+        self._matchers = self._matchers | {name: func}
 
     def unregister_matcher(self, func: Callable[[str], Awaitable[None]]) -> None:
         name = f"{func.__module__}.{func.__qualname__}"
-        log.warning(f"Matcher {name} deregistered")
-        self._matchers.pop(name, None)
+        if name in self._matchers:
+            self._matchers = {key: matcher for key, matcher in self._matchers.items() if key != name}
+            log.debug("Matcher %s deregistered", name)
 
 
 # AiviA APasz

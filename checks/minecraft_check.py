@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, Never, cast
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import config
 from _relay_embeds import build_app_lifecycle_embed
@@ -23,6 +23,7 @@ from apps.minecraft import (
     Minecraft,
     Minecraft_Config,
     Mod_MC,
+    Players,
     _detect_minecraft_mod_version,
     _squaremap_internal_webserver_port,
 )
@@ -76,6 +77,54 @@ class MinecraftConsoleActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.summary, "Minecraft Test: save-all and stop requested.")
         self.assertEqual(result.text, "stopped")
         self.assertEqual(result.source, ConsoleResponseSource.RCON)
+
+
+class MinecraftRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.app = object.__new__(Minecraft)
+        self.app.name = "minecraft_demo"
+        self.app._activities = SimpleNamespace(stop=AsyncMock())
+        self.app._players = SimpleNamespace(stop=AsyncMock())
+        self.app._relay = SimpleNamespace(is_connected=False, teardown=AsyncMock())
+        self.app._terminate = AsyncMock()
+        self.app._drain_stderr_task = AsyncMock()
+
+    async def test_player_polling_preserves_log_events_received_during_startup(self) -> None:
+        players = Players(self.app)
+        players.reset_session()
+        players.note_uuid("Alice", "12345678-1234-1234-1234-123456789abc")
+        await players.start()
+        try:
+            self.assertTrue(players.has_seen("Alice"))
+        finally:
+            await players.stop()
+        self.assertFalse(players.has_seen("Alice"))
+
+    async def test_early_exit_retains_exit_code_instead_of_waiting_for_readiness(self) -> None:
+        self.app.process = Mock()
+        self.app.process.poll.return_value = 2
+        with self.assertRaisesRegex(RuntimeError, "exited during startup"):
+            await asyncio.wait_for(self.app._start_runtime(), 1)
+        self.assertIsNone(self.app.process)
+        self.assertEqual(self.app.consume_unexpected_stop_exit_code(), 2)
+        self.app._relay.teardown.assert_awaited_once()
+        self.app._terminate.assert_not_awaited()
+
+    async def test_stop_discards_relay_even_without_a_log_reader(self) -> None:
+        self.assertTrue(await self.app.stop())
+        self.app._terminate.assert_awaited_once()
+        self.app._relay.teardown.assert_awaited_once()
+
+    async def test_graceful_stop_releases_the_socket_before_restart(self) -> None:
+        self.app._relay.is_connected = True
+        self.app._tail = tail = SimpleNamespace(stop=AsyncMock())
+        with patch("apps.minecraft._request_graceful_stop", new_callable=AsyncMock) as request:
+            self.assertFalse(await self.app.stop())
+        request.assert_awaited_once_with(self.app)
+        self.app._terminate.assert_not_awaited()
+        self.app._relay.teardown.assert_awaited_once()
+        tail.stop.assert_awaited_once()
+        self.assertIsNone(self.app._tail)
 
 
 class MinecraftModVersionDetectionTests(unittest.TestCase):

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from enum import StrEnum
+from typing import Annotated, Literal, Self
+from urllib.parse import unquote, urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -11,12 +13,14 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    TypeAdapter,
     field_validator,
     model_validator,
 )
 
 from ._mod_models import (
     CLIENT_PACK_CHANGELOG_MAX_LENGTH,
+    FACTORIO_PORTAL_HOST,
     AppModCapabilities,
     ClientPackConfig,
     ClientPackKubeJsScript,
@@ -30,6 +34,7 @@ from ._mod_models import (
     ModReference,
     ModSourceKind,
     ModType,
+    factorio_mod_url,
     normalise_client_pack_changelog,
 )
 
@@ -140,6 +145,150 @@ def _canonical_id(value: str) -> str:
 
 
 ModId = Annotated[str, Field(max_length=2048), AfterValidator(_canonical_id)]
+
+
+# Older releases can still refer to mods with spaces in their internal name.
+FACTORIO_MOD_ID = r"[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*"
+FACTORIO_MOD_VERSION = r"[0-9]+(?:\.[0-9]+){1,2}"
+FactorioModId = Annotated[str, Field(pattern=f"^{FACTORIO_MOD_ID}$", max_length=256)]
+_FACTORIO_ID = TypeAdapter(FactorioModId)
+FactorioVersion = Annotated[str, Field(pattern=f"^{FACTORIO_MOD_VERSION}$", max_length=32)]
+
+
+def factorio_link_id(url: str) -> str:
+    parts = urlsplit(url.strip())
+    path = parts.path.strip("/").split("/")
+    name = unquote(path[1]) if len(path) > 1 else ""
+    if (
+        parts.scheme != "https" or parts.netloc.casefold() != FACTORIO_PORTAL_HOST
+        or path[0] != "mod" or not name
+    ):
+        raise ValueError(f"Use https://{FACTORIO_PORTAL_HOST}/mod/{{name}}.")
+    return _FACTORIO_ID.validate_python(name)
+
+
+class FactorioPortalPath(StrEnum):
+    VERSIONS = "factorio/versions"
+    PREVIEW = "factorio/preview"
+    APPLY = "factorio/apply"
+
+
+class FactorioModLink(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    url: str = Field(max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def canonical_link(cls, url: str) -> str:
+        return factorio_mod_url(factorio_link_id(url))
+
+
+class InstalledMod(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    id: ModId
+
+
+class FactorioModLookup(ModRequest):
+    target: FactorioModLink | InstalledMod
+
+
+class FactorioModSelection(FactorioModLookup):
+    version: FactorioVersion | None = None
+    skip: tuple[FactorioModId, ...] = ()
+
+    @field_validator("skip")
+    @classmethod
+    def unique_skips(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if len(values) != len(set(values)):
+            raise ValueError("Select each dependency only once.")
+        return values
+
+
+class FactorioModVersion(BaseModel, frozen=True):
+    version: FactorioVersion
+    file_name: str
+    released_at: str | None
+    factorio_version: str
+
+
+class FactorioModVersions(BaseModel):
+    mod_id: FactorioModId
+    game_version: str
+    versions: tuple[FactorioModVersion, ...]
+
+
+class FactorioModAction(StrEnum):
+    INSTALL = "install"
+    UPDATE = "update"
+    DOWNGRADE = "downgrade"
+    KEEP = "keep"
+    SKIP = "skip"
+    BLOCKED = "blocked"
+
+
+class VersionOperator(StrEnum):
+    LT = "<"
+    LE = "<="
+    EQ = "="
+    GE = ">="
+    GT = ">"
+
+
+class FactorioRequirement(BaseModel, frozen=True):
+    parent: FactorioModId
+    kind: Literal["required", "optional", "incompatible"] = "required"
+    operator: VersionOperator | None = None
+    version: FactorioVersion | None = None
+
+    @model_validator(mode="after")
+    def validate_constraint(self) -> Self:
+        if (self.operator is None) != (self.version is None):
+            raise ValueError("Specify the dependency operator and version together.")
+        if self.kind == "incompatible" and self.version is not None:
+            raise ValueError("An incompatibility applies to all versions.")
+        return self
+
+
+class FactorioDependency(BaseModel, frozen=True):
+    mod_id: FactorioModId
+    requirement: FactorioRequirement
+
+
+class FactorioModChange(BaseModel, frozen=True):
+    mod_id: FactorioModId
+    title: str
+    page_url: str | None
+    action: FactorioModAction
+    installed_version: str | None
+    target_version: str | None
+    file_name: str | None
+    required_by: tuple[FactorioRequirement, ...]
+    reason: str | None
+
+
+class FactorioModPlan(BaseModel, frozen=True):
+    game_version: str
+    root: FactorioModChange
+    dependencies: tuple[FactorioModChange, ...]
+    conflicts: tuple[FactorioDependency, ...]
+    warning: str | None
+    blocked: str | None
+
+    @property
+    def skipped(self) -> tuple[str, ...]:
+        return tuple(item.mod_id for item in self.dependencies if item.action is FactorioModAction.SKIP)
+
+
+class FactorioModPreview(BaseModel):
+    plan: FactorioModPlan
+    preview_id: UploadId | None
+    expires_at: datetime | None
+
+
+class FactorioModApply(ModRequest):
+    preview_id: UploadId
+    acknowledge_skipped: StrictBool = False
+    acknowledge_conflicts: StrictBool = False
 
 
 class ModPackSettings(BaseModel):
@@ -270,6 +419,7 @@ class ModOutcome(BaseModel):
     success: bool
     message: str
     available_version: str | None = None
+    update: FactorioModPlan | None = None
 
 
 class ModResults(BaseModel):

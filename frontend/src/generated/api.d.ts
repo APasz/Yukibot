@@ -1528,6 +1528,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/factorio/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Factorio Versions */
+        post: operations["workspace_factorio_mod_versions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/factorio/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Factorio Preview */
+        post: operations["workspace_factorio_mod_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/factorio/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Factorio Apply */
+        post: operations["workspace_factorio_mod_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/batch": {
         parameters: {
             query?: never;
@@ -3536,6 +3587,12 @@ export interface components {
             app_name: string;
             kind: components["schemas"]["FactorioCredentialKind"];
         };
+        /** FactorioDependency */
+        FactorioDependency: {
+            /** Mod Id */
+            mod_id: string;
+            requirement: components["schemas"]["FactorioRequirement"];
+        };
         /**
          * FactorioGenerationRevision
          * @description Both map files and the installed defaults used for resets and repairs.
@@ -3547,6 +3604,130 @@ export interface components {
             map_gen_settings: string;
             /** Map Settings Example */
             map_settings_example: string | null;
+        };
+        /**
+         * FactorioModAction
+         * @enum {string}
+         */
+        FactorioModAction: "install" | "update" | "downgrade" | "keep" | "skip" | "blocked";
+        /** FactorioModApply */
+        FactorioModApply: {
+            /** Revision */
+            revision: string;
+            /** Preview Id */
+            preview_id: string;
+            /**
+             * Acknowledge Skipped
+             * @default false
+             */
+            acknowledge_skipped: boolean;
+            /**
+             * Acknowledge Conflicts
+             * @default false
+             */
+            acknowledge_conflicts: boolean;
+        };
+        /** FactorioModChange */
+        FactorioModChange: {
+            /** Mod Id */
+            mod_id: string;
+            /** Title */
+            title: string;
+            /** Page Url */
+            page_url: string | null;
+            action: components["schemas"]["FactorioModAction"];
+            /** Installed Version */
+            installed_version: string | null;
+            /** Target Version */
+            target_version: string | null;
+            /** File Name */
+            file_name: string | null;
+            /** Required By */
+            required_by: components["schemas"]["FactorioRequirement"][];
+            /** Reason */
+            reason: string | null;
+        };
+        /** FactorioModLink */
+        FactorioModLink: {
+            /** Url */
+            url: string;
+        };
+        /** FactorioModLookup */
+        FactorioModLookup: {
+            /** Revision */
+            revision: string;
+            /** Target */
+            target: components["schemas"]["FactorioModLink"] | components["schemas"]["InstalledMod"];
+        };
+        /** FactorioModPlan */
+        FactorioModPlan: {
+            /** Game Version */
+            game_version: string;
+            root: components["schemas"]["FactorioModChange"];
+            /** Dependencies */
+            dependencies: components["schemas"]["FactorioModChange"][];
+            /** Conflicts */
+            conflicts: components["schemas"]["FactorioDependency"][];
+            /** Warning */
+            warning: string | null;
+            /** Blocked */
+            blocked: string | null;
+        };
+        /** FactorioModPreview */
+        FactorioModPreview: {
+            plan: components["schemas"]["FactorioModPlan"];
+            /** Preview Id */
+            preview_id: string | null;
+            /** Expires At */
+            expires_at: string | null;
+        };
+        /** FactorioModSelection */
+        FactorioModSelection: {
+            /** Revision */
+            revision: string;
+            /** Target */
+            target: components["schemas"]["FactorioModLink"] | components["schemas"]["InstalledMod"];
+            /** Version */
+            version?: string | null;
+            /**
+             * Skip
+             * @default []
+             */
+            skip: string[];
+        };
+        /** FactorioModVersion */
+        FactorioModVersion: {
+            /** Version */
+            version: string;
+            /** File Name */
+            file_name: string;
+            /** Released At */
+            released_at: string | null;
+            /** Factorio Version */
+            factorio_version: string;
+        };
+        /** FactorioModVersions */
+        FactorioModVersions: {
+            /** Mod Id */
+            mod_id: string;
+            /** Game Version */
+            game_version: string;
+            /** Versions */
+            versions: components["schemas"]["FactorioModVersion"][];
+        };
+        /** FactorioRequirement */
+        FactorioRequirement: {
+            /** Parent */
+            parent: string;
+            /**
+             * Kind
+             * @default required
+             * @enum {string}
+             */
+            kind: "required" | "optional" | "incompatible";
+            operator?: components["schemas"]["VersionOperator"] | null;
+            /** Version */
+            version?: string | null;
         };
         /** FailedProbe */
         FailedProbe: {
@@ -4053,6 +4234,11 @@ export interface components {
             /** Archive Source */
             archive_source?: string | null;
             factorio_credential_source?: components["schemas"]["FactorioCredentialReference"] | null;
+        };
+        /** InstalledMod */
+        InstalledMod: {
+            /** Id */
+            id: string;
         };
         /** InstallerConfiguration */
         InstallerConfiguration: {
@@ -4581,6 +4767,7 @@ export interface components {
             message: string;
             /** Available Version */
             available_version?: string | null;
+            update?: components["schemas"]["FactorioModPlan"] | null;
         };
         /** ModPackDetails */
         ModPackDetails: {
@@ -7860,6 +8047,11 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * VersionOperator
+         * @enum {string}
+         */
+        VersionOperator: "<" | "<=" | "=" | ">=" | ">";
         /** @enum {string} */
         WorkspaceAction: "start" | "stop" | "kill";
         /** WorkspaceActivity */
@@ -11017,6 +11209,114 @@ export interface operations {
                 };
                 content: {
                     "application/json": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_factorio_mod_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactorioModLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactorioModVersions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_factorio_mod_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactorioModSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactorioModPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_factorio_mod_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactorioModApply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModUploadResult"];
                 };
             };
             /** @description Validation Error */

@@ -16,13 +16,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import config
 from _api_forms import MAX_JSON_FORM_BYTES
 from _async_utils import run_blocking
-from _file import InsufficientDiskSpaceError, require_free_disk_space
+from _file import SPACE_CHECK_INTERVAL_BYTES, InsufficientDiskSpaceError, require_free_disk_space
 from apps._blueprint_models import BLUEPRINTS_ROUTE
 from apps._generation_models import GENERATION_ROUTE
 from apps._recipe_models import RECIPES_ROUTE
 
 _MULTIPART_OVERHEAD_BYTES = 1024**2
-_SPACE_CHECK_INTERVAL_BYTES = 64 * 1024**2
 _UPLOAD_CHUNK_BYTES = 1024**2
 log = logging.getLogger(__name__)
 
@@ -164,7 +163,7 @@ class NodeApiRequestBodyLimitMiddleware:
         largest_chunk_gap = 0.0
         received_chunks = 0
         response_status: int | None = None
-        next_space_check = _SPACE_CHECK_INTERVAL_BYTES
+        next_space_check = SPACE_CHECK_INTERVAL_BYTES
 
         async def limited_receive() -> Message:
             nonlocal received_bytes, next_space_check, last_chunk_at, largest_chunk_gap, received_chunks
@@ -185,7 +184,7 @@ class NodeApiRequestBodyLimitMiddleware:
                     await run_blocking(require_free_disk_space, Path(tempfile.gettempdir()), 0)
                 except InsufficientDiskSpaceError as xcp:
                     raise _UploadStorageFullError(str(xcp)) from xcp
-                next_space_check = received_bytes + _SPACE_CHECK_INTERVAL_BYTES
+                next_space_check = received_bytes + SPACE_CHECK_INTERVAL_BYTES
             return message
 
         async def tracked_send(message: MutableMapping[str, object]) -> None:

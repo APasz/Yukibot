@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable, Mapping
 from typing import Literal, TypedDict, cast
 from urllib.parse import urlencode
@@ -9,22 +8,19 @@ from nicegui.elements.button import Button
 from nicegui.elements.checkbox import Checkbox
 from nicegui.elements.dialog import Dialog
 from nicegui.elements.label import Label
-from nicegui.elements.notification import Notification
 from nicegui.elements.table import Table
 from nicegui.events import TableSelectionEventArguments
 
-import config
 from _security import Power_Level
 from apps._config import ClientPackPolicy, ModDownloadBlockReason, ModPlacement, ModType
 from apps._mod_catalog import ModAction, ModSourceKind
 from node_api.mod import (
+    MetadataKind,
     NodeModEntry,
     NodeModMutationAction,
     required_mod_mutation_level,
 )
-from node_api.mod import MetadataKind
 
-from .constants import log
 from .mod_client_pack import ClientPackPanel
 from .mod_metadata import ModMetadataPanel
 from .mod_page_context import VIRTUALIZED_LIST_MIN_ITEMS as _VIRTUALIZED_LIST_MIN_ITEMS
@@ -36,11 +32,6 @@ from .nicegui_protocols import (
     ModWebValueContainer,
     _value_as_object,
     _value_as_text,
-)
-from .notifications import (
-    dismiss_operation_notification,
-    finish_operation_notification,
-    start_operation_notification,
 )
 from .types import (
     ModDownloadKind,
@@ -58,7 +49,6 @@ class _VirtualModRow(TypedDict):
     file: str
     source: str
     size: str
-    update_available: bool
     placement: str
     policy: str
     type: str
@@ -90,7 +80,6 @@ class ModBrowser:
         *,
         page: ModPageContext,
         services: ModPageServices,
-        mod_update_check_badge: Label | None = None,
     ) -> None:
         self.page = page
         self.services: ModBrowserServices = services
@@ -136,38 +125,12 @@ class ModBrowser:
         self.delete_control: _ModWebEnableableControl | None = None
         self.result_count_label: Label | None = None
         self.delete_selected_button: Button | None = None
-        self.update_check_entries: tuple[NodeModEntry, ...] = tuple(
-            entry
-            for entry in self.page.model.mods.mods
-            if entry.source is ModSourceKind.LOCAL
-        )
-        self.available_update_mod_ids: set[str] = (
-            set(
-                self.services._cached_mod_update_ids(
-                    model=self.page.model, entries=self.update_check_entries
-                )
-            )
-            if self.page.model.app_scope == config.AppScopes.factorio.value
-            and self.services._user_has_level(self.page.user, Power_Level.user)
-            else set()
-        )
-        self.checking_all_mod_updates = False
-        self._update_check_task: asyncio.Task[None] | None = None
-        self._closed = False
-        self.mod_update_check_badge = mod_update_check_badge
         self._mod_download_rows = page.ui.refreshable(self._render_mod_download_rows)
         self.modlist_dialog = page.ui.dialog()
         self.delete_dialog = page.ui.dialog()
         self.uploads = ModUploadControls(page=page, services=services)
         self.client_pack = ClientPackPanel(page=page, services=services)
         self.metadata = ModMetadataPanel(page=page, services=services)
-        services._register_client_cleanup(ui=page.ui, cleanup=self.close)
-
-    def close(self) -> None:
-        """Stop update checks when the rendered section is removed."""
-        self._closed = True
-        if self._update_check_task is not None:
-            self._update_check_task.cancel()
 
     def update_result_count(self, visible_count: int) -> None:
         if self.result_count_label is None:
@@ -178,89 +141,6 @@ class ModBrowser:
                 total_count=len(self.page.model.mods.mods),
             )
         )
-
-    def set_current_update_check(self, entry: NodeModEntry | None) -> None:
-        if self._closed or self.mod_update_check_badge is None:
-            return
-        if entry is None:
-            self.services._set_element_visibility(
-                self.mod_update_check_badge, visible=False
-            )
-            return
-        self.mod_update_check_badge.set_text(f"Checking {entry.friendly}")
-        self.services._set_element_visibility(self.mod_update_check_badge, visible=True)
-
-    async def check_all_mod_updates(self) -> None:
-        if self._closed:
-            return
-        if self.checking_all_mod_updates:
-            self.page.ui.notify(
-                "Mod update checks are already running.", type="warning"
-            )
-            return
-        self.checking_all_mod_updates = True
-        self._update_check_task = asyncio.current_task()
-        total_mod_count = len(self.update_check_entries)
-        notification: Notification | None = None
-        try:
-            notification = start_operation_notification(
-                ui=self.page.ui,
-                message=f"Checking {total_mod_count} mod{'s' if total_mod_count != 1 else ''} for updates…",
-            )
-            batch_result = await self.services._check_all_mod_updates(
-                model=self.page.model,
-                entries=self.update_check_entries,
-                user=self.page.user,
-                on_checking=self.set_current_update_check,
-            )
-            if self._closed:
-                dismiss_operation_notification(notification)
-                return
-            self.available_update_mod_ids.clear()
-            self.available_update_mod_ids.update(batch_result.update_mod_ids)
-            self._mod_download_rows.refresh(self.current_search_query)
-            available_update_count = len(batch_result.update_mod_ids)
-            failure_count = len(batch_result.failed_mod_ids)
-            message = (
-                f"Checked {batch_result.checked_mod_count} mod"
-                f"{'s' if batch_result.checked_mod_count != 1 else ''}: "
-                f"{available_update_count} update{'s' if available_update_count != 1 else ''} available."
-            )
-            if failure_count:
-                message = (
-                    f"{message} {failure_count} mod"
-                    f"{'s' if failure_count != 1 else ''} could not be checked."
-                )
-            finish_operation_notification(
-                ui=self.page.ui,
-                notification=notification,
-                message=message,
-                tone="warning" if failure_count else "positive",
-            )
-        except asyncio.CancelledError:
-            dismiss_operation_notification(notification)
-            raise
-        except Exception as xcp:
-            if self._closed:
-                dismiss_operation_notification(notification)
-                return
-            log.warning(
-                "Bulk mod update check failed: node=%s app=%s error=%s",
-                self.page.model.node_name,
-                self.page.model.app_name,
-                xcp,
-            )
-            finish_operation_notification(
-                ui=self.page.ui,
-                notification=notification,
-                message=f"Mod update checks failed: {xcp}",
-                tone="negative",
-            )
-            return
-        finally:
-            self._update_check_task = None
-            self.checking_all_mod_updates = False
-            self.set_current_update_check(None)
 
     def selected_downloadable_mod_ids_in_page_order(self) -> tuple[str, ...]:
         return tuple(
@@ -502,7 +382,6 @@ class ModBrowser:
                     "file": entry.name,
                     "source": entry.source.label,
                     "size": entry.size_text,
-                    "update_available": entry.id in self.available_update_mod_ids,
                     "placement": entry.placement.label,
                     "policy": (
                         ""
@@ -672,7 +551,6 @@ class ModBrowser:
                         </span>
                         <span v-if="props.row.show_source" class="mod-pill">{{ props.row.source }}</span>
                         <span class="mod-pill size">{{ props.row.size }}</span>
-                        <span v-if="props.row.update_available" class="mod-pill size update">Update</span>
                         <span v-if="props.row.show_placement" class="mod-pill">
                           {{ props.row.placement }}
                         </span>
@@ -752,7 +630,6 @@ class ModBrowser:
                     app_friendly=self.page.model.app_friendly,
                     model=self.page.model,
                     user=self.page.user,
-                    has_update=entry.id in self.available_update_mod_ids,
                 )
                 if checkbox is not None:
                     self.checkboxes[entry.id] = checkbox
@@ -955,9 +832,6 @@ class ModBrowser:
         with self.page.ui.card().classes(
             f"{self.services._flat_tab_card_classes()} mod-mod-list-card"
         ) as rendered_metadata_container:
-            self.services._register_element_cleanup(
-                element=rendered_metadata_container, cleanup=self.close
-            )
             self.metadata.attach(rendered_metadata_container)
             with self.page.ui.column().classes(
                 self.services._tab_section_body_classes()
@@ -1062,21 +936,9 @@ class ModBrowser:
                         )
                         else None
                     ),
-                    check_all_updates=(
-                        self.check_all_mod_updates
-                        if self.page.model.app_scope == config.AppScopes.factorio.value
-                        and bool(self.update_check_entries)
-                        and self.services._user_has_level(
-                            self.page.user, Power_Level.user
-                        )
-                        else None
-                    ),
                     cancel_metadata=self.metadata.cancel_metadata_operation,
                     delete_selected=self.open_delete_dialog,
                     upload_mod=upload_picker_action,
-                    add_mod_link=self.uploads.open_mod_link_dialog
-                    if self.uploads.can_install_factorio_mod_link
-                    else None,
                     show_search=self.show_search,
                     search_query=self.current_search_query,
                     on_search=self._submit_mod_search if self.show_search else None,

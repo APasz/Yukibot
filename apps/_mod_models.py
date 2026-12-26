@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
 from string import Formatter
-from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import SplitResult, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from modmux.models import Provider
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
@@ -346,6 +346,13 @@ class ModPageLink(BaseModel):
     @classmethod
     def validate_url(cls, raw: object) -> str:
         return normalise_mod_page_url(raw)
+
+
+FACTORIO_PORTAL_HOST = KnownModPageProvider.FACTORIO_MODS.domains[0]
+
+
+def factorio_mod_url(mod_id: str) -> str:
+    return f"https://{FACTORIO_PORTAL_HOST}/mod/{quote(mod_id, safe='')}"
 
 
 def known_mod_page_providers(pages: Iterable[ModPageLink]) -> set[KnownModPageProvider]:

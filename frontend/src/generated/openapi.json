@@ -4627,6 +4627,189 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/factorio/versions": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Factorio Versions",
+        "operationId": "workspace_factorio_mod_versions",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactorioModLookup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactorioModVersions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/factorio/preview": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Factorio Preview",
+        "operationId": "workspace_factorio_mod_preview",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactorioModSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactorioModPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/factorio/apply": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Factorio Apply",
+        "operationId": "workspace_factorio_mod_apply",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactorioModApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModUploadResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/batch": {
       "post": {
         "tags": [
@@ -11076,6 +11259,25 @@
         ],
         "title": "FactorioCredentialReference"
       },
+      "FactorioDependency": {
+        "properties": {
+          "mod_id": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$",
+            "title": "Mod Id"
+          },
+          "requirement": {
+            "$ref": "#/components/schemas/FactorioRequirement"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mod_id",
+          "requirement"
+        ],
+        "title": "FactorioDependency"
+      },
       "FactorioGenerationRevision": {
         "properties": {
           "map_settings": {
@@ -11110,6 +11312,441 @@
         ],
         "title": "FactorioGenerationRevision",
         "description": "Both map files and the installed defaults used for resets and repairs."
+      },
+      "FactorioModAction": {
+        "type": "string",
+        "enum": [
+          "install",
+          "update",
+          "downgrade",
+          "keep",
+          "skip",
+          "blocked"
+        ],
+        "title": "FactorioModAction"
+      },
+      "FactorioModApply": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Preview Id"
+          },
+          "acknowledge_skipped": {
+            "type": "boolean",
+            "title": "Acknowledge Skipped",
+            "default": false
+          },
+          "acknowledge_conflicts": {
+            "type": "boolean",
+            "title": "Acknowledge Conflicts",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "preview_id"
+        ],
+        "title": "FactorioModApply"
+      },
+      "FactorioModChange": {
+        "properties": {
+          "mod_id": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$",
+            "title": "Mod Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "page_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Url"
+          },
+          "action": {
+            "$ref": "#/components/schemas/FactorioModAction"
+          },
+          "installed_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Version"
+          },
+          "target_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
+          "required_by": {
+            "items": {
+              "$ref": "#/components/schemas/FactorioRequirement"
+            },
+            "type": "array",
+            "title": "Required By"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mod_id",
+          "title",
+          "page_url",
+          "action",
+          "installed_version",
+          "target_version",
+          "file_name",
+          "required_by",
+          "reason"
+        ],
+        "title": "FactorioModChange"
+      },
+      "FactorioModLink": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "FactorioModLink"
+      },
+      "FactorioModLookup": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactorioModLink"
+              },
+              {
+                "$ref": "#/components/schemas/InstalledMod"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "target"
+        ],
+        "title": "FactorioModLookup"
+      },
+      "FactorioModPlan": {
+        "properties": {
+          "game_version": {
+            "type": "string",
+            "title": "Game Version"
+          },
+          "root": {
+            "$ref": "#/components/schemas/FactorioModChange"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/FactorioModChange"
+            },
+            "type": "array",
+            "title": "Dependencies"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/FactorioDependency"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "game_version",
+          "root",
+          "dependencies",
+          "conflicts",
+          "warning",
+          "blocked"
+        ],
+        "title": "FactorioModPlan"
+      },
+      "FactorioModPreview": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/FactorioModPlan"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan",
+          "preview_id",
+          "expires_at"
+        ],
+        "title": "FactorioModPreview"
+      },
+      "FactorioModSelection": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactorioModLink"
+              },
+              {
+                "$ref": "#/components/schemas/InstalledMod"
+              }
+            ],
+            "title": "Target"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[0-9]+(?:\\.[0-9]+){1,2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "skip": {
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$"
+            },
+            "type": "array",
+            "title": "Skip",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "target"
+        ],
+        "title": "FactorioModSelection"
+      },
+      "FactorioModVersion": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^[0-9]+(?:\\.[0-9]+){1,2}$",
+            "title": "Version"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
+          },
+          "factorio_version": {
+            "type": "string",
+            "title": "Factorio Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "file_name",
+          "released_at",
+          "factorio_version"
+        ],
+        "title": "FactorioModVersion"
+      },
+      "FactorioModVersions": {
+        "properties": {
+          "mod_id": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$",
+            "title": "Mod Id"
+          },
+          "game_version": {
+            "type": "string",
+            "title": "Game Version"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/FactorioModVersion"
+            },
+            "type": "array",
+            "title": "Versions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mod_id",
+          "game_version",
+          "versions"
+        ],
+        "title": "FactorioModVersions"
+      },
+      "FactorioRequirement": {
+        "properties": {
+          "parent": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$",
+            "title": "Parent"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional",
+              "incompatible"
+            ],
+            "title": "Kind",
+            "default": "required"
+          },
+          "operator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionOperator"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[0-9]+(?:\\.[0-9]+){1,2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parent"
+        ],
+        "title": "FactorioRequirement"
       },
       "FailedProbe": {
         "properties": {
@@ -12633,6 +13270,21 @@
           "branch_id"
         ],
         "title": "InstallRequest"
+      },
+      "InstalledMod": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "InstalledMod"
       },
       "InstallerConfiguration": {
         "properties": {
@@ -14311,6 +14963,16 @@
               }
             ],
             "title": "Available Version"
+          },
+          "update": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactorioModPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -24010,6 +24672,17 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VersionOperator": {
+        "type": "string",
+        "enum": [
+          "<",
+          "<=",
+          "=",
+          ">=",
+          ">"
+        ],
+        "title": "VersionOperator"
       },
       "WorkspaceAction": {
         "type": "string",

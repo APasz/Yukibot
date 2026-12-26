@@ -43,7 +43,6 @@ from .runtime_imports import (
     Access_Control,
     App,
     App_Manager,
-    Label,
     MaintenanceService,
     ModWebUser,
     NodeAppStateStreamEvent,
@@ -68,8 +67,6 @@ from .types import (
     ModWebConsoleStdoutUpdate,
     ModWebPageModel,
     RemoteChatBrokerEvent,
-    _ModWebModUpdateCacheEntry,
-    _ModWebModUpdateCacheKey,
 )
 from .ui_helpers import ModWebUiHelpersMixin
 
@@ -100,8 +97,6 @@ class ModWebService(
         self._node_transport = NodeHttpTransport(context=self, backend=self._backend)
         self._remote_node_monitors: dict[str, RemoteNodeMonitor] = {}
         self._remote_node_monitors_lock = threading.RLock()
-        self._mod_update_check_cache_lock = threading.RLock()
-        self._mod_update_check_cache: dict[_ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry] = {}
         self._remote_app_state_broker: SharedAsyncStreamBroker[
             RemoteAppStreamKey, NodeAppStateStreamEvent
         ] = SharedAsyncStreamBroker(
@@ -120,12 +115,10 @@ class ModWebService(
         ui: ModWebUi,
         model: ModWebPageModel,
         user: ModWebUser,
-        mod_update_check_badge: Label | None = None,
     ) -> None:
         ModBrowser(
             page=ModPageContext.create(ui=ui, model=model, user=user),
             services=self,
-            mod_update_check_badge=mod_update_check_badge,
         ).render()
 
     def _render_mod_info_dialog(

@@ -101,17 +101,6 @@ from apps._config import (
     ModType,
 )
 from apps._node_api import NodeModUploadSource
-from apps.factorio.node_api import (
-    NodeModDependencyEntry,
-    NodeModDependencyResolutionResult,
-    NodeModPortalResolveResult,
-    NodeModPortalVersionEntry,
-    NodeModPortalVersionList,
-    NodeModUpdateCheckResult,
-    NodeModUpdateDependency,
-    NodeModUpdateDependencyAction,
-    NodeModUpdateStatus,
-)
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from apps._blueprint_models import (
     NodeBlueprintEntry,
@@ -356,18 +345,9 @@ __all__: tuple[str, ...] = (
     "NodeModEntry",
     "NodeModList",
     "NodeModSourceStatus",
-    "NodeModDependencyEntry",
-    "NodeModDependencyResolutionResult",
     "NodeModMutationAction",
     "NodeModMutationResult",
-    "NodeModPortalResolveResult",
-    "NodeModPortalVersionEntry",
-    "NodeModPortalVersionList",
     "NodeModSummary",
-    "NodeModUpdateDependency",
-    "NodeModUpdateDependencyAction",
-    "NodeModUpdateCheckResult",
-    "NodeModUpdateStatus",
     "NodeModUploadBatchResult",
     "NodeModUploadResult",
     "NodeModUploadSource",

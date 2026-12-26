@@ -80,7 +80,6 @@ def harness(tmp_path: Path) -> tuple[NodeModService, App, Mod_Manager]:
     service = NodeModService(
         node_name=lambda: "test", require_acl=Mock(), build_runtime_summary=AsyncMock(),
         invalidate_client_pack_content=Mock(), invalidate_mod_inventory=Mock(),
-        upload_mod_paths=AsyncMock(),
     )
     return service, app, manager
 

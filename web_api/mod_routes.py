@@ -7,6 +7,12 @@ from fastapi.responses import StreamingResponse
 
 from apps._mod_models import ModPlacement, ModSourceKind
 from apps._mod_workspace import (
+    FactorioModApply,
+    FactorioModLookup,
+    FactorioModPreview,
+    FactorioModSelection,
+    FactorioModVersions,
+    FactorioPortalPath,
     ModBatch,
     ModEdit,
     ModOutcome,
@@ -68,6 +74,30 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
     async def events(request: Request, node_name: str, app_name: str, known: str | None = None) -> StreamingResponse:
         user, node = await service().workspace_access(request, node_name)
         return event_stream(service().mod_events(request, node, app_name, user, known))
+
+    @router.post(f"/{FactorioPortalPath.VERSIONS}", operation_id="workspace_factorio_mod_versions", dependencies=write)
+    async def factorio_versions(
+        request: Request, node_name: str, app_name: str, payload: FactorioModLookup,
+    ) -> FactorioModVersions:
+        return await service().mod_command(
+            request, node_name, app_name, FactorioPortalPath.VERSIONS, FactorioModVersions, payload, read_only=True,
+        )
+
+    @router.post(f"/{FactorioPortalPath.PREVIEW}", operation_id="workspace_factorio_mod_preview", dependencies=write)
+    async def factorio_preview(
+        request: Request, node_name: str, app_name: str, payload: FactorioModSelection,
+    ) -> FactorioModPreview:
+        return await service().mod_command(
+            request, node_name, app_name, FactorioPortalPath.PREVIEW, FactorioModPreview, payload, read_only=True,
+        )
+
+    @router.post(f"/{FactorioPortalPath.APPLY}", operation_id="workspace_factorio_mod_apply", dependencies=write)
+    async def factorio_apply(
+        request: Request, node_name: str, app_name: str, payload: FactorioModApply,
+    ) -> ModUploadResult:
+        return await service().mod_command(
+            request, node_name, app_name, FactorioPortalPath.APPLY, ModUploadResult, payload,
+        )
 
     @router.post("/batch", operation_id="workspace_mod_batch", dependencies=write)
     async def batch(request: Request, node_name: str, app_name: str, payload: ModBatch) -> ModResults:

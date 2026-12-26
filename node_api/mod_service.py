@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import shutil
@@ -14,14 +15,13 @@ import time
 from threading import Event
 from uuid import uuid4
 from weakref import WeakKeyDictionary, ref
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 from fastapi import HTTPException, UploadFile
 
 import apps._node_api as app_node_api
-import apps.factorio.node_api as factorio_node_api
 import config
 from . import mod as mod_contracts
 from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
@@ -55,17 +55,9 @@ from apps._mod import Mod, Mod_Manager, ModUploadRollbackError, RunningModClassi
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
 from apps._mod_metadata import ModIdentity, ModIdentityKind, ScopeModMetadataStore
 from apps._mod_models import ModReference
-from apps.factorio import FactorioModPortalCandidate, FactorioVanillaMod
 from apps.sevendays import Mod_7D2D
 from apps.sevendays.mod_upload import PreparedModComponent, prepare_mod_archive
 from apps.gmod import Gmod
-from apps.factorio.node_api import (
-    FactorioModUpdateApplyResult,
-    NodeModDependencyResolutionResult,
-    NodeModPortalVersionList,
-    NodeModUpdateCheckResult,
-    NodeModUpdateDependency,
-)
 from .app_state import NodeAppRuntimeSummary
 from .client_pack import NodeClientPackService
 from .mod_files import artifact_state, installation_state, reviewed_mod
@@ -79,16 +71,6 @@ _MOD_UPLOAD_PREVIEW_TTL_SECONDS = 30 * 60
 
 log = logging.getLogger(__name__)
 traffic_log = logging.getLogger(config.LOGGER_TRAFFIC)
-
-class ModUploadPaths(Protocol):
-    async def __call__(
-        self,
-        *,
-        app: App,
-        upload_sources: Sequence[app_node_api.NodeModUploadSource],
-        actor_user_id: int,
-        placement: ModPlacement,
-    ) -> mod_contracts.NodeModUploadBatchResult: ...
 
 
 def _remote_identity(reference: ModReference) -> ModIdentity:
@@ -229,14 +211,12 @@ class NodeModService:
         build_runtime_summary: Callable[[App], Awaitable[NodeAppRuntimeSummary]],
         invalidate_client_pack_content: Callable[[App], None],
         invalidate_mod_inventory: Callable[[str], None],
-        upload_mod_paths: ModUploadPaths,
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
         self._build_runtime_summary = build_runtime_summary
         self._invalidate_client_pack_content = invalidate_client_pack_content
         self._invalidate_mod_inventory = invalidate_mod_inventory
-        self._upload_mod_paths_callback = upload_mod_paths
         # Recreating an instance with the same name must not restore its old review data.
         self._metadata_jobs: WeakKeyDictionary[App, _MetadataJob] = WeakKeyDictionary()
         self._metadata_results: dict[tuple[ref[App], str], _MetadataOutcome] = {}
@@ -245,6 +225,7 @@ class NodeModService:
         self._inventory_cache_locks: dict[str, asyncio.Lock] = {}
         self._gmod_workshop_mutation_locks: dict[str, asyncio.Lock] = {}
         self._staged_mod_uploads: dict[str, _StagedModUpload] = {}
+        self._active_downloads: set[Path] = set()
         self._mod_upload_locks: dict[str, asyncio.Lock] = {}
 
     def scope_lock(self, app: App) -> asyncio.Lock:
@@ -944,7 +925,7 @@ class NodeModService:
             if not lock.locked() and staged.expires_at <= time.monotonic():
                 self._staged_mod_uploads.pop(upload_id)
                 await self._remove_mod_upload_directory(staged.directory)
-        active_directories = {staged.directory for staged in self._staged_mod_uploads.values()}
+        active_directories = {staged.directory for staged in self._staged_mod_uploads.values()} | self._active_downloads
         cutoff = time.time() - _MOD_UPLOAD_PREVIEW_TTL_SECONDS
         for app in apps:
             manager = app.mods
@@ -979,6 +960,31 @@ class NodeModService:
             if root.stat().st_dev != manager.folder.stat().st_dev:
                 raise ValueError("The app and Mods directory must share a filesystem for atomic mod installation.")
         return root
+
+    @staticmethod
+    def _preserve_upload(directory: Path) -> Path:
+        recovery = directory.with_name(f"recovery-{directory.name}")
+        directory.rename(recovery)
+        log.exception("Mod upload requires manual recovery: %s", recovery)
+        return recovery
+
+    @asynccontextmanager
+    async def stage_downloads(self, manager: Mod_Manager) -> AsyncGenerator[Path]:
+        """Retain recovery files if the mod manager cannot complete a rollback."""
+        staging = await run_blocking(self._mod_upload_staging_root, manager, create=True)
+        directory = Path(tempfile.mkdtemp(prefix=MOD_UPLOAD_STAGING_PREFIX, dir=staging))
+        self._active_downloads.add(directory)
+        preserve = False
+        try:
+            yield directory
+        except ModUploadRollbackError as error:
+            preserve = True
+            self._preserve_upload(directory)
+            raise HTTPException(500, "Rollback failed. Check the node log for the backup location.") from error
+        finally:
+            self._active_downloads.discard(directory)
+            if not preserve:
+                await self._remove_mod_upload_directory(directory)
 
     async def inspect_mod_uploads(
         self, *, app: App, uploads: Sequence[UploadFile], upload_names: Sequence[str] | None,
@@ -1120,10 +1126,8 @@ class NodeModService:
                     replace_names=tuple(replacements), override_coremod=override_coremod,
                 )
             except ModUploadRollbackError as xcp:
-                recovery = staged.directory.with_name(f"recovery-{staged.directory.name}")
-                staged.directory.rename(recovery)
+                recovery = self._preserve_upload(staged.directory)
                 self._staged_mod_uploads.pop(upload_id)
-                log.exception("Mod upload requires manual recovery: %s", recovery)
                 self.invalidate_mod_content(app)
                 raise _http_exception(
                     500, f"Mod installation and rollback failed. Files preserved for manual recovery at {recovery}"
@@ -1160,173 +1164,6 @@ class NodeModService:
             require_single_component=True,
         )
         return self._single_mod_upload_result(result)
-
-    async def install_mod_from_link(
-        self,
-        *,
-        app: App,
-        url: str,
-        actor_user_id: int,
-        selected_mod_ids: Sequence[str] | None = None,
-        version: str | None = None,
-    ) -> mod_contracts.NodeModUploadBatchResult:
-        return await factorio_node_api.install_mod_from_link(
-            app=app,
-            url=url,
-            actor_user_id=actor_user_id,
-            upload_mod_paths=self._upload_mod_paths_callback,
-            selected_mod_ids=selected_mod_ids,
-            version=version,
-        )
-
-    async def resolve_mod_link_dependencies(
-        self,
-        *,
-        app: App,
-        url: str,
-        version: str | None = None,
-    ) -> NodeModDependencyResolutionResult:
-        return await factorio_node_api.resolve_mod_link_dependencies(
-            app=app,
-            node_name=self._node_name(),
-            url=url,
-            version=version,
-        )
-
-    async def list_mod_link_versions(
-        self,
-        *,
-        app: App,
-        url: str,
-    ) -> NodeModPortalVersionList:
-        return await factorio_node_api.list_mod_link_versions(app=app, node_name=self._node_name(), url=url)
-
-    async def list_installed_mod_versions(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-    ) -> NodeModPortalVersionList:
-        return await factorio_node_api.list_installed_mod_versions(
-            app=app,
-            node_name=self._node_name(),
-            mod_name=mod_name,
-        )
-
-    async def _factorio_mod_versions(self, *, app: App, url: str) -> NodeModPortalVersionList:
-        return await factorio_node_api.factorio_mod_versions(app=app, node_name=self._node_name(), url=url)
-
-    @staticmethod
-    def _factorio_installed_mod_ids(app: App) -> frozenset[str]:
-        return frozenset(factorio_node_api.factorio_installed_mods_by_id(app))
-
-    @staticmethod
-    def _factorio_vanilla_mods(app: App) -> Mapping[str, FactorioVanillaMod]:
-        return factorio_node_api.factorio_vanilla_mods_by_id(app)
-
-    @staticmethod
-    def _factorio_installed_mods_by_id(app: App) -> Mapping[str, Mod]:
-        return factorio_node_api.factorio_installed_mods_by_id(app)
-
-    async def check_mod_update(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        version: str | None = None,
-    ) -> NodeModUpdateCheckResult:
-        return await factorio_node_api.check_mod_update(
-            app=app,
-            node_name=self._node_name(),
-            mod_name=mod_name,
-            version=version,
-        )
-
-    async def update_mod(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        actor_user_id: int,
-        version: str | None = None,
-    ) -> mod_contracts.NodeModUploadBatchResult:
-        update_result: FactorioModUpdateApplyResult = await factorio_node_api.update_mod(
-            app=app,
-            node_name=self._node_name(),
-            mod_name=mod_name,
-            version=version,
-        )
-        old_mod = update_result.old_mod
-        added_mods = update_result.added_mods
-        update_check = update_result.update_check
-        dependency_actions = update_result.dependency_actions
-
-        traffic_log.info(
-            "Node API mod updated: node=%s app=%s old_mod=%s new_mod=%s actor=%s",
-            self._node_name(),
-            app.name,
-            old_mod.name,
-            ",".join(updated_mod.name for updated_mod in added_mods),
-            actor_user_id,
-        )
-        self.invalidate_mod_content(app)
-        updated_entries = await run_blocking(self._mod_entries, added_mods)
-        dependency_change_count = len(dependency_actions)
-        dependency_suffix = (
-            ""
-            if dependency_change_count == 0
-            else f" Updated {dependency_change_count} required dependenc{'ies' if dependency_change_count != 1 else 'y'}."
-        )
-        return mod_contracts.NodeModUploadBatchResult(
-            app_name=app.name,
-            app_friendly=app.friendly,
-            node=self._node_name(),
-            message=(
-                f"Updated `{old_mod.friendly}` from {update_check.current_version} "
-                f"to {update_check.latest_version}.{dependency_suffix}"
-            ),
-            mods=updated_entries,
-        )
-
-    async def check_installed_update(
-        self,
-        *,
-        app: App,
-        mod: Mod,
-        version: str | None = None,
-    ) -> NodeModUpdateCheckResult:
-        return await factorio_node_api.check_factorio_mod_update(
-            app=app,
-            node_name=self._node_name(),
-            mod=mod,
-            version=version,
-        )
-
-    @staticmethod
-    def _factorio_dependency_update_entry(
-        *,
-        candidate: FactorioModPortalCandidate,
-        installed_mod: Mod | None,
-        vanilla_mod: FactorioVanillaMod | None = None,
-    ) -> NodeModUpdateDependency:
-        return factorio_node_api.factorio_dependency_update_entry(
-            candidate=candidate,
-            installed_mod=installed_mod,
-            vanilla_mod=vanilla_mod,
-        )
-
-    @staticmethod
-    def _factorio_dependency_update_summary(
-        dependencies: Iterable[NodeModUpdateDependency],
-    ) -> str | None:
-        return factorio_node_api.factorio_dependency_update_summary(dependencies)
-
-    @staticmethod
-    def _factorio_mod_update_page_url(mod: Mod) -> str:
-        try:
-            return factorio_node_api.factorio_mod_update_page_url(mod)
-        except ValueError as xcp:
-            raise _http_exception(400, str(xcp)) from xcp
 
     async def upload_mod_paths(
         self,

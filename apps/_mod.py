@@ -992,12 +992,16 @@ class Mod_Manager:
         *,
         placement: ModPlacement,
         replacing: Mapping[Path, Mod] | None = None,
+        source_pages: Mapping[Path, ModPageLink] | None = None,
         atomic: bool = False,
     ) -> tuple[Mod, ...]:
         """Install staged files together. Explicit updates can change the archive filename."""
         replacements = {} if replacing is None else replacing
-        if not replacements.keys() <= set(sources):
+        selected = set(sources)
+        if not replacements.keys() <= selected:
             raise ValueError("Replacement files must be selected for installation.")
+        if source_pages and not source_pages.keys() <= selected:
+            raise ValueError("Mod pages must refer to selected installation files.")
         mods: list[Mod] = []
         for source in sources:
             if not isinstance(source, Path):
@@ -1007,6 +1011,8 @@ class Mod_Manager:
             mod = self.new_upload_mod(self.mod_cls.name_from_upload(source), placement=placement)
             if previous := replacements.get(source):
                 self._inherit_installation(mod, previous.cfg)
+            if source_pages and source in source_pages:
+                mod.cfg.mod_pages = (source_pages[source],)
             mods.append(mod)
         return await self._install_batch(tuple(mods), sources, replacements, prepared=False, atomic=atomic)
 

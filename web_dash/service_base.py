@@ -61,12 +61,9 @@ from .runtime_imports import (
     NodeDiscordSettingsMutationResult,
     NodeFactorioModSettings,
     NodeFontSourceSettingsMutationResult,
-    NodeModDependencyResolutionResult,
     NodeModEntry,
     NodeModList,
     NodeModMutationResult,
-    NodeModPortalVersionList,
-    NodeModUpdateCheckResult,
     NodeModUploadBatchResult,
     NodeRestartScheduleState,
     NodeRestartState,
@@ -114,9 +111,6 @@ from .types import (
     ModWebTitleStat,
     RemoteChatBrokerEvent,
     _ModWebBadgeSpec,
-    _ModWebModUpdateBatchResult,
-    _ModWebModUpdateCacheEntry,
-    _ModWebModUpdateCacheKey,
     _ModWebStatusPageConfig,
 )
 from .utils import _http_exception
@@ -150,14 +144,6 @@ class ModWebServiceSupport:
     )
     _remote_node_monitors_lock: threading.RLock = cast(
         threading.RLock, cast(object, None)
-    )
-    _mod_update_check_cache_lock: threading.RLock = cast(
-        threading.RLock, cast(object, None)
-    )
-    _mod_update_check_cache: dict[
-        _ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry
-    ] = cast(
-        dict[_ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry], cast(object, None)
     )
     _remote_app_state_broker: SharedAsyncStreamBroker[
         RemoteAppStreamKey, NodeAppStateStreamEvent
@@ -594,19 +580,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(
-        self, name: Literal["_check_all_mod_updates"]
-    ) -> Callable[..., Awaitable[_ModWebModUpdateBatchResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_cached_mod_update_ids"]) -> Callable[..., frozenset[str]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_cached_mod_update_result"]
-    ) -> Callable[..., NodeModUpdateCheckResult | None]: ...
-
-    @overload
-    def __getattr__(
         self, name: Literal["_run_with_loading_button"]
     ) -> LoadingButtonHandler: ...
 
@@ -840,15 +813,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_remote_mod_uploads_async"]) -> Callable[..., Awaitable[NodeModUploadBatchResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_mod_link_install"]) -> Callable[..., NodeModUploadBatchResult]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_mod_link_resolve"]) -> Callable[..., NodeModDependencyResolutionResult]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_mod_link_versions"]) -> Callable[..., NodeModPortalVersionList]: ...
 
     @overload
     def __getattr__(self, name: Literal["_remote_node_link"]) -> Callable[..., ModWebNodeLink]: ...
@@ -1172,19 +1136,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_upload_mods"]) -> Callable[..., Awaitable[NodeModUploadBatchResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_install_mod_link"]) -> Callable[..., Awaitable[NodeModUploadBatchResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_resolve_mod_link"]
-    ) -> Callable[..., Awaitable[NodeModDependencyResolutionResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_mod_link_versions"]
-    ) -> Callable[..., Awaitable[NodeModPortalVersionList]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_warn_page_section_load_failure"]) -> Callable[..., None]: ...

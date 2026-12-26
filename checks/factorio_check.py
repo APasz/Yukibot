@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import os
 import signal
@@ -8,7 +7,7 @@ import tarfile
 import threading
 import unittest
 import zipfile
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,7 +50,6 @@ from apps.factorio import (
     FactorioEvolution,
     FactorioMapAge,
     FactorioModMetadata,
-    FactorioModPortalCredentials,
     FactorioSurfaceEvolution,
     Matchers,
     Mod_Factorio,
@@ -60,25 +58,14 @@ from apps.factorio import (
     Provider_FactorioMapAge,
     Receiver,
     _factorio_latest_headless_versions,
-    _factorio_mod_portal_metadata,
-    _factorio_mod_portal_release_from_mapping,
-    _format_factorio_bridge_say_command,
-    _format_factorio_console_message,
     _parse_factorio_bridge_evolution_snapshot,
     _parse_factorio_evolution,
     _parse_factorio_map_age,
     _parse_factorio_surface_evolutions,
-    _select_factorio_mod_portal_release,
     detect_factorio_version,
-    download_factorio_mod_from_portal,
     ensure_factorio_config_files,
     factorio_config_path,
-    factorio_mod_portal_credentials_from_server_settings,
     factorio_mod_settings_path,
-    factorio_vanilla_mods,
-    list_factorio_mod_portal_release_options,
-    parse_factorio_mod_portal_url,
-    resolve_factorio_mod_portal_candidates,
 )
 from apps.factorio.generation import generation_state
 from apps.factorio.map_exchange import MapSnapshot
@@ -97,19 +84,6 @@ async def _run_blocking_directly(
     **kwargs: object,
 ) -> object:
     return func(*args, **kwargs)
-
-
-def _factorio_portal_metadata_from_session(
-    session: Any,
-) -> Callable[[object, str], Awaitable[dict[str, object]]]:
-    """Adapt legacy portal payload fixtures to the ModMux metadata boundary."""
-
-    async def get_metadata(_muxer: object, mod_id: str) -> dict[str, object]:
-        response = session.get(f"https://mods.factorio.com/api/mods/{mod_id}/full")
-        async with response:
-            return await response.json()
-
-    return get_metadata
 
 
 def _write_factorio_metadata(directory: Path, version: str = "2.0.67") -> None:
@@ -238,7 +212,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
 
     def test_selected_save_changes_the_generated_start_command(self) -> None:
         app = object.__new__(Factorio)
-        with patch("apps.factorio.config.env_req", return_value="secret"), patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
+        with patch("apps.factorio.config.env_opt", return_value='"secret"'), patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
             command = app._factorio_start_command(
                 Path("/srv/factorio/data/server-settings.json"),
                 save_file="Alpha.zip",
@@ -251,6 +225,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         )
         self.assertIn("--port", command)
         self.assertIn("34197", command)
+        self.assertEqual(command[command.index("--rcon-password") + 1], "secret")
 
     def test_arm_server_and_fresh_world_commands_use_the_arm_binary(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -337,533 +312,6 @@ class FactorioVersionDetectionTests(unittest.TestCase):
 
             self.assertEqual(deleted.id, "saves/alpha.zip")
             self.assertFalse(save_path.exists())
-
-    def test_parse_factorio_mod_portal_url_accepts_canonical_mod_page(self) -> None:
-        mod_id = parse_factorio_mod_portal_url("https://mods.factorio.com/mod/invincible-construction-bots")
-
-        self.assertEqual(mod_id, "invincible-construction-bots")
-
-    def test_parse_factorio_mod_portal_url_accepts_mod_subpage(self) -> None:
-        mod_id = parse_factorio_mod_portal_url("https://mods.factorio.com/mod/space-exploration/dependencies")
-
-        self.assertEqual(mod_id, "space-exploration")
-
-    def test_parse_factorio_mod_portal_url_accepts_query_and_fragment(self) -> None:
-        mod_id = parse_factorio_mod_portal_url(
-            "https://mods.factorio.com/mod/even-distribution?from=downloaded#downloads"
-        )
-
-        self.assertEqual(mod_id, "even-distribution")
-
-    def test_factorio_vanilla_mods_reads_data_info_json(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            data_dir = Path(temp_dir) / "data"
-            vanilla_dir = data_dir / "space-age"
-            vanilla_dir.mkdir(parents=True)
-            (vanilla_dir / "info.json").write_text(
-                json.dumps({"name": "space-age", "title": "Space Age", "version": "2.1.9"}),
-                encoding="utf-8",
-            )
-
-            mods = factorio_vanilla_mods(data_dir)
-
-        self.assertEqual(tuple(mods), ("space-age",))
-        self.assertEqual(mods["space-age"].title, "Space Age")
-        self.assertEqual(mods["space-age"].version, "2.1.9")
-
-    def test_parse_factorio_mod_portal_url_rejects_non_portal_url(self) -> None:
-        with self.assertRaisesRegex(ValueError, "mods.factorio.com"):
-            parse_factorio_mod_portal_url("https://example.com/mod/invincible-construction-bots")
-
-    def test_factorio_mod_portal_metadata_uses_modmux_wube_provider(self) -> None:
-        payload: dict[str, object] = {"name": "example", "releases": []}
-        muxer = MagicMock()
-        muxer.get_mod = AsyncMock(return_value=SimpleNamespace(raw=payload))
-
-        metadata = asyncio.run(_factorio_mod_portal_metadata(muxer, "example"))
-
-        self.assertEqual(metadata, payload)
-        muxer.get_mod.assert_awaited_once_with(
-            Provider.WUBE,
-            ModID(provider=Provider.WUBE, id="example"),
-        )
-
-    def test_select_factorio_mod_portal_release_prefers_matching_major_minor(self) -> None:
-        old_release = _factorio_mod_portal_release_from_mapping(
-            {
-                "download_url": "/download/example/1.0.0",
-                "file_name": "example_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2026-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "1.1"},
-            }
-        )
-        matching_release = _factorio_mod_portal_release_from_mapping(
-            {
-                "download_url": "/download/example/2.0.0",
-                "file_name": "example_2.0.0.zip",
-                "version": "2.0.0",
-                "sha1": "1" * 40,
-                "released_at": "2025-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "2.0"},
-            }
-        )
-
-        selected = _select_factorio_mod_portal_release(
-            (old_release, matching_release),
-            factorio_version=AppVersion(main="2.0.68"),
-        )
-
-        self.assertEqual(selected.file_name, "example_2.0.0.zip")
-
-    def test_select_factorio_mod_portal_release_can_select_requested_version(self) -> None:
-        old_release = _factorio_mod_portal_release_from_mapping(
-            {
-                "download_url": "/download/example/1.0.0",
-                "file_name": "example_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2025-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "2.0"},
-            }
-        )
-        latest_release = _factorio_mod_portal_release_from_mapping(
-            {
-                "download_url": "/download/example/2.0.0",
-                "file_name": "example_2.0.0.zip",
-                "version": "2.0.0",
-                "sha1": "1" * 40,
-                "released_at": "2026-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "2.0"},
-            }
-        )
-
-        selected = _select_factorio_mod_portal_release(
-            (old_release, latest_release),
-            factorio_version=AppVersion(main="2.0.68"),
-            requested_version="1.0.0",
-        )
-
-        self.assertEqual(selected.file_name, "example_1.0.0.zip")
-
-    def test_select_factorio_mod_portal_release_rejects_incompatible_requested_version(self) -> None:
-        release = _factorio_mod_portal_release_from_mapping(
-            {
-                "download_url": "/download/example/1.0.0",
-                "file_name": "example_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2025-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "1.1"},
-            }
-        )
-
-        with self.assertRaisesRegex(ValueError, "not compatible"):
-            _select_factorio_mod_portal_release(
-                (release,),
-                factorio_version=AppVersion(main="2.0.68"),
-                requested_version="1.0.0",
-            )
-
-    def test_factorio_mod_portal_release_extracts_required_dependencies(self) -> None:
-        release = _factorio_mod_portal_release_from_mapping(
-            {
-                "download_url": "/download/example/1.0.0",
-                "file_name": "example_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2026-01-01T00:00:00.000000Z",
-                "info_json": {
-                    "factorio_version": "2.0",
-                    "dependencies": [
-                        "base >= 2.0.0",
-                        "base>=2.0.0",
-                        "required-lib >= 1.0.0",
-                        "compact-required-lib>=1.0.0",
-                        "? optional-lib",
-                        "+ recommended-lib",
-                        "! incompatible-lib",
-                        "~ hidden-required-lib >= 1.0.0",
-                        "required-lib >= 1.0.0",
-                    ],
-                },
-            }
-        )
-
-        self.assertEqual(release.dependencies, ("required-lib", "compact-required-lib", "hidden-required-lib"))
-
-    def test_factorio_mod_portal_resolution_ignores_recommended_dependencies(self) -> None:
-        def release_payload(mod_id: str, dependencies: list[str]) -> dict[str, object]:
-            return {
-                "download_url": f"/download/{mod_id}/1.0.0",
-                "file_name": f"{mod_id}_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2026-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "2.0", "dependencies": dependencies},
-            }
-
-        class _FakeResponse:
-            def __init__(self, payload: dict[str, object]) -> None:
-                self.status = 200
-                self._payload = payload
-
-            async def __aenter__(self) -> "_FakeResponse":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            async def json(self) -> dict[str, object]:
-                return self._payload
-
-        class _FakeSession:
-            def __init__(self) -> None:
-                self.requested_mod_ids: list[str] = []
-
-            async def __aenter__(self) -> "_FakeSession":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            def get(self, url: str, **_kwargs: object) -> _FakeResponse:
-                mod_id = url.split("/api/mods/", maxsplit=1)[1].removesuffix("/full")
-                self.requested_mod_ids.append(mod_id)
-                payloads: dict[str, dict[str, object]] = {
-                    "root": {
-                        "name": "root",
-                        "title": "Root Mod",
-                        "releases": [release_payload("root", ["+ recommended-lib"])],
-                    },
-                    "recommended-lib": {
-                        "name": "recommended-lib",
-                        "title": "Recommended Library",
-                        "releases": [release_payload("recommended-lib", [])],
-                    },
-                }
-                return _FakeResponse(payloads[mod_id])
-
-        session = _FakeSession()
-        with patch(
-            "apps.factorio._factorio_mod_portal_metadata",
-            new=AsyncMock(side_effect=_factorio_portal_metadata_from_session(session)),
-        ):
-            resolution = asyncio.run(
-                resolve_factorio_mod_portal_candidates(
-                    page_url="https://mods.factorio.com/mod/root",
-                    factorio_version=AppVersion(main="2.0.68"),
-                )
-            )
-
-        self.assertEqual(tuple(candidate.mod_id for candidate in resolution.candidates), ("root",))
-        self.assertEqual(session.requested_mod_ids, ["root"])
-
-    def test_factorio_mod_portal_resolution_includes_required_dependencies(self) -> None:
-        def release_payload(mod_id: str, dependencies: list[str]) -> dict[str, object]:
-            return {
-                "download_url": f"/download/{mod_id}/1.0.0",
-                "file_name": f"{mod_id}_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2026-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "2.0", "dependencies": dependencies},
-            }
-
-        class _FakeResponse:
-            def __init__(self, payload: dict[str, object]) -> None:
-                self.status = 200
-                self._payload = payload
-
-            async def __aenter__(self) -> "_FakeResponse":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            async def json(self) -> dict[str, object]:
-                return self._payload
-
-        class _FakeSession:
-            async def __aenter__(self) -> "_FakeSession":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            def get(self, url: str, **_kwargs: object) -> _FakeResponse:
-                mod_id = url.split("/api/mods/", maxsplit=1)[1].removesuffix("/full")
-                root_payload: dict[str, object] = {
-                    "name": "root",
-                    "title": "Root Mod",
-                    "releases": [release_payload("root", ["dep-one"])],
-                }
-                dep_one_payload: dict[str, object] = {
-                    "name": "dep-one",
-                    "title": "Dependency One",
-                    "releases": [release_payload("dep-one", ["dep-two"])],
-                }
-                dep_two_payload: dict[str, object] = {
-                    "name": "dep-two",
-                    "title": "Dependency Two",
-                    "releases": [release_payload("dep-two", [])],
-                }
-                payloads: dict[str, dict[str, object]] = {
-                    "root": root_payload,
-                    "dep-one": dep_one_payload,
-                    "dep-two": dep_two_payload,
-                }
-                return _FakeResponse(payloads[mod_id])
-
-        session = _FakeSession()
-        with patch(
-            "apps.factorio._factorio_mod_portal_metadata",
-            new=AsyncMock(side_effect=_factorio_portal_metadata_from_session(session)),
-        ):
-            resolution = asyncio.run(
-                resolve_factorio_mod_portal_candidates(
-                    page_url="https://mods.factorio.com/mod/root",
-                    factorio_version=AppVersion(main="2.0.68"),
-                )
-            )
-
-        self.assertEqual(tuple(candidate.mod_id for candidate in resolution.candidates), ("root", "dep-one", "dep-two"))
-        self.assertEqual(resolution.candidates[0].dependency_ids, ("dep-one",))
-        self.assertEqual(resolution.candidates[1].required_by, ("root",))
-        self.assertEqual(resolution.candidates[1].dependency_ids, ("dep-two",))
-        self.assertEqual(resolution.candidates[2].required_by, ("dep-one",))
-
-    def test_factorio_mod_portal_resolution_uses_requested_root_version_dependencies(self) -> None:
-        def release_payload(
-            mod_id: str,
-            version: str,
-            dependencies: list[str],
-            released_at: str,
-        ) -> dict[str, object]:
-            return {
-                "download_url": f"/download/{mod_id}/{version}",
-                "file_name": f"{mod_id}_{version}.zip",
-                "version": version,
-                "sha1": "0" * 40,
-                "released_at": released_at,
-                "info_json": {"factorio_version": "2.0", "dependencies": dependencies},
-            }
-
-        class _FakeResponse:
-            def __init__(self, payload: dict[str, object]) -> None:
-                self.status = 200
-                self._payload = payload
-
-            async def __aenter__(self) -> "_FakeResponse":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            async def json(self) -> dict[str, object]:
-                return self._payload
-
-        class _FakeSession:
-            async def __aenter__(self) -> "_FakeSession":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            def get(self, url: str, **_kwargs: object) -> _FakeResponse:
-                mod_id = url.split("/api/mods/", maxsplit=1)[1].removesuffix("/full")
-                payloads: dict[str, dict[str, object]] = {
-                    "root": {
-                        "name": "root",
-                        "title": "Root Mod",
-                        "releases": [
-                            release_payload("root", "1.0.0", ["legacy-dep"], "2025-01-01T00:00:00.000000Z"),
-                            release_payload("root", "2.0.0", ["new-dep"], "2026-01-01T00:00:00.000000Z"),
-                        ],
-                    },
-                    "legacy-dep": {
-                        "name": "legacy-dep",
-                        "title": "Legacy Dependency",
-                        "releases": [release_payload("legacy-dep", "1.0.0", [], "2025-01-01T00:00:00.000000Z")],
-                    },
-                    "new-dep": {
-                        "name": "new-dep",
-                        "title": "New Dependency",
-                        "releases": [release_payload("new-dep", "1.0.0", [], "2026-01-01T00:00:00.000000Z")],
-                    },
-                }
-                return _FakeResponse(payloads[mod_id])
-
-        session = _FakeSession()
-        with patch(
-            "apps.factorio._factorio_mod_portal_metadata",
-            new=AsyncMock(side_effect=_factorio_portal_metadata_from_session(session)),
-        ):
-            resolution = asyncio.run(
-                resolve_factorio_mod_portal_candidates(
-                    page_url="https://mods.factorio.com/mod/root",
-                    factorio_version=AppVersion(main="2.0.68"),
-                    requested_mod_version="1.0.0",
-                )
-            )
-
-        self.assertEqual(tuple(candidate.mod_id for candidate in resolution.candidates), ("root", "legacy-dep"))
-        self.assertEqual(resolution.candidates[0].version, "1.0.0")
-        self.assertEqual(resolution.candidates[0].dependency_ids, ("legacy-dep",))
-
-    def test_factorio_mod_portal_release_options_filter_to_installed_game_version(self) -> None:
-        class _FakeResponse:
-            status = 200
-
-            async def __aenter__(self) -> "_FakeResponse":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            async def json(self) -> dict[str, object]:
-                return {
-                    "name": "root",
-                    "title": "Root Mod",
-                    "releases": [
-                        {
-                            "download_url": "/download/root/1.0.0",
-                            "file_name": "root_1.0.0.zip",
-                            "version": "1.0.0",
-                            "sha1": "0" * 40,
-                            "released_at": "2025-01-01T00:00:00.000000Z",
-                            "info_json": {"factorio_version": "1.1"},
-                        },
-                        {
-                            "download_url": "/download/root/2.0.0",
-                            "file_name": "root_2.0.0.zip",
-                            "version": "2.0.0",
-                            "sha1": "0" * 40,
-                            "released_at": "2026-01-01T00:00:00.000000Z",
-                            "info_json": {"factorio_version": "2.0"},
-                        },
-                        {
-                            "download_url": "/download/root/2.1.0",
-                            "file_name": "root_2.1.0.zip",
-                            "version": "2.1.0",
-                            "sha1": "0" * 40,
-                            "released_at": "2026-02-01T00:00:00.000000Z",
-                            "info_json": {"factorio_version": "2.0"},
-                        },
-                    ],
-                }
-
-        class _FakeSession:
-            async def __aenter__(self) -> "_FakeSession":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            def get(self, _url: str, **_kwargs: object) -> _FakeResponse:
-                return _FakeResponse()
-
-        session = _FakeSession()
-        with patch(
-            "apps.factorio._factorio_mod_portal_metadata",
-            new=AsyncMock(side_effect=_factorio_portal_metadata_from_session(session)),
-        ):
-            versions = asyncio.run(
-                list_factorio_mod_portal_release_options(
-                    page_url="https://mods.factorio.com/mod/root",
-                    factorio_version=AppVersion(main="2.0.68"),
-                )
-            )
-
-        self.assertEqual(tuple(version.version for version in versions), ("2.1.0", "2.0.0"))
-        self.assertEqual(versions[0].file_name, "root_2.1.0.zip")
-
-    def test_factorio_mod_portal_resolution_tracks_shared_dependency_parents(self) -> None:
-        def release_payload(mod_id: str, dependencies: list[str]) -> dict[str, object]:
-            return {
-                "download_url": f"/download/{mod_id}/1.0.0",
-                "file_name": f"{mod_id}_1.0.0.zip",
-                "version": "1.0.0",
-                "sha1": "0" * 40,
-                "released_at": "2026-01-01T00:00:00.000000Z",
-                "info_json": {"factorio_version": "2.0", "dependencies": dependencies},
-            }
-
-        class _FakeResponse:
-            def __init__(self, payload: dict[str, object]) -> None:
-                self.status = 200
-                self._payload = payload
-
-            async def __aenter__(self) -> "_FakeResponse":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            async def json(self) -> dict[str, object]:
-                return self._payload
-
-        class _FakeSession:
-            async def __aenter__(self) -> "_FakeSession":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            def get(self, url: str, **_kwargs: object) -> _FakeResponse:
-                mod_id = url.split("/api/mods/", maxsplit=1)[1].removesuffix("/full")
-                payloads: dict[str, dict[str, object]] = {
-                    "root": {
-                        "name": "root",
-                        "title": "Root Mod",
-                        "releases": [release_payload("root", ["dep-one", "dep-two"])],
-                    },
-                    "dep-one": {
-                        "name": "dep-one",
-                        "title": "Dependency One",
-                        "releases": [release_payload("dep-one", ["shared"])],
-                    },
-                    "dep-two": {
-                        "name": "dep-two",
-                        "title": "Dependency Two",
-                        "releases": [release_payload("dep-two", ["shared"])],
-                    },
-                    "shared": {
-                        "name": "shared",
-                        "title": "Shared Dependency",
-                        "releases": [release_payload("shared", [])],
-                    },
-                }
-                return _FakeResponse(payloads[mod_id])
-
-        session = _FakeSession()
-        with patch(
-            "apps.factorio._factorio_mod_portal_metadata",
-            new=AsyncMock(side_effect=_factorio_portal_metadata_from_session(session)),
-        ):
-            resolution = asyncio.run(
-                resolve_factorio_mod_portal_candidates(
-                    page_url="https://mods.factorio.com/mod/root",
-                    factorio_version=AppVersion(main="2.0.68"),
-                )
-            )
-
-        shared = next(candidate for candidate in resolution.candidates if candidate.mod_id == "shared")
-        self.assertEqual(shared.required_by, ("dep-one", "dep-two"))
-
-    def test_factorio_mod_portal_credentials_read_server_settings(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            settings_path = Path(temp_dir) / "server-settings.json"
-            settings_path.write_text(
-                json.dumps({"username": "user", "token": "token"}),
-                encoding="utf-8",
-            )
-
-            credentials = factorio_mod_portal_credentials_from_server_settings(settings_path)
-
-        self.assertEqual(credentials.username, "user")
-        self.assertEqual(credentials.token, "token")
 
     def test_ensure_factorio_config_files_copies_missing_examples(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -976,81 +424,6 @@ class FactorioVersionDetectionTests(unittest.TestCase):
                     self.assertEqual(result.source, ConsoleResponseSource.RCON)
                     self.assertEqual(result.text, output)
 
-    def test_factorio_mod_portal_download_follows_archive_redirects(self) -> None:
-        archive_bytes = b"factorio-mod-archive"
-        expected_sha1 = hashlib.sha1(archive_bytes).hexdigest()
-        get_calls: list[dict[str, object]] = []
-
-        class _FakeContent:
-            async def iter_chunked(self, _chunk_size: int):
-                yield archive_bytes
-
-        class _FakeResponse:
-            def __init__(self, *, status: int, payload: dict[str, object] | None = None) -> None:
-                self.status = status
-                self._payload = payload
-                self.content = _FakeContent()
-
-            async def __aenter__(self) -> "_FakeResponse":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            async def json(self) -> dict[str, object]:
-                if self._payload is None:
-                    raise ValueError("No JSON payload")
-                return self._payload
-
-        class _FakeSession:
-            async def __aenter__(self) -> "_FakeSession":
-                return self
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
-            def get(self, url: str, **kwargs: object) -> _FakeResponse:
-                get_calls.append({"url": url, **kwargs})
-                if url.endswith("/api/mods/example/full"):
-                    return _FakeResponse(
-                        status=200,
-                        payload={
-                            "name": "example",
-                            "releases": [
-                                {
-                                    "download_url": "/download/example/1.0.0",
-                                    "file_name": "example_1.0.0.zip",
-                                    "version": "1.0.0",
-                                    "sha1": expected_sha1,
-                                    "released_at": "2026-01-01T00:00:00.000000Z",
-                                    "info_json": {"factorio_version": "2.0"},
-                                },
-                            ],
-                        },
-                    )
-                return _FakeResponse(status=200)
-
-        with TemporaryDirectory() as temp_dir:
-            session = _FakeSession()
-            with (
-                patch(
-                    "apps.factorio._factorio_mod_portal_metadata",
-                    new=AsyncMock(side_effect=_factorio_portal_metadata_from_session(session)),
-                ),
-                patch("apps.factorio.aiohttp.ClientSession", return_value=session),
-            ):
-                result = asyncio.run(
-                    download_factorio_mod_from_portal(
-                        page_url="https://mods.factorio.com/mod/example",
-                        destination_dir=Path(temp_dir),
-                        factorio_version=AppVersion(main="2.0.68"),
-                        credentials=FactorioModPortalCredentials(username="user", token="token"),
-                    )
-                )
-
-        self.assertEqual(result.file_name, "example_1.0.0.zip")
-        self.assertTrue(get_calls[-1]["allow_redirects"])
-
     def test_detect_factorio_version_from_base_info_json(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1145,6 +518,26 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         mod.sync_metadata()
 
         self.assertEqual(mod.friendly, "Circuit Network Selector Wire Icons")
+
+    def test_filename_fallback_preserves_id_and_only_reads_metadata_once_per_refresh(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = Mod_Factorio(Mod_Config(name="example_mod.zip", directory=root))
+            with patch("apps.factorio._factorio_mod_metadata_from_archive", return_value=None) as read:
+                mod.sync_metadata()
+                self.assertEqual(mod.factorio_mod_id, "example_mod")
+                self.assertIsNone(mod.detect_version())
+                read.assert_called_once()
+            self._write_factorio_mod_archive(root / mod.name, mod_name="updated_mod")
+            mod.sync_metadata()
+            self.assertEqual(mod.factorio_mod_id, "updated_mod")
+
+    def test_unpacked_mod_version_includes_the_patch_number(self) -> None:
+        with TemporaryDirectory() as tmp:
+            mod = Mod_Factorio(Mod_Config(name="example_mod_1.2.3", directory=Path(tmp)))
+            mod.enabled_path.mkdir()
+            self.assertEqual(mod.factorio_mod_id, "example_mod")
+            self.assertEqual(mod.detect_version(), "1.2.3")
 
     def test_detects_title_version_and_mod_page_from_info_json(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -1419,7 +812,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                             self.subTest(target=target, branch=branch),
                             patch.object(AppPlatform, "current", return_value=target),
                             patch("apps.factorio.config.DIR_TMP", root),
-                            patch("apps.factorio.aiohttp.ClientSession", return_value=session),
+                            patch("apps.factorio.releases.aiohttp.ClientSession", return_value=session),
                         ):
                             archive = await updater.download_release(branch=branch, version_text="2.1.25")
                             get.assert_called_once_with(
@@ -1436,7 +829,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                 root = Path(temp_dir)
                 updater = Factorio_Updater(_FakeFactorioUpdateApp(root))
                 original_files = set(root.rglob("*"))
-                with patch("apps.factorio.aiohttp.ClientSession") as session:
+                with patch("apps.factorio.releases.aiohttp.ClientSession") as session:
                     for version in ("", "stable", "../2.1.25", "2.1.25/headless/linux64"):
                         with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Factorio download version"):
                             await updater.download_release(branch=FactorioUpdateBranch.STABLE, version_text=version)
@@ -1934,6 +1327,19 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    def test_bridge_evolution_rejects_malformed_totals_and_unrelated_replies(self) -> None:
+        def event(total: object) -> dict[str, object]:
+            return {
+                "kind": "evolution",
+                "surfaces": [{"surface": {"name": "nauvis"}, "evolution": {"total": total}}],
+            }
+
+        for invalid in (True, "0.1", -1, 1.01, float("inf"), 10**400):
+            self.assertIsNone(_parse_factorio_bridge_evolution_snapshot(json.dumps(event(invalid))))
+        for command, ok in (("say", True), ("evolution", False)):
+            reply = {"kind": "command_result", "command": command, "ok": ok, "result": event(0.5)}
+            self.assertIsNone(_parse_factorio_bridge_evolution_snapshot(json.dumps(reply)))
+
     def test_parse_factorio_bridge_evolution_from_command_result(self) -> None:
         snapshot = _parse_factorio_bridge_evolution_snapshot(
             json.dumps(
@@ -2012,7 +1418,8 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     async def _send_chat(
-        content: str, *, bridge: bool = False, shout: bool = True, failure: str | None = None,
+        content: str, *, alias: str = "DiscordUser", bridge: bool = False, shout: bool = True,
+        replies: tuple[str | None, ...] | None = None,
         player_count: AsyncMock | None = None,
     ) -> AsyncMock:
         app = object.__new__(Factorio)
@@ -2024,9 +1431,9 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
             factorio_chat_relay_use_shout=shout,
             rcon_requires_online_players=False if player_count is None else None,
         )
-        send = AsyncMock(return_value=None, side_effect=(failure, None) if failure else None)
+        send = AsyncMock(return_value=None, side_effect=replies)
         app._relay = MagicMock(spec=RconClient, send=send)
-        payload = App_Bound(MagicMock(), content, "DiscordUser", enrich=False)
+        payload = App_Bound(MagicMock(), content, alias, enrich=False)
         with (
             patch.object(app, "cfg", cfg, create=True),
             patch.object(Factorio, "yuki_bridge_enabled", bridge),
@@ -2043,15 +1450,27 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
         send = await self._send_chat('Hello "factory"', bridge=True)
         send.assert_awaited_once_with('/yuki say DiscordUser|Hello "factory"')
 
+    async def test_receiver_obeys_bridge_result_instead_of_matching_words_in_it(self) -> None:
+        for ok in (True, False):
+            reply = json.dumps({
+                "kind": "command_result", "command": "say", "ok": ok,
+                "result": {"speaker": "Error"} if ok else None,
+            })
+            send = await self._send_chat("Hello", bridge=True, replies=(reply, None))
+            expected = [call("/yuki say DiscordUser|Hello")]
+            if not ok:
+                expected.append(call("/shout DiscordUser: Hello"))
+            self.assertEqual(send.await_args_list, expected)
+
     async def test_receiver_falls_back_to_silent_command_for_failed_shout(self) -> None:
-        send = await self._send_chat("Line one\nLine two", failure="Unknown command: /shout")
+        send = await self._send_chat("Line one\nLine two", replies=("Unknown command: /shout", None))
         self.assertEqual(send.await_args_list, [
             call("/shout DiscordUser: Line one Line two"),
-            call('/silent-command game.print("DiscordUser: Line one Line two")'),
+            call('/silent-command game.print("DiscordUser: Line one Line two", {skip=defines.print_skip.never})'),
         ])
 
     async def test_receiver_falls_back_to_shout_for_failed_yuki_bridge_say(self) -> None:
-        send = await self._send_chat("Line one\nLine two", bridge=True, failure="Usage: /yuki say Speaker|message")
+        send = await self._send_chat("Line one\nLine two", bridge=True, replies=("Usage: /yuki say Speaker|message", None))
         self.assertEqual(send.await_args_list, [
             call("/yuki say DiscordUser|Line one Line two"),
             call("/shout DiscordUser: Line one Line two"),
@@ -2059,7 +1478,15 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_receiver_uses_silent_command_when_shout_disabled(self) -> None:
         send = await self._send_chat("Line one\nLine two", shout=False)
-        send.assert_awaited_once_with('/silent-command game.print("DiscordUser: Line one Line two")')
+        send.assert_awaited_once_with(
+            '/silent-command game.print("DiscordUser: Line one Line two", {skip=defines.print_skip.never})'
+        )
+
+    async def test_repeated_chunks_are_visible_with_script_delivery(self) -> None:
+        send = await self._send_chat("猫" * 332, shout=False)
+        self.assertEqual(send.await_count, 2)
+        self.assertEqual(send.await_args_list[0], send.await_args_list[1])
+        self.assertIn("defines.print_skip.never", send.await_args_list[0].args[0])
 
     async def test_receiver_skips_rcon_when_player_gate_has_no_online_players(self) -> None:
         count = AsyncMock(return_value=(0, 20))
@@ -2089,6 +1516,26 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
         await matcher.match_player_session("PlayerLeaveGame player=Alice")
 
         app._players.note_player_join_signal.assert_not_called()
+
+    async def test_join_while_starting_is_remembered_without_polling_early(self) -> None:
+        app = object.__new__(Factorio)
+        app._tail_machers = set()
+        app._players = players = Players(app)
+        matcher = Matchers(app)
+        players.prepare_start()
+        with patch.object(players, "_poll_until_idle", new_callable=AsyncMock) as poll:
+            await matcher.match_player_session("PlayerJoinGame player=Test")
+            await matcher.match_bridge_event(json.dumps({
+                "kind": "mapgen_snapshot", "trigger": "first_player_joined", "map_exchange_string": ">>>eA==<<<",
+            }))
+            poll.assert_not_awaited()
+            await players.start()
+            try:
+                await asyncio.sleep(0)
+                self.assertEqual(await players.count(), (1, -1))
+                poll.assert_awaited_once()
+            finally:
+                await players.stop()
 
     async def test_players_poll_fetches_max_players_once_per_session(self) -> None:
         app = cast(Any, object.__new__(Factorio))
@@ -2228,7 +1675,7 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
         app.check_running = lambda: True
         app.name = "factorio_demo"
         app._factorio_yuki_bridge_enabled = True
-        app._bridge_events_tail = object()
+        app._bridge_events_tail = MagicMock(spec=Tailer, is_running=True)
         app.register_enabled_activity_providers = MagicMock()
         app.deregister_activity_providers = MagicMock()
         app.set_activity_providers = MagicMock()
@@ -2276,18 +1723,65 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(activities.snapshot.surface_evolutions, ())
         relay.send.assert_awaited_once_with({"time": "/time"})
 
-    def test_format_factorio_console_message_sanitises_quotes_and_newlines(self) -> None:
-        message = _format_factorio_console_message(alias="Yuki\nBot", content='One "two"\nthree')
+    async def test_receiver_sanitises_alias_and_message_for_each_transport(self) -> None:
+        content = 'One "two"\nthree'
+        shout = await self._send_chat(content, alias="Yuki\nBot")
+        shout.assert_awaited_once_with("/shout Yuki Bot: One 'two' three")
+        bridge = await self._send_chat(content, alias="Yuki|Bot", bridge=True)
+        bridge.assert_awaited_once_with('/yuki say Yuki/Bot|One "two" three')
 
-        self.assertEqual(message, "Yuki Bot: One 'two' three")
+    async def test_receiver_preserves_full_unicode_message_and_chunk_boundaries(self) -> None:
+        alias = "A" * 63 + "猫"
+        prefix = "/yuki say " + "A" * 63 + "|"
+        for content in (
+            "🌏" * 125, "x" * 499 + "猫" * 510 + "  É|🌏", "a" * 500 + " b",
+            "x" * 499 + " 🌏", "x" * 497 + " 🌏",
+        ):
+            send = await self._send_chat(content, alias=alias, bridge=True)
+            chunks = []
+            for request in send.await_args_list:
+                command, = request.args
+                self.assertTrue(command.startswith(prefix))
+                chunk = command.removeprefix(prefix)
+                self.assertTrue(0 < len(chunk.encode()) <= 500)
+                self.assertEqual(chunk, chunk.rstrip())
+                chunks.append(chunk)
+            self.assertEqual("".join(chunks), content)
 
-    def test_format_factorio_bridge_say_command_uses_speaker_message_separator(self) -> None:
-        command = _format_factorio_bridge_say_command(alias="Yuki|Bot", content='One "two"\nthree')
-
-        self.assertEqual(command, '/yuki say Yuki/Bot|One "two" three')
+    async def test_receiver_falls_back_only_for_rejected_chunk(self) -> None:
+        first, second, third = "A" * 500, "B" * 500, "C"
+        send = await self._send_chat(
+            first + second + third, bridge=True, replies=(None, "Usage: /yuki say Speaker|message", None, None),
+        )
+        self.assertEqual(send.await_args_list, [
+            call(f"/yuki say DiscordUser|{first}"),
+            call(f"/yuki say DiscordUser|{second}"),
+            call(f"/shout DiscordUser: {second}"),
+            call(f"/yuki say DiscordUser|{third}"),
+        ])
 
 
 class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unrelated_stdout_does_not_scan_the_mod_directory(self) -> None:
+        app = object.__new__(Factorio)
+        app._tail_machers = set()
+        app.mods = MagicMock(spec=Mod_Manager, list_mods=MagicMock(return_value=[]))
+        Matchers(app)
+        line = "0.125 Loading sounds..."
+        for callback in app._tail_machers:
+            await callback(line)
+        app.mods.list_mods.assert_not_called()
+
+    async def test_stopped_bridge_reader_allows_stdout_fallback(self) -> None:
+        app = self._research_matcher_app(bridge_events_tail_active=True)
+        app._bridge_events_tail = MagicMock(spec=Tailer, is_running=False)
+        with patch("apps.factorio.DC_Relay.add") as add:
+            await Matchers(app).match_research(
+                '0.125 Script @__yuki-bridge__/control.lua:57: [Yuki] '
+                '{"kind":"research_finished","technology":"oil"}'
+            )
+        add.assert_called_once()
+
     def _research_matcher_app(self, *, bridge_events_tail_active: bool = False) -> Factorio:
         app = object.__new__(Factorio)
         app.name = "factorio_demo"
@@ -2302,7 +1796,7 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app._tail_machers = set()
         if bridge_events_tail_active:
             app._bridge_tail_matchers = set()
-            app._bridge_events_tail = MagicMock(spec=Tailer)
+            app._bridge_events_tail = MagicMock(spec=Tailer, is_running=True)
         return app
 
     async def test_match_error_records_factorio_startup_failure(self) -> None:
@@ -2351,13 +1845,36 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         async def setup() -> None:
             await asyncio.sleep(60)
 
-        app._relay = SimpleNamespace(setup=setup)
+        app._relay = SimpleNamespace(setup=setup, teardown=AsyncMock())
+        app._bridge_events_tail = None
+        app._start_readers = AsyncMock()
+        app._terminate = AsyncMock()
 
         with self.assertRaisesRegex(RuntimeError, "require_user_verification must be enabled"):
-            await app._wait_for_startup_ready()
+            await app._start_runtime()
 
         tail.stop.assert_awaited_once()
         self.assertIsNone(app._tail)
+
+    async def test_chat_cannot_replay_events_or_relay_itself_from_bridge_stdout(self) -> None:
+        app = self._research_matcher_app()
+        app._players = MagicMock(spec=Players)
+        matcher = Matchers(app)
+        text = "[CHAT] Alice: PlayerJoinGame [RESEARCH FINISHED] electronics 1 [DIED] PVE:Bob biter"
+        payload = json.dumps({"kind": "bridge_message", "speaker": "Bob", "message": text})
+        line = "123.456 Script @__yuki-bridge__/control.lua:57: [Yuki] " + payload
+        with patch("apps.factorio.DC_Relay.add") as add:
+            await matcher.match_bridge_event(payload)
+            await matcher.match_chat(line)
+            for event in (line, text, '1.234 [CHAT] Bob: [Yuki] {"kind":"research_finished","technology":"oil"}'):
+                await matcher.match_player_session(event)
+                await matcher.match_research(event)
+                await matcher.match_death(event)
+            add.assert_not_called()
+            app._players.note_player_join_signal.assert_not_called()
+            await matcher.match_chat("1.234 " + text)
+            add.assert_called_once()
+            self.assertEqual(add.call_args.args[0].player, "Alice")
 
     async def test_match_research_relays_finished_notice(self) -> None:
         app = self._research_matcher_app()
@@ -2436,7 +1953,7 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app._factorio_yuki_bridge_enabled = True
         app._tail_machers = set()
         app._bridge_tail_matchers = set()
-        app._bridge_events_tail = object()
+        app._bridge_events_tail = MagicMock(spec=Tailer, is_running=True)
         app._activities = FactorioActivities.__new__(FactorioActivities)
         app._activities.snapshot = FactorioActivitySnapshot(map_age=FactorioMapAge(total_seconds=90_000))
         matcher = Matchers(app)
@@ -2473,6 +1990,21 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(app._bridge_map_snapshot, MapSnapshot(map_exchange_string=">>>eA==<<<"))
+
+    async def test_bridge_activity_ignores_players_and_unrelated_forces(self) -> None:
+        app = object.__new__(Factorio)
+        app._tail_machers = set()
+        app._activities = MagicMock(spec=FactorioActivities)
+        matcher = Matchers(app)
+        for source in (
+            {"by": "rcon", "force": "enemy"}, {"by": "Alice", "force": "player"},
+            {"by": "rcon", "force": "player", "player_index": 1},
+        ):
+            await matcher.match_bridge_event(json.dumps({
+                "kind": "evolution", **source,
+                "surfaces": [{"surface": {"name": "nauvis"}, "evolution": {"total": 0.85}}],
+            }))
+        app._activities.update_evolution_snapshot.assert_not_called()
 
     async def test_match_research_requires_yuki_bridge(self) -> None:
         app = cast(Any, object.__new__(Factorio))
@@ -2526,6 +2058,7 @@ class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
         app._tail = None
         app._bridge_events_tail = None
         app._stop_bridge_events_tail = self.stop_bridge
+        app._start_readers = AsyncMock()
         app._terminate = self.terminate
         app._drain_stderr_task = self.drain
         app._lock = Path(self.enterContext(TemporaryDirectory())) / "factorio.lock"
@@ -2536,11 +2069,85 @@ class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
         self.app.check_running = lambda: True
         self.app._tail = MagicMock(spec=Tailer, stop=self.stop_tail)
         with self.assertRaisesRegex(RuntimeError, "failed"):
-            await self.app._wait_for_startup_ready()
+            await self.app._start_runtime()
 
         self.stop_tail.assert_awaited_once()
         self.assertIsNone(self.app._tail)
         self.stop_bridge.assert_awaited_once()
+        self.teardown.assert_awaited_once()
+        self.terminate.assert_awaited_once()
+
+    async def test_partial_startup_stops_services_and_terminates_before_closing_stdout(self) -> None:
+        self.app._startup_error = None
+        self.app.check_running = lambda: True
+        self.app._activities.start.side_effect = RuntimeError("activity startup failed")
+        self.app._tail = MagicMock(spec=Tailer, stop=self.stop_tail)
+        self.stop_tail.side_effect = self.terminate.assert_awaited_once
+
+        with self.assertRaisesRegex(RuntimeError, "activity startup failed"):
+            await self.app._start_runtime()
+
+        self.assertFalse(self.app.is_started)
+        self.app._players.stop.assert_awaited_once()
+        self.app._activities.stop.assert_awaited_once()
+        self.stop_tail.assert_awaited_once()
+        self.teardown.assert_awaited_once()
+
+    async def test_unexpected_exit_releases_runtime_and_clears_bridge_state(self) -> None:
+        self.app.process = MagicMock(spec=subprocess.Popen, poll=MagicMock(return_value=7))
+        self.app._tail = MagicMock(spec=Tailer, stop=self.stop_tail)
+        self.app._bridge_map_snapshot = MagicMock()
+        self.app._bridge_commands = frozenset({"map-exchange"})
+
+        await self.app.handle_unexpected_stop()
+
+        self.assertFalse(self.app.is_started)
+        self.assertIsNone(self.app.process)
+        self.assertEqual(self.app.consume_unexpected_stop_exit_code(), 7)
+        self.assertIsNone(self.app._bridge_commands)
+        self.assertIsNone(self.app._bridge_map_snapshot)
+        self.app._players.stop.assert_awaited_once()
+        self.app._activities.stop.assert_awaited_once()
+        self.stop_tail.assert_awaited_once()
+        self.stop_bridge.assert_awaited_once()
+        self.teardown.assert_awaited_once()
+        self.terminate.assert_not_awaited()
+
+    async def test_cancelled_startup_cleans_up_the_outstanding_connection_attempt(self) -> None:
+        started, finished = asyncio.Event(), asyncio.Event()
+
+        async def stalled() -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                finished.set()
+
+        self.app._startup_error = None
+        self.app.check_running = lambda: True
+        self.app._relay.setup = stalled
+        task = asyncio.create_task(self.app._start_runtime())
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(finished.is_set())
+        self.stop_bridge.assert_awaited_once()
+        self.teardown.assert_awaited_once()
+        self.terminate.assert_awaited_once()
+
+    async def test_process_exit_during_snapshot_cannot_signal_startup_success(self) -> None:
+        self.app._startup_error = None
+        self.app.check_running = MagicMock(return_value=True)
+        self.app._bridge_events_tail = MagicMock(spec=Tailer, is_running=True)
+
+        async def exit_during_snapshot() -> None:
+            self.app.check_running.return_value = False
+
+        self.app._load_startup_bridge_snapshot = exit_during_snapshot
+        with self.assertRaisesRegex(RuntimeError, "exited"):
+            await self.app._start_runtime()
+        self.drain.assert_awaited_once()
         self.teardown.assert_awaited_once()
         self.terminate.assert_awaited_once()
 

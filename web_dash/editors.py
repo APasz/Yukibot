@@ -69,9 +69,7 @@ from .runtime_imports import (
     NodeConsoleActionParameter,
     NodeConsoleStdoutSnapshot,
     NodeFactorioModSettings,
-    NodeModDependencyResolutionResult,
     NodeModEntry,
-    NodeModPortalVersionList,
     NodeModUploadBatchResult,
     NodeSaveEntry,
     NodeSaveList,
@@ -2887,75 +2885,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             node=batch_results[-1].node,
             message=message,
             mods=uploaded_mods,
-        )
-
-    async def _install_mod_link(
-        self,
-        *,
-        model: ModWebPageModel,
-        url_to_install: str,
-        user: ModWebUser,
-        selected_mod_ids: tuple[str, ...] | None = None,
-        version: str | None = None,
-    ) -> NodeModUploadBatchResult:
-        if not self._user_has_level(user, Power_Level.user):
-            raise PermissionError(f"User access is required to install mods for {model.app_friendly}.")
-        url = url_to_install.strip()
-        if not url:
-            raise ValueError("A mod link is required.")
-        node = self._remote_node_link(model.node_name)
-        return await run_blocking(
-            self._remote_mod_link_install,
-            node,
-            model.app_name,
-            url,
-            user,
-            selected_mod_ids,
-            version,
-        )
-
-    async def _resolve_mod_link(
-        self,
-        *,
-        model: ModWebPageModel,
-        url_to_install: str,
-        user: ModWebUser,
-        version: str | None = None,
-    ) -> NodeModDependencyResolutionResult:
-        if not self._user_has_level(user, Power_Level.user):
-            raise PermissionError(f"User access is required to install mods for {model.app_friendly}.")
-        url = url_to_install.strip()
-        if not url:
-            raise ValueError("A mod link is required.")
-        node = self._remote_node_link(model.node_name)
-        return await run_blocking(
-            self._remote_mod_link_resolve,
-            node,
-            model.app_name,
-            url,
-            user,
-            version,
-        )
-
-    async def _mod_link_versions(
-        self,
-        *,
-        model: ModWebPageModel,
-        url_to_install: str,
-        user: ModWebUser,
-    ) -> NodeModPortalVersionList:
-        if not self._user_has_level(user, Power_Level.user):
-            raise PermissionError(f"User access is required to inspect mod versions for {model.app_friendly}.")
-        url = url_to_install.strip()
-        if not url:
-            raise ValueError("A mod link is required.")
-        node = self._remote_node_link(model.node_name)
-        return await run_blocking(
-            self._remote_mod_link_versions,
-            node,
-            model.app_name,
-            url,
-            user,
         )
 
     async def _write_setting_value(

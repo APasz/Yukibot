@@ -37,10 +37,3 @@ class ModPageContext:
             self.model.app_scope is not None
             and self.model.app_scope.casefold() == "minecraft"
         )
-
-
-@dataclass(frozen=True, slots=True)
-class ModDependencySelectionSummary:
-    dependency_count: int
-    selected_count: int
-    installed_count: int

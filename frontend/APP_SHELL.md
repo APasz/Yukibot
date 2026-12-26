@@ -256,6 +256,21 @@ The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/
 
 The first local scan assigns IDs to existing JSONL records. An external rename preserves an installation only when a stored game ID matches exactly one old and one new entry in that scan. Operator names, descriptions, classification and links are shared within the game on one node. Stop every instance using the mod before changing its type or download block. Notes, placement and client-pack choices stay with each installation.
 
+### Factorio Mod Portal
+
+Use the [Mods API](../web_api/mod_routes.py) with User access. All paths below are relative to `/api/workspace/{node_name}/{app_name}/mods`. Send the catalogue `revision` with each request. Keep the Factorio username and token in `server-settings.json` on the node.
+
+1. For a link, set `target` to `{"url":"https://mods.factorio.com/mod/example"}`. For an installed mod, send `{"id":"<catalogue row ID>"}`. Use only rows that allow `check_update`.
+2. Send `POST /factorio/versions` with the target to list compatible releases. An empty list means there is no compatible release. The node uses the installed game version, or the configured version if detection fails.
+3. Send `POST /factorio/preview` with the target. Omit `version` to select the highest compatible version. To downgrade the selected mod, specify the exact version. The node never downgrades dependencies automatically.
+4. Show `plan.root`, `plan.dependencies` and each `required_by` constraint. The node keeps enabled dependencies that meet all requirements and checks their installed dependencies. Disabled dependencies stay disabled. The node checks [optional version constraints and conflicts](https://lua-api.factorio.com/latest/auxiliary/mod-structure.html#Dependency) against the proposed releases. It does not install optional mods. A coremod replacement requires Sudo access, including a replacement in the dependency list.
+5. To skip a required dependency, request a new preview with its Factorio ID in `skip`. Never skip the selected mod. The node cannot verify substitutes.
+6. Show `plan.warning`. Ask the operator to confirm skipped dependencies and new conflicts separately. Each entry in `plan.conflicts` identifies the changed mod and a requirement that the change would break for another enabled mod. Existing conflicts do not require confirmation. Clear both confirmations after each change to the selection.
+7. If `preview_id` is null, disable Apply. Show `plan.blocked` if present. Stop the server and request a new preview before making changes.
+8. Send `POST /factorio/apply` with the reviewed `revision` and `preview_id`. Set `acknowledge_skipped` and `acknowledge_conflicts` to true only for the warnings the operator confirmed. The node checks both before downloading. A preview is valid for one operator and instance for up to 15 minutes. Request a new preview after a failed installation or HTTP 412.
+
+For individual and bulk checks, send `POST /batch` with `action: "check_update"` and the row IDs. Results follow the request order. Inspect each successful `update` plan for blocked changes, conflicts and missing dependencies, even if the root mod is current. Checks can run while the server is active. They do not authorise an installation.
+
 ## Selection rows
 
 Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) together inside `<label class="selection-row">` for selectable rows. The shared styles handle focus, disabled and checked states, and hide the native box when the checkmark is present. Pass the main label as `text` and optional details as children. Keep independent actions outside the label, as in [Server logs](src/lib/workspace/LogsDrawer.svelte).

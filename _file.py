@@ -35,6 +35,7 @@ else:
 
 log: Logger = logging.getLogger(__name__)
 MOD_UPLOAD_STAGING_PREFIX = ".yukibot-mod-upload-"
+SPACE_CHECK_INTERVAL_BYTES = 64 * 1024**2
 _DISK_SPACE_RESERVE_BYTES = 256 * 1024**2
 
 

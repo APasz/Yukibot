@@ -42,7 +42,6 @@ from _security import Power_Level
 from apps._logs import LogPattern, LogSource
 from apps._app import (
     AM_Receiver,
-    App,
     AppActivityProvider,
     AppActivityProviderMetadata,
     AppPortClaim,
@@ -66,7 +65,8 @@ from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
-from apps._rcon import RconClient
+from apps._rcon import RconClient, rcon_password
+from apps._rcon_app import RconApp
 from apps._registry import AppRegistration
 from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describe_app_save_path
 from apps._save_models import SaveDestination, SaveFormat, SavePolicy, WorldImport
@@ -1042,23 +1042,12 @@ def _load_server_properties_map(pointer: Path) -> dict[str, str]:
     return {entry.key: entry.value for entry in parse_properties(pointer.read_text(config.STR_ENCODE))}
 
 
-def _describe_secret_state(raw: str | None) -> str:
-    if raw is None:
-        return "missing"
-    value = raw.strip()
-    if not value:
-        return "empty"
-    return f"set(len={len(value)})"
-
-
 def _describe_password_match(server_password: str | None) -> str:
-    env_password = config.env_opt("APP_COMM_PASS") or config.env_req("APP_COMM_PASS")
-    normalised_env_password = env_password.strip("'").strip('"').strip(" ")
     if server_password is None:
         return "missing-in-server-properties"
     if not server_password.strip():
         return "empty-in-server-properties"
-    return "match" if server_password == normalised_env_password else "mismatch"
+    return "match" if server_password == rcon_password() else "mismatch"
 
 
 @dataclass(frozen=True, slots=True)
@@ -2384,7 +2373,7 @@ class Minecraft_Config(App_Config):
         )
 
 
-class Minecraft(App[Minecraft_Config]):
+class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
     game_log_patterns = (
         LogPattern(_MINECRAFT_LOG),
         LogPattern("logs/debug.log"),
@@ -2422,7 +2411,6 @@ class Minecraft(App[Minecraft_Config]):
         )
         self._rcon_host, self._rcon_port = self._rcon_endpoint()
         self._relay = self._rcon_client()
-        self._tail: Tailer | None = None
         self._tail_machers: set[Callable[[str], Awaitable[None]]] = set()
         self.item_icons = ItemIcons(self.directory)
         self._kubejs_event_stream_ready = False
@@ -2730,22 +2718,6 @@ class Minecraft(App[Minecraft_Config]):
             self._rcon_host, self._rcon_port = endpoint
             self._relay = self._rcon_client()
 
-    async def _stop_runtime_services(self) -> None:
-        self._running = False
-        await self._players.stop()
-        await self._activities.stop()
-
-    async def _stop_tailer(self) -> None:
-        if self._tail is None:
-            return
-        await self._tail.stop()
-        self._tail = None
-
-    async def handle_unexpected_stop(self) -> None:
-        await self._stop_runtime_services()
-        await self._stop_tailer()
-        await super().handle_unexpected_stop()
-
     async def start(self) -> bool:
         log.info(f"{__name__}.start")
         self.clear_runtime_fault()
@@ -2754,7 +2726,8 @@ class Minecraft(App[Minecraft_Config]):
         await run_blocking(self._sync_kubejs_scripts)
         await self._refresh_rcon()
         log.info(
-            "Minecraft config for %s: server_properties=%s exists=%s rcon_host=%s rcon_port=%s file_enable_rcon=%s file_rcon_port=%s file_max_players=%s file_password_state=%s password_match=%s",
+            "Minecraft config for %s: server_properties=%s exists=%s rcon_host=%s rcon_port=%s "
+            "file_enable_rcon=%s file_rcon_port=%s file_max_players=%s password_match=%s",
             self.name,
             self._file_settings,
             self._file_settings.exists(),
@@ -2763,7 +2736,6 @@ class Minecraft(App[Minecraft_Config]):
             self._server_properties.enable_rcon if self._server_properties else None,
             self._server_properties.rcon_port if self._server_properties else None,
             self._server_properties.max_players if self._server_properties else None,
-            _describe_secret_state(self._server_properties.rcon_password if self._server_properties else None),
             _describe_password_match(self._server_properties.rcon_password if self._server_properties else None),
         )
         if self._server_properties and self._server_properties.enable_rcon is False:
@@ -2785,9 +2757,12 @@ class Minecraft(App[Minecraft_Config]):
             )
         await self._std_launch()
 
-        while not self.check_running():
-            await asyncio.sleep(1)
+        await self._start_runtime()
+        return True
 
+    async def _start_readers(self) -> None:
+        await self._check_startup_process()
+        self._players.reset_session()
         if self.process and self.process.stdout:
             log.debug(f"{self.name} Tailing: Process")
             self._tail = Tailer(self.check_running, self.process.stdout, self.file_stdout)
@@ -2796,7 +2771,9 @@ class Minecraft(App[Minecraft_Config]):
             self._tail = Tailer(self.check_running, self.server_log, self.file_stdout)
         else:
             raise SystemError("No Log to be passed to Tailer")
-        await self._tail.start(self._tail_machers)
+        await self._tail.start(self._tail_machers, wait_for_app=False)
+
+    async def _wait_for_startup_ready(self) -> None:
         await self.wait_for_ready_event(
             self._server_ready,
             timeout_seconds=900.0,
@@ -2804,48 +2781,41 @@ class Minecraft(App[Minecraft_Config]):
         )
         await self._relay.setup()
 
-        await self._players.start()
-        await self._activities.start()
-        self._running = True
-        return True
-
     async def stop(self) -> bool:
-        log.info(f"{__name__}.stop")
         self.clear_runtime_fault()
-        await self._stop_runtime_services()
-        if not self._relay.is_connected:
-            log.warning("%s shutdown is skipping graceful RCON stop because the relay is not connected.", self.name)
+        try:
+            await self._stop_runtime_services()
+            if await self._request_graceful_process_stop():
+                return False
             await self._terminate()
-            await self._stop_tailer()
             return True
+        finally:
+            await self._close_runtime_io()
+
+    async def _request_graceful_process_stop(self) -> bool:
+        if not self._relay.is_connected:
+            log.warning("%s skipped graceful shutdown because RCON is disconnected.", self.name)
+            return False
         try:
             await _request_graceful_stop(self)
-        except RuntimeError as xcp:
-            log.warning("%s shutdown fell back to terminate because RCON was unavailable: %s", self.name, xcp)
-            await self._terminate()
-            await self._stop_tailer()
-            return True
+        except RuntimeError as exc:
+            log.warning("%s could not request shutdown over RCON: %s", self.name, exc)
+            return False
         for _ in range(10):
-            if not self.process:
-                await self._stop_tailer()
-                return False
-            if self.process and self.process.poll() is not None:
-                log.info(f"{self.friendly} stopped gracefully.")
+            if self.process is None:
+                return True
+            if self.process.poll() is not None:
+                await self._drain_stderr_task()
                 self.process = None
-                await self._stop_tailer()
-                return False
+                log.info("%s stopped gracefully.", self.friendly)
+                return True
             await asyncio.sleep(0.25)
-        log.warning(f"{self.friendly} did not shut down in time. Forcing termination.")
-        await self._terminate()
-        await self._stop_tailer()
-        return True
+        log.warning("%s did not shut down in time. Forcing termination.", self.friendly)
+        return False
 
     async def kill(self) -> bool:
         self.clear_runtime_fault()
-        await self._stop_runtime_services()
-        await self._terminate()
-        await self._stop_tailer()
-        return True
+        return await super().kill()
 
     async def player_count(self):
         return await self._players.count()
@@ -3087,29 +3057,26 @@ class Players:
         self._logged_empty_response = False
         self._logged_unrecognised_response = False
 
-    async def start(self):
+    def reset_session(self) -> None:
+        """Clear the previous session before the log reader can report new joins."""
         self._online = None
         self._max = None
-        self._players = set()
-        self._player_uuids = {}
+        self._players.clear()
+        self._player_uuids.clear()
         self._logged_empty_response = False
         self._logged_unrecognised_response = False
+
+    async def start(self) -> None:
         if self._players_task and not self._players_task.done():
             return
         self._running = True
         self._players_task = asyncio.create_task(self._listplayers())
 
-    async def stop(self):
-        self._online = None
-        self._max = None
-        self._players = set()
-        self._player_uuids = {}
-        self._logged_empty_response = False
-        self._logged_unrecognised_response = False
+    async def stop(self) -> None:
         self._running = False
-        task = self._players_task
-        self._players_task = None
+        task, self._players_task = self._players_task, None
         await self.app._cancel_background_task(task, label="player poll task")
+        self.reset_session()
 
     async def _listplayers(self):
         while self._running:
@@ -3305,7 +3272,7 @@ class Activities:
         self.app.set_activity_providers(self.providers)
         self.tasks: set[asyncio.Task[None]] = set()
 
-    async def start(self):
+    async def start(self) -> None:
         self.tasks = {task for task in self.tasks if not task.done()}
         if self.tasks:
             return
@@ -3314,7 +3281,7 @@ class Activities:
         for prov in self.providers:
             self.tasks.update(asyncio.create_task(func()) for func in prov.task_funcs)
 
-    async def stop(self):
+    async def stop(self) -> None:
         self._running = False
         self.app.deregister_activity_providers()
         tasks = tuple(self.tasks)

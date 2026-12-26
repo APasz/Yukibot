@@ -61,10 +61,8 @@ from .runtime_imports import (
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
     NodeFactorioModSettings,
-    NodeModDependencyResolutionResult,
     NodeModList,
     NodeModMutationResult,
-    NodeModPortalVersionList,
     NodeModUploadBatchResult,
     NodeSaveList,
     NodeSettingList,
@@ -955,114 +953,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
                 raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
         return _json_object(payload, context="Remote node response")
-
-    def _remote_mod_link_install(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        url_to_install: str,
-        user: ModWebUser,
-        selected_mod_ids: tuple[str, ...] | None = None,
-        version: str | None = None,
-    ) -> NodeModUploadBatchResult:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/mods/install-link"
-        try:
-            response: Response = self._remote_sync_http_client().post(
-                url,
-                json={"url": url_to_install, "selected_mod_ids": selected_mod_ids, "version": version},
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeModUploadBatchResult.from_mapping(_json_object(payload, context="Remote node response"))
-
-    def _remote_mod_link_resolve(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        url_to_install: str,
-        user: ModWebUser,
-        version: str | None = None,
-    ) -> NodeModDependencyResolutionResult:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/mods/resolve-link"
-        try:
-            response: Response = self._remote_sync_http_client().post(
-                url,
-                json={"url": url_to_install, "version": version},
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeModDependencyResolutionResult.from_mapping(_json_object(payload, context="Remote node response"))
-
-    def _remote_mod_link_versions(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        url_to_install: str,
-        user: ModWebUser,
-    ) -> NodeModPortalVersionList:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_READ,),
-            user=user,
-        )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/mods/resolve-link/versions"
-        try:
-            response: Response = self._remote_sync_http_client().post(
-                url,
-                json={"url": url_to_install},
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeModPortalVersionList.from_mapping(_json_object(payload, context="Remote node response"))
 
     def _direct_mod_upload_target(
         self,

@@ -129,11 +129,6 @@ from .upload import NodeApiRequestBodyLimitMiddleware
 
 if TYPE_CHECKING:
     from _manager import App_Manager
-    from apps.factorio.node_api import (
-        NodeModDependencyResolutionResult,
-        NodeModPortalVersionList,
-        NodeModUpdateCheckResult,
-    )
 
 
 _NODE_API_PREFIX = "/api/node"
@@ -386,7 +381,6 @@ class NodeApiService:
             ),
             invalidate_client_pack_content=self._invalidate_client_pack_content,
             invalidate_mod_inventory=self._invalidate_mod_inventory,
-            upload_mod_paths=self._upload_mod_paths_for_mod_service,
         )
         self._routes_registered = False
         self._shutting_down = False
@@ -442,21 +436,6 @@ class NodeApiService:
 
     def _invalidate_mod_inventory(self, app_name: str) -> None:
         self._mod_service.invalidate_inventory(app_name)
-
-    async def _upload_mod_paths_for_mod_service(
-        self,
-        *,
-        app: App,
-        upload_sources: Sequence[app_node_api.NodeModUploadSource],
-        actor_user_id: int,
-        placement: ModPlacement,
-    ) -> mod_contracts.NodeModUploadBatchResult:
-        return await self.upload_mod_paths(
-            app=app,
-            upload_sources=upload_sources,
-            actor_user_id=actor_user_id,
-            placement=placement,
-        )
 
     def set_acl(self, acl: Access_Control) -> None:
         self._acl = acl
@@ -1390,72 +1369,6 @@ class NodeApiService:
             upload_name=upload_name,
             actor_user_id=actor_user_id,
             placement=placement,
-        )
-
-    async def install_mod_from_link(
-        self,
-        *,
-        app: App,
-        url: str,
-        actor_user_id: int,
-        selected_mod_ids: Sequence[str] | None = None,
-        version: str | None = None,
-    ) -> mod_contracts.NodeModUploadBatchResult:
-        return await self._mod_service.install_mod_from_link(
-            app=app,
-            url=url,
-            actor_user_id=actor_user_id,
-            selected_mod_ids=selected_mod_ids,
-            version=version,
-        )
-
-    async def resolve_mod_link_dependencies(
-        self,
-        *,
-        app: App,
-        url: str,
-        version: str | None = None,
-    ) -> NodeModDependencyResolutionResult:
-        return await self._mod_service.resolve_mod_link_dependencies(
-            app=app, url=url, version=version
-        )
-
-    async def list_mod_link_versions(
-        self, *, app: App, url: str
-    ) -> NodeModPortalVersionList:
-        return await self._mod_service.list_mod_link_versions(app=app, url=url)
-
-    async def list_installed_mod_versions(
-        self, *, app: App, mod_name: str
-    ) -> NodeModPortalVersionList:
-        return await self._mod_service.list_installed_mod_versions(
-            app=app, mod_name=mod_name
-        )
-
-    async def check_mod_update(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        version: str | None = None,
-    ) -> NodeModUpdateCheckResult:
-        return await self._mod_service.check_mod_update(
-            app=app, mod_name=mod_name, version=version
-        )
-
-    async def update_mod(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        actor_user_id: int,
-        version: str | None = None,
-    ) -> mod_contracts.NodeModUploadBatchResult:
-        return await self._mod_service.update_mod(
-            app=app,
-            mod_name=mod_name,
-            actor_user_id=actor_user_id,
-            version=version,
         )
 
     async def mutate_mod(

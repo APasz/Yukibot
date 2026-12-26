@@ -3841,7 +3841,6 @@ class ModWebTheme:
                 }}
                 .mod-mod-details-description,
                 .mod-mod-details-notes,
-                .mod-mod-details-update-check,
                 .mod-mod-details-classification-section {{
                     width: calc(100% - 2.5rem) !important;
                     max-width: calc(100% - 2.5rem);
@@ -3943,7 +3942,6 @@ class ModWebTheme:
                     .mod-mod-details-links,
                     .mod-mod-details-description,
                     .mod-mod-details-notes,
-                    .mod-mod-details-update-check,
                     .mod-mod-details-classification-section,
                     .mod-mod-details-editor,
                     .mod-mod-details-danger-zone {{

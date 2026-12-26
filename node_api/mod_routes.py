@@ -19,6 +19,12 @@ from apps._app import App
 from apps._config import BulkLauncherMetadataDiscovery, ModPlacement
 from apps._mod_catalog import ModSourceKind
 from apps._mod_workspace import (
+    FactorioModApply,
+    FactorioModLookup,
+    FactorioModPreview,
+    FactorioModSelection,
+    FactorioModVersions,
+    FactorioPortalPath,
     ModBatch,
     ModEdit,
     ModFeed,
@@ -29,10 +35,7 @@ from apps._mod_workspace import (
     ModPublishRequest,
     ModResults,
     ModSelection,
-)
-from apps.factorio.node_api import (
-    NodeModPortalInstallRequest,
-    NodeModUpdateRequest,
+    ModUploadResult,
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from node_auth import NodeApiScope
@@ -100,6 +103,21 @@ def register_mod_routes(
     async def _catalogue(app_name: str, request: Request, known: str | None = None) -> ModFeed:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
         return await workspace.feed(app, actor, known)
+
+    @nicegui_app.post(f"{mods_path}/{FactorioPortalPath.VERSIONS}")
+    async def _factorio_versions(app_name: str, request: Request, payload: FactorioModLookup) -> FactorioModVersions:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
+        return await workspace.factorio_versions(app, actor, payload)
+
+    @nicegui_app.post(f"{mods_path}/{FactorioPortalPath.PREVIEW}")
+    async def _factorio_preview(app_name: str, request: Request, payload: FactorioModSelection) -> FactorioModPreview:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
+        return await workspace.factorio_preview(app, actor, payload)
+
+    @nicegui_app.post(f"{mods_path}/{FactorioPortalPath.APPLY}")
+    async def _factorio_apply(app_name: str, request: Request, payload: FactorioModApply) -> ModUploadResult:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.factorio_apply(app, actor, payload, auth.node_name)
 
     @nicegui_app.post(f"{mods_path}/batch")
     async def _batch(app_name: str, request: Request, payload: ModBatch) -> ModResults:
@@ -536,81 +554,6 @@ def register_mod_routes(
         )
         return {"discarded": True}
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/install-link")
-    async def _install_mod_link(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod link install request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
-        install_request = NodeModPortalInstallRequest.model_validate(payload)
-        await auth.require_actor_level(context, Power_Level.user)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.install_mod_from_link(
-                app=app,
-                url=install_request.url,
-                actor_user_id=actor_user_id,
-                selected_mod_ids=install_request.selected_mod_ids,
-                version=install_request.version,
-            )
-        audit_log(
-            "mod.link_installed",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            mod_name=",".join(mod.name for mod in result.mods),
-            required_level=Power_Level.user.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/resolve-link")
-    async def _resolve_mod_link(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod link resolve request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
-        resolve_request = NodeModPortalInstallRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        result = await mod_service.resolve_mod_link_dependencies(
-            app=app,
-            url=resolve_request.url,
-            version=resolve_request.version,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/resolve-link/versions")
-    async def _resolve_mod_link_versions(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod link version list request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
-        resolve_request = NodeModPortalInstallRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        result = await mod_service.list_mod_link_versions(app=app, url=resolve_request.url)
-        return result.to_mapping()
-
     @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/mutate")
     async def _mutate_mod(
         app_name: str,
@@ -636,82 +579,6 @@ def register_mod_routes(
                 action=mutation_request.action,
                 actor_user_id=actor_user_id,
             )
-        return result.to_mapping()
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/check-update")
-    async def _check_mod_update(
-        app_name: str,
-        mod_name: str,
-        request: Request,
-        version: str | None = None,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod update check request: node=%s app=%s mod=%s",
-            auth.node_name,
-            app_name,
-            mod_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
-        update_request = NodeModUpdateRequest.model_validate({"version": version})
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.check_mod_update(app=app, mod_name=mod_name, version=update_request.version)
-        return result.to_mapping()
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/versions")
-    async def _list_mod_versions(
-        app_name: str,
-        mod_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod version list request: node=%s app=%s mod=%s",
-            auth.node_name,
-            app_name,
-            mod_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.list_installed_mod_versions(app=app, mod_name=mod_name)
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/update")
-    async def _update_mod(
-        app_name: str,
-        mod_name: str,
-        request: Request,
-        payload: dict[str, object] | None = None,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod update request: node=%s app=%s mod=%s",
-            auth.node_name,
-            app_name,
-            mod_name,
-        )
-        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
-        update_request = NodeModUpdateRequest.model_validate(payload or {})
-        await auth.require_actor_level(context, Power_Level.user)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.update_mod(
-                app=app,
-                mod_name=mod_name,
-                actor_user_id=actor_user_id,
-                version=update_request.version,
-            )
-        audit_log(
-            "mod.updated",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            mod_name=",".join(mod.name for mod in result.mods),
-            required_level=Power_Level.user.name,
-        )
         return result.to_mapping()
 
     @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/properties")

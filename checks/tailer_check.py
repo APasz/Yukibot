@@ -102,6 +102,32 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await tailer.stop()
 
+    async def test_matcher_changes_apply_to_the_next_record_without_replaying_events(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.ndjson"
+            path.write_text("one\ntwo\n", encoding="utf-8")
+            tailer = Tailer(lambda: True, path, event_stream=True)
+            lines: list[str] = []
+
+            async def first(line: str) -> None:
+                lines.append(f"first {line}")
+                tailer.unregister_matcher(first)
+                tailer.register_matcher(rest)
+
+            async def rest(line: str) -> None:
+                lines.append(f"rest {line}")
+
+            try:
+                await tailer.start({first})
+                await self._wait_for_lines(lines, expected_count=2)
+                await tailer.start({rest})
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write("three\n")
+                await self._wait_for_lines(lines, expected_count=3)
+                self.assertEqual(lines, ["first one", "rest two", "rest three"])
+            finally:
+                await tailer.stop()
+
     async def test_restarting_path_tailer_reopens_file_from_start(self) -> None:
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "server.log"
@@ -132,6 +158,29 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(first_lines, ["first"])
         self.assertEqual(second_lines, ["second"])
+
+    async def test_bad_event_does_not_stop_following_events_or_log_the_payload(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.ndjson"
+            path.write_text('{"private":true}\n{"ok":true}\n', encoding="utf-8")
+            lines: list[str] = []
+
+            async def match(line: str) -> None:
+                if "private" in line:
+                    raise ValueError(line)
+                lines.append(line)
+
+            tailer = Tailer(lambda: True, path, event_stream=True)
+            with self.assertLogs("apps._tailer", level="ERROR") as captured:
+                try:
+                    await tailer.start({match})
+                    await self._wait_for_lines(lines, expected_count=1)
+                    self.assertTrue(tailer.is_running)
+                finally:
+                    await tailer.stop()
+            self.assertEqual(lines, ['{"ok":true}'])
+            self.assertNotIn("private", " ".join(captured.output))
+            self.assertIn("ValueError", " ".join(captured.output))
 
     def test_stop_cancels_foreign_loop_tasks_without_cross_loop_await(self) -> None:
         with TemporaryDirectory() as tmp:

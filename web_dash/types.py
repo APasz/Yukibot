@@ -41,7 +41,6 @@ from .runtime_imports import (
     NodeConsoleStdoutSnapshot,
     NodeFactorioModSettings,
     NodeModList,
-    NodeModUpdateCheckResult,
     NodeSaveList,
     NodeSettingList,
     NodeSystemSummary,
@@ -229,27 +228,6 @@ class _ModWebModToolbarBindings:
     delete_control: _ModWebEnableableControl | None
     result_count_label: Label | None
     metadata_status_button: Button | None
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebModUpdateBatchResult:
-    checked_mod_count: int
-    update_mod_ids: frozenset[str]
-    failed_mod_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebModUpdateCacheKey:
-    node_name: str
-    app_name: str
-    mod_id: str
-    installed_version: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebModUpdateCacheEntry:
-    result: NodeModUpdateCheckResult
-    expires_at_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -780,9 +758,6 @@ __all__: tuple[str, ...] = (
     "_ModWebLinkSpec",
     "_ModWebLoginAdministrator",
     "_ModWebModToolbarBindings",
-    "_ModWebModUpdateBatchResult",
-    "_ModWebModUpdateCacheEntry",
-    "_ModWebModUpdateCacheKey",
     "_ModWebNodePresenceBadgeSpec",
     "_ModWebNotificationPreviewSpec",
     "_ModWebNotificationTrayItem",

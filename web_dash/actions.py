@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from typing import TYPE_CHECKING
 
 from modmux.models import Provider
@@ -12,17 +11,14 @@ from apps._config import (
     ModPageMatchConfidence,
     known_mod_page_providers,
 )
-from apps._mod_catalog import ModAction, ModReference, ModSourceKind
+from apps._mod_catalog import ModAction, ModSourceKind
 
 from node_api.mod import MetadataJobStatus
 from node_api.app_state import NodeAppMutationRequest
 
 from .constants import (
     _DOWNLOAD_FEEDBACK_DELAY_SECONDS,
-    _MOD_UPDATE_CHECK_CACHE_MAX_ENTRIES,
-    _MOD_UPDATE_CHECK_CACHE_TTL_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    log,
 )
 from .download_progress import download_transfer_url
 from .nicegui_protocols import ModWebUi
@@ -58,11 +54,6 @@ from .runtime_imports import (
     NodeModList,
     NodeModMutationAction,
     NodeModMutationResult,
-    NodeModPortalVersionList,
-    NodeModUpdateCheckResult,
-    NodeModUpdateDependencyAction,
-    NodeModUpdateStatus,
-    NodeModUploadBatchResult,
     NodeRestartScheduleState,
     NodeRestartState,
     NodeSystemAction,
@@ -77,7 +68,6 @@ from .runtime_imports import (
     required_app_mutation_level,
     required_app_mutation_scope,
     required_mod_mutation_level,
-    urlencode,
 )
 from .service_base import ModWebServiceSupport
 from .types import (
@@ -85,9 +75,6 @@ from .types import (
     ModWebBasePageModel,
     ModWebNodeLink,
     ModWebPageModel,
-    _ModWebModUpdateBatchResult,
-    _ModWebModUpdateCacheEntry,
-    _ModWebModUpdateCacheKey,
 )
 
 if TYPE_CHECKING:
@@ -104,127 +91,6 @@ def _launcher_provider_selection_payload(
 
 
 class ModWebActionsMixin(ModWebServiceSupport):
-    @staticmethod
-    def _mod_update_cache_key(
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-    ) -> _ModWebModUpdateCacheKey:
-        return _ModWebModUpdateCacheKey(
-            node_name=model.node_name.casefold(),
-            app_name=model.app_name.casefold(),
-            mod_id=entry.id,
-            installed_version=entry.version,
-        )
-
-    def _cached_mod_update_ids(
-        self,
-        *,
-        model: ModWebPageModel,
-        entries: tuple[NodeModEntry, ...],
-    ) -> frozenset[str]:
-        now = time.monotonic()
-        with self._mod_update_check_cache_lock:
-            return frozenset(
-                entry.id
-                for entry in entries
-                if entry.source is ModSourceKind.LOCAL
-                and (
-                    cached := self._cached_mod_update_result_locked(
-                        cache_key=self._mod_update_cache_key(model=model, entry=entry),
-                        now=now,
-                    )
-                ) is not None
-                and cached.status is NodeModUpdateStatus.UPDATE_AVAILABLE
-            )
-
-    def _cached_mod_update_result(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-    ) -> NodeModUpdateCheckResult | None:
-        cache_key = self._mod_update_cache_key(model=model, entry=entry)
-        now = time.monotonic()
-        with self._mod_update_check_cache_lock:
-            return self._cached_mod_update_result_locked(cache_key=cache_key, now=now)
-
-    def _cached_mod_update_result_locked(
-        self,
-        *,
-        cache_key: _ModWebModUpdateCacheKey,
-        now: float,
-    ) -> NodeModUpdateCheckResult | None:
-        cached = self._mod_update_check_cache.get(cache_key)
-        if cached is None:
-            return None
-        if cached.expires_at_seconds <= now:
-            del self._mod_update_check_cache[cache_key]
-            return None
-        return cached.result
-
-    @staticmethod
-    def _actionable_mod_update_result(result: NodeModUpdateCheckResult | None) -> NodeModUpdateCheckResult | None:
-        if result is None or result.status is not NodeModUpdateStatus.UPDATE_AVAILABLE:
-            return None
-        if any(dependency.action is NodeModUpdateDependencyAction.BLOCKED for dependency in result.dependencies):
-            return None
-        return result
-
-    def _cache_mod_update_result(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        result: NodeModUpdateCheckResult,
-    ) -> None:
-        cache_key = self._mod_update_cache_key(model=model, entry=entry)
-        now = time.monotonic()
-        cache_entry = _ModWebModUpdateCacheEntry(
-            result=result,
-            expires_at_seconds=now + _MOD_UPDATE_CHECK_CACHE_TTL_SECONDS,
-        )
-        with self._mod_update_check_cache_lock:
-            expired_keys = tuple(
-                key
-                for key, cached in self._mod_update_check_cache.items()
-                if cached.expires_at_seconds <= now
-            )
-            for expired_key in expired_keys:
-                del self._mod_update_check_cache[expired_key]
-            if cache_key not in self._mod_update_check_cache and len(self._mod_update_check_cache) >= _MOD_UPDATE_CHECK_CACHE_MAX_ENTRIES:
-                oldest_key = min(
-                    self._mod_update_check_cache,
-                    key=lambda key: self._mod_update_check_cache[key].expires_at_seconds,
-                )
-                del self._mod_update_check_cache[oldest_key]
-            self._mod_update_check_cache[cache_key] = cache_entry
-
-    def _invalidate_mod_update_cache(
-        self,
-        *,
-        model: ModWebPageModel,
-        mod_id: str | None = None,
-        mod_name: str | None = None,
-    ) -> None:
-        if mod_id is not None and mod_name is not None:
-            raise ValueError("Specify either a source-qualified mod ID or a legacy local mod name.")
-        resolved_mod_id = mod_id
-        if resolved_mod_id is None and mod_name is not None:
-            resolved_mod_id = ModReference.local(mod_name).id
-        node_name = model.node_name.casefold()
-        app_name = model.app_name.casefold()
-        with self._mod_update_check_cache_lock:
-            cache_keys = tuple(
-                key
-                for key in self._mod_update_check_cache
-                if key.node_name == node_name
-                and key.app_name == app_name
-                and (resolved_mod_id is None or key.mod_id == resolved_mod_id)
-            )
-            for cache_key in cache_keys:
-                del self._mod_update_check_cache[cache_key]
-
     @staticmethod
     async def _run_with_loading_button(
         *,
@@ -752,7 +618,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 resolved_entry.reference.source_key,
                 user,
             )
-            self._invalidate_mod_update_cache(model=model, mod_id=resolved_entry.id)
             return result
         if self._is_gmod_workshop_client_requirement_update(entry=resolved_entry, action=action):
             if not self._user_has_level(user, Power_Level.sudo):
@@ -764,7 +629,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 not resolved_entry.client_required,
                 user,
             )
-            self._invalidate_mod_update_cache(model=model, mod_id=resolved_entry.id)
             return result
         self._require_local_entry_action(entry=resolved_entry, action=ModAction(action.value))
         if self._is_builtin_mod(resolved_entry):
@@ -774,7 +638,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
             raise PermissionError(f"{required_level.name.title()} access is required for this mod action.")
         node = self._remote_node_link(model.node_name)
         result = await self._remote_mod_mutation_async(node, model.app_name, resolved_entry.name, action, user)
-        self._invalidate_mod_update_cache(model=model, mod_id=resolved_entry.id)
         return result
 
     async def _refresh_mod_source(
@@ -876,117 +739,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         )
         return NodeModMutationResult.from_mapping(payload)
 
-    async def _check_mod_update(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        user: ModWebUser,
-        version: str | None = None,
-    ) -> NodeModUpdateCheckResult:
-        self._require_legacy_local_mod_entry(entry)
-        if model.app_scope != config.AppScopes.factorio.value:
-            raise ValueError(f"{model.app_friendly} does not support mod update checks yet.")
-        if not self._user_has_level(user, Power_Level.user):
-            raise PermissionError("User access is required to check mod updates.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}/check-update"
-                f"{'?' + urlencode({'version': version}) if version is not None else ''}"
-            ),
-            scopes=(NodeApiScope.MODS_READ,),
-            user=user,
-        )
-        result = NodeModUpdateCheckResult.from_mapping(payload)
-        if version is None:
-            self._cache_mod_update_result(model=model, entry=entry, result=result)
-        return result
-
-    async def _check_all_mod_updates(
-        self,
-        *,
-        model: ModWebPageModel,
-        entries: tuple[NodeModEntry, ...],
-        user: ModWebUser,
-        on_checking: Callable[[NodeModEntry], None] | None = None,
-    ) -> _ModWebModUpdateBatchResult:
-        update_mod_ids: set[str] = set()
-        failed_mod_ids: list[str] = []
-        update_entries = tuple(entry for entry in entries if entry.source is ModSourceKind.LOCAL)
-        for entry in update_entries:
-            if on_checking is not None:
-                on_checking(entry)
-            try:
-                result = await self._check_mod_update(model=model, entry=entry, user=user)
-            except Exception as xcp:
-                log.warning(
-                    "Bulk mod update check failed: node=%s app=%s mod=%s error=%s",
-                    model.node_name,
-                    model.app_name,
-                    entry.name,
-                    xcp,
-                )
-                failed_mod_ids.append(entry.id)
-                continue
-            if result.status is NodeModUpdateStatus.UPDATE_AVAILABLE:
-                update_mod_ids.add(entry.id)
-        return _ModWebModUpdateBatchResult(
-            checked_mod_count=len(update_entries),
-            update_mod_ids=frozenset(update_mod_ids),
-            failed_mod_ids=tuple(failed_mod_ids),
-        )
-
-    async def _mod_versions(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        user: ModWebUser,
-    ) -> NodeModPortalVersionList:
-        self._require_legacy_local_mod_entry(entry)
-        if model.app_scope != config.AppScopes.factorio.value:
-            raise ValueError(f"{model.app_friendly} does not support mod version discovery yet.")
-        if not self._user_has_level(user, Power_Level.user):
-            raise PermissionError("User access is required to inspect mod versions.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}/versions",
-            scopes=(NodeApiScope.MODS_READ,),
-            user=user,
-        )
-        return NodeModPortalVersionList.from_mapping(payload)
-
-    async def _update_mod(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        user: ModWebUser,
-        version: str | None = None,
-    ) -> NodeModUploadBatchResult:
-        self._require_legacy_local_mod_entry(entry)
-        if model.app_scope != config.AppScopes.factorio.value:
-            raise ValueError(f"{model.app_friendly} does not support mod updates yet.")
-        if entry.placement is not ModPlacement.SERVER_ENABLED:
-            raise ValueError(f"Only enabled mods can be updated: {entry.friendly}.")
-        if not self._user_has_level(user, Power_Level.user):
-            raise PermissionError("User access is required to update mods.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}/update",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"version": version},
-        )
-        result = NodeModUploadBatchResult.from_mapping(payload)
-        self._invalidate_mod_update_cache(model=model, mod_id=entry.id)
-        return result
-
     async def _update_mod_properties(
         self,
         *,
@@ -1025,7 +777,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
             },
         )
         result = NodeModMutationResult.from_mapping(payload)
-        self._invalidate_mod_update_cache(model=model, mod_id=entry.id)
         return result
 
     async def _update_mod_notes(
@@ -1461,7 +1212,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         app_friendly: str,
         model: ModWebPageModel,
         user: ModWebUser,
-        has_update: bool = False,
     ) -> Checkbox | None:
         row_classes = ["mod-row", "w-full"]
         if entry.download_is_policy_blocked:
@@ -1508,8 +1258,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 if not show_source_page_link:
                     ui.label(entry.source.label).classes("mod-pill")
                 ui.label(entry.size_text).classes("mod-pill size")
-                if has_update:
-                    ui.label("Update").classes("mod-pill size update")
                 if entry.placement is ModPlacement.CLIENT_ONLY:
                     ui.label(entry.placement.label).classes("mod-pill")
                 if entry.client_pack.policy is not ClientPackPolicy.REQUIRED:

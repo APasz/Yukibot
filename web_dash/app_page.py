@@ -29,9 +29,6 @@ from .constants import (
     _APP_SECTION_QUERY_PARAM,
     log,
 )
-from .mod_page_context import (
-    ModDependencySelectionSummary as _ModWebDependencySelectionSummary,
-)
 from .nicegui_protocols import (
     AsyncRefresh,
     ModWebUi,
@@ -47,14 +44,12 @@ from .runtime_imports import (
     Button,
     Callable,
     Card,
-    Checkbox,
     ClientPackKubeJsScript,
     ClientPackPolicy,
     Html,
     Input,
     Label,
     LiteralString,
-    Mapping,
     ModPlacement,
     ModType,
     ModWebUser,
@@ -64,8 +59,6 @@ from .runtime_imports import (
     NodeAppStateStreamEvent,
     NodeAppTransitionState,
     NodeConsoleActionList,
-    NodeModDependencyEntry,
-    NodeModDependencyResolutionResult,
     NodeModEntry,
     NodeModMutationAction,
     NodeModSourceStatus,
@@ -235,7 +228,6 @@ class ModWebAppPageMixin(
         ui: ModWebUi,
         model: ModWebPageModel,
         user: ModWebUser,
-        mod_update_check_badge: Label | None = None,
     ) -> None:
         """Render the mods feature supplied by the Portal composition root."""
         raise NotImplementedError
@@ -1173,50 +1165,6 @@ class ModWebAppPageMixin(
         )
 
     @staticmethod
-    def _mod_dependency_entries_by_id(
-        resolution: NodeModDependencyResolutionResult,
-    ) -> dict[str, NodeModDependencyEntry]:
-        return {entry.mod_id: entry for entry in resolution.dependencies}
-
-    @staticmethod
-    def _mod_dependency_selected_ids(
-        *,
-        resolution: NodeModDependencyResolutionResult,
-        dependency_checkboxes: Mapping[str, Checkbox],
-    ) -> tuple[str, ...]:
-        selected_ids: list[str] = [resolution.root_mod_id]
-        for entry in resolution.dependencies:
-            if entry.is_root:
-                continue
-            checkbox = dependency_checkboxes.get(entry.mod_id)
-            if checkbox is not None and bool(_value_as_object(checkbox)):
-                selected_ids.append(entry.mod_id)
-        return tuple(selected_ids)
-
-    @staticmethod
-    def _mod_dependency_selection_summary(
-        *,
-        resolution: NodeModDependencyResolutionResult,
-        dependency_checkboxes: Mapping[str, Checkbox],
-    ) -> _ModWebDependencySelectionSummary:
-        dependency_entries = tuple(entry for entry in resolution.dependencies if not entry.is_root)
-        selected_count = sum(
-            1
-            for entry in dependency_entries
-            if (
-                bool(_value_as_object(checkbox))
-                if (checkbox := dependency_checkboxes.get(entry.mod_id)) is not None
-                else entry.selected_by_default and not entry.installed
-            )
-        )
-        installed_count = sum(1 for entry in dependency_entries if entry.installed)
-        return _ModWebDependencySelectionSummary(
-            dependency_count=len(dependency_entries),
-            selected_count=selected_count,
-            installed_count=installed_count,
-        )
-
-    @staticmethod
     def _settings_section_badges(*, model: ModWebBasePageModel) -> tuple[_ModWebBadgeSpec, ...]:
         settings: NodeSettingList | None = model.settings
         if settings is None:
@@ -1438,11 +1386,10 @@ class ModWebAppPageMixin(
             *,
             tab: ModWebAppTabDefinition,
             tab_model: ModWebBasePageModel,
-        ) -> Label | None:
+        ) -> None:
             section_actions = self._page_tab_actions(model=tab_model, user=user, tab=tab)
             is_chat = tab.builtin_kind is ModWebAppSectionKind.CHAT
             show_preview = is_chat and self._user_has_level(user, Power_Level.root)
-            mod_update_check_badge: Label | None = None
             if is_chat:
                 if tab_model.map_url is not None:
                     with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
@@ -1451,9 +1398,6 @@ class ModWebAppPageMixin(
                 with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
                     for badge in section_badges:
                         self._badge(ui=ui, text=badge.text, tone=badge.tone)
-                    if tab.builtin_kind is ModWebAppSectionKind.MODS:
-                        mod_update_check_badge = self._badge(ui=ui, text="Checking", tone="grey")
-                        self._set_element_visibility(mod_update_check_badge, visible=False)
             if section_actions or show_preview:
                 with ui.row().classes("mod-section-chrome-actions items-center justify-start gap-2 flex-wrap"):
                     for action in section_actions:
@@ -1463,7 +1407,6 @@ class ModWebAppPageMixin(
                         )
                     if show_preview:
                         self._render_app_chat_preview(ui=ui, model=tab_model, user=user)
-            return mod_update_check_badge
 
         def render_section(
             *,
@@ -1473,7 +1416,7 @@ class ModWebAppPageMixin(
             chrome = section_chrome_by_tab_id[tab.tab_id]
             chrome.clear()
             with chrome:
-                mod_update_check_badge = render_section_chrome(tab=tab, tab_model=tab_model)
+                render_section_chrome(tab=tab, tab_model=tab_model)
 
             panel = section_panel_by_tab_id[tab.tab_id]
             section_runtime_appliers.pop(tab.tab_id, None)
@@ -1485,7 +1428,6 @@ class ModWebAppPageMixin(
                     user=user,
                     tab=tab,
                     refresh_async_runtime_model=refresh_async_runtime_model,
-                    mod_update_check_badge=mod_update_check_badge,
                     on_names_saved=names_saved,
                 )
             if section_runtime_model is not None:
@@ -1596,7 +1538,6 @@ class ModWebAppPageMixin(
         user: ModWebUser,
         tab: ModWebAppTabDefinition,
         refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
-        mod_update_check_badge: Label | None = None,
         on_names_saved: Callable[[], None] | None = None,
     ) -> Callable[[ModWebBasePageModel], None] | None:
         if tab.builtin_kind is None:
@@ -1618,7 +1559,6 @@ class ModWebAppPageMixin(
                     ui=ui,
                     model=model,
                     user=user,
-                    mod_update_check_badge=mod_update_check_badge,
                 )
                 return None
             case ModWebAppSectionKind.CONFIGS:
@@ -2221,10 +2161,8 @@ class ModWebAppPageMixin(
         open_modlist: Callable[[], None] | None = None,
         open_client_pack_config: Callable[[], None] | None = None,
         find_metadata: Callable[[], None] | None = None,
-        check_all_updates: Callable[[], Awaitable[None]] | None = None,
         cancel_metadata: Callable[[], None] | None = None,
         upload_mod: Callable[[], object] | None = None,
-        add_mod_link: Callable[[], object] | None = None,
         show_search: bool = False,
         search_query: str = "",
         on_search: Callable[[ModWebValueContainer], None] | None = None,
@@ -2233,7 +2171,6 @@ class ModWebAppPageMixin(
         on_sort: Callable[[ModWebValueContainer], None] | None = None,
     ) -> _ModWebModToolbarBindings:
         can_upload_mod: bool = upload_mod is not None and self._user_has_level(user, Power_Level.user)
-        can_add_mod_link: bool = add_mod_link is not None and self._user_has_level(user, Power_Level.user)
         mod_actions = cast(_ModActionAvailability, cast(object, self))
         can_delete_mods: bool = any(
             NodeModMutationAction.DELETE in mod_actions._available_mod_actions(user=user, entry=entry)
@@ -2242,7 +2179,6 @@ class ModWebAppPageMixin(
         show_bulk_mod_actions: bool = bool(model.mods.mods)
         if (
             not can_upload_mod
-            and not can_add_mod_link
             and not show_bulk_mod_actions
             and not show_search
             and not show_sort
@@ -2372,19 +2308,12 @@ class ModWebAppPageMixin(
                             f"mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill{mobile_secondary_class}"
                         )
                         normal_action_buttons.append(modlist_button)
-                if can_add_mod_link:
-                    add_link_button = ui.button("Add Link", on_click=add_mod_link).classes(
-                        f"mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill{mobile_secondary_class}"
-                    )
-                    normal_action_buttons.append(add_link_button)
                 has_menu_actions = (
                     can_upload_mod
                     or start_selection is not None
                     or open_modlist is not None
-                    or can_add_mod_link
                     or open_client_pack_config is not None
                     or find_metadata is not None
-                    or check_all_updates is not None
                     or can_delete_mods
                 )
                 if has_menu_actions:
@@ -2408,11 +2337,6 @@ class ModWebAppPageMixin(
                                         "mod-chat-entry-menu-item mod-toolbar-menu-item "
                                         "mod-toolbar-menu-mobile-only"
                                     )
-                                if can_add_mod_link:
-                                    ui.menu_item("Add Link", on_click=add_mod_link).classes(
-                                        "mod-chat-entry-menu-item mod-toolbar-menu-item "
-                                        "mod-toolbar-menu-mobile-only"
-                                    )
                                 if can_upload_mod:
                                     ui.menu_item("Upload", on_click=upload_mod).classes(
                                         "mod-chat-entry-menu-item mod-toolbar-menu-item"
@@ -2423,10 +2347,6 @@ class ModWebAppPageMixin(
                                     )
                                 if find_metadata is not None:
                                     ui.menu_item("Find Metadata", on_click=find_metadata).classes(
-                                        "mod-chat-entry-menu-item mod-toolbar-menu-item"
-                                    )
-                                if check_all_updates is not None:
-                                    ui.menu_item("Check All", on_click=check_all_updates).classes(
                                         "mod-chat-entry-menu-item mod-toolbar-menu-item"
                                     )
                                 if can_delete_mods:
@@ -2456,11 +2376,6 @@ class ModWebAppPageMixin(
                                 "mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill"
                             )
                             normal_action_buttons.append(find_metadata_button)
-                        if check_all_updates is not None:
-                            check_all_button = ui.button("Check All", on_click=check_all_updates).classes(
-                                "mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill"
-                            )
-                            normal_action_buttons.append(check_all_button)
                         if can_delete_mods:
                             delete_button = ui.button("Delete", on_click=delete_selected).classes(
                                 "mod-list-button danger mod-toolbar-button mod-toolbar-button-fill"

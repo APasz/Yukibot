@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, assert_never
+from typing import Literal
 
 from modmux.models import Provider
 from nicegui.elements.button import Button
@@ -14,7 +14,6 @@ from nicegui.elements.label import Label
 from nicegui.elements.select import Select
 from nicegui.elements.textarea import Textarea
 
-import config
 from _security import Power_Level
 from apps._config import (
     ClientPackConfig,
@@ -28,7 +27,6 @@ from apps._config import (
     ModMetadataOverrides,
     ModPageDiscovery,
     ModPageLink,
-    ModPlacement,
     ModType,
     known_mod_page_provider_for_url,
     launcher_provider_label,
@@ -36,14 +34,7 @@ from apps._config import (
     normalise_mod_page_url,
 )
 from apps._launcher_metadata import has_curseforge_api_key, launcher_project_page_url
-from apps._mod_catalog import ModAction, ModSourceKind
-from apps.factorio.node_api import (
-    NodeModPortalVersionEntry,
-    NodeModPortalVersionList,
-    NodeModUpdateCheckResult,
-    NodeModUpdateDependencyAction,
-    NodeModUpdateStatus,
-)
+from apps._mod_catalog import ModAction
 from node_api.mod import (
     NodeModEntry,
     NodeModMutationAction,
@@ -114,12 +105,6 @@ class ModInfoDialog:
         self.save_properties_button: Button | None = None
         self.save_notes_button: Button | None = None
         self.notes_input: Textarea | None = None
-        self.check_update_button: Button | None = None
-        self.check_update_version_input: Input | None = None
-        self.check_update_version_select: Select | None = None
-        self.check_update_versions_button: Button | None = None
-        self.check_update_versions_status_label: Label | None = None
-        self.check_update_status_label: Label | None = None
         self.mod_page_rows: list[_ModPageEditorRow] = []
         self.mod_pages_container: Column | None = None
         self.mod_page_resolution_dialog: Dialog
@@ -149,24 +134,6 @@ class ModInfoDialog:
             if self.use_curseforge_reference_inputs
             else "Paste the exact provider file page. Leave it blank to bundle the local file."
         )
-        can_check_update: bool = (
-            self.entry.source is ModSourceKind.LOCAL
-            and self.page.model.app_scope == config.AppScopes.factorio.value
-            and self.entry.placement is ModPlacement.SERVER_ENABLED
-            and self.services._user_has_level(self.page.user, Power_Level.user)
-        )
-        cached_update_result = (
-            self.services._cached_mod_update_result(
-                model=self.page.model, entry=self.entry
-            )
-            if can_check_update
-            else None
-        )
-        self.available_update_result: NodeModUpdateCheckResult | None = (
-            self.services._actionable_mod_update_result(cached_update_result)
-        )
-        self.check_update_versions: NodeModPortalVersionList | None = None
-        self._update_check_revision = 0
         self.active_metadata_panel: Literal["overrides", "launcher"] | None = None
         self.mod_page_resolution_dialog = self.page.ui.dialog()
         self.launcher_resolution_dialog = self.page.ui.dialog()
@@ -339,100 +306,6 @@ class ModInfoDialog:
                                 self.page.ui.label(notes or "").classes(
                                     "mod-stat-value break-words whitespace-pre-wrap"
                                 )
-                    if can_check_update:
-                        with self.page.ui.column().classes(
-                            "mod-detail-item gap-2 mod-mod-details-update-check"
-                        ):
-                            self.page.ui.label("Updates").classes("mod-stat-label")
-                            with self.page.ui.row().classes(
-                                "w-full gap-2 items-center mod-mod-details-update-version-row"
-                            ):
-
-                                @self.page.ui.refreshable
-                                def check_update_version_control() -> None:
-                                    self.check_update_version_input = None
-                                    self.check_update_version_select = None
-                                    if self.check_update_versions is None:
-                                        self.check_update_version_input = (
-                                            self.page.ui.input(
-                                                "Version",
-                                                placeholder="Latest compatible",
-                                            )
-                                            .props(
-                                                "filled square dense clearable stack-label "
-                                                "hide-bottom-space color=accent"
-                                            )
-                                            .classes("grow mod-config-input")
-                                        )
-                                        self.check_update_version_input.on(
-                                            "update:model-value",
-                                            self.reset_update_check_state,
-                                        )
-                                        self.check_update_version_input.on(
-                                            "keydown.enter", self.check_update
-                                        )
-                                        return
-                                    loaded_versions = self.check_update_versions
-                                    version_options = {
-                                        "": "Latest compatible",
-                                        **{
-                                            version.version: self.mod_portal_version_option_label(
-                                                version
-                                            )
-                                            for version in loaded_versions.versions
-                                        },
-                                    }
-                                    self.check_update_version_select = (
-                                        self.page.ui.select(
-                                            version_options, value="", label="Version"
-                                        )
-                                        .props(
-                                            "filled square dense stack-label hide-bottom-space "
-                                            "color=accent options-dark"
-                                        )
-                                        .classes("grow mod-config-input")
-                                    )
-                                    self.check_update_version_select.on(
-                                        "update:model-value",
-                                        self.reset_update_check_state,
-                                    )
-
-                                self.check_update_version_control = (
-                                    check_update_version_control
-                                )
-
-                                self.check_update_version_control()
-                                self.check_update_versions_button = self.page.ui.button(
-                                    "Load Versions",
-                                    on_click=self.load_update_versions,
-                                ).classes("mod-list-button secondary shrink-0")
-                            with self.page.ui.row().classes(
-                                "w-full gap-2 items-center flex-wrap"
-                            ):
-                                self.check_update_versions_status_label = (
-                                    self.page.ui.label("").classes(
-                                        "mod-subtitle text-xs grow"
-                                    )
-                                )
-                            with self.page.ui.row().classes(
-                                "w-full gap-2 items-center flex-wrap"
-                            ):
-                                self.check_update_button = self.page.ui.button(
-                                    (
-                                        self.update_check_button_text(
-                                            cached_update_result
-                                        )
-                                        if self.available_update_result is not None
-                                        and cached_update_result is not None
-                                        else "Check Update"
-                                    ),
-                                    on_click=self.check_update,
-                                ).classes("mod-list-button secondary")
-                                self.check_update_status_label = self.page.ui.label(
-                                    self.update_check_status_text(cached_update_result)
-                                    if cached_update_result is not None
-                                    else "Not checked"
-                                ).classes("mod-subtitle text-sm grow")
                     if can_edit_properties:
                         with self.page.ui.column().classes(
                             "mod-detail-item gap-2 mod-mod-details-classification-section"
@@ -1944,194 +1817,6 @@ class ModInfoDialog:
         await self.services._run_with_loading_button(
             button=self.save_properties_button,
             action=self._save_properties,
-        )
-
-    def update_check_status_text(self, result: NodeModUpdateCheckResult) -> str:
-        blocked_dependencies = tuple(
-            dependency
-            for dependency in result.dependencies
-            if dependency.action is NodeModUpdateDependencyAction.BLOCKED
-        )
-        if blocked_dependencies:
-            details = ", ".join(
-                f"{dependency.title} ({dependency.block_reason or 'blocked'})"
-                for dependency in blocked_dependencies
-            )
-            return f"Blocked dependencies: {details}"
-        pending_dependency_count = sum(
-            1
-            for dependency in result.dependencies
-            if dependency.action
-            in {
-                NodeModUpdateDependencyAction.INSTALL,
-                NodeModUpdateDependencyAction.UPDATE,
-            }
-        )
-        dependency_suffix = (
-            ""
-            if pending_dependency_count == 0
-            else f"; includes {pending_dependency_count} required dependenc{'ies' if pending_dependency_count != 1 else 'y'}"
-        )
-        if result.status is NodeModUpdateStatus.CURRENT:
-            return f"Current: {result.latest_version}{dependency_suffix}"
-        if result.status is NodeModUpdateStatus.UNKNOWN_CURRENT:
-            return f"Latest: {result.latest_version}; local version unknown{dependency_suffix}"
-        if result.status is NodeModUpdateStatus.UPDATE_AVAILABLE:
-            return f"Update available{dependency_suffix}."
-        assert_never(result.status)
-
-    def update_check_button_text(self, result: NodeModUpdateCheckResult) -> str:
-        return f"{result.current_version or 'unknown'} -> {result.latest_version}"
-
-    def mod_portal_version_option_label(
-        self, version: NodeModPortalVersionEntry
-    ) -> str:
-        return version.version
-
-    def selected_update_version(self) -> str | None:
-        if self.check_update_version_select is not None:
-            selected_version = _value_as_text(self.check_update_version_select).strip()
-            return selected_version or None
-        if self.check_update_version_input is None:
-            return None
-        version = _value_as_text(self.check_update_version_input).strip()
-        return version or None
-
-    def reset_update_check_state(self, _event: object | None = None) -> None:
-        self._update_check_revision += 1
-        self.available_update_result = None
-        if self.check_update_button is not None:
-            self.check_update_button.set_text("Check Update")
-        if self.check_update_status_label is not None:
-            self.check_update_status_label.set_text("Not checked")
-
-    async def _load_update_versions(self) -> None:
-        if self.check_update_versions_status_label is None:
-            raise RuntimeError("Mod update versions status label was not rendered.")
-        self.reset_update_check_state()
-        revision = self._update_check_revision
-        try:
-            loaded_versions = await self.services._mod_versions(
-                model=self.page.model,
-                entry=self.entry,
-                user=self.page.user,
-            )
-        except Exception as xcp:
-            if revision != self._update_check_revision or self.dialog.is_deleted:
-                return
-            self.check_update_versions = None
-            self.check_update_versions_status_label.set_text("Version lookup failed.")
-            self.page.ui.notify(
-                f"Mod version lookup failed: {xcp}", type="negative", multi_line=True
-            )
-            self.check_update_version_control.refresh()
-            return
-        if revision != self._update_check_revision or self.dialog.is_deleted:
-            return
-        self.check_update_versions = loaded_versions
-        self.reset_update_check_state()
-        self.check_update_versions_status_label.set_text(
-            f"{len(loaded_versions.versions)} compatible version"
-            f"{'s' if len(loaded_versions.versions) != 1 else ''}."
-        )
-        self.check_update_version_control.refresh()
-
-    async def load_update_versions(self) -> None:
-        if self.check_update_versions_button is None:
-            raise RuntimeError("Mod update versions button was not rendered.")
-        await self.services._run_with_loading_button(
-            button=self.check_update_versions_button,
-            action=self._load_update_versions,
-        )
-
-    async def _run_update_check(self) -> None:
-        if self.check_update_status_label is None:
-            raise RuntimeError("Update status label was not rendered.")
-        if self.check_update_button is None:
-            raise RuntimeError("Check Update button was not rendered.")
-        self._update_check_revision += 1
-        revision = self._update_check_revision
-        try:
-            result = await self.services._check_mod_update(
-                model=self.page.model,
-                entry=self.entry,
-                user=self.page.user,
-                version=self.selected_update_version(),
-            )
-        except Exception as xcp:
-            if revision != self._update_check_revision or self.dialog.is_deleted:
-                return
-            log.warning(
-                "Mod update check failed: node=%s app=%s mod=%s error=%s",
-                self.page.model.node_name,
-                self.page.model.app_name,
-                self.entry.name,
-                xcp,
-            )
-            self.available_update_result = None
-            self.check_update_button.set_text("Check Update")
-            self.check_update_status_label.set_text("Update check failed.")
-            self.page.ui.notify(f"Mod update check failed: {xcp}", type="negative")
-            return
-        if revision != self._update_check_revision or self.dialog.is_deleted:
-            return
-        self.available_update_result = self.services._actionable_mod_update_result(
-            result
-        )
-        self.check_update_button.set_text(
-            self.update_check_button_text(result)
-            if self.available_update_result is not None
-            else "Check Update"
-        )
-        self.check_update_status_label.set_text(self.update_check_status_text(result))
-        has_dependency_work = any(
-            dependency.action
-            in {
-                NodeModUpdateDependencyAction.BLOCKED,
-                NodeModUpdateDependencyAction.INSTALL,
-                NodeModUpdateDependencyAction.UPDATE,
-            }
-            for dependency in result.dependencies
-        )
-        notify_type: Literal["positive", "warning"] = (
-            "warning"
-            if result.status is NodeModUpdateStatus.UPDATE_AVAILABLE
-            or has_dependency_work
-            else "positive"
-        )
-        self.page.ui.notify(result.message, type=notify_type)
-
-    async def _run_mod_update(self) -> None:
-        try:
-            result = await self.services._update_mod(
-                model=self.page.model,
-                entry=self.entry,
-                user=self.page.user,
-                version=self.selected_update_version(),
-            )
-        except Exception as xcp:
-            log.warning(
-                "Mod update failed: node=%s app=%s mod=%s error=%s",
-                self.page.model.node_name,
-                self.page.model.app_name,
-                self.entry.name,
-                xcp,
-            )
-            self.page.ui.notify(f"Mod update failed: {xcp}", type="negative")
-            return
-        self.available_update_result = None
-        self.dialog.close()
-        self.page.ui.notify(result.message, type="positive")
-        self.services._guarded_reload(ui=self.page.ui)
-
-    async def check_update(self) -> None:
-        if self.check_update_button is None:
-            raise RuntimeError("Check Update button was not rendered.")
-        await self.services._run_with_loading_button(
-            button=self.check_update_button,
-            action=self._run_mod_update
-            if self.available_update_result is not None
-            else self._run_update_check,
         )
 
     async def run_mod_action(self, action: NodeModMutationAction) -> None:

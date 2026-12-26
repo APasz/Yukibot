@@ -1,6 +1,7 @@
 """The same reviewed selection must reach the filesystem through the Mods API."""
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -73,7 +74,7 @@ def local_workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
     return api, manager, acl
 
 
-def _node_workspace(app: App) -> tuple[FastAPI, Mock]:
+def _node_workspace(app: App, *, actor: Callable[[], int] = lambda: 42) -> tuple[FastAPI, Mock]:
     acl = Mock(perm_check=AsyncMock())
     acl.level_of.return_value = Power_Level.sudo
     service = NodeModService(
@@ -82,7 +83,6 @@ def _node_workspace(app: App) -> tuple[FastAPI, Mock]:
         build_runtime_summary=AsyncMock(),
         invalidate_client_pack_content=Mock(),
         invalidate_mod_inventory=lambda name: service.invalidate_inventory(name),
-        upload_mod_paths=AsyncMock(),
     )
     packs = NodeClientPackService(
         node_name=lambda: "test",
@@ -94,13 +94,13 @@ def _node_workspace(app: App) -> tuple[FastAPI, Mock]:
     app.set_instance_config_change_handler(lambda _: None)
 
     async def check_level(_context: object, level: Power_Level) -> None:
-        if acl.level_of(42) < level:
+        if acl.level_of(actor()) < level:
             raise HTTPException(403, "Insufficient permissions.")
 
     auth = Mock(require_actor_level=check_level)
     auth.require_access.return_value.grant = None
     auth.require_access.return_value.web_user = USER
-    auth.require_actor.return_value.require_actor_user_id.return_value = 42
+    auth.require_actor.return_value.require_actor_user_id.side_effect = actor
     api = FastAPI()
     register_mod_routes(
         api,

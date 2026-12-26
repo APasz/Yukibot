@@ -159,6 +159,7 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         *,
         method: Literal["POST", "PUT"] = "POST",
         level: Power_Level = Power_Level.user,
+        read_only: bool = False,
     ) -> T:
         user, node = await self.workspace_access(request, node_name, level=level)
         with node_request():
@@ -167,7 +168,7 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
                 app_name=app_name,
                 user=user,
                 path=_path(app_name, suffix),
-                scopes=(NodeApiScope.MODS_WRITE,),
+                scopes=(NodeApiScope.MODS_READ if read_only else NodeApiScope.MODS_WRITE,),
                 method=method,
                 passthrough_errors=True,
                 json_payload=payload.model_dump(mode="json", exclude_unset=True) if payload else None,

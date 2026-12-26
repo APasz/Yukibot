@@ -1,6 +1,4 @@
 import asyncio
-import contextlib
-import hashlib
 import json
 import logging
 import os
@@ -12,18 +10,17 @@ import subprocess
 import tempfile
 import threading
 import zipfile
-from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
+from codecs import utf_8_decode
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from itertools import chain
-from pathlib import Path, PurePosixPath
-from re import Match, Pattern
+from pathlib import Path
+from re import Pattern
+from types import MappingProxyType
 from typing import ClassVar, Generic, TypeAlias, TypeVar, assert_never, cast, overload
-from urllib.parse import quote, urlencode, urlsplit
 
-import aiohttp
 import hikari
-import httpx
 from modmux import Muxer, parse_url
 from modmux.models import ModID, Provider
 from modmux.modmux_errors import ModMuxError
@@ -39,12 +36,11 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import File_Utils, atomic_write_bytes
+from _file import File_Utils, FileStamp, atomic_write_bytes, optional_file_stamp
 from _security import Power_Level, _owner_group
 from apps._logs import LogPattern
 from apps._app import (
     AM_Receiver,
-    App,
     AppActivityProvider,
     AppActivityProviderMetadata,
     AppPortClaim,
@@ -71,8 +67,10 @@ from apps._generation_models import normalise_factorio_map_exchange_string
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import AppInstallInput, FACTORIO_DEFAULT_SAVE_FILE
 from apps._mod import Mod, humanise_mod_identifier
+from apps._mod_models import factorio_mod_url
 from apps._platform import AppPlatform
-from apps._rcon import RconClient
+from apps._rcon import RconClient, rcon_password
+from apps._rcon_app import RconApp
 from apps._registry import AppRegistration
 from apps._release_cache import ReleaseCache
 from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describe_app_save_path
@@ -152,9 +150,10 @@ _FACTORIO_TEMPORARY_SAVE_WARNING = (
     "Download it before starting the server. Latest Save skips temporary files."
 )
 _FACTORIO_INFO_JSON_NAME = "info.json"
-_FACTORIO_MOD_LIST = "mod-list.json"
+_FACTORIO_MOD_METADATA_MAX_BYTES = 1_048_576
+FACTORIO_MOD_LIST = "mod-list.json"
 _FACTORIO_MOD_SETTINGS_FILENAME = "mod-settings.dat"
-_FACTORIO_IGNORED_MOD_FILES = frozenset({_FACTORIO_MOD_LIST, _FACTORIO_MOD_SETTINGS_FILENAME})
+_FACTORIO_IGNORED_MOD_FILES = frozenset({FACTORIO_MOD_LIST, _FACTORIO_MOD_SETTINGS_FILENAME})
 _FACTORIO_MOD_VERSION_RE: Pattern[str] = re.compile(
     r"_(?P<version>v?\d+(?:\.\d+)+(?:[-+._][A-Za-z0-9]+)*)$",
     re.IGNORECASE,
@@ -165,11 +164,6 @@ def _factorio_game_port(join_port: int | None) -> int:
     return _FACTORIO_DEFAULT_GAME_PORT if join_port is None else join_port
 
 
-_FACTORIO_MOD_PORTAL_HOST = "mods.factorio.com"
-_FACTORIO_MOD_PORTAL_BASE_URL = f"https://{_FACTORIO_MOD_PORTAL_HOST}"
-_FACTORIO_MOD_PORTAL_TIMEOUT = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
-_FACTORIO_MOD_PORTAL_ID_RE: Pattern[str] = re.compile(r"^[A-Za-z0-9_-]+$")
-_FACTORIO_MOD_DEPENDENCY_RE: Pattern[str] = re.compile(r"^(?P<mod_id>[A-Za-z0-9_-]+)(?=\s|[<>=!~]|$)")
 FACTORIO_GENERATION_ACCESS_LEVEL = Power_Level.sudo
 _FACTORIO_CONFIG_FILENAMES: tuple[str, ...] = (
     "server-settings.json",
@@ -178,8 +172,12 @@ _FACTORIO_CONFIG_FILENAMES: tuple[str, ...] = (
 )
 _FACTORIO_STOP_SAVE_GRACE_SECONDS = 1.0
 _FACTORIO_GRACEFUL_STOP_TIMEOUT_SECONDS = 30.0
-_FACTORIO_RESEARCH_FINISHED_RE: Pattern[str] = re.compile(r"\[RESEARCH FINISHED\]\s+(?P<research>.+)$", re.IGNORECASE)
-_FACTORIO_YUKI_BRIDGE_EVENT_RE: Pattern[str] = re.compile(r"\[Yuki\]\s+(?P<payload>\{.+\})\s*$")
+# Only the first log tag identifies a record. Chat and bridge JSON can contain any of these tags.
+_LOG_PREFIX = r"^[^\[{\r\n]*"
+_FACTORIO_CHAT_RE = re.compile(_LOG_PREFIX + r"\[CHAT\] (.*?): (.+)", re.IGNORECASE)
+_FACTORIO_DEATH_RE = re.compile(_LOG_PREFIX + r"\[DIED\]\s+(\w+):(\S+)\s+(.+)", re.IGNORECASE)
+_FACTORIO_RESEARCH_FINISHED_RE = re.compile(_LOG_PREFIX + r"\[RESEARCH FINISHED\]\s+(?P<research>.+)$", re.IGNORECASE)
+_FACTORIO_YUKI_BRIDGE_EVENT_RE = re.compile(_LOG_PREFIX + r"\[Yuki\]\s+(?P<payload>\{.+\})\s*$")
 _FACTORIO_ERROR_RE: Pattern[str] = re.compile(r"^\s*\d+\.\d+\s+Error\s+(?P<source>\S+:\d+):\s+(?P<message>.+)$")
 _FACTORIO_MAP_AGE_PART_RE: Pattern[str] = re.compile(
     r"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
@@ -198,13 +196,18 @@ _FACTORIO_COMMAND_FAILURE_RE: Pattern[str] = re.compile(
     r"\b(?:unknown command|cannot execute command|unknown option|failed|error|usage)\b",
     re.IGNORECASE,
 )
-_FACTORIO_PLAYER_JOIN_EVENT_NAME = "PlayerJoinGame"
+_FACTORIO_PLAYER_JOIN_EVENT_NAME = "playerjoingame"
 _FACTORIO_PLAYER_EVENT_NAME_RE: Pattern[str] = re.compile(
-    rf"\b{_FACTORIO_PLAYER_JOIN_EVENT_NAME}\b",
+    _LOG_PREFIX + rf"\[?\b{_FACTORIO_PLAYER_JOIN_EVENT_NAME}\b",
     re.IGNORECASE,
 )
 _FACTORIO_YUKI_BRIDGE_MOD_ID = "yuki-bridge"
 _FACTORIO_YUKI_BRIDGE_EVENTS_PATH = Path("script-output") / "yuki" / "events.ndjson"
+_BRIDGE_EXCHANGE_VERSION = (1, 3, 0)
+_BRIDGE_STARTUP_TIMEOUT_SECONDS = 5.0
+_BRIDGE_ACTIVITY_FORCE = "player"
+_BRIDGE_SPEAKER_BYTES = 64
+_BRIDGE_MESSAGE_BYTES = 500
 _FACTORIO_LINE_MATCHER = Callable[[str], Awaitable[None]]
 _FactorioSettingValue = TypeVar("_FactorioSettingValue", str, bool, int)
 FactorioRconCommand: TypeAlias = str | dict[str, str]
@@ -233,74 +236,23 @@ class FactorioModMetadata:
     title: str | None = None
     homepage: str | None = None
     description: str | None = None
+    dependencies: tuple[str, ...] = ()
+    factorio_version: str | None = None
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object], *, label: str) -> "FactorioModMetadata":
+        dependencies = payload.get("dependencies", [])
+        if not isinstance(dependencies, list) or not all(isinstance(item, str) for item in cast(list[object], dependencies)):
+            raise ValueError(f"{label} dependencies must be an array of strings.")
         return cls(
+            dependencies=tuple(cast(list[str], dependencies)),
+            factorio_version=_optional_factorio_metadata_text(payload, "factorio_version", label=label),
             name=_optional_factorio_metadata_text(payload, "name", label=label),
             version=_optional_factorio_metadata_text(payload, "version", label=label),
             title=_optional_factorio_metadata_text(payload, "title", label=label),
             homepage=_optional_factorio_metadata_text(payload, "homepage", label=label),
             description=_optional_factorio_metadata_text(payload, "description", label=label),
         )
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioModPortalCredentials:
-    username: str
-    token: str
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioVanillaMod:
-    name: str
-    title: str
-    version: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioModPortalRelease:
-    download_url: str
-    file_name: str
-    version: str
-    sha1: str
-    released_at: str | None
-    factorio_version: str | None
-    dependencies: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioModPortalReleaseOption:
-    version: str
-    file_name: str
-    released_at: str | None
-    factorio_version: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioModPortalDownload:
-    mod_id: str
-    page_url: str
-    file_name: str
-    version: str
-    archive_path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioModPortalCandidate:
-    mod_id: str
-    title: str
-    page_url: str
-    file_name: str
-    version: str
-    required_by: tuple[str, ...]
-    dependency_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class FactorioModPortalResolution:
-    requested_mod_id: str
-    candidates: tuple[FactorioModPortalCandidate, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,26 +399,6 @@ def factorio_mod_settings_path(directory: Path) -> Path:
     return directory.absolute() / "mods" / _FACTORIO_MOD_SETTINGS_FILENAME
 
 
-def factorio_vanilla_mods(data_dir: Path) -> Mapping[str, FactorioVanillaMod]:
-    if not data_dir.exists():
-        return {}
-    if not data_dir.is_dir():
-        raise ValueError(f"Factorio data path is not a directory: {data_dir}")
-    mods: dict[str, FactorioVanillaMod] = {}
-    for info_path in sorted(data_dir.glob("*/info.json")):
-        payload = _load_json_object(info_path.read_text(config.STR_ENCODE), label=f"{info_path} metadata")
-        raw_name = payload.get("name")
-        if not isinstance(raw_name, str) or not _FACTORIO_MOD_PORTAL_ID_RE.fullmatch(raw_name.strip()):
-            raise ValueError(f"Factorio vanilla mod metadata name is invalid: {info_path}")
-        name = raw_name.strip()
-        raw_title = payload.get("title")
-        title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else name
-        raw_version = payload.get("version")
-        version = raw_version.strip() if isinstance(raw_version, str) and raw_version.strip() else None
-        mods[name] = FactorioVanillaMod(name=name, title=title, version=version)
-    return mods
-
-
 def factorio_config_path(directory: Path, filename: str) -> Path:
     if filename not in _FACTORIO_CONFIG_FILENAMES:
         raise ValueError(f"Unsupported Factorio config filename: {filename}")
@@ -495,477 +427,70 @@ def ensure_factorio_config_files(directory: Path) -> tuple[Path, ...]:
     return tuple(copied)
 
 
-def factorio_mod_portal_credentials_from_server_settings(settings_path: Path) -> FactorioModPortalCredentials:
-    settings = _load_json_object(settings_path.read_text(config.STR_ENCODE), label="Factorio server settings")
-    raw_username = settings.get("username")
-    raw_token = settings.get("token")
-    if not isinstance(raw_username, str) or not isinstance(raw_token, str):
-        raise ValueError("Factorio server settings username and token are required to download mods.")
-    username = raw_username.strip()
-    token = raw_token.strip()
-    if not username or not token:
-        raise ValueError("Factorio server settings username and token are required to download mods.")
-    return FactorioModPortalCredentials(username=username, token=token)
-
-
-def parse_factorio_mod_portal_url(raw_url: str) -> str:
-    url = raw_url.strip()
-    if not url:
-        raise ValueError("Factorio mod portal URL must not be empty.")
-    parsed = urlsplit(url)
-    if parsed.scheme.casefold() != "https" or (parsed.hostname or "").casefold() != _FACTORIO_MOD_PORTAL_HOST:
-        raise ValueError("Factorio mod links must use https://mods.factorio.com/mod/{name}.")
-    path_parts = tuple(part for part in parsed.path.split("/") if part)
-    if len(path_parts) < 2 or path_parts[0] != "mod":
-        raise ValueError("Factorio mod links must use https://mods.factorio.com/mod/{name}.")
-    mod_id = path_parts[1]
-    if not _FACTORIO_MOD_PORTAL_ID_RE.fullmatch(mod_id):
-        raise ValueError(f"Factorio mod ID is invalid: {mod_id!r}")
-    return mod_id
-
-
-def _normalise_factorio_mod_portal_path(raw_path: object, *, field_name: str) -> str:
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raise ValueError(f"Factorio mod portal release {field_name} is invalid.")
-    path = raw_path.strip()
-    parsed = urlsplit(path)
-    if parsed.scheme or parsed.netloc or not path.startswith("/"):
-        raise ValueError(f"Factorio mod portal release {field_name} must be a relative absolute path.")
-    pure_path = PurePosixPath(parsed.path)
-    if pure_path.is_absolute() and ".." not in pure_path.parts:
-        return path
-    raise ValueError(f"Factorio mod portal release {field_name} is invalid.")
-
-
-def _normalise_factorio_mod_portal_file_name(raw_name: object) -> str:
-    if not isinstance(raw_name, str) or not raw_name.strip():
-        raise ValueError("Factorio mod portal release file_name is invalid.")
-    file_name = raw_name.strip()
-    if PurePosixPath(file_name).name != file_name or file_name in {".", ".."}:
-        raise ValueError("Factorio mod portal release file_name must be a single file name.")
-    if not file_name.endswith(".zip"):
-        raise ValueError("Factorio mod portal release file_name must be a zip archive.")
-    return file_name
-
-
-def _normalise_factorio_mod_portal_sha1(raw_sha1: object) -> str:
-    if not isinstance(raw_sha1, str):
-        raise ValueError("Factorio mod portal release sha1 is invalid.")
-    sha1 = raw_sha1.strip().casefold()
-    if len(sha1) != 40 or any(character not in "0123456789abcdef" for character in sha1):
-        raise ValueError("Factorio mod portal release sha1 must be a 40-character hexadecimal digest.")
-    return sha1
-
-
-def _factorio_required_dependency_mod_id(raw_dependency: object) -> str | None:
-    if not isinstance(raw_dependency, str):
-        raise ValueError("Factorio mod portal release dependency is invalid.")
-    dependency = raw_dependency.strip()
-    if not dependency:
-        return None
-    if dependency.startswith(("?", "+", "!", "(?)")):
-        return None
-    if dependency.startswith("~"):
-        dependency = dependency.removeprefix("~").strip()
-    match = _FACTORIO_MOD_DEPENDENCY_RE.match(dependency)
-    if match is None:
-        raise ValueError(f"Factorio mod portal release dependency is invalid: {raw_dependency!r}")
-    mod_id = match.group("mod_id")
-    if mod_id == "base":
-        return None
-    return mod_id
-
-
-def _factorio_required_dependencies(info_json: Mapping[str, object]) -> tuple[str, ...]:
-    raw_dependencies = info_json.get("dependencies")
-    if raw_dependencies is None:
-        return ()
-    if not isinstance(raw_dependencies, list):
-        raise ValueError("Factorio mod portal release dependencies are invalid.")
-    dependencies: list[str] = []
-    seen: set[str] = set()
-    for raw_dependency in cast(list[object], raw_dependencies):
-        mod_id = _factorio_required_dependency_mod_id(raw_dependency)
-        if mod_id is None or mod_id in seen:
-            continue
-        seen.add(mod_id)
-        dependencies.append(mod_id)
-    return tuple(dependencies)
-
-
-def _factorio_mod_portal_release_from_mapping(payload: object) -> FactorioModPortalRelease:
-    release = _json_object(payload, label="Factorio mod portal release")
-    raw_version = release.get("version")
-    if not isinstance(raw_version, str) or not raw_version.strip():
-        raise ValueError("Factorio mod portal release version is invalid.")
-    info_json = _json_object(release.get("info_json", {}), label="Factorio mod portal release info_json")
-    raw_factorio_version = info_json.get("factorio_version")
-    if raw_factorio_version is not None and not isinstance(raw_factorio_version, str):
-        raise ValueError("Factorio mod portal release info_json factorio_version is invalid.")
-    raw_released_at = release.get("released_at")
-    if raw_released_at is not None and not isinstance(raw_released_at, str):
-        raise ValueError("Factorio mod portal release released_at is invalid.")
-    return FactorioModPortalRelease(
-        download_url=_normalise_factorio_mod_portal_path(release.get("download_url"), field_name="download_url"),
-        file_name=_normalise_factorio_mod_portal_file_name(release.get("file_name")),
-        version=raw_version.strip(),
-        sha1=_normalise_factorio_mod_portal_sha1(release.get("sha1")),
-        released_at=raw_released_at.strip() if isinstance(raw_released_at, str) and raw_released_at.strip() else None,
-        factorio_version=(
-            raw_factorio_version.strip()
-            if isinstance(raw_factorio_version, str) and raw_factorio_version.strip()
-            else None
-        ),
-        dependencies=_factorio_required_dependencies(info_json),
-    )
-
-
-def _factorio_mod_portal_releases(payload: Mapping[str, object]) -> tuple[FactorioModPortalRelease, ...]:
-    raw_releases = payload.get("releases")
-    if not isinstance(raw_releases, list):
-        raise ValueError("Factorio mod portal response releases are invalid.")
-    releases = tuple(_factorio_mod_portal_release_from_mapping(item) for item in cast(list[object], raw_releases))
-    if not releases:
-        raise ValueError("Factorio mod portal response contains no releases.")
-    return releases
-
-
-def _factorio_mod_release_matches_game_version(
-    release: FactorioModPortalRelease,
-    factorio_version: AppVersion | None,
-) -> bool:
-    if (
-        factorio_version is None
-        or factorio_version.main is None
-        or release.factorio_version is None
-    ):
-        return True
-    installed_parts = factorio_version.main.split(".")
-    if len(installed_parts) < 2:
-        return True
-    return release.factorio_version == ".".join(installed_parts[:2])
-
-
-def _select_factorio_mod_portal_release(
-    releases: Iterable[FactorioModPortalRelease],
-    *,
-    factorio_version: AppVersion | None,
-    requested_version: str | None = None,
-) -> FactorioModPortalRelease:
-    release_list = tuple(releases)
-    requested = requested_version.strip() if requested_version is not None else ""
-    if requested:
-        matching = tuple(release for release in release_list if release.version == requested)
-        if not matching:
-            raise ValueError(f"Factorio mod portal release version was not found: {requested}.")
-        compatible_matching = tuple(
-            release for release in matching if _factorio_mod_release_matches_game_version(release, factorio_version)
-        )
-        if not compatible_matching:
-            raise ValueError(
-                f"Factorio mod portal release {requested} is not compatible with this Factorio version."
-            )
-        return max(compatible_matching, key=lambda release: release.released_at or "")
-    compatible = tuple(
-        release for release in release_list if _factorio_mod_release_matches_game_version(release, factorio_version)
-    )
-    candidates = compatible or release_list
-    return max(candidates, key=lambda release: release.released_at or "")
-
-
-def _factorio_mod_download_url(release: FactorioModPortalRelease, credentials: FactorioModPortalCredentials) -> str:
-    query = urlencode({"username": credentials.username, "token": credentials.token})
-    separator = "&" if "?" in release.download_url else "?"
-    return f"{_FACTORIO_MOD_PORTAL_BASE_URL}{release.download_url}{separator}{query}"
-
-
-@contextlib.asynccontextmanager
-async def _factorio_mod_portal_muxer() -> AsyncGenerator[Muxer]:
-    """Create the ModMux client used for public Factorio mod portal metadata."""
-    async with httpx.AsyncClient(timeout=_FACTORIO_MOD_PORTAL_TIMEOUT) as http:
-        async with Muxer(http=http) as muxer:
-            yield muxer
-
-
-async def _factorio_mod_portal_metadata(muxer: Muxer, mod_id: str) -> Mapping[str, object]:
-    """Fetch complete Factorio portal metadata through ModMux.
-
-    ModMux normalises the latest release, while this workflow needs the raw
-    release list to select an archive for the server's Factorio version.
-    """
-    try:
-        mod = await muxer.get_mod(Provider.WUBE, ModID(provider=Provider.WUBE, id=mod_id))
-    except ModMuxError as xcp:
-        raise RuntimeError(f"Factorio mod portal metadata fetch failed for {mod_id}: {xcp}") from xcp
-    payload = _json_object(mod.raw, label="Factorio mod portal response")
-    portal_mod_name = payload.get("name")
-    if portal_mod_name != mod_id:
-        raise ValueError("Factorio mod portal response did not match the requested mod.")
-    return payload
-
-
-def _factorio_mod_portal_candidate(
-    *,
-    payload: Mapping[str, object],
-    release: FactorioModPortalRelease,
-    required_by: Iterable[str],
-) -> FactorioModPortalCandidate:
-    raw_mod_id = payload.get("name")
-    if not isinstance(raw_mod_id, str) or not raw_mod_id.strip():
-        raise ValueError("Factorio mod portal response name is invalid.")
-    mod_id = raw_mod_id.strip()
-    raw_title = payload.get("title")
-    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else mod_id
-    return FactorioModPortalCandidate(
-        mod_id=mod_id,
-        title=title,
-        page_url=f"{_FACTORIO_MOD_PORTAL_BASE_URL}/mod/{quote(mod_id, safe='')}",
-        file_name=release.file_name,
-        version=release.version,
-        required_by=tuple(required_by),
-        dependency_ids=release.dependencies,
-    )
-
-
-async def _resolve_factorio_mod_portal_candidates_with_muxer(
-    *,
-    muxer: Muxer,
-    requested_mod_id: str,
-    factorio_version: AppVersion | None,
-    requested_mod_version: str | None,
-) -> tuple[FactorioModPortalResolution, dict[str, FactorioModPortalRelease]]:
-    pending: deque[str] = deque([requested_mod_id])
-    seen: set[str] = set()
-    ordered_ids: list[str] = []
-    payloads: dict[str, Mapping[str, object]] = {}
-    releases: dict[str, FactorioModPortalRelease] = {}
-    required_by_ids: dict[str, set[str]] = {requested_mod_id: set()}
-
-    while pending:
-        mod_id = pending.popleft()
-        if mod_id in seen:
-            continue
-        seen.add(mod_id)
-        payload = await _factorio_mod_portal_metadata(muxer, mod_id)
-        release = _select_factorio_mod_portal_release(
-            _factorio_mod_portal_releases(payload),
-            factorio_version=factorio_version,
-            requested_version=requested_mod_version if mod_id == requested_mod_id else None,
-        )
-        ordered_ids.append(mod_id)
-        payloads[mod_id] = payload
-        releases[mod_id] = release
-        for dependency_id in release.dependencies:
-            required_by_ids.setdefault(dependency_id, set()).add(mod_id)
-            if dependency_id not in seen:
-                pending.append(dependency_id)
-
-    candidates = tuple(
-        _factorio_mod_portal_candidate(
-            payload=payloads[mod_id],
-            release=releases[mod_id],
-            required_by=tuple(sorted(required_by_ids.get(mod_id, set()))),
-        )
-        for mod_id in ordered_ids
-    )
-
-    return FactorioModPortalResolution(requested_mod_id=requested_mod_id, candidates=candidates), releases
-
-
-async def resolve_factorio_mod_portal_candidates(
-    *,
-    page_url: str,
-    factorio_version: AppVersion | None,
-    requested_mod_version: str | None = None,
-) -> FactorioModPortalResolution:
-    mod_id = parse_factorio_mod_portal_url(page_url)
-    async with _factorio_mod_portal_muxer() as muxer:
-        resolution, _releases = await _resolve_factorio_mod_portal_candidates_with_muxer(
-            muxer=muxer,
-            requested_mod_id=mod_id,
-            factorio_version=factorio_version,
-            requested_mod_version=requested_mod_version,
-        )
-    return resolution
-
-
-async def list_factorio_mod_portal_release_options(
-    *,
-    page_url: str,
-    factorio_version: AppVersion | None,
-) -> tuple[FactorioModPortalReleaseOption, ...]:
-    mod_id = parse_factorio_mod_portal_url(page_url)
-    async with _factorio_mod_portal_muxer() as muxer:
-        payload = await _factorio_mod_portal_metadata(muxer, mod_id)
-    releases = tuple(
-        release
-        for release in _factorio_mod_portal_releases(payload)
-        if _factorio_mod_release_matches_game_version(release, factorio_version)
-    )
-    sorted_releases = tuple(sorted(releases, key=lambda release: release.released_at or "", reverse=True))
-    return tuple(
-        FactorioModPortalReleaseOption(
-            version=release.version,
-            file_name=release.file_name,
-            released_at=release.released_at,
-            factorio_version=release.factorio_version,
-        )
-        for release in sorted_releases
-    )
-
-
-def _verify_factorio_mod_download_sha1(archive_path: Path, expected_sha1: str) -> None:
-    digest = hashlib.sha1()
-    with archive_path.open("rb") as archive_file:
-        for chunk in iter(lambda: archive_file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    actual_sha1 = digest.hexdigest()
-    if actual_sha1 != expected_sha1:
-        raise ValueError(
-            f"Downloaded Factorio mod checksum mismatch for {archive_path.name}: "
-            f"expected {expected_sha1}, got {actual_sha1}."
-        )
-
-
-async def download_factorio_mod_from_portal(
-    *,
-    page_url: str,
-    destination_dir: Path,
-    factorio_version: AppVersion | None,
-    credentials: FactorioModPortalCredentials,
-    requested_mod_version: str | None = None,
-) -> FactorioModPortalDownload:
-    downloads = await download_factorio_mods_from_portal(
-        page_url=page_url,
-        destination_dir=destination_dir,
-        factorio_version=factorio_version,
-        credentials=credentials,
-        selected_mod_ids=None,
-        requested_mod_version=requested_mod_version,
-    )
-    if len(downloads) != 1:
-        raise RuntimeError("Single Factorio mod download unexpectedly resolved multiple archives.")
-    return downloads[0]
-
-
-async def download_factorio_mods_from_portal(
-    *,
-    page_url: str,
-    destination_dir: Path,
-    factorio_version: AppVersion | None,
-    credentials: FactorioModPortalCredentials,
-    selected_mod_ids: Iterable[str] | None,
-    requested_mod_version: str | None = None,
-) -> tuple[FactorioModPortalDownload, ...]:
-    mod_id = parse_factorio_mod_portal_url(page_url)
-    selected_ids: set[str] | None = None if selected_mod_ids is None else set(selected_mod_ids)
-    async with _factorio_mod_portal_muxer() as muxer:
-        resolution, releases = await _resolve_factorio_mod_portal_candidates_with_muxer(
-            muxer=muxer,
-            requested_mod_id=mod_id,
-            factorio_version=factorio_version,
-            requested_mod_version=requested_mod_version,
-        )
-    if selected_ids is None:
-        selected_ids = {mod_id}
-    if mod_id not in selected_ids:
-        raise ValueError("The requested Factorio mod must be included in the selected downloads.")
-    available_ids = {candidate.mod_id for candidate in resolution.candidates}
-    unknown_ids = selected_ids - available_ids
-    if unknown_ids:
-        raise ValueError(f"Unknown Factorio mod dependency selection: {', '.join(sorted(unknown_ids))}")
-
-    timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=300)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        downloads: list[FactorioModPortalDownload] = []
-        for candidate in resolution.candidates:
-            if candidate.mod_id not in selected_ids:
-                continue
-            release = releases[candidate.mod_id]
-            archive_path = destination_dir / release.file_name
-            try:
-                async with session.get(
-                    _factorio_mod_download_url(release, credentials), allow_redirects=True
-                ) as response:
-                    if response.status != 200:
-                        raise RuntimeError(
-                            f"Factorio mod download failed for {candidate.mod_id} with HTTP {response.status}."
-                        )
-                    with archive_path.open("wb") as archive_file:
-                        async for chunk in response.content.iter_chunked(262_144):
-                            archive_file.write(chunk)
-                _verify_factorio_mod_download_sha1(archive_path, release.sha1)
-            except Exception:
-                File_Utils.remove(archive_path, silent=True, resolve=False)
-                raise
-            downloads.append(
-                FactorioModPortalDownload(
-                    mod_id=candidate.mod_id,
-                    page_url=candidate.page_url,
-                    file_name=release.file_name,
-                    version=release.version,
-                    archive_path=archive_path,
-                )
-            )
-    return tuple(downloads)
-
-
 @dataclass(frozen=True, slots=True)
 class FactorioModListEntry:
-    name: str
     enabled: bool
-
-    @classmethod
-    def from_mapping(cls, payload: object) -> "FactorioModListEntry":
-        entry: dict[str, object] = _json_object(payload, label="Factorio mod-list entry")
-        name: object | None = entry.get("name")
-        enabled: object | None = entry.get("enabled")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Factorio mod-list entry name is invalid.")
-        if not isinstance(enabled, bool):
-            raise ValueError("Factorio mod-list entry enabled state is invalid.")
-        return cls(name=name.strip(), enabled=enabled)
-
-    def to_mapping(self) -> dict[str, object]:
-        return {"name": self.name, "enabled": self.enabled}
+    extra: Mapping[str, object]
 
 
 @dataclass(frozen=True, slots=True)
 class FactorioModList:
-    mods: tuple[FactorioModListEntry, ...]
+    """Keep unrecognised settings intact when changing a mod's enabled state."""
+
+    mods: Mapping[str, FactorioModListEntry]
+    extra: Mapping[str, object]
 
     @classmethod
     def load(cls, pointer: Path) -> "FactorioModList":
-        if not pointer.exists():
-            return cls(mods=())
+        return cls._load(pointer, optional_file_stamp(pointer))
+
+    @classmethod
+    @lru_cache(maxsize=16)
+    def _load(cls, pointer: Path, stamp: FileStamp | None) -> "FactorioModList":
+        # Discovery asks once per archive. Reuse only the exact file revision.
+        if stamp is None:
+            return cls(MappingProxyType({}), MappingProxyType({}))
         payload = _load_json_object(pointer.read_text(config.STR_ENCODE), label="Factorio mod-list")
-        raw_mods = payload.get("mods")
+        raw_mods = payload.pop("mods", None)
         if not isinstance(raw_mods, list):
             raise ValueError("Factorio mod-list mods are invalid.")
-        return cls(mods=tuple(FactorioModListEntry.from_mapping(item) for item in cast(list[object], raw_mods)))
+        mods: dict[str, FactorioModListEntry] = {}
+        for raw in cast(list[object], raw_mods):
+            entry = _json_object(raw, label="Factorio mod-list entry")
+            name = entry.pop("name", None)
+            enabled = entry.pop("enabled", None)
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Factorio mod-list entry name is invalid.")
+            if not isinstance(enabled, bool):
+                raise ValueError("Factorio mod-list entry enabled state is invalid.")
+            name = name.strip()
+            if name in mods:
+                raise ValueError(f"Duplicate mod-list entry for {name}.")
+            mods[name] = FactorioModListEntry(enabled, MappingProxyType(entry))
+        return cls(MappingProxyType(mods), MappingProxyType(payload))
 
     def state_for(self, mod_id: str) -> bool | None:
-        for entry in self.mods:
-            if entry.name == mod_id:
-                return entry.enabled
-        return None
+        entry = self.mods.get(mod_id)
+        return entry.enabled if entry else None
 
     def set_enabled(self, mod_id: str, enabled: bool) -> "FactorioModList":
-        updated = list(self.mods)
-        for index, entry in enumerate(updated):
-            if entry.name != mod_id:
-                continue
-            updated[index] = FactorioModListEntry(name=mod_id, enabled=enabled)
-            break
-        else:
-            updated.append(FactorioModListEntry(name=mod_id, enabled=enabled))
-        return FactorioModList(mods=tuple(updated))
+        entry = self.mods.get(mod_id)
+        if entry and entry.enabled == enabled:
+            return self
+        updated = dict(self.mods)
+        updated[mod_id] = FactorioModListEntry(enabled, entry.extra if entry else MappingProxyType({}))
+        return replace(self, mods=MappingProxyType(updated))
 
     def remove(self, mod_id: str) -> "FactorioModList":
-        return FactorioModList(mods=tuple(entry for entry in self.mods if entry.name != mod_id))
+        if mod_id not in self.mods:
+            return self
+        updated = dict(self.mods)
+        del updated[mod_id]
+        return replace(self, mods=MappingProxyType(updated))
 
     def save(self, pointer: Path) -> None:
-        payload = {"mods": [entry.to_mapping() for entry in self.mods]}
+        mods = [{"name": name, "enabled": entry.enabled, **entry.extra} for name, entry in self.mods.items()]
+        payload = {**self.extra, "mods": mods}
         atomic_write_bytes(pointer, (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE))
 
 
@@ -977,6 +502,8 @@ def _factorio_mod_metadata_from_archive(pointer: Path) -> FactorioModMetadata | 
         if not info_pointer.exists():
             return None
         label = f"Factorio info.json {info_pointer}"
+        if info_pointer.stat().st_size > _FACTORIO_MOD_METADATA_MAX_BYTES:
+            raise ValueError(f"{label} exceeds the metadata size limit.")
         payload = _load_json_object(
             info_pointer.read_text(config.STR_ENCODE),
             label=label,
@@ -988,32 +515,34 @@ def _factorio_mod_metadata_from_archive(pointer: Path) -> FactorioModMetadata | 
 
     try:
         with zipfile.ZipFile(pointer) as archive:
-            for member in archive.infolist():
-                if member.is_dir() or member.filename.rsplit("/", 1)[-1] != _FACTORIO_INFO_JSON_NAME:
-                    continue
-                label = f"Factorio archive info.json {pointer.name}"
-                payload = _load_json_object(archive.read(member), label=label)
-                return FactorioModMetadata.from_mapping(payload, label=label)
-    except zipfile.BadZipFile as error:
+            members = [
+                member for member in archive.infolist()
+                if member.filename.count("/") <= 1 and member.filename.rsplit("/", 1)[-1] == _FACTORIO_INFO_JSON_NAME
+            ]
+            if not members:
+                return None
+            label = f"Factorio archive info.json {pointer.name}"
+            if len(members) != 1:
+                raise ValueError(f"{label} has multiple mod definitions.")
+            if members[0].file_size > _FACTORIO_MOD_METADATA_MAX_BYTES:
+                raise ValueError(f"{label} exceeds the metadata size limit.")
+            payload = _load_json_object(archive.read(members[0]), label=label)
+            return FactorioModMetadata.from_mapping(payload, label=label)
+    except (zipfile.BadZipFile, RuntimeError) as error:
         raise ValueError(f"Invalid Factorio ZIP archive: {pointer.name}") from error
-    return None
 
 
-def _factorio_mod_name_from_path(pointer: Path) -> str:
-    metadata = _factorio_mod_metadata_from_archive(pointer)
-    if metadata is not None and metadata.name is not None:
-        return metadata.name
-    stem = pointer.stem if pointer.is_file() else pointer.name
-    if "_" not in stem:
-        return stem
-    return stem.rsplit("_", 1)[0]
-
-
-def _factorio_mod_version_from_name(name: str) -> str | None:
-    match = _FACTORIO_MOD_VERSION_RE.search(Path(name).stem)
+def _factorio_mod_filename(name: str) -> tuple[str, str | None]:
+    """Strip only a ZIP extension and a recognised version suffix. IDs can contain underscores."""
+    stem = name[:-4] if name.lower().endswith(".zip") else name
+    match = _FACTORIO_MOD_VERSION_RE.search(stem)
     if match is None:
-        return None
-    return match.group("version").removeprefix("v")
+        return stem, None
+    return stem[:match.start()], match["version"].lstrip("vV")
+
+
+def factorio_mod_page(mod_id: str) -> ModPageLink:
+    return ModPageLink(name=KnownModPageProvider.FACTORIO_MODS.value, url=factorio_mod_url(mod_id))
 
 
 def _factorio_mod_page(raw_url: str | None) -> ModPageLink | None:
@@ -1022,8 +551,7 @@ def _factorio_mod_page(raw_url: str | None) -> ModPageLink | None:
     mod_id = parse_url(raw_url)
     if mod_id is None or mod_id.provider is not Provider.WUBE:
         return None
-    canonical_url = f"https://mods.factorio.com/mod/{quote(mod_id.id, safe='')}"
-    return ModPageLink(name=KnownModPageProvider.FACTORIO_MODS.value, url=canonical_url)
+    return factorio_mod_page(mod_id.id)
 
 
 async def _find_factorio_mod_page_via_modmux(*, mod_id: str, muxer: Muxer) -> ModPageLink:
@@ -1033,14 +561,14 @@ async def _find_factorio_mod_page_via_modmux(*, mod_id: str, muxer: Muxer) -> Mo
         author_resolution=False,
     )
     resolved_id = resolved_mod.slug or resolved_mod.id.id
-    page = _factorio_mod_page(f"https://mods.factorio.com/mod/{resolved_id}")
+    page = _factorio_mod_page(factorio_mod_url(resolved_id))
     if page is None:
         raise ValueError(f"modmux returned an invalid Factorio mod ID: {resolved_id!r}")
     return page
 
 
 class Mod_Factorio(Mod):
-    installation_files = (_FACTORIO_MOD_LIST,)
+    installation_files = (FACTORIO_MOD_LIST,)
 
     @staticmethod
     def name_from_upload(src: Path) -> str:
@@ -1051,7 +579,7 @@ class Mod_Factorio(Mod):
         return src.name
 
     def __init__(self, cfg: Mod_Config):
-        self._detected_metadata = FactorioModMetadata()
+        self._detected_metadata: FactorioModMetadata | None = None
         super().__init__(cfg)
 
     @classmethod
@@ -1074,11 +602,17 @@ class Mod_Factorio(Mod):
 
     @property
     def mod_list_path(self) -> Path:
-        return self.directory / _FACTORIO_MOD_LIST
+        return self.directory / FACTORIO_MOD_LIST
+
+    @property
+    def metadata(self) -> FactorioModMetadata:
+        if self._detected_metadata is None:
+            self._detected_metadata = _factorio_mod_metadata_from_archive(self.path) or FactorioModMetadata()
+        return self._detected_metadata
 
     @property
     def factorio_mod_id(self) -> str:
-        return self._detected_metadata.name or _factorio_mod_name_from_path(self.path)
+        return self.metadata.name or _factorio_mod_filename(self.name)[0]
 
     def exists(self) -> bool:
         if self.name in _FACTORIO_IGNORED_MOD_FILES:
@@ -1090,33 +624,30 @@ class Mod_Factorio(Mod):
     def _load_mod_list(self) -> FactorioModList:
         return FactorioModList.load(self.mod_list_path)
 
-    def _save_mod_list(self, mod_list: FactorioModList) -> None:
-        mod_list.save(self.mod_list_path)
-
     def sync_enabled_state(self) -> None:
         mod_state = self._load_mod_list().state_for(self.factorio_mod_id)
         if mod_state is not None:
             self.cfg.enabled = mod_state
 
     def detect_version(self) -> str | None:
-        return self._detected_metadata.version or _factorio_mod_version_from_name(self.name)
+        return self.metadata.version or _factorio_mod_filename(self.name)[1]
 
     def detect_friendly(self) -> str | None:
-        if self._detected_metadata.title is not None:
-            return self._detected_metadata.title
+        if title := self.metadata.title:
+            return title
         return humanise_mod_identifier(self.factorio_mod_id, split_single_camel=True)
 
     def detect_description(self) -> str | None:
-        return self._detected_metadata.description
+        return self.metadata.description
 
     def native_metadata_id(self) -> str | None:
-        return self._detected_metadata.name
+        return self.metadata.name
 
     def metadata_fallback_id(self) -> str:
         return self.factorio_mod_id.casefold()
 
     def detect_mod_page(self) -> ModPageLink | None:
-        return _factorio_mod_page(self._detected_metadata.homepage)
+        return _factorio_mod_page(self.metadata.homepage)
 
     def _has_factorio_mod_page(self) -> bool:
         return any(
@@ -1129,7 +660,7 @@ class Mod_Factorio(Mod):
             self.cfg.mod_pages = (*self.cfg.mod_pages, page)
 
     def sync_metadata(self) -> None:
-        self._detected_metadata = _factorio_mod_metadata_from_archive(self.path) or FactorioModMetadata()
+        self._detected_metadata = None
         super().sync_metadata()
         detected_page = self.detect_mod_page()
         if detected_page is not None:
@@ -1156,6 +687,7 @@ class Mod_Factorio(Mod):
 
     async def install(self, src: Path, atomic: bool = True):
         await self._handle_drop(src, atomic)
+        self._detected_metadata = None
         await run_blocking_owned(self._set_mod_list_enabled, True)
 
     async def uninstall(self, override_coremod: bool = False) -> bool:
@@ -1179,11 +711,15 @@ class Mod_Factorio(Mod):
 
     def _set_mod_list_enabled(self, enabled: bool) -> None:
         mod_list = self._load_mod_list()
-        self._save_mod_list(mod_list.set_enabled(self.factorio_mod_id, enabled))
+        updated = mod_list.set_enabled(self.factorio_mod_id, enabled)
+        if updated is not mod_list:
+            updated.save(self.mod_list_path)
 
     def _remove_mod_list_entry(self) -> None:
         mod_list = self._load_mod_list()
-        self._save_mod_list(mod_list.remove(self.factorio_mod_id))
+        updated = mod_list.remove(self.factorio_mod_id)
+        if updated is not mod_list:
+            updated.save(self.mod_list_path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1903,7 +1439,8 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
 _FACTORIO_LOG = "factorio-current.log"
 
 
-class Factorio(App[App_Config]):
+class Factorio(RconApp[App_Config, "Players", "FactorioActivities"]):
+    _bridge_snapshot_revision: int = 0
     game_log_patterns = (
         LogPattern(_FACTORIO_LOG),
         LogPattern("factorio-previous.log", historical=True),
@@ -1949,8 +1486,7 @@ class Factorio(App[App_Config]):
         self.updater = Factorio_Updater(self)
         self.apply_version(detect_factorio_version(directory=cfg.directory), persist=False)
 
-        self._relay: RconClient = RconClient(self.check_running, _FACTORIO_RCON_PORT)
-        self._tail: Tailer | None = None
+        self._relay: RconClient = RconClient(self.check_running, _FACTORIO_RCON_PORT, log_payloads=False)
         self._tail_machers: set[_FACTORIO_LINE_MATCHER] = set()
         self._bridge_events_tail: Tailer | None = None
         self._bridge_tail_matchers: set[_FACTORIO_LINE_MATCHER] = set()
@@ -2009,7 +1545,7 @@ class Factorio(App[App_Config]):
             "--rcon-port",
             str(_FACTORIO_RCON_PORT),
             "--rcon-password",
-            f"{config.env_req('APP_COMM_PASS')}",
+            rcon_password(),
         ]
 
     async def _create_fresh_world(self, save_file: str) -> None:
@@ -2049,7 +1585,7 @@ class Factorio(App[App_Config]):
     def space_age_enabled(self) -> bool:
         if not (self.directory / "data" / "space-age").is_dir():
             return False
-        mods = FactorioModList.load(self.directory / "mods" / _FACTORIO_MOD_LIST)
+        mods = FactorioModList.load(self.directory / "mods" / FACTORIO_MOD_LIST)
         return mods.state_for("space-age") is not False
 
     async def _supports_exchange_command(self, command: ExchangeCommand) -> bool:
@@ -2093,6 +1629,46 @@ class Factorio(App[App_Config]):
                 result = await run_blocking(exchange_object, response)
             return FactorioMapExchangeData.from_payload(result)
 
+    def _invalidate_bridge_snapshot(self) -> None:
+        """An outstanding request must not restore data from before this reset."""
+        self._bridge_snapshot_revision += 1
+        self._bridge_map_snapshot = None
+
+    async def _request_bridge_snapshot(self, *, startup: bool = False) -> MapSnapshot:
+        """Only the fixed, read-only startup request may run with zero players."""
+        revision = self._bridge_snapshot_revision
+        response = await self.send_player_gated_rcon(
+            "/yuki map-exchange", check_player_gate=not startup, fail_when_gated=True, reconnect_on_failure=not startup,
+        )
+        if self._bridge_map_snapshot is not None:
+            return self._bridge_map_snapshot
+        result = await run_blocking(bridge_result, response, "map-exchange")
+        # An event received while RCON was in flight takes precedence.
+        if self._bridge_map_snapshot is None:
+            if revision != self._bridge_snapshot_revision:
+                raise RuntimeError("The map snapshot changed during export. Try again.")
+            self._bridge_map_snapshot = MapSnapshot.model_validate(result)
+        return self._bridge_map_snapshot
+
+    async def _load_startup_bridge_snapshot(self) -> None:
+        """An unchanged, auto-paused save can start without producing any events."""
+        if self._bridge_map_snapshot is not None:
+            return
+        bridge = self._enabled_yuki_bridge()
+        version = bridge.detect_version() if bridge else None
+        if not version:
+            return
+        try:
+            if _parse_factorio_version_text(version, label="Yuki Bridge version") < _BRIDGE_EXCHANGE_VERSION:
+                return
+            async with asyncio.timeout(_BRIDGE_STARTUP_TIMEOUT_SECONDS), self._map_exchange_lock:
+                if self._bridge_map_snapshot is None:
+                    await self._request_bridge_snapshot(startup=True)
+        except TimeoutError:
+            log.warning("Timed out reading the startup map snapshot for %s", self.name)
+        except (RuntimeError, ValueError) as error:
+            log.warning("Could not read the startup map snapshot for %s (%s)", self.name, type(error).__name__)
+
     async def export_map_exchange_string(self, *, allow_disabling_achievements: bool = False) -> str:
         async with self._map_exchange_lock:
             if not self.check_running():
@@ -2102,12 +1678,7 @@ class Factorio(App[App_Config]):
             if reason := await self._rcon_player_gate_block_reason():
                 raise RuntimeError(reason)
             if await self._supports_exchange_command("map-exchange"):
-                response = await self.send_player_gated_rcon("/yuki map-exchange", fail_when_gated=True)
-                result = await run_blocking(bridge_result, response, "map-exchange")
-                # A new event may have arrived while the command was in flight.
-                if self._bridge_map_snapshot is None:
-                    self._bridge_map_snapshot = MapSnapshot.model_validate(result)
-                return self._bridge_map_snapshot.map_exchange_string
+                return (await self._request_bridge_snapshot()).map_exchange_string
             response = await self._exchange_lua(
                 "game.get_map_exchange_string()", allow_disabling_achievements=allow_disabling_achievements,
             )
@@ -2142,16 +1713,18 @@ class Factorio(App[App_Config]):
         override = getattr(self, "_factorio_yuki_bridge_enabled", None)
         if isinstance(override, bool):
             return override
+        return self._enabled_yuki_bridge() is not None
+
+    def _enabled_yuki_bridge(self) -> Mod_Factorio | None:
         mod_manager = self.mods
         if mod_manager is None:
-            return False
+            return None
         for mod in mod_manager.list_mods(sort_by_added=False):
-            if not isinstance(mod, Mod_Factorio):
+            if not isinstance(mod, Mod_Factorio) or not mod.server_loadable or not mod.cfg.enabled:
                 continue
-            if mod.factorio_mod_id.casefold() != _FACTORIO_YUKI_BRIDGE_MOD_ID:
-                continue
-            return mod.server_loadable and mod.cfg.enabled
-        return False
+            if mod.factorio_mod_id.casefold() == _FACTORIO_YUKI_BRIDGE_MOD_ID:
+                return mod
+        return None
 
     @property
     def bridge_events_path(self) -> Path:
@@ -2159,7 +1732,8 @@ class Factorio(App[App_Config]):
 
     @property
     def bridge_events_tail_active(self) -> bool:
-        return getattr(self, "_bridge_events_tail", None) is not None
+        tail: Tailer | None = getattr(self, "_bridge_events_tail", None)
+        return tail is not None and tail.is_running
 
     @property
     def running_map_exchange_available(self) -> bool:
@@ -2320,7 +1894,7 @@ class Factorio(App[App_Config]):
             game_port=_factorio_game_port(self.cfg.join_port),
         )
 
-        self._bridge_map_snapshot = None
+        self._invalidate_bridge_snapshot()
         self._bridge_commands = None
         if self.yuki_bridge_enabled:
             self._reset_bridge_events_file()
@@ -2331,7 +1905,10 @@ class Factorio(App[App_Config]):
             await asyncio.sleep(1)
 
         await self._std_launch()
+        await self._start_runtime()
+        return True
 
+    async def _start_readers(self) -> None:
         if self.server_log and self.server_log.exists():
             File_Utils.link(self.server_log, self.file_stdout.with_name(self.server_log.name))
 
@@ -2343,42 +1920,32 @@ class Factorio(App[App_Config]):
             self._tail = Tailer(self._startup_tail_ready, self.server_log, self.file_stdout)
         else:
             raise SystemError("No Log to be passed to Tailer")
-        await self._tail.start(self._tail_machers)
+        self._players.prepare_start()
+        await self._tail.start(self._tail_machers, wait_for_app=False)
         await self._start_bridge_events_tail()
 
-        await self._wait_for_startup_ready()
-
-        await self._players.start()
-        await self._activities.start()
-
-        self._running = True
-        return True
+    async def _check_startup_process(self) -> None:
+        if not self.check_running():
+            await self._drain_stderr_task()
+            detail = self._startup_error or "process exited during startup"
+            raise RuntimeError(f"Factorio startup failed: {detail}")
+        if self._startup_error is not None:
+            raise RuntimeError(f"Factorio startup failed: {self._startup_error}")
 
     async def _wait_for_startup_ready(self) -> None:
         setup_task = asyncio.create_task(self._relay.setup())
         try:
+            await self._check_startup_process()
             while not setup_task.done():
-                if self._startup_error is not None:
-                    raise RuntimeError(f"Factorio startup failed: {self._startup_error}")
-                if not self.check_running():
-                    await self._drain_stderr_task()
-                    detail = self._startup_error or "process exited before RCON became available"
-                    raise RuntimeError(f"Factorio startup failed: {detail}")
-                await asyncio.sleep(0.2)
+                await asyncio.wait({setup_task}, timeout=0.2)
+                await self._check_startup_process()
             await setup_task
-        except Exception:
-            if not setup_task.done():
-                setup_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await setup_task
-            if self._tail is not None:
-                await self._tail.stop()
-                self._tail = None
-            await self._stop_bridge_events_tail()
-            with contextlib.suppress(Exception):
-                await self._relay.teardown()
-            with contextlib.suppress(Exception):
-                await self._terminate()
+            if self.bridge_events_tail_active:
+                await self._load_startup_bridge_snapshot()
+                await self._check_startup_process()
+        except BaseException:
+            setup_task.cancel()
+            await asyncio.gather(setup_task, return_exceptions=True)
             raise
 
     def _startup_tail_ready(self) -> bool:
@@ -2395,37 +1962,37 @@ class Factorio(App[App_Config]):
             return
         log.debug("%s Tailing: yuki bridge events", self.name)
         self._bridge_events_tail = Tailer(self._startup_tail_ready, self.bridge_events_path, event_stream=True)
-        await self._bridge_events_tail.start(self._bridge_tail_matchers)
+        await self._bridge_events_tail.start(self._bridge_tail_matchers, wait_for_app=False)
 
     async def _stop_bridge_events_tail(self) -> None:
+        tail, self._bridge_events_tail = self._bridge_events_tail, None
+        if tail is not None:
+            await tail.stop()
+
+    async def _close_runtime_io(self) -> None:
         try:
-            bridge_events_tail = self._bridge_events_tail
-        except AttributeError:
-            return
-        if bridge_events_tail is None:
-            return
-        await bridge_events_tail.stop()
-        self._bridge_events_tail = None
+            await self._stop_bridge_events_tail()
+        finally:
+            self._invalidate_bridge_snapshot()
+            self._bridge_commands = None
+            await super()._close_runtime_io()
 
     async def stop(self) -> bool:
         log.info(f"{__name__}.stop")
-        self._running = False
-        await self._activities.stop()
-        await self._players.stop()
-        stopped_gracefully = await self._request_graceful_process_stop()
-        if not stopped_gracefully:
-            save_requested = await self._request_stop_save()
-            if save_requested:
-                await asyncio.sleep(_FACTORIO_STOP_SAVE_GRACE_SECONDS)
-            await self._terminate()
-        if self._tail:
-            await self._tail.stop()
-            self._tail = None
-        await self._stop_bridge_events_tail()
-        await self._relay.teardown()
-        await asyncio.sleep(0.5)
-        File_Utils.remove(self._lock, silent=True, resolve=True)  # Sometimes it doesn't get removed
+        try:
+            await self._stop_runtime_services()
+            if not await self._request_graceful_process_stop():
+                if await self._request_stop_save():
+                    await asyncio.sleep(_FACTORIO_STOP_SAVE_GRACE_SECONDS)
+                await self._terminate()
+        finally:
+            await self._close_runtime_io()
+        await self._remove_lock()
         return True
+
+    async def _remove_lock(self) -> None:
+        await asyncio.sleep(0.5)
+        File_Utils.remove(self._lock, silent=True, resolve=True)
 
     async def _request_graceful_process_stop(self) -> bool:
         process = self.process
@@ -2486,17 +2053,8 @@ class Factorio(App[App_Config]):
         return save_requested
 
     async def kill(self) -> bool:
-        self._running = False
-        await self._activities.stop()
-        await self._players.stop()
-        if self._tail:
-            await self._tail.stop()
-            self._tail = None
-        await self._stop_bridge_events_tail()
-        await self._relay.teardown()
-        await self._terminate()
-        await asyncio.sleep(0.5)
-        File_Utils.remove(self._lock, silent=True, resolve=True)
+        await super().kill()
+        await self._remove_lock()
         return True
 
     async def player_count(self) -> tuple[int, int] | None:
@@ -2771,8 +2329,9 @@ class Receiver(AM_Receiver):
     def __init__(self, app: Factorio) -> None:
         super().__init__()
         self.app = app
+        self._chat_lock = asyncio.Lock()
 
-    async def send(self, payload: App_Bound):
+    async def send(self, payload: App_Bound) -> None:
         base_content = payload.content_for_app(self.app) if hasattr(payload, "content_for_app") else payload.content
         content = OutboundRelayFormatter.format_payload(
             payload,
@@ -2781,21 +2340,30 @@ class Receiver(AM_Receiver):
                 reference_renderer=render_plain_reference_prefix,
             ),
         )
-        message = _format_factorio_console_message(alias=payload.alias, content=content)
+        alias = " ".join(payload.alias.strip().splitlines())
+        content = " ".join(content.strip().splitlines())
+        if not alias or not content:
+            raise ValueError("Factorio outbound relay requires a speaker and message.")
         app_config = getattr(self.app, "cfg", None)
         use_shout = getattr(app_config, "factorio_chat_relay_use_shout", True)
-        if not use_shout:
-            await self.app.send_player_gated_rcon(f"/silent-command game.print({json.dumps(message)})")
-            return
-        if self.app.yuki_bridge_enabled:
-            response = await self.app.send_player_gated_rcon(
-                _format_factorio_bridge_say_command(alias=payload.alias, content=content)
-            )
-            if not _factorio_command_failed(response):
-                return
-        response = await self.app.send_player_gated_rcon(f"/shout {message}")
-        if _factorio_command_failed(response):
-            await self.app.send_player_gated_rcon(f"/silent-command game.print({json.dumps(message)})")
+        speaker = None
+        if use_shout and self.app.yuki_bridge_enabled:
+            speaker, _ = utf_8_decode(alias.replace("|", "/").encode()[:_BRIDGE_SPEAKER_BYTES])
+        async with self._chat_lock:
+            for chunk in _factorio_chat_chunks(content):
+                if speaker:
+                    response = await self.app.send_player_gated_rcon(f"/yuki say {speaker}|{chunk}")
+                    if not _factorio_command_failed(response):
+                        continue
+                message = f"{alias}: {chunk}".replace('"', "'")
+                if use_shout:
+                    response = await self.app.send_player_gated_rcon(f"/shout {message}")
+                    if not _factorio_command_failed(response):
+                        continue
+                literal = json.dumps(message, ensure_ascii=False)
+                await self.app.send_player_gated_rcon(
+                    f"/silent-command game.print({literal}, {{skip=defines.print_skip.never}})"
+                )
 
 
 def _render_factorio_research_name(raw_name: str) -> str:
@@ -2830,29 +2398,16 @@ def _parse_factorio_bridge_event_payload(line: str, *, include_wrapped_event: bo
     return payload
 
 
-def _line_has_factorio_player_join_event(line: str, *, include_wrapped_event: bool = True) -> bool:
-    payload = _parse_factorio_bridge_event_payload(line, include_wrapped_event=include_wrapped_event)
-    if payload is not None:
-        raw_event_name = payload.get("event") or payload.get("event_name") or payload.get("name") or payload.get(
-            "kind"
-        )
-        return (
-            isinstance(raw_event_name, str)
-            and raw_event_name.strip().casefold() == _FACTORIO_PLAYER_JOIN_EVENT_NAME.casefold()
-        )
-
-    return _FACTORIO_PLAYER_EVENT_NAME_RE.search(line) is not None
-
-
-def _parse_factorio_bridge_research_name(line: str, *, include_wrapped_event: bool = True) -> str | None:
-    payload = _parse_factorio_bridge_event_payload(line, include_wrapped_event=include_wrapped_event)
-    return None if payload is None else _factorio_bridge_research_name(payload)
+def _is_factorio_player_join_event(payload: Mapping[str, object]) -> bool:
+    name = payload.get("event") or payload.get("event_name") or payload.get("name") or payload.get("kind")
+    return isinstance(name, str) and name.strip().casefold() == _FACTORIO_PLAYER_JOIN_EVENT_NAME
 
 
 def _parse_factorio_research_name(line: str, *, include_wrapped_bridge_event: bool = True) -> str | None:
     if match := _FACTORIO_RESEARCH_FINISHED_RE.search(line):
         return _render_factorio_research_name(match.group("research"))
-    return _parse_factorio_bridge_research_name(line, include_wrapped_event=include_wrapped_bridge_event)
+    payload = _parse_factorio_bridge_event_payload(line, include_wrapped_event=include_wrapped_bridge_event)
+    return None if payload is None else _factorio_bridge_research_name(payload)
 
 
 def _parse_factorio_map_age(text: str) -> FactorioMapAge | None:
@@ -2891,9 +2446,9 @@ def _optional_mapping(value: object) -> Mapping[str, object] | None:
 
 
 def _normalise_factorio_bridge_evolution(value: object) -> FactorioEvolution | None:
-    if not isinstance(value, int | float):
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
         return None
-    return FactorioEvolution(factor=max(0.0, min(1.0, float(value))))
+    return FactorioEvolution(factor=float(value))
 
 
 def _factorio_bridge_surface_name(surface_payload: Mapping[str, object]) -> str | None:
@@ -2944,13 +2499,12 @@ def _factorio_bridge_evolution_snapshot(payload: Mapping[str, object]) -> Factor
 
 
 def _parse_factorio_bridge_evolution_snapshot(text: str) -> FactorioActivitySnapshot | None:
-    try:
-        payload = _optional_mapping(cast(object, json.loads(text)))
-    except json.JSONDecodeError:
-        return None
+    payload = _parse_factorio_bridge_event_payload(text, include_wrapped_event=False)
     if payload is None:
         return None
     if payload.get("kind") == "command_result":
+        if payload.get("ok") is not True or payload.get("command") != "evolution":
+            return None
         payload = _optional_mapping(payload.get("result"))
         if payload is None:
             return None
@@ -3015,26 +2569,27 @@ def _parse_factorio_surface_evolutions(text: str) -> tuple[FactorioSurfaceEvolut
     return tuple(sorted(evolutions_by_surface.values(), key=_surface_evolution_sort_key))
 
 
-def _format_factorio_console_message(*, alias: str, content: str) -> str:
-    clean_alias = " ".join(alias.strip().splitlines()).replace('"', "'")
-    clean_content = " ".join(content.strip().splitlines()).replace('"', "'")
-    combined = f"{clean_alias}: {clean_content}".strip()
-    if not combined:
-        raise ValueError("Factorio outbound relay message must not be empty.")
-    return combined
-
-
-def _format_factorio_bridge_say_command(*, alias: str, content: str) -> str:
-    clean_alias = " ".join(alias.strip().splitlines()).replace("|", "/")
-    clean_content = " ".join(content.strip().splitlines())
-    if not clean_alias or not clean_content:
-        raise ValueError("Factorio bridge outbound relay message must not be empty.")
-    return f"/yuki say {clean_alias}|{clean_content}"
+def _factorio_chat_chunks(content: str) -> Iterator[str]:
+    """Carry incomplete UTF-8 characters into the next bridge message."""
+    data = content.encode()
+    if len(data) <= _BRIDGE_MESSAGE_BYTES:
+        yield content
+        return
+    offset = 0
+    while offset < len(data):
+        chunk, consumed = utf_8_decode(data[offset:offset + _BRIDGE_MESSAGE_BYTES])
+        # Factorio trims command tails. Carry separators forward with the next word.
+        trimmed = chunk.rstrip(" \t") or chunk
+        yield trimmed
+        offset += consumed - (len(chunk) - len(trimmed))
 
 
 def _factorio_command_failed(response: str | None) -> bool:
     if response is None:
         return False
+    payload = _parse_factorio_bridge_event_payload(response, include_wrapped_event=False)
+    if payload is not None and payload.get("kind") == "command_result":
+        return payload.get("ok") is not True
     return _FACTORIO_COMMAND_FAILURE_RE.search(response) is not None
 
 
@@ -3082,7 +2637,7 @@ class FactorioActivities:
             commands: dict[str, str] = {"time": "/time"}
             bridge_enabled = self.app.yuki_bridge_enabled
             if bridge_enabled:
-                commands["evolution"] = "/yuki evolution player"
+                commands["evolution"] = f"/yuki evolution {_BRIDGE_ACTIVITY_FORCE}"
             responses = await self.app.send_player_gated_rcon(commands)
             if isinstance(responses, dict):
                 map_age = _parse_factorio_map_age(responses.get("time") or "")
@@ -3154,29 +2709,16 @@ class Matchers:
         app._tail_machers.add(self.match_research)
         app._bridge_tail_matchers.add(self.match_bridge_event)
 
-    async def match_chat(self, line: str):
-        match: Match[str] | None = re.search(r"\[CHAT\] (.*?): (.+)", line, re.IGNORECASE)
-        if not config.SILENT_DEBUG:
-            log.debug(f"Match_Chat: {line=} | {match=}")
-        player = None
-        if match:
-            player = str(match.group(1))
-            msg = str(match.group(2))
-            log.debug(f"Match_Chat: {player=} | {msg=}")
-            if msg and not msg.startswith(self.app.cfg.chat_ignore_symbol):
+    async def match_chat(self, line: str) -> None:
+        if match := _FACTORIO_CHAT_RE.match(line):
+            player, msg = match.groups()
+            if not msg.startswith(self.app.cfg.chat_ignore_symbol):
                 DC_Relay.add(DC_Bound(self.app, msg, player))
 
-    async def match_death(self, line: str):
-        if self.app.relay_notice_player_death_enabled is not True:
-            return
-        match: Match[str] | None = re.search(r"\[DIED\]\s+(\w+):(\S+)\s+(.+)", line, re.IGNORECASE)
-        if not config.SILENT_DEBUG:
-            log.debug(f"Match_Death: {line=} | {match=}")
-        player = None
-        if match:
+    async def match_death(self, line: str) -> None:
+        if (match := _FACTORIO_DEATH_RE.match(line)) and self.app.relay_notice_player_death_enabled is True:
             mode, player, cause = match.groups()
-            log.debug(f"Match_Death: {player=} | {cause=} | {mode=}")
-            detail_text = str(cause).replace("-", " ").title() if cause else "died"
+            detail_text = cause.replace("-", " ").title()
             if mode == "PVE":
                 detail_text = f"died to {detail_text}" if cause else "died"
                 death_kind = GameDeathKind.PVE
@@ -3200,20 +2742,20 @@ class Matchers:
             log.warning("Factorio error detected for %s: %s", self.app.name, self.app._startup_error)
 
     async def match_player_session(self, line: str) -> None:
-        if not _line_has_factorio_player_join_event(line):
-            return
-        self.app._players.note_player_join_signal()
+        if _FACTORIO_PLAYER_EVENT_NAME_RE.match(line):
+            self.app._players.note_player_join_signal()
+        elif _FACTORIO_PLAYER_JOIN_EVENT_NAME in line.casefold():
+            payload = _parse_factorio_bridge_event_payload(line, include_wrapped_event=True)
+            if payload is not None and _is_factorio_player_join_event(payload):
+                self.app._players.note_player_join_signal()
 
     async def match_research(self, line: str) -> None:
-        if self.app.relay_notice_progress_enabled is not True:
-            return
         research_name = _parse_factorio_research_name(
             line,
-            include_wrapped_bridge_event=not getattr(self.app, "bridge_events_tail_active", False),
+            include_wrapped_bridge_event=not self.app.bridge_events_tail_active,
         )
-        if research_name is None:
-            return
-        self._relay_research_notice(research_name)
+        if research_name is not None and self.app.relay_notice_progress_enabled is True:
+            self._relay_research_notice(research_name)
 
     async def match_bridge_event(self, line: str) -> None:
         payload = _parse_factorio_bridge_event_payload(line, include_wrapped_event=False)
@@ -3221,26 +2763,38 @@ class Matchers:
             return
         kind = payload.get("kind")
         if kind == "evolution":
+            if payload.get("force") != _BRIDGE_ACTIVITY_FORCE or payload.get("by") != "rcon" or "player_index" in payload:
+                return
             snapshot = _factorio_bridge_evolution_snapshot(payload)
             if snapshot is not None:
                 self.app._activities.update_evolution_snapshot(snapshot)
+            return
+        snapshot_error = kind == "error" and payload.get("command") == "map-exchange"
+        if (kind == "mapgen_snapshot" or snapshot_error) and payload.get("trigger") == "first_player_joined":
+            self.app._players.note_player_join_signal()
+        if snapshot_error:
+            self.app._invalidate_bridge_snapshot()
+            log.warning("Yuki Bridge could not refresh the map snapshot for %s", self.app.name)
             return
         if kind == "mapgen_snapshot":
             try:
                 snapshot = _factorio_bridge_map_snapshot(payload)
             except ValueError:
                 snapshot = None
-            self.app._bridge_map_snapshot = snapshot
             if snapshot is None:
+                self.app._invalidate_bridge_snapshot()
                 log.warning("Invalid Yuki Bridge map generation snapshot: app=%s", self.app.name)
+            else:
+                self.app._bridge_map_snapshot = snapshot
             return
         if kind == "research_finished":
-            await self.match_research(line)
+            if self.app.relay_notice_progress_enabled is True and (name := _factorio_bridge_research_name(payload)):
+                self._relay_research_notice(name)
             return
         if kind == "player_died":
             self._match_bridge_death(payload)
             return
-        if _line_has_factorio_player_join_event(line, include_wrapped_event=False):
+        if _is_factorio_player_join_event(payload):
             self.app._players.note_player_join_signal()
 
     def _match_bridge_death(self, payload: Mapping[str, object]) -> None:
@@ -3326,7 +2880,6 @@ class Players:
     def __init__(self, app: "Factorio") -> None:
         self.app: Factorio = app
         self._players_task: asyncio.Task[None] | None = None
-        self._players_task_loop: asyncio.AbstractEventLoop | None = None
         self._poll_requested: asyncio.Event | None = None
         self._running = False
         self._online: int | None = None
@@ -3334,50 +2887,38 @@ class Players:
         self._players: set[str] = set[str]()
         self._empty_poll_count = 0
 
+    def prepare_start(self) -> None:
+        """Remember joins while log readers are active and RCON is still starting."""
+        self._poll_requested = asyncio.Event()
+
     async def start(self) -> None:
-        self._online = 0
-        self._max = None
-        self._players = set[str]()
-        self._empty_poll_count = 0
         if self._players_task and not self._players_task.done():
             return
+        if self._poll_requested is None:
+            self._poll_requested = asyncio.Event()
+        self._online = 1 if self._poll_requested.is_set() else 0
+        self._max = None
+        self._players.clear()
+        self._empty_poll_count = 0
         self._running = True
-        self._poll_requested = asyncio.Event()
-        self._players_task_loop = asyncio.get_running_loop()
         self._players_task = asyncio.create_task(self._poll_after_join_signal())
 
     async def stop(self) -> None:
         self._online = None
         self._max = None
-        self._players = set[str]()
+        self._players.clear()
         self._empty_poll_count = 0
         self._running = False
         self._poll_requested = None
-        if self._players_task:
-            task = self._players_task
-            self._players_task = None
-            task_loop = self._players_task_loop
-            self._players_task_loop = None
-            if task_loop is None or task.done():
-                return
-            current_loop = asyncio.get_running_loop()
-            if task_loop is not current_loop:
-                task_loop.call_soon_threadsafe(task.cancel)
-                log.debug("Factorio player poll task cancelled without await because it belongs to a different loop.")
-                return
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        task, self._players_task = self._players_task, None
+        await self.app._cancel_background_task(task, label="player poll")
 
     def note_player_join_signal(self) -> None:
-        if not self._running:
-            return
-        self._online = max(self._online or 0, 1)
-        self._empty_poll_count = 0
         if self._poll_requested is not None:
             self._poll_requested.set()
+        if self._running:
+            self._online = max(self._online or 0, 1)
+            self._empty_poll_count = 0
 
     async def _poll_after_join_signal(self) -> None:
         while self._running:
@@ -3385,8 +2926,8 @@ class Players:
             if poll_requested is None:
                 return
             await poll_requested.wait()
-            poll_requested.clear()
             await self._poll_until_idle()
+            poll_requested.clear()
 
     async def _poll_until_idle(self) -> None:
         while self._running and not config.IS_SHUTTINGDOWN and self.app.check_running():

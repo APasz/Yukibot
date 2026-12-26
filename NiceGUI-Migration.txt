@@ -32,3 +32,6 @@ F. [ ] Replace NiceGUI tests with API and browser tests.
 G. [ ] Remove NiceGUI, its UI code, assets, imports and settings.
 H. [ ] Update the lock file and documentation.
 I. [ ] Test Portal and the node server on a clean installation without NiceGUI.
+
+5. Polish
+A. Make the latency icon reflect health

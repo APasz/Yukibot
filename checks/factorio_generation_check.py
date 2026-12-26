@@ -528,15 +528,72 @@ def test_failed_pair_publication_rolls_back_the_first_file(factorio: Factorio) -
         assert not list(generation.parent.glob(".yukibot-*.tmp"))
 
 
-def _running(app: Factorio, *, online: int, bridge: bool) -> AsyncMock:
+def _running(app: Factorio, *, online: int, bridge: bool, version: str = "1.3.0") -> AsyncMock:
     app.check_running = Mock(return_value=True)
     if bridge:
         mod = Mock(spec=Mod_Factorio, factorio_mod_id="yuki-bridge", server_loadable=True, cfg=Mock(enabled=True))
+        mod.detect_version.return_value = version
         app.mods = Mock(list_mods=Mock(return_value=[mod]))
     app.player_count = AsyncMock(return_value=(online, 10))
     send = AsyncMock(side_effect=AssertionError("Unexpected live command"))
     app._relay = Mock(send=send)
     return send
+
+
+def test_startup_reads_missing_snapshot_once_without_opening_the_player_gate(factorio: Factorio) -> None:
+    send = _running(factorio, online=0, bridge=True)
+    send.side_effect = None
+    send.return_value = json.dumps({
+        "kind": "command_result", "command": "map-exchange", "ok": True,
+        "result": {
+            "map_exchange_string": _EXCHANGE,
+            "exchange_settings": {"map_gen_settings": {"seed": 42}, "map_settings": {}},
+        },
+    })
+    asyncio.run(factorio._load_startup_bridge_snapshot())
+    asyncio.run(factorio._load_startup_bridge_snapshot())
+    assert asyncio.run(factorio.export_map_exchange_string()) == _EXCHANGE
+    assert asyncio.run(factorio.import_map_exchange_string(_EXCHANGE)).map_gen_settings == {"seed": 42}
+    with pytest.raises(RuntimeError, match="no players online"):
+        asyncio.run(factorio.send_player_gated_rcon("/time", fail_when_gated=True))
+    send.assert_awaited_once_with("/yuki map-exchange", reconnect_on_failure=False)
+
+
+@pytest.mark.parametrize("bridge,version", [(False, "1.3.0"), (True, "1.2.1"), (True, "invalid")])
+def test_startup_skips_unsupported_bridges(factorio: Factorio, bridge: bool, version: str) -> None:
+    send = _running(factorio, online=0, bridge=bridge, version=version)
+    asyncio.run(factorio._load_startup_bridge_snapshot())
+    assert not factorio.running_map_exchange_available
+    send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("response", [None, "private settings", '{"kind":"command_result","ok":false}'])
+def test_startup_bridge_failure_waits_for_event_without_lua(
+    factorio: Factorio, response: str | None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    send = _running(factorio, online=0, bridge=True)
+    send.side_effect = None
+    send.return_value = response
+    asyncio.run(factorio._load_startup_bridge_snapshot())
+    assert not factorio.running_map_exchange_available
+    assert "private settings" not in caplog.text
+    send.assert_awaited_once_with("/yuki map-exchange", reconnect_on_failure=False)
+
+
+def test_startup_bridge_timeout_does_not_close_another_requests_connection(factorio: Factorio) -> None:
+    send = _running(factorio, online=0, bridge=True)
+
+    async def stalled(*args: object, **kwargs: object) -> None:
+        await asyncio.sleep(1)
+
+    send.side_effect = stalled
+    teardown = AsyncMock()
+    factorio._relay.teardown = teardown
+    with patch("apps.factorio._BRIDGE_STARTUP_TIMEOUT_SECONDS", 0):
+        asyncio.run(factorio._load_startup_bridge_snapshot())
+    assert not factorio.running_map_exchange_available
+    teardown.assert_not_awaited()
+    send.assert_awaited_once()
 
 
 def test_cached_snapshot_exports_and_previews_without_waking_server(factorio: Factorio) -> None:
@@ -548,6 +605,7 @@ def test_cached_snapshot_exports_and_previews_without_waking_server(factorio: Fa
         "surfaces": [{"surface": {"name": "nauvis"}, "map_exchange_string": ">>>YQ==<<<"}],
     }
     asyncio.run(Matchers(factorio).match_bridge_event(json.dumps(event)))
+    asyncio.run(factorio._load_startup_bridge_snapshot())
     with workspace(factorio) as (client, *_), patch("apps.factorio.parse_offline") as offline:
         assert _state(client).running_world_mapgen_available
         path = _PATH + "/map-exchange-string"
@@ -577,6 +635,34 @@ def test_incomplete_snapshot_cannot_reuse_stale_or_mismatched_settings(factorio:
             assert not _state(client).running_world_mapgen_available
             assert client.get(path).status_code == 409
         send.assert_not_awaited()
+
+
+def test_snapshot_error_clears_cache_and_supersedes_in_flight_export(factorio: Factorio) -> None:
+    send = _running(factorio, online=1, bridge=True)
+    factorio._tail_machers = set()
+    factorio._bridge_commands = frozenset({"map-exchange"})
+    matcher = Matchers(factorio)
+    failed = json.dumps({
+        "kind": "error", "command": "map-exchange", "by": "yuki-bridge", "trigger": "surface_created",
+    })
+    asyncio.run(matcher.match_bridge_event(json.dumps({"kind": "mapgen_snapshot", "map_exchange_string": _EXCHANGE})))
+    asyncio.run(matcher.match_bridge_event('{"kind":"error","command":"evolution"}'))
+    assert factorio.running_map_exchange_available
+    asyncio.run(matcher.match_bridge_event(failed))
+    assert not factorio.running_map_exchange_available
+
+    async def delayed_export(command: str) -> str:
+        assert command == "/yuki map-exchange"
+        await matcher.match_bridge_event(failed)
+        return json.dumps({
+            "kind": "command_result", "ok": True, "command": "map-exchange",
+            "result": {"map_exchange_string": _EXCHANGE},
+        })
+
+    send.side_effect = delayed_export
+    with pytest.raises(RuntimeError, match="snapshot"):
+        asyncio.run(factorio.export_map_exchange_string())
+    assert not factorio.running_map_exchange_available
 
 
 def test_new_snapshot_wins_over_a_delayed_live_export(factorio: Factorio) -> None:
