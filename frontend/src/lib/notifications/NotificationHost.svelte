@@ -19,11 +19,23 @@
     onBottomInsetChange?: (inset: number) => void;
   } = $props();
   let layer: HTMLDivElement;
+  let modal = $state<HTMLDialogElement>();
   let stack = $state<HTMLElement>();
   let stackHeight = $state(0);
   let barOffset = $state(0);
   const enterFromTop = $derived($center.settings.position.startsWith('top'));
-  const atBottom = $derived(!enterFromTop && !$center.history_open && $center.visible.length > 0);
+  const showing = $derived(!$center.history_open && $center.visible.length > 0);
+  const atBottom = $derived(!enterFromTop && showing);
+
+  $effect(() => {
+    const owner = modal;
+    if (!owner || !stack || !showing) return;
+    const edge = enterFromTop ? 'top' : 'bottom';
+    const property = `--dialog-stack-${edge}`;
+    const offset = parseFloat(getComputedStyle(stack)[edge]);
+    owner.style.setProperty(property, `${stackHeight + offset}px`);
+    return () => owner.style.removeProperty(property);
+  });
 
   $effect(() => {
     const bar = bottomBar;
@@ -82,6 +94,7 @@
       const parent =
         focusedModal() ?? [...document.querySelectorAll('dialog:modal')].at(-1) ?? baseLayer();
       if (layer.parentElement !== parent) parent.append(layer);
+      modal = parent instanceof HTMLDialogElement ? parent : undefined;
       if (!layer.matches(':popover-open')) layer.showPopover();
       // Only a temporary host can disappear. Ignore live feed DOM churn on the page.
       observer.observe(document.body, {
@@ -183,7 +196,8 @@
     right: calc(max(0px, var(--side-inset) - var(--scrollbar)) + env(safe-area-inset-right, 0px));
     margin-inline: auto;
     max-width: max(var(--toast-width), 100% * var(--edge-to-edge));
-    max-height: calc(
+    max-height: min(
+      var(--notification-max-height, 100dvh),
       100dvh - 2 * var(--toast-inset) - env(safe-area-inset-top, 0px) -
         env(safe-area-inset-bottom, 0px) - var(--notification-top-offset, 0px) -
         var(--notification-bottom-offset, 0px)

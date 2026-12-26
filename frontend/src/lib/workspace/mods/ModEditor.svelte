@@ -2,6 +2,11 @@
   import { untrack } from 'svelte';
   import Icon from '../../Icon.svelte';
   import SelectionLabel from '../../SelectionLabel.svelte';
+  import type { MetadataNotices } from './metadataNotices';
+  import type { InstancePath } from '../api';
+  import { editableMetadata } from './metadata';
+  import type { LauncherDraft } from './launcherDraft.svelte';
+  import LauncherMetadata from './LauncherMetadata.svelte';
   import PackPolicy from './PackPolicy.svelte';
   import {
     sameFields,
@@ -15,12 +20,22 @@
   } from './catalogue';
 
   let {
+    path,
+    notices,
+    revision,
+    reload,
+    draft,
     row,
     mode,
     capabilities,
     formId,
     save,
   }: {
+    path: InstancePath;
+    notices: MetadataNotices;
+    revision: string;
+    reload: () => void;
+    draft: LauncherDraft;
     row: Row;
     mode: Editor;
     capabilities: Schema['AppModCapabilities'];
@@ -42,8 +57,11 @@
   let pack = $state.raw(initial.client_pack);
   let origin = $state(original.origin ?? '');
   let version = $state(original.version ?? '');
-  let modrinth = $state('');
-  let curseforge = $state('');
+  const providers = $derived(capabilities.launcher_metadata_providers);
+  const launcher = $derived(providers.length > 0 && editableMetadata(row));
+  let metadata = $state(false);
+  let opened = $state(false);
+
   const showPack = $derived(full && capabilities.supports_client_pack);
   const allowedTypes = $derived(
     Object.entries(types).filter(
@@ -63,6 +81,7 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
+    if (draft.blocked) return;
     if (mode === 'notes') return save({ action: 'update_notes', notes: notes.trim() || null });
     if (mode === 'requirement')
       return save({ action: 'update_client_required', client_required: required });
@@ -76,6 +95,7 @@
     change.metadata_overrides.version = version.trim() || null;
     change.metadata_overrides.origin = origin.trim() || null;
     if (
+      draft.previewId ||
       pages.length !== row.mod_pages.length ||
       pages.some((page, i) => {
         const previous = row.mod_pages[i];
@@ -86,8 +106,7 @@
     change.mod_type = type;
     change.download_block_reason = block;
     if (showPack && !sameFields(pack, row.client_pack)) change.client_pack = pack;
-    if (modrinth || curseforge)
-      change.launcher_urls = { modrinth: modrinth || null, curseforge: curseforge || null };
+    if (draft.previewId) change.launcher_preview_id = draft.previewId;
     save(change);
   }
 </script>
@@ -104,67 +123,117 @@
       <SelectionLabel text="Required for players" />
     </label>
   {:else}
-    {#if full}
-      <label>Display name<input bind:value={name} placeholder="Use detected name" /></label>
-      <div class="pair">
-        {#if row.mod_type === 'yukibot'}
-          <div class="fixed">Type <strong>{types[row.mod_type]}</strong></div>
-        {:else}
+    {#if launcher}
+      <div class="tabs" role="group" aria-label="Property sections">
+        <button
+          type="button"
+          class:active={!metadata}
+          aria-pressed={!metadata}
+          disabled={draft.blocked}
+          onclick={() => (metadata = false)}>Details</button
+        >
+        <button
+          type="button"
+          class:active={metadata}
+          aria-pressed={metadata}
+          onclick={(event) => {
+            if (!metadata && !event.currentTarget.form?.reportValidity()) return;
+            metadata = true;
+            opened = true;
+          }}>Launcher metadata{draft.previewId ? ' •' : ''}</button
+        >
+      </div>
+    {/if}
+    {#if !metadata}
+      {#if full}
+        <label>Display name<input bind:value={name} placeholder="Use detected name" /></label>
+        <div class="pair">
+          {#if row.mod_type === 'yukibot'}
+            <div class="fixed">Type <strong>{types[row.mod_type]}</strong></div>
+          {:else}
+            <label
+              >Type
+              <select bind:value={type}>
+                {#each allowedTypes as [key, text]}<option value={key}>{text}</option>{/each}
+              </select>
+            </label>
+          {/if}
           <label
-            >Type
-            <select bind:value={type}>
-              {#each allowedTypes as [key, text]}<option value={key}>{text}</option>{/each}
+            >Download
+            <select bind:value={block}>
+              <option value={null}>Allowed</option>
+              {#each Object.entries(reasons) as [key, text]}<option value={key}>{text}</option
+                >{/each}
             </select>
           </label>
-        {/if}
-        <label
-          >Download
-          <select bind:value={block}>
-            <option value={null}>Allowed</option>
-            {#each Object.entries(reasons) as [key, text]}<option value={key}>{text}</option>{/each}
-          </select>
-        </label>
+        </div>
+        {#if showPack}<PackPolicy
+            canChangeInclusion={row.can_change_pack_inclusion}
+            config={pack}
+            update={(next) => (pack = next)}
+          />{/if}
+      {/if}
+      <div class="description">
+        <div class="caption">
+          <label for={formId + '-description'}>Description</label>
+          {#if original.description || row.description}
+            <button
+              type="button"
+              disabled={reset || (!original.description && description === row.description)}
+              onclick={() => {
+                reset = true;
+                description = original.description ? '' : (row.description ?? '');
+              }}
+            >
+              <Icon name="undo" />Use detected
+            </button>
+          {/if}
+        </div>
+        <textarea
+          id={formId + '-description'}
+          rows="3"
+          bind:value={description}
+          oninput={() => (reset = false)}
+          placeholder={reset
+            ? 'Detected description will be restored on save'
+            : 'Add a description…'}
+        ></textarea>
       </div>
-      {#if showPack}<PackPolicy
-          canChangeInclusion={row.can_change_pack_inclusion}
-          config={pack}
-          update={(next) => (pack = next)}
-        />{/if}
     {/if}
-    <div class="description">
-      <div class="caption">
-        <label for={formId + '-description'}>Description</label>
-        {#if original.description || row.description}
-          <button
-            type="button"
-            disabled={reset || (!original.description && description === row.description)}
-            onclick={() => {
-              reset = true;
-              description = original.description ? '' : (row.description ?? '');
-            }}
-          >
-            <Icon name="undo" />Use detected
-          </button>
-        {/if}
+    {#if opened}
+      <div hidden={!metadata}>
+        <LauncherMetadata
+          {notices}
+          active={metadata}
+          {path}
+          {revision}
+          id={row.id}
+          {providers}
+          {reload}
+          bind:pages
+          bind:type
+          {draft}
+        />
       </div>
-      <textarea
-        id={formId + '-description'}
-        rows="3"
-        bind:value={description}
-        oninput={() => (reset = false)}
-        placeholder={reset ? 'Detected description will be restored on save' : 'Add a description…'}
-      ></textarea>
-    </div>
+      {#if !metadata && draft.expired}
+        <p class="notice warning" role="alert">
+          Launcher preview expired. Open Launcher metadata to review again.
+        </p>
+      {/if}
+    {/if}
     {#if full}
       <div class="caption">
         Page links
-        <button type="button" onclick={() => pages.push({ name: '', url: '' })}
-          ><Icon name="plus" />Add link</button
+        <button
+          type="button"
+          disabled={draft.pending}
+          onclick={() => pages.push({ name: '', url: '' })}><Icon name="plus" />Add link</button
         >
       </div>
       {#each pages as page (page)}
         <div class="link">
           <input
+            disabled={draft.pending}
             required
             maxlength="80"
             aria-label="Page name"
@@ -172,6 +241,7 @@
             bind:value={page.name}
           />
           <input
+            disabled={draft.pending}
             required
             type="url"
             pattern="https://.+"
@@ -180,6 +250,7 @@
             bind:value={page.url}
           />
           <button
+            disabled={draft.pending}
             class="danger"
             type="button"
             aria-label={'Remove ' + (page.name || 'page link')}
@@ -187,23 +258,20 @@
           >
         </div>
       {/each}
-      <details>
-        <summary>Additional metadata</summary>
-        <div class="pair">
-          <label
-            >Version override<input
-              bind:value={version}
-              placeholder={row.version ?? 'Detected'}
-            /></label
-          >
-          <label>Origin override<input bind:value={origin} placeholder={row.origin} /></label>
-        </div>
-        {#if capabilities.supports_launcher_formats}
-          <p>Leave a file link empty to keep that provider’s current metadata.</p>
-          <label>Modrinth file URL<input type="url" bind:value={modrinth} /></label>
-          <label>CurseForge file URL<input type="url" bind:value={curseforge} /></label>
-        {/if}
-      </details>
+      {#if !metadata}
+        <details>
+          <summary>Additional metadata</summary>
+          <div class="pair">
+            <label
+              >Version override<input
+                bind:value={version}
+                placeholder={row.version ?? 'Detected'}
+              /></label
+            >
+            <label>Origin override<input bind:value={origin} placeholder={row.origin} /></label>
+          </div>
+        </details>
+      {/if}
     {/if}
     <p>
       {full ? 'Name, description, links and classification are' : 'Descriptions are'} shared across instances
@@ -213,6 +281,12 @@
 </form>
 
 <style>
+  .tabs {
+    border: 0;
+  }
+  form {
+    grid-template-columns: minmax(0, 1fr);
+  }
   form,
   .pair,
   .link {
@@ -246,6 +320,7 @@
     background: var(--mod-card);
   }
   .caption {
+    margin: 0;
     padding-block: 0;
     padding-right: 0;
     display: flex;

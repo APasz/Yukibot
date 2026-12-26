@@ -295,6 +295,13 @@ class ModPlatformMetadata(BaseModel):
             curseforge=None if Provider.CURSEFORGE in clear else self.curseforge or fallback.curseforge,
         )
 
+    def replace_providers(self, providers: tuple[Provider, ...], update: ModPlatformMetadata) -> ModPlatformMetadata:
+        """Replace only the reviewed providers, including explicit removals."""
+        return ModPlatformMetadata(
+            modrinth=update.modrinth if Provider.MODRINTH in providers else self.modrinth,
+            curseforge=update.curseforge if Provider.CURSEFORGE in providers else self.curseforge,
+        )
+
     def sources(self) -> LauncherProviderUrls:
         """Expose editable file references without publishing download links or hashes."""
         curseforge = self.curseforge
@@ -407,11 +414,12 @@ class LauncherLookupMode(enum.StrEnum):
 
 
 class LauncherLookup(ModRequest):
-    """Omitted providers keep their saved data. Only explicit clears remove metadata."""
+    """Omitted providers keep their reviewed data, or saved data without a base preview."""
 
     id: ModId
     mode: LauncherLookupMode = LauncherLookupMode.DETECT
     providers: tuple[Provider, ...] | None = Field(default=None, min_length=1)
+    base_preview_id: ReviewId | None = None
     mod_pages: tuple[ModPageLink, ...] | None = None
     launcher_urls: LauncherProviderUrls = Field(default_factory=LauncherProviderUrls)
     clear: tuple[Provider, ...] = ()
@@ -421,14 +429,18 @@ class LauncherLookup(ModRequest):
         _unique_providers(self.providers or ())
         _unique_providers(self.clear)
         supplied = self.launcher_urls.providers
+        if self.base_preview_id and not self.providers:
+            raise ValueError("Select the providers to update when continuing a preview.")
         if self.mode is LauncherLookupMode.INSPECT and self.mod_pages is not None:
             raise ValueError("Inspect reads the saved project pages.")
         if supplied.intersection(self.clear):
             raise ValueError("Cannot set and clear the same launcher provider.")
         if self.providers and not supplied.union(self.clear).issubset(self.providers):
             raise ValueError("Changes must be limited to the selected providers.")
-        if self.mode not in (LauncherLookupMode.DETECT, LauncherLookupMode.FETCH) and (supplied or self.clear):
-            raise ValueError("File links and clears require fetch or detect mode.")
+        if self.mode not in (LauncherLookupMode.DETECT, LauncherLookupMode.FETCH) and (
+            supplied or self.clear or self.base_preview_id
+        ):
+            raise ValueError("File changes require fetch or detect mode.")
         return self
 
 

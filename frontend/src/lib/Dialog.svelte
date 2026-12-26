@@ -8,6 +8,7 @@
     busy = false,
     layout = 'modal',
     expandable = false,
+    reserveNotifications = false,
     flush = false,
     scrollBody = true,
     outsideScrollbar = false,
@@ -24,6 +25,7 @@
     busy?: boolean;
     layout?: 'modal' | 'drawer';
     expandable?: boolean;
+    reserveNotifications?: boolean;
     flush?: boolean;
     scrollBody?: boolean;
     outsideScrollbar?: boolean;
@@ -80,6 +82,7 @@
   class:drawer={layout === 'drawer'}
   class:flush
   class:expandable
+  class:reserve-notifications={reserveNotifications}
   class:outside-scrollbar={outsideScrollbar && layout === 'modal'}
   aria-labelledby={titleId}
   aria-busy={busy}
@@ -131,6 +134,14 @@
     background: var(--mod-card);
     border: 1px solid var(--mod-border-hot);
     overflow: hidden;
+  }
+  dialog.reserve-notifications:not(.drawer) {
+    --notification-max-height: 40dvh;
+    inset-block: var(--dialog-stack-top, 0px) var(--dialog-stack-bottom, 0px);
+    max-height: calc(
+      100dvh - 2 * var(--dialog-inset) - var(--dialog-stack-top, 0px) -
+        var(--dialog-stack-bottom, 0px)
+    );
   }
   dialog[open] {
     display: flex;

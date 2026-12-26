@@ -376,14 +376,53 @@ def test_direct_link_edits_report_partial_success_and_refuse_total_failure(works
     assert w.manager.get(w.first.name).cfg.platforms.modrinth == modrinth("alpha")
 
 
+def test_continue_preview_preserves_the_other_provider_and_retries_validation(workspace: Workspace) -> None:
+    w = workspace
+    with (
+        patch.object(launcher, "_curseforge_api_key", return_value=None),
+        patch.object(launcher, "_resolve_modrinth", return_value=(modrinth("alpha"), ModType.CLIENT)) as resolve,
+    ):
+        first = w.preview(mode="fetch", launcher_urls={"modrinth": FILE})
+        assert first.preview_id
+        resolve.side_effect = httpx.ConnectError("offline")
+        combined = w.preview(
+            mode="fetch", providers=[Provider.CURSEFORGE], base_preview_id=first.preview_id,
+            launcher_urls={"curseforge_reference": {"project_id": 123, "file_id": 456}},
+        )
+        assert combined.preview_id and combined.expires_at == first.expires_at
+        assert combined.proposed.modrinth == FILE and combined.proposed.curseforge_reference
+        assert combined.mod_pages == first.mod_pages
+        assert not combined.provider_errors
+        invalid = w.save(combined.preview_id, download_block_reason="other", client_pack={"policy": "optional"})
+        assert invalid.status_code == 409, invalid.text
+        assert w.save(combined.preview_id).status_code == 200
+        assert w.save(combined.preview_id).status_code == 412
+        resolve.assert_awaited_once()
+        w.catalogue = w.reload()
+        cleared = w.preview(mode="fetch", clear=[Provider.MODRINTH])
+        assert cleared.preview_id
+        both = w.preview(
+            mode="fetch", providers=[Provider.CURSEFORGE], base_preview_id=cleared.preview_id,
+            clear=[Provider.CURSEFORGE],
+        )
+        assert set(both.clear) == {Provider.CURSEFORGE, Provider.MODRINTH}
+        assert not both.proposed.providers
+
+
 def test_preview_cannot_be_redirected_or_saved_after_replacement(workspace: Workspace) -> None:
     w = workspace
     with patch.object(launcher, "_resolve_modrinth", return_value=(modrinth("alpha"), None)):
         preview = w.preview(mode="fetch", launcher_urls={"modrinth": FILE})
     assert preview.preview_id
+    continuation = dict(
+        id=w.first.id, revision=w.catalogue.revision, mode="fetch", base_preview_id=preview.preview_id,
+        providers=[Provider.CURSEFORGE], clear=[Provider.CURSEFORGE],
+    )
     w.actor.return_value = 43
+    assert w.client.post(f"{ROOT}/preview", json=continuation).status_code == 412
     assert w.save(preview.preview_id).status_code == 412
     w.actor.return_value = 42
+    assert w.client.post(f"{ROOT}/preview", json={**continuation, "id": w.second.id}).status_code == 412
     change = dict(
         action="update_properties",
         mod_type="regular",
@@ -532,6 +571,8 @@ def test_ambiguous_projects_and_files_stay_in_review(workspace: Workspace) -> No
 def test_invalid_selections_and_legacy_writes_are_rejected(workspace: Workspace) -> None:
     w = workspace
     for options in (
+        {"base_preview_id": "a" * 32},
+        {"mode": "inspect", "providers": [Provider.MODRINTH], "base_preview_id": "a" * 32},
         {"providers": []},
         {"launcher_urls": {"other": FILE}},
         {"launcher_urls": {"modrinth": True}},

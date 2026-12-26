@@ -2375,6 +2375,8 @@ def test_workspace_mods_list_layout_and_focus(workspace_preview: str, page: Page
 def test_workspace_mods_portal_review(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
+    from apps._mod_workspace import FactorioModApply, FactorioModSelection
+
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
     row = page.locator(".entry").filter(has_text="Rail Logistics")
@@ -2451,12 +2453,12 @@ def test_workspace_mods_portal_review(workspace_preview: str, page: Page, width:
     page.route(preview_url, lambda route: route.fulfill(status=502, json={"detail": "Lookup failed."}), times=1)
     with page.expect_request(preview_url) as edit:
         skip.click()
-    selection = edit.value.post_data_json
-    assert selection["skip"] == ["StationLabels"] and selection["version"] == "2.1.0" and selection["prune_skips"]
+    selection = FactorioModSelection.model_validate_json(edit.value.post_data or "")
+    assert selection.skip == ("StationLabels",) and selection.version == "2.1.0" and selection.prune_skips
     expect(dialog.get_by_text("Lookup failed.")).to_be_visible()
     with page.expect_request(preview_url) as retry:
         dialog.get_by_role("button", name="Refresh preview").click()
-    assert retry.value.post_data_json == selection
+    assert FactorioModSelection.model_validate_json(retry.value.post_data or "") == selection
     skipped = dialog.get_by_label("I accept the skipped dependencies.")
     conflict = dialog.get_by_label("I accept the new conflicts with enabled mods.")
     expect(skipped).to_be_visible()
@@ -2480,8 +2482,8 @@ def test_workspace_mods_portal_review(workspace_preview: str, page: Page, width:
     page.route(apply_url, lambda route: route.fulfill(status=412, json={"detail": "Preview unavailable."}), times=1)
     with page.expect_request(apply_url) as request:
         apply.click()
-    body = request.value.post_data_json
-    assert body["acknowledge_skipped"] and body["acknowledge_conflicts"]
+    body = FactorioModApply.model_validate_json(request.value.post_data or "")
+    assert body.acknowledge_skipped and body.acknowledge_conflicts
     dialog.get_by_role("button", name="Refresh preview").click()
     expect(skipped).not_to_be_checked()
     expect(conflict).not_to_be_checked()
@@ -2777,6 +2779,297 @@ def test_workspace_mods_stale_properties(workspace_preview: str, page: Page) -> 
     expect(dialog.get_by_role("alert")).to_contain_text("catalogue changed", timeout=12000)
     expect(draft).to_have_value("Unsaved description")
     expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+
+
+def _check_metadata_layout(page: Page, width: int, view: str) -> None:
+    dialog = page.get_by_role("dialog")
+    assert dialog.locator(".dialog-body").evaluate("body => body.scrollWidth <= body.clientWidth")
+    if dialog.locator(".notification-stack article").count():
+        page.wait_for_function("""() => {
+            const modal = document.querySelector('dialog[open]');
+            const stack = modal?.querySelector('.notification-stack');
+            if (!stack) return false;
+            const dialog = modal.getBoundingClientRect();
+            const notices = stack.getBoundingClientRect();
+            return dialog.bottom <= notices.top || dialog.top >= notices.bottom;
+        }""", timeout=3000)
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-metadata-{view}-{width}.png", animations="disabled")
+
+
+def _open_launcher_editor(page: Page, name: str) -> Locator:
+    row = page.locator(".mods .entry").filter(has_text="alpha.jar")
+    row.get_by_role("button", expanded=False).click()
+    row.get_by_role("button", name="Properties").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Display name").fill(name)
+    dialog.get_by_role("button", name="Launcher metadata").click()
+    return dialog
+
+
+def _preview_curseforge_ids(dialog: Locator) -> None:
+    from playwright.sync_api import expect
+
+    dialog.get_by_role("region", name="CurseForge").get_by_role("button", name="Set file").click()
+    expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    dialog.get_by_label("Project ID", exact=True).fill("123")
+    dialog.get_by_label("File ID", exact=True).fill("456")
+    dialog.get_by_role("button", name="Preview file").click()
+    expect(dialog.get_by_text("Project 123 · File 456")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_mods_launcher_preview(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._launcher_models import LauncherLookup
+    from apps._mod_workspace import ModEdit, ModPropertiesEdit
+    from checks.launcher_workspace_check import PROJECT
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    dialog = _open_launcher_editor(page, "Alpha Tools")
+    dialog.get_by_role("button", name="Find pages").click()
+    expect(dialog.get_by_text("Page added")).to_be_visible()
+    warning = dialog.locator('.notification-stack article[data-tone="warning"]')
+    expect(warning).to_contain_text("CurseForge")
+    expect(warning).to_contain_text("will be kept")
+    expect(dialog.get_by_role("alert")).to_have_count(0)
+    expect(dialog.get_by_text("Lookup unavailable", exact=False)).to_be_visible()
+    _check_metadata_layout(page, width, "warning")
+    expect(dialog.get_by_label("Page URL").last).to_have_value(PROJECT)
+    dialog.get_by_role("button", name="Match files").click()
+    expect(dialog.get_by_text("Filename only")).to_be_visible()
+    expect(warning).to_have_count(0)
+    _check_metadata_layout(page, width, "choice")
+    dialog.get_by_role("button", name="Use file").click()
+    dialog.get_by_role("button", name="Use type").click()
+    _check_metadata_layout(page, width, "preview")
+    dialog.get_by_role("button", name="Details").click()
+    expect(dialog.get_by_label("Display name")).to_have_value("Alpha Tools")
+    expect(dialog.get_by_role("combobox", name="Type", exact=True)).to_have_value("client")
+    dialog.get_by_role("button", name="Launcher metadata").click()
+    with page.expect_request("**/metadata/preview") as continuation:
+        _preview_curseforge_ids(dialog)
+    lookup = LauncherLookup.model_validate_json(continuation.value.post_data or "")
+    assert lookup.base_preview_id and lookup.launcher_urls.modrinth is None
+    assert lookup.launcher_urls.curseforge_reference
+    expect(dialog.get_by_text("modrinth.com/mod/alpha/version/release")).to_be_visible()
+    page.route("**/mods/edit", lambda route: route.fulfill(json={"message": "Saved."}))
+    with page.expect_request("**/mods/edit") as request:
+        dialog.get_by_role("button", name="Save", exact=True).click()
+    change = ModEdit.model_validate_json(request.value.post_data or "").change
+    assert isinstance(change, ModPropertiesEdit) and change.launcher_preview_id and change.launcher_urls is None
+    assert change.mod_type == "client" and change.mod_pages and change.mod_pages[-1].url == PROJECT
+    expect(dialog).not_to_be_visible()
+
+
+def test_workspace_mods_launcher_rejected_preview(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    dialog = _open_launcher_editor(page, "Unpublished edit")
+    _preview_curseforge_ids(dialog)
+    dialog.get_by_role("button", name="Details").click()
+    page.route("**/mods/edit", lambda route: route.fulfill(status=412, json={"detail": "Preview unavailable."}))
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(dialog.get_by_text("Launcher preview expired.", exact=False)).to_be_visible()
+    expect(save).to_be_disabled()
+    dialog.get_by_role("button", name="Launcher metadata").click()
+    dialog.get_by_role("button", name="Reset files").click()
+    expect(save).to_be_enabled()
+    dialog.get_by_role("button", name="Details").click()
+    expect(dialog.get_by_label("Display name")).to_have_value("Unpublished edit")
+
+
+def _open_metadata(page: Page) -> Locator:
+    from playwright.sync_api import expect
+
+    bar = page.locator(".mods .bar")
+    button = bar.get_by_role("button", name="Launcher metadata")
+    if not button.is_visible():
+        bar.get_by_role("button", name="More mod actions").click()
+    button.click()
+    dialog = page.get_by_role("dialog", name="Launcher metadata")
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_mods_launcher_scan(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._launcher_models import MetadataApply, MetadataScan
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods&rows=8")
+    expect(page.get_by_text("1–8 of 13")).to_be_visible()
+    dialog = _open_metadata(page)
+    with page.expect_request("**/metadata/discover") as scan:
+        dialog.get_by_role("button", name="Scan all mods").click()
+    assert MetadataScan.model_validate_json(scan.value.post_data or "").ids is None
+    expect(dialog.get_by_text("Looking for exact matches…")).to_be_visible()
+    dialog.get_by_role("button", name="Close dialog").click()
+    dialog = _open_metadata(page)
+    expect(dialog.get_by_text("12 exact", exact=True)).to_be_visible()
+    success = dialog.locator('.notification-stack article[data-tone="positive"]')
+    expect(success).to_contain_text("Metadata scan complete.")
+    expect(dialog.get_by_label("All exact matches")).to_be_checked()
+    dialog.get_by_label("Match status").select_option("unmatched")
+    expect(dialog.get_by_role("checkbox", name="gamma.jar")).to_be_disabled()
+    dialog.get_by_label("Match status").select_option("all")
+    first = dialog.get_by_role("checkbox", name="alpha.jar", exact=True)
+    suggested = dialog.get_by_label("Set alpha.jar to Client")
+    expect(suggested).not_to_be_checked()
+    suggested.check()
+    first.uncheck()
+    expect(suggested).not_to_be_checked()
+    expect(suggested).to_be_disabled()
+    dialog.get_by_label("Set beta.jar to Client").check()
+    _check_metadata_layout(page, width, "review")
+    dialog.get_by_label("Next results").click()
+    expect(dialog.get_by_text("9–13 of 13")).to_be_visible()
+    dialog.get_by_label("Search scan results").fill("gamma")
+    with page.expect_request("**/metadata/apply") as apply:
+        dialog.get_by_role("button", name="Apply to 11 mods").click()
+    body = MetadataApply.model_validate_json(apply.value.post_data or "")
+    assert len(body.ids) == 11 and len(body.type_ids) == 1
+    completion = success.filter(has_text="Updated 11 mods · 1 type change")
+    expect(completion).to_be_visible()
+    identifier = completion.get_attribute("data-notification-id")
+    dialog.get_by_role("button", name="Close dialog").click()
+    dialog = _open_metadata(page)
+    expect(dialog.get_by_text("Last update · succeeded")).to_be_visible()
+    assert completion.count() <= 1
+    if completion.count():
+        assert completion.get_attribute("data-notification-id") == identifier
+
+
+def test_workspace_mods_launcher_selection_and_cancel(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._launcher_models import MetadataJobStatus, MetadataScan
+
+    with page.expect_response("**/mods/catalogue") as initial:
+        page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods&rows=8")
+    _, catalogue = _mod_feed(initial.value.body())
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select alpha.jar").press("Space")
+    dialog = _open_metadata(page)
+    with page.expect_request("**/metadata/discover") as request:
+        dialog.get_by_role("button", name="Scan 1 selected").click()
+    scan = MetadataScan.model_validate_json(request.value.post_data or "")
+    assert scan.ids == (next(row.id for row in catalogue.mods if row.name == "alpha.jar"),)
+    expect(dialog.get_by_text("1 exact", exact=True)).to_be_visible()
+    dialog.get_by_label("Set alpha.jar to Client").check()
+
+    job = MetadataJobStatus(job_id="f" * 32, kind="apply", total=1, staged=1)
+    page.route("**/metadata/apply", lambda route: route.fulfill(json=job.model_dump(mode="json")), times=1)
+    page.route("**/metadata/job", lambda route: route.fulfill(json={"job": job.model_dump(mode="json")}))
+    page.route("**/metadata/cancel", lambda route: route.fulfill(json={**job.model_dump(mode="json"), "state": "cancel_requested"}))
+    apply = dialog.get_by_role("button", name="Apply to 1 mod")
+    apply.click()
+    expect(dialog.get_by_text("1 of 1 prepared", exact=False)).to_be_visible()
+    _check_metadata_layout(page, 1280, "progress")
+    with page.expect_request("**/metadata/cancel") as cancel:
+        dialog.get_by_role("button", name="Cancel update").click()
+    assert cancel.value.post_data_json == {"job_id": job.job_id}
+    expect(dialog.get_by_text("Cancelling…")).to_be_visible()
+    page.route("**/metadata/job", lambda route: route.fulfill(json={"job": {**job.model_dump(mode="json"), "state": "cancelled"}}))
+    expect(dialog.locator('.notification-stack article[data-tone="info"]')).to_contain_text("No changes were saved.")
+    dialog.get_by_role("button", name="Review previous scan").click()
+    expect(dialog.get_by_label("Set alpha.jar to Client")).to_be_checked()
+    page.route("**/metadata/apply", lambda route: route.fulfill(status=412, json={"detail": "Inventory changed."}))
+    apply.click()
+    expect(dialog.locator('.notification-stack article[data-tone="warning"]')).to_contain_text("Inventory changed.")
+    expect(apply).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Scan 1 selected")).to_be_enabled()
+
+
+def test_workspace_mods_launcher_status_refresh_preserves_review(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods&rows=8")
+    expect(page.get_by_text("1–8 of 13")).to_be_visible()
+    dialog = _open_metadata(page)
+    dialog.get_by_role("button", name="Scan all mods").click()
+    all_matches = dialog.get_by_label("All exact matches")
+    all_matches.uncheck()
+    alpha = dialog.get_by_role("checkbox", name="alpha.jar", exact=True)
+    alpha.check()
+    change = dialog.get_by_label("Set alpha.jar to Client")
+    change.check()
+    dialog.get_by_label("Search scan results").fill("alpha")
+    apply = dialog.get_by_role("button", name="Apply to 1 mod", exact=True)
+    page.route("**/metadata/apply", lambda route: route.fulfill(status=503, json={"detail": "Offline"}))
+    apply.click()
+    with page.expect_response("**/metadata/job"):
+        dialog.get_by_role("button", name="Check latest job").click()
+    expect(apply).to_be_enabled()
+    expect(change).to_be_checked()
+    expect(dialog.get_by_label("Search scan results")).to_have_value("alpha")
+    all_matches.check()
+    expect(dialog.get_by_role("button", name="Apply to 12 mods")).to_be_enabled()
+
+
+def test_workspace_mods_launcher_resumed_scan_scope(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._launcher_models import MetadataJobStatus
+
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods&rows=8")
+    expect(page.get_by_text("1–8 of 13")).to_be_visible()
+    dialog = _open_metadata(page)
+    with page.expect_response("**/metadata/discover") as scan:
+        dialog.get_by_role("button", name="Scan all mods").click()
+    running = MetadataJobStatus.model_validate_json(scan.value.body())
+    dialog.get_by_role("button", name="Close dialog").click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select alpha.jar").press("Space")
+    page.route("**/metadata/job", lambda route: route.fulfill(json={"job": running.model_dump(mode="json")}), times=1)
+    dialog = _open_metadata(page)
+    expect(dialog.get_by_text("Looking for exact matches…")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Scan 1 selected")).to_be_enabled()
+    expect(dialog.get_by_role("button", name="Apply to 12 mods")).to_have_count(0)
+    dialog.get_by_role("button", name="Review previous scan · 13 mods").click()
+    expect(dialog.get_by_role("button", name="Apply to 12 mods")).to_be_enabled()
+
+
+def test_workspace_mods_launcher_recovery(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    def offline(route: Route) -> None:
+        route.fulfill(status=503, json={"detail": "Offline"})
+
+    page.set_viewport_size({"width": 390, "height": 740})
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods&rows=8")
+    expect(page.get_by_text("1–8 of 13")).to_be_visible()
+    page.route("**/metadata/job", offline, times=1)
+    dialog = _open_metadata(page)
+    toast = dialog.locator(".notification-stack article")
+    expect(toast).to_contain_text("metadata job status")
+    toast.get_by_role("button", name="Dismiss notification").click()
+    dialog.get_by_role("button", name="Retry job status").click()
+    expect(dialog.get_by_role("button", name="Scan all mods")).to_be_enabled()
+    expect(toast).to_have_count(0)
+    dialog.get_by_role("button", name="Close dialog").click()
+
+    page.route("**/metadata/preview", offline, times=1)
+    editor = _open_launcher_editor(page, "Keep this edit")
+    failure = editor.locator(".notification-stack article")
+    expect(failure).to_contain_text("launcher metadata")
+    failure.get_by_role("button", name="Retry").click()
+    expect(editor.get_by_role("button", name="Detect", exact=True)).to_be_enabled()
+    expect(failure).to_have_count(0)
+    page.route("**/metadata/preview", offline, times=1)
+    editor.get_by_role("button", name="Detect", exact=True).click()
+    expect(failure).to_contain_text("Offline")
+    expect(failure.get_by_role("button", name="Retry")).to_have_count(0)
+    editor.get_by_role("button", name="Details", exact=True).click()
+    expect(editor.get_by_label("Display name")).to_have_value("Keep this edit")
+    editor.get_by_role("button", name="Close dialog").click()
+    expect(page.locator(".notification-stack article")).to_have_count(0)
 
 
 def test_workspace_preserves_app_tab_deep_links(
@@ -5950,24 +6243,28 @@ def _serve_preview(port: int) -> None:
     from dataclasses import replace
     from functools import partial
     from tempfile import TemporaryDirectory, mkdtemp
-    from unittest.mock import AsyncMock, Mock
+    from unittest.mock import AsyncMock, Mock, patch
 
     import config
     import uvicorn
     from fastapi import FastAPI
     from fastapi.responses import RedirectResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
+    from pydantic import BaseModel
 
     from _security import Power_Level
-    from apps import _console_hints as hints
+    from apps import _console_hints as hints, _launcher_metadata as launcher
     from apps._app import ChatRelaySupport
     from apps._console import ConsoleResponseSource
+    from apps._launcher_models import LauncherMetadataMatchReason, ModPageMatchConfidence
+    from apps._mod_models import ModType
     from apps._profile_models import ProfileMigrationRequest
     from apps._setting_models import SettingsEdit
     from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
     from checks.app_settings_check import settings_fixture
     from checks.computercraft_check import minecraft_fixture
     from checks.factorio_mod_portal_check import Lab
+    from checks.launcher_workspace_check import file_candidate, matches, modrinth, project
     from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
     from checks.workspace_shell_check import workspace_map_app
     from mod_web_auth import ModWebUser
@@ -6556,7 +6853,14 @@ def _serve_preview(port: int) -> None:
         portal.add("CircuitTools", "1.2.0")
         portal.add("CircuitTools", "1.2.1")
         mod_apis = {"ets": export_api, "space_age": portal.api}
-        with portal.simulate_portal():
+        with (
+            portal.simulate_portal(),
+            patch.object(launcher, "_curseforge_api_key", return_value=None),
+            patch.object(launcher, "_modrinth_exact_project_candidate", return_value=project(ModPageMatchConfidence.EXACT)),
+            patch.object(launcher, "_discover_modrinth_candidates", return_value=(file_candidate(LauncherMetadataMatchReason.FILENAME),)),
+            patch.object(launcher, "_resolve_modrinth", return_value=(modrinth("alpha"), ModType.CLIENT)),
+            patch("node_api.launcher_metadata.discover_bulk_launcher_metadata", new=matches),
+        ):
             uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
 
 

@@ -13856,6 +13856,18 @@
             ],
             "title": "Providers"
           },
+          "base_preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Preview Id"
+          },
           "mod_pages": {
             "anyOf": [
               {
@@ -13889,7 +13901,7 @@
           "id"
         ],
         "title": "LauncherLookup",
-        "description": "Omitted providers keep their saved data. Only explicit clears remove metadata."
+        "description": "Omitted providers keep their reviewed data, or saved data without a base preview."
       },
       "LauncherLookupMode": {
         "type": "string",

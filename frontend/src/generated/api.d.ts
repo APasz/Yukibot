@@ -4397,7 +4397,7 @@ export interface components {
         };
         /**
          * LauncherLookup
-         * @description Omitted providers keep their saved data. Only explicit clears remove metadata.
+         * @description Omitted providers keep their reviewed data, or saved data without a base preview.
          */
         LauncherLookup: {
             /** Revision */
@@ -4408,6 +4408,8 @@ export interface components {
             mode: components["schemas"]["LauncherLookupMode"];
             /** Providers */
             providers?: components["schemas"]["Provider"][] | null;
+            /** Base Preview Id */
+            base_preview_id?: string | null;
             /** Mod Pages */
             mod_pages?: components["schemas"]["ModPageLink"][] | null;
             launcher_urls?: components["schemas"]["LauncherProviderUrls"];

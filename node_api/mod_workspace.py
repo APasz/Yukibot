@@ -424,7 +424,7 @@ class NodeModWorkspace:
                     reviewed=entry,
                 )
             else:
-                reviewed = metadata.consume(app, actor, edit.revision, edit.id, preview_id) if preview_id else None
+                reviewed = metadata.review(app, actor, edit.revision, edit.id, preview_id) if preview_id else None
                 if reviewed and change.mod_pages is None:
                     change = change.model_copy(update={"mod_pages": reviewed.pages})
                 result = await self.service.update_mod_properties(
@@ -435,6 +435,8 @@ class NodeModWorkspace:
                     update=change,
                     reviewed=entry,
                 )
+                if preview_id:
+                    metadata.discard(preview_id)
             message = f"{result.message} {warning}" if warning else result.message
             return ModOutcome(id=edit.id, success=True, message=message)
 

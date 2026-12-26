@@ -170,6 +170,11 @@ class MetadataJobs:
             _, (entry,) = await self._select(app, actor, lookup.revision, (lookup.id,))
             target = _target(entry)
             version = app.cfg.version
+            base_id = lookup.base_preview_id
+            if base_id:
+                base = self.review(app, actor, lookup.revision, lookup.id, base_id)
+                if lookup.mod_pages is None:
+                    lookup = lookup.model_copy(update={"mod_pages": base.pages})
         try:
             preview, platforms = await preview_launcher_metadata(
                 scope=app.scope,
@@ -184,18 +189,34 @@ class MetadataJobs:
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         self._require_access(app, actor)
+        if base_id:
+            # The editor may have saved the base while the provider request was outstanding.
+            base = self.review(app, actor, lookup.revision, lookup.id, base_id)
+            assert lookup.providers
+            platforms = base.platforms.replace_providers(lookup.providers, platforms)
+            proposed = platforms.sources()
+            cleared = tuple(
+                provider for provider in app.mod_capabilities.launcher_metadata_providers
+                if preview.current.has_provider(provider) and not proposed.has_provider(provider)
+            )
+            preview = preview.model_copy(update={"proposed": proposed, "clear": cleared})
+            expires = base.expires
+        else:
+            expires = preview_expiry()
         if platforms == entry.platforms and preview.mod_pages == entry.mod_pages:
             return preview
-        expires = preview_expiry()
         item = _Preview(ref(app), actor, lookup.revision, expires, lookup.id, platforms, preview.mod_pages)
         key = retain_preview(self._previews, item, limit=_MAX_PREVIEWS)
         return preview.model_copy(update={"preview_id": key, "expires_at": expires})
 
-    def consume(self, app: App, actor: int, revision: str, mod_id: str, key: str) -> _Preview:
+    def review(self, app: App, actor: int, revision: str, mod_id: str, key: str) -> _Preview:
         item = require_preview(self._previews, key, app, actor, revision)
         if item.mod_id != mod_id:
             raise HTTPException(412, "Launcher preview unavailable. Review the mod again.")
-        return self._previews.pop(key)
+        return item
+
+    def discard(self, key: str) -> None:
+        self._previews.pop(key, None)
 
     def _results(self, app: App) -> dict[str, _Outcome]:
         results = self._history.setdefault(app, {})

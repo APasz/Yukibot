@@ -38,6 +38,10 @@
     type Schema,
   } from './catalogue';
   import ModTable from './ModTable.svelte';
+  import { metadataNotices } from './metadataNotices';
+  import MetadataDialog from './MetadataDialog.svelte';
+  import { editableMetadata } from './metadata';
+  import { LauncherDraft } from './launcherDraft.svelte';
   import ModEditor from './ModEditor.svelte';
   import ModList from './ModList.svelte';
   import Upload from './Upload.svelte';
@@ -61,7 +65,8 @@
 
   type Panel =
     | { kind: 'portal'; row?: Row; review: boolean }
-    | { kind: 'editor'; mode: Editor; row: Row }
+    | { kind: 'metadata'; ids?: string[] }
+    | { kind: 'editor'; mode: Editor; row: Row; draft: LauncherDraft }
     | { kind: 'confirm'; action: Batch; rows: Row[] }
     | { kind: 'packs' | 'upload' | 'list' };
   type Review = Panel & { catalogue: Catalogue };
@@ -77,6 +82,7 @@
   const selected = new SvelteSet<string>();
   const url = untrack(() => workspaceEvents(path, '/mods'));
   const center = untrack(() => notificationsFor(userId));
+  const notices = untrack(() => metadataNotices(center, path));
   let catalogue = $state.raw<Catalogue>();
   let reportedProgress = $state.raw<Schema['ModProgress'] | null>(null);
   let displayedCheck = $state.raw<Schema['ModProgress']>();
@@ -136,8 +142,23 @@
   );
   const checkable = $derived(rows.filter((row) => row.actions.includes('check_update')));
 
+  const hasMetadata = $derived(
+    !!catalogue?.capabilities.launcher_metadata_providers.length && rows.some(editableMetadata),
+  );
+
   const toolbar = $derived.by((): ToolbarAction[] => {
     if (!catalogue) return [];
+    const metadata: ToolbarAction[] = hasMetadata
+      ? [
+          {
+            label: 'Launcher metadata',
+            icon: 'link',
+            disabled: blocked || (selecting && (!picks.length || !picks.every(editableMetadata))),
+            run: () =>
+              show({ kind: 'metadata', ids: selecting ? picks.map((row) => row.id) : undefined }),
+          },
+        ]
+      : [];
     if (selecting) {
       return [
         {
@@ -146,6 +167,7 @@
           disabled: !current.length || busy,
           run: togglePage,
         },
+        ...metadata,
         ...multi.map((action): ToolbarAction => ({
           label: operations[action],
           tone: action === 'delete' ? 'danger' : undefined,
@@ -178,6 +200,7 @@
       disabled: blocked,
       run: () => show({ kind: 'list' }),
     });
+    actions.push(...metadata);
     if (checkable.length)
       actions.push({
         label: 'Check updates',
@@ -230,6 +253,7 @@
     if (reportedProgress) sequence?.report(reportedProgress);
     if (value.catalogue) {
       catalogue = value.catalogue;
+      if (panel?.kind === 'metadata' && !hasMetadata) close();
       if (checks && checks.revision !== catalogue.revision) setChecks();
       if (selected.size) {
         const ids = new Set(value.catalogue.mods.map((row) => row.id));
@@ -304,8 +328,19 @@
       if (options?.refresh !== false) reload();
     } catch (cause) {
       if (stopReason) return;
-      error = errorMessage(cause);
-      if (cause instanceof ApiError && cause.status === 412) reload();
+      const message = errorMessage(cause);
+      const outdated = cause instanceof ApiError && cause.status === 412;
+      if (outdated && panel?.kind === 'editor' && panel.draft.previewId) {
+        panel.draft.expired = true;
+        notices.notify({ tone: 'warning', message });
+      } else if (
+        panel &&
+        cause instanceof ApiError &&
+        [400, 409, 410, 412, 422].includes(cause.status)
+      )
+        error = message;
+      else center.notify({ tone: 'negative', message: truncateMessage(message) });
+      if (outdated) reload();
     } finally {
       clearCheck();
       busy = false;
@@ -376,7 +411,7 @@
 
   function act(action: RowAction, row: Row) {
     if (action === 'properties' || action === 'notes' || action === 'requirement')
-      show({ kind: 'editor', mode: action, row });
+      show({ kind: 'editor', mode: action, row, draft: new LauncherDraft() });
     else if (action === 'versions' || action === 'review')
       show({ kind: 'portal', row, review: action === 'review' });
     else perform(action, [row]);
@@ -450,7 +485,6 @@
         </div>
       {/if}
     {/each}
-    {#if error && !panel}<div class="notice error" role="alert">{error}</div>{/if}
     {#if outcomes.length}
       {@const failed = outcomes.filter((item) => !item.outcome.success).length}
       <div class="results panel">
@@ -602,9 +636,22 @@
     onclose={close}
     {reload}
   />
-{:else if panel}
+{:else if panel?.kind === 'metadata' && catalogue && hasMetadata}
+  <MetadataDialog
+    {notices}
+    {path}
+    {active}
+    {blocked}
+    {pageSize}
+    {reload}
+    revision={catalogue.revision}
+    ids={panel.ids}
+    onclose={close}
+  />
+{:else if panel && panel.kind !== 'metadata'}
   {@const review = panel}
   <Dialog
+    reserveNotifications={review.kind === 'editor' || review.kind === 'confirm'}
     titlePrefix={review.kind === 'editor' ? modTitle(review.row) : undefined}
     title={review.kind === 'editor'
       ? titles[review.mode]
@@ -626,6 +673,11 @@
     <fieldset disabled={blocked || stale}>
       {#if review.kind === 'editor'}
         <ModEditor
+          {notices}
+          {path}
+          revision={review.catalogue.revision}
+          draft={review.draft}
+          {reload}
           mode={review.mode}
           row={review.row}
           capabilities={review.catalogue.capabilities}
@@ -671,8 +723,11 @@
               >{operations[review.action]}</button
             >
           {:else}
-            <button class="primary" type="submit" form={formId} disabled={blocked || stale}
-              ><Icon name="save" />Save</button
+            <button
+              class="primary"
+              type="submit"
+              form={formId}
+              disabled={blocked || stale || review.draft.blocked}><Icon name="save" />Save</button
             >
           {/if}
         </div>

@@ -9,6 +9,7 @@ export const namesPath = `${workspacePath}/names` as const;
 export const recipesSuffix = '/minecraft/recipes';
 export const recipesPath = `${workspacePath}${recipesSuffix}` as const;
 export const modsPath = `${workspacePath}/mods` as const;
+export const metadataPath = `${modsPath}/minecraft/metadata` as const;
 export const savesPath = `${workspacePath}/saves` as const;
 export const blueprintsPath = `${workspacePath}/blueprints` as const;
 export const configsPath = `${workspacePath}/configs` as const;
