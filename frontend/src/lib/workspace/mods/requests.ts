@@ -104,7 +104,12 @@ export async function readArchive(
           if (resumed || !tag?.startsWith('"') || !received || (length && received >= length))
             throw error;
           resumed = true;
-          const next = await resume({ Range: `bytes=${received}-`, 'If-Range': tag });
+          const transfer = first.headers.get('x-transfer-id');
+          const next = await resume({
+            Range: `bytes=${received}-`,
+            'If-Range': tag,
+            ...(transfer ? { 'X-Transfer-Id': transfer } : {}),
+          });
           const range = next.headers.get('content-range') ?? '';
           const total = length || Number(range.split('/')[1]);
           if (

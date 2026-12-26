@@ -8,6 +8,7 @@ export type {
   NotificationStorage,
   NotificationView,
   OperationHandle,
+  ProgressUpdate,
 } from './center';
 export type {
   MessageInput,

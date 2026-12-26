@@ -276,14 +276,11 @@ class ClientPackPanel:
         )
         await self.services._start_download(
             ui=self.page.ui,
-            user=self.page.user,
-            model=self.page.model,
             url=f"{self.services._download_base_url(self.page.model)}?{query}",
             message=self.services._download_feedback_message(
                 kind=ModDownloadKind.CLIENT_PACK,
                 app_friendly=self.page.model.app_friendly,
             ),
-            filenames=(f"{self.page.model.app_name}-client-pack{pack_format.suffix}",),
         )
 
     async def download_configured_client_pack(self) -> None:

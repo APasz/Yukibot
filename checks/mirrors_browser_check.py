@@ -190,7 +190,12 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
                     "buffer": archive_bytes({"readme.txt": "hello"}),
                 }
             )
-            page.get_by_role("button", name="Publish ZIP").click()
+            with patch("web_api.transfers.DISPLAY_DELAY", 0):
+                page.get_by_role("button", name="Publish ZIP").click()
+                transfer = page.get_by_role("region", name="Notifications", exact=True).get_by_role(
+                    "article", name="release.zip", exact=True,
+                )
+                expect(transfer).to_contain_text("Uploaded")
             expect(page.get_by_role("dialog")).to_have_count(0)
             uploaded = page.get_by_role("article", name="ZIP mirror")
             expect(

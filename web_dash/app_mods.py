@@ -282,5 +282,5 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         return await self.stream_workspace_upload(
             request, node, app_name, user, scope=NodeApiScope.MODS_WRITE,
             path=_path(app_name, "upload/inspect" if inspect else "upload"),
-            params={"placement": placement.value}, result=result,
+            params={"placement": placement.value}, result=result, review=inspect,
         )

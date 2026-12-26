@@ -31,11 +31,11 @@ from datetime import datetime, timezone
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 from web_dash.live_updates import CoalescedUiUpdate
 from web_dash.download_progress import DownloadStreamingResponse
-from web_dash.backend import ModWebDashboardBackend
-from web_dash.types import ModWebNotificationTrayItemState
+from web_api.transfers import TransferRegistry
 from web_dash.nicegui_protocols import ModWebUi
+from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
-from checks.download_progress_check import _NODE, _USER, _chunks, _receive, _scope
+from checks.download_progress_check import _NODE, _USER, _chunks, _receive, _scope, _start_download
 from checks.networking_check import _serve
 from aiohttp import web
 
@@ -101,7 +101,7 @@ def test_proxy_preserves_range_headers_status_and_closes_upstream(status: int) -
     async def exercise() -> None:
         service = ModWebService()
         content_range = "bytes */10" if status == 416 else "bytes 5-9/10"
-        upstream = Mock(spec=aiohttp.ClientResponse, status=status, content_length=5,
+        upstream = Mock(spec=aiohttp.ClientResponse, status=status, content_length=5, content_disposition=None,
                         headers={"Content-Length": "5", "Content-Range": content_range, "Accept-Ranges": "bytes", "ETag": '"test"'})
         upstream.content.iter_chunked = lambda _: _chunks(b"56789")
         context = AsyncMock()
@@ -295,21 +295,23 @@ def test_same_size_and_timestamp_archives_keep_distinct_validators(tmp_path: Pat
 
 
 def test_resumed_download_reclaims_its_tracker_and_counts_the_existing_offset() -> None:
-    backend = ModWebDashboardBackend()
-    transfer = backend.start_download_transfers(user_id=42, filenames=("save.zip",), detail_text="Preparing…")[0]
-    assert backend.claim_download_transfer(transfer_id=transfer, user_id=42)
-    backend.fail_transfer(transfer_id=transfer, detail_text="Interrupted")
-    assert not backend.claim_download_transfer(transfer_id=transfer, user_id=99, resume=True)
-    assert backend.claim_download_transfer(transfer_id=transfer, user_id=42, resume=True)
-    assert not backend.claim_download_transfer(transfer_id=transfer, user_id=42, resume=True)
-    response = DownloadStreamingResponse(_chunks(b"56789"), status_code=206,
-        headers={"Content-Range": "bytes 5-9/10"}, media_type=None, close_upstream=AsyncMock(),
-        backend=backend, transfer_id=transfer, total_bytes=5)
-    assert response.initial_progress_percent == 50
-    asyncio.run(response(_scope(), _receive, AsyncMock()))
-    item = backend.user_transfer_items(user_id=42)[0]
-    assert item.state is ModWebNotificationTrayItemState.SUCCESS and item.progress_percent == 100
-    backend.clear_user_transfers(user_id=42)
+    async def exercise() -> None:
+        registry = TransferRegistry()
+        original = _start_download(registry)
+        original.finish("failed", "Interrupted")
+        assert _start_download(registry, owner=99, resume=original.id).id != original.id
+        resumed = _start_download(registry, resume=original.id)
+        assert resumed.id == original.id
+        assert _start_download(registry, resume=original.id).id != original.id
+        response = DownloadStreamingResponse(
+            _chunks(b"56789"), status_code=206, headers={"Content-Range": "bytes 5-9/10"},
+            media_type=None, close_upstream=AsyncMock(), transfer=resumed, total_bytes=5,
+        )
+        assert (resumed.transferred, resumed.total) == (5, 10)
+        await response(_scope(), _receive, AsyncMock())
+        assert resumed.phase == "succeeded" and resumed.transferred == 10
+
+    asyncio.run(exercise())
 
 
 def test_ranges_work_through_a_real_upstream_http_connection(tmp_path: Path) -> None:
@@ -326,8 +328,10 @@ def test_ranges_work_through_a_real_upstream_http_connection(tmp_path: Path) -> 
         service = ModWebService()
         async with _serve(upstream) as base_url:
             app = FastAPI()
+            app.add_middleware(_ModWebGZipMiddleware, minimum_size=1)
+            endpoint = "/api/workspace/review/game/saves/download"
 
-            @app.get("/download")
+            @app.get(endpoint)
             async def download(request: Request) -> Response:
                 return await service._remote_stream_response_async(
                     node=replace(_NODE, api_base_url=base_url), app_name="game", path="archive",
@@ -337,12 +341,16 @@ def test_ranges_work_through_a_real_upstream_http_connection(tmp_path: Path) -> 
             try:
                 with patch.object(service, "_remote_token", return_value="test"):
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                        initial = await client.get("/download")
+                        initial = await client.get(endpoint)
                         assert initial.status_code == 200 and initial.content == data
-                        resumed = await client.get("/download", headers={"Range": "bytes=131072-", "If-Range": initial.headers["etag"]})
+                        assert "Content-Encoding" not in initial.headers
+                        assert int(initial.headers["Content-Length"]) == len(data)
+                        resumed = await client.get(endpoint, headers={"Range": "bytes=131072-", "If-Range": initial.headers["etag"]})
                         assert resumed.status_code == 206 and resumed.content == data[131072:]
+                        assert "Content-Encoding" not in resumed.headers
+                        assert int(resumed.headers["Content-Length"]) == len(data) - 131072
                         assert resumed.headers["Content-Range"] == f"bytes 131072-{len(data) - 1}/{len(data)}"
-                        invalid = await client.get("/download", headers={"Range": "bytes=1000000-"})
+                        invalid = await client.get(endpoint, headers={"Range": "bytes=1000000-"})
                         assert invalid.status_code == 416
                         assert invalid.headers["Content-Range"] == f"bytes */{len(data)}"
             finally:

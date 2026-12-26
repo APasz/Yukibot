@@ -4,7 +4,7 @@
   import { api, ApiError, errorMessage, readSignal } from '../../api';
   import Icon from '../../Icon.svelte';
   import Clipboard from '../../CalculatorClipboard.svelte';
-  import { useRecovery } from '../../notifications';
+  import { useNotificationBar, useRecovery } from '../../notifications';
   import type { AppSettingsPageSize } from '../../user-settings';
   import { sandboxPath, type InstancePath } from '../api';
   import { result } from '../requests';
@@ -31,6 +31,7 @@
     writing?: boolean;
   } = $props();
 
+  const notificationBar = useNotificationBar();
   const enabled = $derived(active && !unavailable);
   const capture = sandboxCapture(
     untrack(() => path),
@@ -288,7 +289,7 @@
   {/if}
 
   {#if editable}
-    <footer class="save-bar">
+    <footer class="save-bar" {@attach active ? notificationBar : undefined}>
       <div class="save-bar-status" role="status">
         {#if writing || loading}<Icon name="spinner" />{writing ? 'Saving…' : 'Loading…'}
         {:else if unavailable}Node unavailable
@@ -319,7 +320,7 @@
     --focus-outline-offset: -2px;
   }
   .save-bar {
-    margin-top: var(--layout-gap);
+    --save-bar-gap: var(--layout-gap);
   }
   .codes {
     --panel-padding: 0px;

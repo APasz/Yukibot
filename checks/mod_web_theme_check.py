@@ -407,15 +407,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-setting-meta-secret-reveal", css)
         self.assertIn(".mod-setting-meta-secret-reveal-token", css)
         self.assertIn("flex-wrap: nowrap !important", css)
-        self.assertIn(".mod-transfer-overlay", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-transfer-overlay-tracks \{.*?display: flex;.*?flex-direction: column;.*?width: 100%;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-transfer-overlay-track \{.*?position: relative;.*?width: 100%;.*?overflow: hidden;",
-        )
         self.assertRegex(
             css,
             r"(?s)\.mod-user-plate-actions \{.*?display: grid !important;.*?"

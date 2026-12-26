@@ -587,6 +587,39 @@ describe('operations and actions', () => {
     await expect(center.invoke(failed.id, 'unknown')).rejects.toThrow('unavailable');
   });
 
+  it('rejects a malformed progress sample before changing any counters', () => {
+    const { center, snapshot } = setup();
+    const task = center.operation({ message: 'Uploading' });
+    const other = center.notify({ message: 'Saved' });
+    const progress = { kind: 'bytes', transferred: 4, total: 10 } as const;
+    expect(() =>
+      center.updateProgressBatch([
+        { id: task.id, progress },
+        { id: other.id, progress },
+      ]),
+    ).toThrow(/running/);
+    center.dismiss(task.id);
+    expect(snapshot().history.find((entry) => entry.id === task.id)?.notification).toMatchObject({
+      progress: { kind: 'indeterminate' },
+    });
+  });
+
+  it('ignores a late cancel rejection after a transfer completes', async () => {
+    const { center, snapshot } = setup();
+    center.registerAction('cancel', async () => {
+      throw new Error('Transfer is no longer active.');
+    });
+    const task = center.operation({
+      message: 'Uploading',
+      actions: [{ kind: 'command', id: 'cancel', label: 'Cancel', dismiss_on_success: false }],
+    });
+    const pending = center.invoke(task.id, 'cancel');
+    task.update({ message: 'Uploaded', phase: 'succeeded', progress: null, actions: [] });
+    expect(snapshot().visible[0]?.paused).toBe(false);
+    await expect(pending).rejects.toThrow('no longer active');
+    expect(snapshot().visible[0]?.action_error).toBeNull();
+  });
+
   it('preserves an action rejection when its archived card was cleared while running', async () => {
     const { center } = setup();
     let reject!: (error: Error) => void;

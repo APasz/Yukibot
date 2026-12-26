@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
+  import { useNotificationBar } from '../../notifications';
   import UpdateProgress from '../../UpdateProgress.svelte';
   import type { Runtime, WorkspaceSnapshot } from '../model';
   import { recoveryMessage, type Review, type Target } from './model';
@@ -35,7 +36,7 @@
 
   let review = $state.raw<Review>();
   let choice = $state.raw<{ revision: string; target: Target }>();
-  let actionHeight = $state(0);
+  const notificationBar = useNotificationBar();
   const data = $derived(session.data);
   const step = $derived(session.report ? 2 : review ? 1 : 0);
   const blocked = $derived(pending || !session.canReview);
@@ -72,7 +73,7 @@
     {@render content()}
   </div>
   {#if actions}
-    <footer class="save-bar" bind:offsetHeight={actionHeight}>
+    <footer class="save-bar" {@attach notificationBar}>
       {@render actions()}
     </footer>
   {/if}
@@ -88,7 +89,6 @@
   {onclose}
   --drawer-width="574px"
   scrollBody={false}
-  --notification-bottom-offset="{data ? actionHeight : 0}px"
   --notification-top-offset="52px"
 >
   {#snippet headerStart()}

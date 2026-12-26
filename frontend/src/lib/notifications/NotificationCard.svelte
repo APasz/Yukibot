@@ -2,6 +2,7 @@
   import type { IconName } from '../Icon.svelte';
   import type { Tone, OperationNotification } from './contracts';
 
+  const percentage = new Intl.NumberFormat('en-AU', { style: 'percent', roundingMode: 'trunc' });
   const icons: Record<Tone, IconName> = {
     positive: 'check',
     negative: 'alert',
@@ -30,6 +31,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { fly, fade, slide } from 'svelte/transition';
   import Icon from '../Icon.svelte';
+  import { bytes } from '../metrics';
   import { notificationTone } from './contracts';
   import type { NotificationCenter, NotificationView } from './center';
   import { historyDateFormat, historyMessage, historyTime } from './history';
@@ -73,11 +75,25 @@
   );
   const unavailableActions = $derived(actions.length < data.actions.length);
   const context = $derived([data.context.node, data.context.app].filter(Boolean).join(' / '));
-  const classification = $derived(
-    context || (data.kind === 'operation' ? operationLabels[data.phase] : toneLabels[tone]),
-  );
-  const running = $derived(data.kind === 'operation' && data.phase === 'running');
+  const operation = $derived(data.kind === 'operation' ? data : null);
+  const toneLabel = $derived(operation ? operationLabels[operation.phase] : toneLabels[tone]);
+  const running = $derived(operation?.phase === 'running');
   const activeOperation = $derived(running && notification.status === 'active');
+  const consoleVariant = $derived(notification.presentation.variant === 'console');
+  const toast = $derived(!history && !content);
+  const hasHeading = $derived(!history && (consoleVariant || toast));
+  const progress = $derived(!content && running ? operation?.progress : null);
+  const progressRail = $derived(
+    !!progress && !history && notification.presentation.timeout_ms === 0,
+  );
+  const file = $derived(progress?.kind === 'bytes' ? progress : null);
+  const fraction = $derived(
+    progress?.kind === 'determinate'
+      ? progress.value
+      : file?.total
+        ? file.transferred / file.total
+        : null,
+  );
   const dismissible = $derived(
     (!history || notification.status === 'active') && notification.presentation.dismissible,
   );
@@ -121,6 +137,26 @@
       center.pause(notification.id, 'focus', false);
   }
 </script>
+
+{#snippet toneIcon()}
+  <span class="tone-icon" class:running={activeOperation} role="img" aria-label={toneLabel}>
+    <Icon name={icons[tone]} />
+  </span>
+{/snippet}
+
+{#snippet progressBar()}
+  {@const label = file && data.title ? data.title : 'Operation progress'}
+  {#if fraction !== null}
+    <progress max="1" value={fraction} aria-label={label}></progress>
+  {:else}
+    <div
+      class="indeterminate-progress"
+      class:running={activeOperation}
+      role="progressbar"
+      aria-label={label}
+    ></div>
+  {/if}
+{/snippet}
 
 {#snippet actionControls()}
   {#each actions as action (action.id)}
@@ -169,6 +205,7 @@
 <article
   class="notification-card"
   class:history
+  class:toast
   class:comfortable={notification.presentation.density === 'comfortable'}
   data-tone={tone}
   data-variant={notification.presentation.variant}
@@ -193,9 +230,9 @@
   onfocusout={focusLeft}
 >
   {#if history}
-    <span class="tone-icon" class:running={activeOperation}><Icon name={icons[tone]} /></span>
+    {@render toneIcon()}
   {:else}
-    <div class="notification-rail" aria-hidden="true">
+    <div class="notification-rail">
       {#if notification.presentation.timeout_ms > 0}
         {#key `${notification.update_sequence}:${notification.remaining_ms}`}
           <span
@@ -203,24 +240,38 @@
             style={`--remaining: ${notification.remaining_ms / notification.presentation.timeout_ms}; animation-duration: ${notification.remaining_ms}ms; animation-play-state: ${notification.paused ? 'paused' : 'running'}`}
           ></span>
         {/key}
+      {:else if progressRail}
+        {@render progressBar()}
       {:else}<span class="persistent-rail"></span>{/if}
     </div>
-    {#if notification.presentation.variant === 'console'}
+    {#if hasHeading}
       <header
-        class="notification-chrome"
+        class="notification-heading"
+        class:notification-chrome={consoleVariant}
         transition:slide={{
           duration: prefersReducedMotion.current ? 0 : notificationMotion.reflow,
         }}
       >
         <div class="notification-class">
-          <span class="tone-icon" class:running={activeOperation}><Icon name={icons[tone]} /></span>
-          <span class="classification">{classification}</span>
+          {@render toneIcon()}
+          {#if toast}
+            <div class="notification-title">
+              {#if data.title}
+                <strong>{data.title}</strong>
+              {:else}
+                <p class="message">{preview}</p>
+              {/if}
+              {#if context}<span class="classification">{context}</span>{/if}
+            </div>
+          {:else}
+            <span class="classification">{context || toneLabel}</span>
+          {/if}
           {#if notification.occurrences > 1}<span class="occurrences"
               >×{notification.occurrences}</span
             >{/if}
         </div>
         {#if actions.length || dismissible}
-          <div class="notification-actions">
+          <div class="notification-actions action-group" class:multiple={actions.length > 1}>
             {@render actionControls()}
             {#if dismissible}{@render dismissControl()}{/if}
           </div>
@@ -232,32 +283,31 @@
     {#if content}
       {@render content(notification)}
     {:else}
-      {#if context && (history || notification.presentation.variant === 'status')}
-        <p class="notification-context">{context}</p>
+      {#if history}
+        {#if context}<p class="notification-context">{context}</p>{/if}
+        {#if data.title}<strong>{data.title}</strong>{/if}
       {/if}
-      {#if data.title}<strong>{data.title}</strong>{/if}
-      <p class="message">{preview}</p>
-      {#if data.kind === 'operation'}<span class="phase"
-          >{history && running && notification.status !== 'active'
-            ? 'In progress at last update'
-            : operationLabels[data.phase]}</span
-        >{/if}
-      {#if running && data.kind === 'operation' && data.progress}
-        {#if data.progress.kind === 'determinate'}
-          <progress max="1" value={data.progress.value} aria-label="Operation progress"></progress>
-        {:else}<div
-            class="indeterminate-progress"
-            class:running={activeOperation}
-            role="progressbar"
-            aria-label="Operation progress"
-          ></div>{/if}
+      {#if history || data.title || file || fraction !== null}
+        <div class="readout">
+          {#if history || data.title}<p class="message">{preview}</p>{/if}
+          {#if file}
+            <span class="bytes"
+              >{bytes(file.transferred)}{file.total ? ' / ' + bytes(file.total) : ''}</span
+            >
+          {/if}
+          {#if fraction !== null}<span class="percent">{percentage.format(fraction)}</span>{/if}
+        </div>
       {/if}
+      {#if history && running && !activeOperation}
+        <span class="phase">In progress at last update</span>
+      {/if}
+      {#if progress && !progressRail}{@render progressBar()}{/if}
       {#if data.details && !history}<details>
           <summary>Details</summary>
           <pre>{data.details}</pre>
         </details>{/if}
     {/if}
-    {#if notification.occurrences > 1 && (history || notification.presentation.variant === 'status')}
+    {#if notification.occurrences > 1 && !hasHeading}
       <span class="occurrences">×{notification.occurrences}</span>
     {/if}
     {#if history && actions.length}
@@ -296,6 +346,7 @@
 
 <style>
   .notification-card {
+    --cell-padding: var(--notification-padding, 8px 12px);
     --notification-tone: var(--notification-accent, var(--mod-accent));
     --notification-surface: var(
       --notification-background,
@@ -314,6 +365,9 @@
     overflow-wrap: anywhere;
     pointer-events: auto;
   }
+  .comfortable {
+    --cell-padding: var(--notification-padding, 11px 14px);
+  }
   .notification-card[data-color='semantic'][data-tone='positive'] {
     --notification-tone: var(--mod-positive);
   }
@@ -326,10 +380,14 @@
   .notification-card[data-color='semantic'][data-tone='info'] {
     --notification-tone: var(--mod-info);
   }
+  .notification-rail,
+  progress,
+  .indeterminate-progress {
+    background: color-mix(in srgb, var(--notification-tone) 16%, var(--notification-surface));
+  }
   .notification-rail {
     height: 2px;
     position: relative;
-    background: color-mix(in srgb, var(--notification-tone) 16%, var(--notification-surface));
     border-radius: var(--notification-radius, 0) var(--notification-radius, 0) 0 0;
     overflow: hidden;
   }
@@ -346,20 +404,24 @@
     transform-origin: left;
     animation: countdown linear forwards;
   }
-  .notification-chrome {
+  .notification-heading {
     display: flex;
     flex-wrap: wrap;
     align-items: stretch;
+  }
+  .notification-chrome {
     background: color-mix(in srgb, var(--notification-tone) 6%, var(--notification-surface));
-    border-bottom: 1px solid var(--mod-border-hot);
+  }
+  .notification-chrome + .notification-body:not(:empty) {
+    border-top: 1px solid var(--mod-border-hot);
   }
   .notification-class {
     display: flex;
     align-items: center;
     gap: 10px;
-    flex: 1 1 96px;
+    flex: 1 1 9rem;
     min-width: 0;
-    padding: 8px 12px;
+    padding: var(--cell-padding);
   }
   .classification {
     min-width: 0;
@@ -367,6 +429,40 @@
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 0.65rem;
     letter-spacing: 0.035em;
+  }
+  .notification-title {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+    white-space: pre-wrap;
+  }
+  .notification-title .message {
+    color: var(--mod-text);
+  }
+  .toast[data-variant='status'] {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .toast[data-variant='status'] .notification-rail {
+    width: 100%;
+  }
+  .toast[data-variant='status'] .notification-heading {
+    flex: 1 1 10rem;
+    min-width: 0;
+  }
+  .notification-actions.action-group {
+    flex: 0 1 auto;
+    border: 0;
+  }
+  @container (width < 400px) {
+    .notification-actions.multiple {
+      flex-basis: 100%;
+      border-top: 1px solid var(--mod-border-hot);
+    }
+    .notification-chrome .notification-actions.multiple > :first-child {
+      border-inline-start: 0;
+    }
   }
   .tone-icon {
     display: flex;
@@ -477,16 +573,75 @@
     margin: 8px 0 0;
     font-size: 0.7rem;
   }
+  .toast .notification-body {
+    gap: 0;
+    padding: 0;
+    font-size: 0.75rem;
+  }
+  .readout {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+  .readout .message {
+    flex: 1 1 auto;
+  }
+  .toast .readout {
+    gap: 0;
+  }
+  .toast .readout > *,
+  .toast details,
+  .toast .action-error {
+    padding: var(--cell-padding);
+  }
+  .toast .notification-body > * + :is(details, .action-error) {
+    border-top: 1px solid var(--mod-border);
+  }
+  .toast .readout > * + * {
+    border-inline-start: 1px solid var(--mod-border);
+  }
+  .bytes,
+  .percent {
+    font-variant-numeric: tabular-nums;
+  }
+  .percent {
+    min-width: 4.75em;
+    margin-inline-start: auto;
+    text-align: end;
+    color: var(--notification-tone-text);
+    font-weight: 600;
+  }
+  @container (width < 360px) {
+    .toast .readout:has(.bytes) > * {
+      padding-inline: 8px;
+    }
+  }
   progress,
   .indeterminate-progress {
+    display: block;
     width: 100%;
     min-width: 0;
     height: 4px;
+  }
+  .notification-rail :is(progress, .indeterminate-progress) {
+    height: 100%;
+  }
+  progress {
+    appearance: none;
+    border: 0;
     accent-color: var(--notification-tone);
+  }
+  progress::-webkit-progress-bar {
+    background: transparent;
+  }
+  progress::-webkit-progress-value {
+    background: var(--notification-tone);
+  }
+  progress::-moz-progress-bar {
+    background: var(--notification-tone);
   }
   .indeterminate-progress {
     overflow: hidden;
-    background: color-mix(in srgb, var(--notification-tone) 16%, var(--notification-surface));
   }
   .indeterminate-progress::after {
     content: '';

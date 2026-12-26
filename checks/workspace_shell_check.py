@@ -535,6 +535,7 @@ def test_log_archive_streams_the_selection_to_the_instance() -> None:
         status=200,
         headers={"Content-Type": "application/zip", "Content-Disposition": "attachment", "Cache-Control": "no-store"},
         content_length=None,
+        content_disposition=None,
         content=Mock(iter_chunked=chunks),
     )
     closed = AsyncMock(return_value=False)

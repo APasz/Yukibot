@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, ApiError, errorMessage } from '../../api';
-  import { notificationsFor, truncateMessage } from '../../notifications';
+  import { notificationsFor, truncateMessage, useNotificationBar } from '../../notifications';
   import { resource } from '../../resource.svelte';
   import { savesPath, type InstancePath } from '../api';
   import { result } from '../requests';
@@ -38,6 +38,7 @@
   } = $props();
 
   const center = untrack(() => notificationsFor(userId));
+  const notificationBar = useNotificationBar();
   let panel = $state.raw<Panel>();
   let proposed = $state<string>();
   let writing = $state(false);
@@ -174,7 +175,7 @@
       {preview}
     />
     {#if draft}
-      <div class="save-bar">
+      <div class="save-bar" {@attach active ? notificationBar : undefined}>
         <Targets current={view.current} proposed={draft} />
         <div class="save-bar-actions action-group">
           <button disabled={writing} onclick={() => preview()}>Cancel</button>

@@ -1047,6 +1047,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Snapshot */
+        get: operations["transfer_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transfers/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Events */
+        get: operations["transfer_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transfers/{transfer_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel */
+        post: operations["cancel_transfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/config": {
         parameters: {
             query?: never;
@@ -2991,6 +3042,17 @@ export interface components {
          * @enum {string}
          */
         BulkLauncherMetadataStatus: "exact" | "unmatched";
+        ByteCount: number;
+        /** ByteProgress */
+        ByteProgress: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "bytes";
+            transferred: components["schemas"]["ByteCount"];
+            total: components["schemas"]["ByteCount"] | null;
+        };
         /** CapacityEdit */
         CapacityEdit: {
             /**
@@ -6813,6 +6875,7 @@ export interface components {
         };
         NonNegativeInt: number;
         NotificationAction: components["schemas"]["NotificationLinkAction"] | components["schemas"]["NotificationCommandAction"];
+        NotificationApp: string;
         /** NotificationCatalog */
         NotificationCatalog: {
             /**
@@ -6923,10 +6986,8 @@ export interface components {
         };
         /** NotificationContext */
         NotificationContext: {
-            /** Node */
-            node: string | null;
-            /** App */
-            app: string | null;
+            node: components["schemas"]["NotificationNode"] | null;
+            app: components["schemas"]["NotificationApp"] | null;
             operation_id: components["schemas"]["Identifier"] | null;
         };
         NotificationDefinition: components["schemas"]["MessageNotification"] | components["schemas"]["OperationNotification"];
@@ -7012,6 +7073,7 @@ export interface components {
              */
             new_tab: boolean;
         };
+        NotificationNode: string;
         /** NotificationPayload */
         NotificationPayload: components["schemas"]["NotificationDefinition"];
         /** @enum {string} */
@@ -7032,7 +7094,7 @@ export interface components {
         };
         /** @enum {string} */
         NotificationPriority: "low" | "normal" | "high";
-        NotificationProgress: components["schemas"]["IndeterminateNotificationProgress"] | components["schemas"]["DeterminateNotificationProgress"];
+        NotificationProgress: components["schemas"]["IndeterminateNotificationProgress"] | components["schemas"]["DeterminateNotificationProgress"] | components["schemas"]["ByteProgress"];
         NotificationRevision: number;
         NotificationScope: components["schemas"]["GlobalNotificationScope"] | components["schemas"]["PageNotificationScope"] | components["schemas"]["DialogNotificationScope"];
         /** @enum {string} */
@@ -8518,6 +8580,31 @@ export interface components {
             offset_text: string;
             /** Location Text */
             location_text: string | null;
+        };
+        /** @enum {string} */
+        TransferDirection: "upload" | "download";
+        /** @enum {string} */
+        TransferPhase: "preparing" | "transferring" | "processing" | "ready" | "succeeded" | "failed" | "cancelled";
+        /** TransferSnapshot */
+        TransferSnapshot: {
+            owner_id: components["schemas"]["Identifier"];
+            /** Heartbeat Seconds */
+            heartbeat_seconds: number;
+            /** Items */
+            items: components["schemas"]["TransferStatus"][];
+        };
+        /** TransferStatus */
+        TransferStatus: {
+            id: components["schemas"]["Identifier"];
+            direction: components["schemas"]["TransferDirection"];
+            /** Label */
+            label: string;
+            node: components["schemas"]["NotificationNode"] | null;
+            app: components["schemas"]["NotificationApp"] | null;
+            phase: components["schemas"]["TransferPhase"];
+            progress: components["schemas"]["ByteProgress"];
+            failure: components["schemas"]["MessageText"] | null;
+            retry_path: components["schemas"]["LocalPath"] | null;
         };
         /**
          * TuplePosition
@@ -10906,6 +10993,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusPageDocument"];
+                };
+            };
+        };
+    };
+    transfer_snapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferSnapshot"];
+                };
+            };
+        };
+    };
+    transfer_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_transfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

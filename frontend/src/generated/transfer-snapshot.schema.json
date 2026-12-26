@@ -1,0 +1,186 @@
+{
+  "$defs": {
+    "ByteCount": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ByteProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "bytes",
+          "default": "bytes",
+          "title": "Kind",
+          "type": "string"
+        },
+        "transferred": {
+          "$ref": "#/$defs/ByteCount"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteCount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "transferred",
+        "total"
+      ],
+      "title": "ByteProgress",
+      "type": "object"
+    },
+    "Identifier": {
+      "maxLength": 128,
+      "pattern": "(?:^[A-Za-z0-9][A-Za-z0-9._:/-]*$)(?![\\s\\S])",
+      "type": "string"
+    },
+    "LocalPath": {
+      "maxLength": 2048,
+      "pattern": "(?:^/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?$)(?![\\s\\S])",
+      "type": "string"
+    },
+    "MessageText": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "NotificationApp": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "NotificationNode": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "TransferDirection": {
+      "enum": [
+        "upload",
+        "download"
+      ],
+      "type": "string"
+    },
+    "TransferPhase": {
+      "enum": [
+        "preparing",
+        "transferring",
+        "processing",
+        "ready",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "TransferStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "direction": {
+          "$ref": "#/$defs/TransferDirection"
+        },
+        "label": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationNode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "app": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationApp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/TransferPhase"
+        },
+        "progress": {
+          "$ref": "#/$defs/ByteProgress"
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "direction",
+        "label",
+        "node",
+        "app",
+        "phase",
+        "progress",
+        "failure",
+        "retry_path"
+      ],
+      "title": "TransferStatus",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "owner_id": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "heartbeat_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Heartbeat Seconds",
+      "type": "integer"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/TransferStatus"
+      },
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "required": [
+    "owner_id",
+    "heartbeat_seconds",
+    "items"
+  ],
+  "title": "TransferSnapshot",
+  "type": "object"
+}

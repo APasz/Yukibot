@@ -33,6 +33,7 @@
   let manualPanel = $state<HTMLDetailsElement>();
   let noticeElement = $state<HTMLDivElement>();
   let saveBarHeight = $state(0);
+  let actionBar = $state<HTMLElement>();
   let syncUserId: string | null = null;
   const pendingSyncMessage = 'Alias changes are saved locally; remote synchronization is pending.';
   let syncMessage = $state(preview?.notice?.text ?? pendingSyncMessage);
@@ -369,10 +370,11 @@
 />
 
 <AppShell
+  {actionBar}
   identity={configuration?.identity ?? null}
   currentPage="/aliases"
   pageTitle="Identity & Aliases"
-  notificationCenter={notifications}
+  liveTransfers={!preview}
 >
   <div class="aliases-page">
     {#if configuration?.can_manage_users && draft}
@@ -401,8 +403,10 @@
         <details
           class="alias-manual"
           bind:this={manualPanel}
-          ontoggle={() => {
-            if (manualPanel?.open) manualPanel.querySelector('input')?.focus();
+          ontoggle={(event) => {
+            const panel = event.currentTarget;
+            if (panel.open && panel.querySelector('summary:focus'))
+              panel.querySelector('input')?.focus();
           }}
         >
           <summary data-menu-side="south"><Icon name="plus" />Add user</summary>
@@ -553,7 +557,11 @@
             </section>
           </div>
         </fieldset>
-        <footer class="alias-save-bar save-bar" bind:offsetHeight={saveBarHeight}>
+        <footer
+          class="alias-save-bar save-bar"
+          bind:this={actionBar}
+          bind:offsetHeight={saveBarHeight}
+        >
           <div class="alias-save-status save-bar-status" aria-live="polite">
             <span class:changed={dirty} class="alias-status-dot"></span>
             <span

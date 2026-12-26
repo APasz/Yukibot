@@ -34,6 +34,20 @@ To add a section, declare its ID in [WorkspaceSection](../web_api/workspace_shel
 
 Add its icon to [tabIcons](src/lib/workspace/model.ts) and its rendering snippet to [panels](src/WorkspaceShell.svelte). Use [DeferredPanel](src/lib/workspace/DeferredPanel.svelte) to load large panels on first use and [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check both mappings.
 
+## File transfers
+
+The shared notification area shows uploads and downloads for the signed-in account across dashboard pages, tabs and devices. Each HTTP request uses one of three slots, including requests containing several files. This covers mods, packs, saves, configs, blueprints, names, logs and mirror ZIP uploads. Browser-generated exports, background assets and bandwidth tests are excluded.
+
+- Transfers lasting at least half a second show one card each. Known sizes show bytes and a percentage. Unknown sizes show bytes and an animated bar. Failed transfers stay visible until dismissed.
+- **Cancel** stops preparation or streaming. Once Portal has received the upload, processing can commit changes and cancellation is disabled. A preview releases its slot as soon as it is ready for review.
+- Dismissing a card leaves the request running. Keep the uploading page open. Other pages can show its progress but cannot take over sending its files.
+- **Retry** opens an eligible same-origin GET download in a new tab so an error response cannot replace the current page. Selected mod archives can automatically resume once against the same version. For an upload, check the original form and resubmit there. If the connection failed during processing, check the current server state first. If a mirror ZIP was received but publication failed, retry publication from Mirrors.
+- Successful results expire from the toast stack. **Transfer sent** means Portal finished sending the response. Check the browser for the saved file.
+
+The [Portal tracker](../web_api/transfers.py) runs in memory on one Portal process. [Transfer routes](../web_api/transfer_routes.py) serve the current account at `GET /api/transfers`, stream snapshots at `GET /api/transfers/events` and check ownership and origin for `POST /api/transfers/{transfer_id}/cancel`. Each delivery rechecks the session. Short-lived results let a reconnecting tab reconcile missed completions. Restarting Portal clears this state.
+
+The stream sends a full `snapshot` on connection and when a new result is available. Between snapshots, `active` events carry only current requests. Portal groups byte updates across the account every 200 ms and reports phase changes immediately. The page handles sign-in recovery so an expired transfer session cannot interrupt an editor.
+
 ## Map
 
 The [Map panel](src/map/MapPanel.svelte) loads on first use at `?tab=map`. **Pop out** opens the same panel at `?popout=map`. Shift-click the Home shortcut to open it directly. Only apps with an internal map provider advertise this tab. Public Squaremap links remain external.
@@ -113,11 +127,11 @@ All [workspace API](../web_api/generation_routes.py) routes below are relative t
 
 ### Preview and apply
 
-| Action | Request |
-| --- | --- |
+| Action                  | Request                                                                                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Repair missing settings | When `form.missing_world_settings` contains keys, send `revision` to `POST /repair`. The preview fills only missing settings from the installed example. |
-| Import | Send `revision` and `map_exchange_string` to `POST /map-exchange-string`. Imports work with a running server or an available offline parser. |
-| Sync | When `running_world_mapgen_available` is true, send `revision` to `POST /running-world` to preview the cached game snapshot. |
+| Import                  | Send `revision` and `map_exchange_string` to `POST /map-exchange-string`. Imports work with a running server or an available offline parser.             |
+| Sync                    | When `running_world_mapgen_available` is true, send `revision` to `POST /running-world` to preview the cached game snapshot.                             |
 
 Show the exact `before` and `after` text for both files. Exchange imports and sync can remove custom settings. On explicit confirmation, send only `preview_id` and the original `revision` to `POST /apply`. The node writes the reviewed text without querying the game again. Discarding a preview needs no request. After any save, use the returned form and revision and refresh open Configs views without losing drafts.
 
@@ -149,13 +163,13 @@ The panel uses the [Portal routes](../web_api/save_routes.py) under `/api/worksp
 4. Send the current `id` and `revision` to `POST /select` for **Use on next start** or `POST /delete` for permanent deletion. Selection uses the corresponding Settings field permission. Resolve pending Settings edits first. A configured save cannot be deleted until another target is selected. The same protection covers terrain selected for fresh characters. Refresh both views after selection. On HTTP 412 reload the catalogue and review the change again.
 5. Use `GET /download?save_id=…` with a URL-encoded ID. Running games permit downloads unless their policy opts out. Live downloads can reflect writes during the transfer. Filesystem mutations require a stopped server.
 
-| Game | Import and download rules |
-| --- | --- |
-| Minecraft | Supply a ZIP with a non-empty `level.dat` at the archive root or inside one enclosing folder. The archive stem suggests an editable folder, including nested paths. Only an explicitly selected existing world can be replaced. |
-| Factorio | Upload a permanent save ZIP with `level.dat` or `level-init.dat` at the root or inside one enclosing folder. The archive stays intact. Latest Save uses the newest permanent file by modification time. The catalogue flags `tmp.zip` and `*.tmp.zip` as potentially incomplete. They remain downloadable and startup leaves them in place. New imports and selections require permanent names. |
-| 7 Days to Die | Import save data, generated terrain or both into new destinations. Set `reuse_terrain` only for a combined import with matching terrain. Save downloads include generated terrain when available. Set `portable=false` to omit it. Both modes preserve `Saves/<world>/<save>` and profile identity history. |
-| ETS2 and ATS | Submit both exported server package files together. Confirm every existing file that the pair will replace. |
-| Satisfactory | Upload a `.sav` to a running server. The game API identifies files by name, so ambiguous cross-session names disable download and deletion. |
+| Game          | Import and download rules                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Minecraft     | Supply a ZIP with a non-empty `level.dat` at the archive root or inside one enclosing folder. The archive stem suggests an editable folder, including nested paths. Only an explicitly selected existing world can be replaced.                                                                                                                                                                 |
+| Factorio      | Upload a permanent save ZIP with `level.dat` or `level-init.dat` at the root or inside one enclosing folder. The archive stays intact. Latest Save uses the newest permanent file by modification time. The catalogue flags `tmp.zip` and `*.tmp.zip` as potentially incomplete. They remain downloadable and startup leaves them in place. New imports and selections require permanent names. |
+| 7 Days to Die | Import save data, generated terrain or both into new destinations. Set `reuse_terrain` only for a combined import with matching terrain. Save downloads include generated terrain when available. Set `portable=false` to omit it. Both modes preserve `Saves/<world>/<save>` and profile identity history.                                                                                     |
+| ETS2 and ATS  | Submit both exported server package files together. Confirm every existing file that the pair will replace.                                                                                                                                                                                                                                                                                     |
+| Satisfactory  | Upload a `.sav` to a running server. The game API identifies files by name, so ambiguous cross-session names disable download and deletion.                                                                                                                                                                                                                                                     |
 
 Filesystem imports stage the complete change before moving originals. The node records the target identities in `.yukibot-save-import.json` in the instance directory. Each original stays beside its destination under a hidden `.yukibot-rollback-*` name until the whole group commits. Startup rolls back interrupted imports after checking every group member. If a file is unexpected or missing, launch and writes stay blocked. Preserve the journal and temporary files, check the node log and resolve the discrepancy before retrying recovery. Downloads remain available for inspection.
 
@@ -283,11 +297,11 @@ Use the existing Mods catalogue and event stream. The Steam Workshop source incl
 
 Gate source edits on `can_manage_workshop` (sudo). Send the current `revision` and exactly one change to `PUT /workshop`.
 
-| Field | Effect |
-| --- | --- |
-| `collection_id` | Select a collection by ID or Steam link. Send `null` to disable it. |
-| `auto_update` | Set the boolean launch flag for the next server start. |
-| `item_reference` | Add one client download by ID or Steam link. |
+| Field                | Effect                                                                  |
+| -------------------- | ----------------------------------------------------------------------- |
+| `collection_id`      | Select a collection by ID or Steam link. Send `null` to disable it.     |
+| `auto_update`        | Set the boolean launch flag for the next server start.                  |
+| `item_reference`     | Add one client download by ID or Steam link.                            |
 | `client_content_ids` | Replace the ordered list with unique item IDs. An empty list clears it. |
 
 Use `PUT /edit` with `update_client_required` for mounted rows. Use `POST /batch` with `delete` for client-only rows. A batch removes the selected client entries in one save. These operations update the local download manifest without changing the Steam collection. The collection root cannot be a client download.
@@ -393,12 +407,12 @@ Add `x-conditions` to an object's JSON Schema or its Pydantic `json_schema_extra
 {
   "type": "object",
   "properties": {
-    "mode": {"type": "string", "enum": ["automatic", "manual", "shared"]},
-    "count": {"type": "integer", "minimum": 1}
+    "mode": { "type": "string", "enum": ["automatic", "manual", "shared"] },
+    "count": { "type": "integer", "minimum": 1 }
   },
   "required": ["mode", "count"],
   "x-conditions": {
-    "count": {"source": "mode", "values": ["manual", "shared"]}
+    "count": { "source": "mode", "values": ["manual", "shared"] }
   }
 }
 ```
@@ -426,19 +440,19 @@ class Rewards(BaseModel):
 Read `hints.reference` on a scalar or `reference` on a nested shape. Send the owning setting key and the declared source to `POST /api/workspace/{node_name}/{app_name}/settings/references`. The node checks the field's edit permission. Registering a source alone gives no browsing access. A request for Minecraft worlds looks like this.
 
 ```json
-{"key": "level-name", "source": "worlds", "search": "sky", "offset": 0, "limit": 25}
+{ "key": "level-name", "source": "worlds", "search": "sky", "offset": 0, "limit": 25 }
 ```
 
 Search matches part of the label or ID without regard to case. The response holds `choices` with `label` and `raw_value`, plus `has_more`. Reference fields use the raw ID for both `current_input_value` and submission. Advance the offset by the number returned. The default limit is 25 and the maximum is 100. Each request reads the current catalogue, so restart pagination after a change.
 
-| Adapter | Source | Contents |
-| --- | --- | --- |
-| BeamMP | `maps` | Built-in levels and maps from client ZIPs |
-| Factorio and 7 Days to Die | `saves` | Existing save selectors, including fresh-world actions |
-| Garry's Mod | `maps`, `gamemodes` | Loose BSP files and gamemode folders. Workshop names can still be entered manually. |
-| Minecraft | `worlds`, `items` | Top-level folders with `level.dat` and the KubeJS item registry |
-| 7 Days to Die | `items`, `factions` | Base definitions in `Data/Config/items.xml` and `npc.xml` before mod patches |
-| Apps with the corresponding data | `mods`, `players` | Source-qualified managed mod IDs and connected player names |
+| Adapter                          | Source              | Contents                                                                            |
+| -------------------------------- | ------------------- | ----------------------------------------------------------------------------------- |
+| BeamMP                           | `maps`              | Built-in levels and maps from client ZIPs                                           |
+| Factorio and 7 Days to Die       | `saves`             | Existing save selectors, including fresh-world actions                              |
+| Garry's Mod                      | `maps`, `gamemodes` | Loose BSP files and gamemode folders. Workshop names can still be entered manually. |
+| Minecraft                        | `worlds`, `items`   | Top-level folders with `level.dat` and the KubeJS item registry                     |
+| 7 Days to Die                    | `items`, `factions` | Base definitions in `Data/Config/items.xml` and `npc.xml` before mod patches        |
+| Apps with the corresponding data | `mods`, `players`   | Source-qualified managed mod IDs and connected player names                         |
 
 To add a source, call `settings.register_reference_source("vehicles", provider)` on the instance's `App_Settings`. The provider returns an ordered mapping of exact string IDs to display labels. Use `file_reference_source` for an index that refreshes when its file changes.
 

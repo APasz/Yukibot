@@ -43,7 +43,7 @@ class ModWebSavesMixin(ModWebWorkspaceMixin):
         user, node = await self.workspace_access(request, node_name, level=Power_Level.user)
         return await self.stream_workspace_upload(
             request, node, app_name, user, scope=NodeApiScope.SAVES_WRITE,
-            path=_path(app_name, "upload"), params={}, result=SavePreview,
+            path=_path(app_name, "upload"), params={}, result=SavePreview, review=True,
         )
 
     async def save_download(

@@ -1,12 +1,14 @@
 """Notification contracts shared by backend producers, browser delivery, and history."""
 
-from typing import Annotated, Literal, cast
+from typing import Annotated, Final, Literal, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, StringConstraints
 from pydantic.fields import FieldInfo
 
 from mod_web_toasts import ModWebNotificationType, notification_policy
+
+MAX_SAFE_INTEGER: Final = (1 << 53) - 1
 
 type NotificationTone = Literal["positive", "negative", "warning", "info"]
 type OperationPhase = Literal["running", "succeeded", "failed", "cancelled"]
@@ -15,7 +17,7 @@ type NotificationPosition = Literal[
     "bottom-center", "bottom-left", "bottom-right", "top-center", "top-left", "top-right"
 ]
 type NotificationStatus = Literal["active", "dismissed", "expired", "scope_closed", "overflow", "restored"]
-type NotificationRevision = Annotated[int, Field(ge=1, le=9_007_199_254_740_991)]
+type NotificationRevision = Annotated[int, Field(ge=1, le=MAX_SAFE_INTEGER)]
 type NotificationTimestamp = Annotated[int, Field(ge=0, le=8_640_000_000_000_000)]
 
 
@@ -60,9 +62,13 @@ type NotificationScope = Annotated[
 ]
 
 
+type NotificationNode = Annotated[str, Field(min_length=1, max_length=128)]
+type NotificationApp = Annotated[str, Field(min_length=1, max_length=256)]
+
+
 class NotificationContext(NotificationModel):
-    node: Annotated[str, Field(min_length=1, max_length=128)] | None = None
-    app: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+    node: NotificationNode | None = None
+    app: NotificationApp | None = None
     operation_id: Identifier | None = None
 
 
@@ -119,8 +125,17 @@ class DeterminateNotificationProgress(NotificationModel):
     value: Annotated[float, Field(ge=0, le=1)]
 
 
+type ByteCount = Annotated[int, Field(ge=0, le=MAX_SAFE_INTEGER)]
+
+
+class ByteProgress(NotificationModel):
+    kind: Literal["bytes"] = "bytes"
+    transferred: ByteCount
+    total: ByteCount | None
+
+
 type NotificationProgress = Annotated[
-    IndeterminateNotificationProgress | DeterminateNotificationProgress, Field(discriminator="kind")
+    IndeterminateNotificationProgress | DeterminateNotificationProgress | ByteProgress, Field(discriminator="kind")
 ]
 
 

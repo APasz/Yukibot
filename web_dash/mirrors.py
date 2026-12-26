@@ -191,18 +191,6 @@ class ModWebMirrorsMixin(ModWebServiceSupport):
         )
         if media_type not in {"application/zip", "application/octet-stream"}:
             raise HTTPException(415, "Send the ZIP archive as application/zip.")
-        limit = service.archive_limits.archive_bytes
-        too_large_detail = f"ZIP archives must not exceed {limit} bytes."
-        declared_length = request.headers.get("content-length")
-        if declared_length is not None:
-            try:
-                length = int(declared_length)
-            except ValueError as error:
-                raise HTTPException(400, "Invalid Content-Length.") from error
-            if length < 0:
-                raise HTTPException(400, "Invalid Content-Length.")
-            if length > limit:
-                raise HTTPException(413, too_large_detail)
         if self._mirror_upload_lock is None:
             self._mirror_upload_lock = asyncio.Lock()
         if self._mirror_upload_lock.locked():
@@ -210,17 +198,16 @@ class ModWebMirrorsMixin(ModWebServiceSupport):
                 429, "Another mirror ZIP is being received or published. Retry shortly."
             )
         async with self._mirror_upload_lock:
-            with tempfile.TemporaryDirectory(prefix="yukibot-mirror-") as directory:
+            with (
+                self._backend.transfers.upload(
+                    request, user.discord_id, filename=fields.filename, max_bytes=service.archive_limits.archive_bytes,
+                ) as (transfer, body),
+                tempfile.TemporaryDirectory(prefix="yukibot-mirror-") as directory,
+            ):
                 path = Path(directory) / "upload.zip"
-                received = 0
                 async with aiofiles.open(path, "wb") as archive:
-                    async for chunk in request.stream():
-                        received += len(chunk)
-                        if received > limit:
-                            raise HTTPException(413, too_large_detail)
+                    async for chunk in body:
                         await archive.write(chunk)
-                if received == 0:
-                    raise HTTPException(422, "Choose a non-empty ZIP archive.")
 
                 def publish() -> MirrorMutationResult:
                     project = service.create_upload_project(
@@ -233,7 +220,10 @@ class ModWebMirrorsMixin(ModWebServiceSupport):
                     )
                     return self._sync_mirror(project=project, user=user)
 
-                return await self._mirror_work(publish)
+                result = await self._mirror_work(publish)
+                if result.error is not None:
+                    transfer.finish("failed", "ZIP received. Publication failed. Retry from Mirrors.")
+                return result
 
     def _managed_mirror(self, *, project_id: str, user: ModWebUser) -> MirrorProject:
         return self._mirror_service().require_project_manager(

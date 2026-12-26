@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import PreviewHeader from './lib/PreviewHeader.svelte';
+  import { randomId } from './lib/id';
+  import { transferNotice, type Transfer } from './lib/transfers';
   import { DEV_PREVIEWS_PATH } from './lib/pages';
   import Dialog from './lib/Dialog.svelte';
   import {
@@ -15,6 +17,7 @@
     textLimits,
     type MessageNotification,
     type MessagePatch,
+    type NotificationAction,
     type Presentation,
     type Settings,
   } from './lib/notifications/contracts';
@@ -32,7 +35,7 @@
   });
   const tones = Object.keys(catalog.policies).filter((tone) => tone !== 'ongoing');
   let tone = $state<MessageNotification['tone']>('info');
-  let message = $state('Your changes have been saved.');
+  let message = $state('Changes saved');
   let title = $state('');
   let details = $state('');
   let preset = $state('default');
@@ -58,20 +61,27 @@
     operationData?.kind === 'operation' && operationData.phase === 'running',
   );
 
+  const sampleAction: NotificationAction = {
+    kind: 'command',
+    id: 'preview.retry',
+    label: 'Run action',
+    dismiss_on_success: false,
+  };
+
   $effect(() => center.configure({ position, density }));
   $effect(() => {
     if (!actionEnabled) return;
-    return center.registerAction('preview.retry', async ({ id }) => {
+    return center.registerAction(sampleAction.id, async ({ id }) => {
       await new Promise<void>((resolve) => setTimeout(resolve, 350));
       actionCount += 1;
-      center.update(id, { message: 'The sample action completed.' });
+      center.update(id, { message: 'Action complete' });
     });
   });
   onMount(() =>
     center.registerAction('preview.cancel', ({ id }) =>
       center.update(id, {
         phase: 'cancelled',
-        message: 'The sample operation was cancelled.',
+        message: 'Cancelled',
         progress: null,
         actions: [],
       }),
@@ -95,12 +105,7 @@
         },
         actions: withActions
           ? [
-              {
-                kind: 'command',
-                id: 'preview.retry',
-                label: 'Run sample action',
-                dismiss_on_success: false,
-              },
+              sampleAction,
               {
                 kind: 'link',
                 id: 'preview.docs',
@@ -116,10 +121,61 @@
         error instanceof Error ? error.message : 'The notification could not be created.';
     }
   }
+  const samples = new Map<string, { timer: ReturnType<typeof setInterval>; sample: Transfer }>();
+  const cancelTransfer = 'preview.transfer.cancel';
+  onMount(() => {
+    const unregister = center.registerAction(cancelTransfer, ({ id }) => {
+      const active = samples.get(id);
+      if (!active) throw new Error('Sample transfer is no longer running.');
+      clearInterval(active.timer);
+      samples.delete(id);
+      center.operation(transferNotice({ ...active.sample, phase: 'cancelled' }));
+    });
+    return () => {
+      unregister();
+      for (const { timer } of samples.values()) clearInterval(timer);
+    };
+  });
+
+  function simulate(direction: Transfer['direction']) {
+    const upload = direction === 'upload';
+    const size = 64 * 1024 ** 2;
+    const sample: Transfer = {
+      id: randomId(),
+      label: upload ? 'sample-mod.zip' : 'sample-world.zip',
+      node: 'Sample node',
+      app: 'Sample app',
+      direction,
+      phase: 'preparing',
+      progress: { kind: 'bytes', transferred: 0, total: indeterminate ? null : size },
+      failure: null,
+      retry_path: null,
+    };
+    const { id } = center.operation(transferNotice(sample, cancelTransfer));
+    const timer = setInterval(() => {
+      if (sample.progress.transferred < size) {
+        sample.progress.transferred += size / 16;
+        if (sample.phase === 'transferring') {
+          if (center.hasNotification(id)) center.updateProgress(id, sample.progress);
+          return;
+        }
+        sample.phase = 'transferring';
+      } else if (upload && sample.phase !== 'processing') {
+        sample.phase = 'processing';
+      } else {
+        sample.phase = upload ? 'ready' : 'succeeded';
+        clearInterval(timer);
+        samples.delete(id);
+      }
+      if (center.hasNotification(id)) center.operation(transferNotice(sample, cancelTransfer));
+    }, 400);
+    samples.set(id, { timer, sample });
+  }
+
   function startOperation(): void {
     progress = 0;
     operation = center.operation({
-      message: 'Preparing the sample operation…',
+      message: 'Preparing',
       title: 'Sample operation',
       context: { node: 'Sample node', app: 'Sample app' },
       progress: indeterminate
@@ -129,7 +185,7 @@
         {
           kind: 'command',
           id: 'preview.cancel',
-          label: 'Cancel sample',
+          label: 'Cancel',
           dismiss_on_success: false,
         },
       ],
@@ -139,7 +195,7 @@
     progress = Math.min(1, progress + 0.25);
     operation?.update({
       progress: { kind: 'determinate', value: progress },
-      message: `Processing sample data: ${Math.round(progress * 100)}%`,
+      message: 'Processing',
     });
   }
   function backendEvent(): void {
@@ -156,15 +212,14 @@
         ...commonInput({ title: 'Backend contract' }),
         kind: 'message',
         tone: 'info',
-        message: 'A validated sample event reached the notification center.',
+        message: 'Event received',
       },
     });
   }
   function finishOperation(phase: 'succeeded' | 'failed'): void {
     operation?.update({
       phase,
-      message:
-        phase === 'succeeded' ? 'The sample operation completed.' : 'The sample operation failed.',
+      message: phase === 'succeeded' ? 'Completed' : 'Failed',
       progress: null,
       actions: [],
     });
@@ -260,6 +315,8 @@
       ><input type="checkbox" bind:checked={indeterminate} />Indeterminate progress</label
     >
     <div class="actions action-group">
+      <button onclick={() => simulate('upload')}>Simulate upload</button>
+      <button onclick={() => simulate('download')}>Simulate download</button>
       <button onclick={startOperation}>Start operation</button>
       <button onclick={advanceOperation} disabled={!operationRunning || progress >= 1}
         >Advance progress</button
@@ -316,15 +373,8 @@
       <button
         onclick={() =>
           center.notify({
-            message: 'This notification was created inside a dialog.',
-            actions: [
-              {
-                kind: 'command',
-                id: 'preview.retry',
-                label: 'Run sample action',
-                dismiss_on_success: false,
-              },
-            ],
+            message: 'Dialog notification',
+            actions: [sampleAction],
             presentation: { timeout_ms: 0, dismissible: true },
           })}>Notify from dialog</button
       >

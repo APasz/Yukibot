@@ -20,7 +20,7 @@ I. [x] Saved client pack changelog drafts and automatic merging.
 
 3. Move to Svelte or remove
 A. [x] Root-only Chat preview in Dev Previews (INDEV only). Removed live injection.
-B. [ ] Transfer progress display.
+B. [x] Account-wide transfer progress in Svelte notifications. Transfer simulations moved to Toast previews.
 
 4. Remove NiceGUI
 A. [ ] Keep shared logic, permissions, colours, notification rules and active proxies.

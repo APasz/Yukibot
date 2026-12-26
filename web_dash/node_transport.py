@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from math import isfinite
 from typing import Literal, Protocol
 
@@ -20,10 +21,7 @@ from .constants import (
     _REMOTE_NODE_TOKEN_TTL_SECONDS,
     log,
 )
-from .download_progress import (
-    DOWNLOAD_TRANSFER_QUERY_PARAMETER,
-    DownloadStreamingResponse,
-)
+from .download_progress import DownloadStreamingResponse, retry_path
 from .json_helpers import _json_object, _json_request_object
 from .runtime_imports import (
     AbstractEventLoop,
@@ -375,26 +373,15 @@ class NodeHttpTransport:
         if_none_match: str | None = None,
         passthrough_errors: bool = False,
     ) -> StarletteResponse:
-        transfer_id: int | None = None
         range_requested = request is not None and "range" in request.headers
-        raw_transfer_id = (
-            None
-            if request is None
-            else request.query_params.get(DOWNLOAD_TRANSFER_QUERY_PARAMETER)
-        )
-        if raw_transfer_id is not None:
-            try:
-                requested_transfer_id = int(raw_transfer_id)
-            except ValueError as xcp:
-                raise _http_exception(
-                    400, "Invalid download transfer identifier."
-                ) from xcp
-            if self._backend.claim_download_transfer(
-                transfer_id=requested_transfer_id,
-                user_id=user.discord_id,
-                resume=range_requested,
-            ):
-                transfer_id = requested_transfer_id
+        # Asset requests (map tiles and recipe icons) have no browser download request.
+        transfer = None
+        if request is not None:
+            transfer = self._backend.transfers.download(
+                user.discord_id, node=node.node_name, app=app_name, label=app_name or node.label,
+                retry_path=retry_path(request, query),
+                resume=request.headers.get("x-transfer-id") if range_requested else None,
+            )
 
         try:
             token = self._context._remote_token(
@@ -433,7 +420,8 @@ class NodeHttpTransport:
                 )
             request_started_at = time.perf_counter()
             try:
-                response: aiohttp.ClientResponse = await response_context.__aenter__()
+                with transfer.interruptible() if transfer else nullcontext():
+                    response: aiohttp.ClientResponse = await response_context.__aenter__()
             except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
                 if passthrough_errors:
                     raise _remote_unavailable_error(
@@ -487,11 +475,8 @@ class NodeHttpTransport:
                 forwarded_headers["Referrer-Policy"] = "no-referrer"
                 if response.status == 304:
                     await close_upstream()
-                    if transfer_id is not None:
-                        self._backend.complete_transfer(
-                            transfer_id=transfer_id,
-                            detail_text="Download is already cached.",
-                        )
+                    if transfer:
+                        transfer.finish("succeeded")
                     return StarletteResponse(status_code=304, headers=forwarded_headers)
 
                 async def stream_body() -> AsyncIterator[bytes]:
@@ -501,36 +486,23 @@ class NodeHttpTransport:
                         if chunk:
                             yield chunk
 
-                download_response = DownloadStreamingResponse(
+                disposition = response.content_disposition if transfer else None
+                return DownloadStreamingResponse(
                     stream_body(),
                     media_type=response.headers.get("Content-Type"),
                     headers=forwarded_headers,
                     close_upstream=close_upstream,
-                    backend=self._backend,
-                    transfer_id=transfer_id,
+                    transfer=transfer,
+                    filename=disposition.filename if disposition else None,
                     total_bytes=response.content_length,
                     status_code=response.status,
                 )
-                if transfer_id is not None:
-                    self._backend.update_transfer_progress(
-                        transfer_id=transfer_id,
-                        progress_percent=download_response.initial_progress_percent,
-                        detail_text="Resuming download…"
-                        if response.status == 206
-                        else "Sending download…",
-                    )
-                return download_response
             except BaseException:
                 await close_upstream()
                 raise
-        except BaseException as xcp:
-            if transfer_id is not None:
-                detail = (
-                    "Download preparation was cancelled."
-                    if isinstance(xcp, asyncio.CancelledError)
-                    else "Could not prepare the download. Try downloading again."
-                )
-                self._backend.fail_transfer(transfer_id=transfer_id, detail_text=detail)
+        except BaseException:
+            if transfer:
+                transfer.finish("failed", "Could not prepare the download.")
             raise
 
     @staticmethod

@@ -837,7 +837,6 @@ def test_names_download_uses_app_capability_and_works_without_config_access(scop
                 download.assert_awaited_once()
                 app_path = "sevendays_alpha" if scope is None else "game%20alpha"
                 assert download.call_args.kwargs["url"] == f"/api/node-proxy/test%20node/apps/{app_path}/names/download"
-                assert download.call_args.kwargs["filenames"] == (f"{app_name}-names.zip",)
             else:
                 download.assert_not_awaited()
 

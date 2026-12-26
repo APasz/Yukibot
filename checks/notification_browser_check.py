@@ -142,7 +142,7 @@ def test_toast_variants_use_full_width_and_semantic_colours_by_default(
             show = page.get_by_role("button", name="Show message", exact=True)
             stack = page.get_by_role("region", name="Notifications", exact=True)
             page.get_by_role("textbox", name="Title", exact=True).fill("Settings saved")
-            page.get_by_role("textbox", name="Message", exact=True).fill("Your changes are ready to use.")
+            page.get_by_role("textbox", name="Message", exact=True).fill("Applies on restart")
             show.click()
             status = stack.get_by_role("article", name="Settings saved", exact=True)
             expect(status).to_have_attribute("data-variant", "status")
@@ -153,15 +153,15 @@ def test_toast_variants_use_full_width_and_semantic_colours_by_default(
             expect(status.locator(".notification-rail")).to_have_css("height", "2px")
 
             page.get_by_role("checkbox", name="Include actions", exact=True).check()
-            page.get_by_role("textbox", name="Title", exact=True).fill("Timed action")
-            page.get_by_role("textbox", name="Message", exact=True).fill("Configuration updated. " + "a" * 100)
+            page.get_by_role("textbox", name="Title", exact=True).fill("Preview ready")
+            page.get_by_role("textbox", name="Message", exact=True).fill("Review changes before applying.")
             show.click()
-            timed = stack.get_by_role("article", name="Timed action", exact=True)
+            timed = stack.get_by_role("article", name="Preview ready", exact=True)
             expect(timed).to_have_attribute("data-variant", "console")
-            expect(timed.get_by_role("button", name="Run sample action", exact=True)).to_be_visible()
+            expect(timed.get_by_role("button", name="Run action", exact=True)).to_be_visible()
             expect(timed.get_by_role("button", name="Dismiss notification", exact=True)).to_have_count(0)
             expect(timed.locator(".notification-rail")).to_have_css("height", "5px")
-            action_bounds = timed.get_by_role("button", name="Run sample action", exact=True).bounding_box()
+            action_bounds = timed.get_by_role("button", name="Run action", exact=True).bounding_box()
             class_bounds = timed.locator(".notification-class").bounding_box()
             timed_bounds = timed.bounding_box()
             assert action_bounds is not None and class_bounds is not None and timed_bounds is not None
@@ -171,24 +171,27 @@ def test_toast_variants_use_full_width_and_semantic_colours_by_default(
             page.get_by_role("checkbox", name="Include actions", exact=True).uncheck()
             page.get_by_role("combobox", name="Tone", exact=True).select_option("negative")
             page.get_by_role("textbox", name="Title", exact=True).fill("About information unavailable")
+            page.get_by_role("textbox", name="Message", exact=True).fill("Couldn't load build details.")
             show.click()
             persistent = stack.get_by_role("article", name="About information unavailable", exact=True)
             expect(persistent).to_have_attribute("data-variant", "console")
+            expect(persistent.get_by_role("img", name="Error", exact=True)).to_be_visible()
             expect(persistent.get_by_role("button", name="Dismiss notification", exact=True)).to_be_visible()
             expect(persistent.locator(".timeout")).to_have_count(0)
             expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(249, 115, 22)")
+            title_offsets: set[float] = set()
             for card in (status, timed, persistent):
                 expect(card).to_be_visible()
                 bounds = card.bounding_box()
-                body = card.locator(".notification-body").bounding_box()
-                title = card.locator("strong").bounding_box()
-                assert bounds is not None and body is not None and title is not None
+                title = card.locator(".notification-heading strong").bounding_box()
+                assert bounds is not None and title is not None
                 assert bounds["width"] == min(width, 420)
                 assert 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= width
-                assert 12 <= title["x"] - bounds["x"] <= 22
-                assert title["width"] >= bounds["width"] - 44
+                title_offsets.add(title["x"] - bounds["x"])
+                expect(card.locator(".classification")).to_have_count(0)
                 assert card.evaluate("element => element.scrollWidth <= element.clientWidth")
-            page.screenshot(path=str(directory / f"toast-family-{width}.png"))
+            assert len(title_offsets) == 1
+            stack.screenshot(path=str(directory / f"toast-family-{width}.png"))
             page.get_by_role("button", name="Dismiss all", exact=True).click()
             expect(stack.get_by_role("article")).to_have_count(0)
             page.get_by_role("combobox", name="Colour", exact=True).select_option("accent")
@@ -197,10 +200,12 @@ def test_toast_variants_use_full_width_and_semantic_colours_by_default(
             expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(34, 197, 94)")
             page.get_by_role("button", name="Dismiss all", exact=True).click()
             page.get_by_role("combobox", name="Tone", exact=True).select_option("info")
+            page.get_by_role("textbox", name="Message", exact=True).fill("a" * 100)
             page.get_by_role("textbox", name="Details", exact=True).fill("Diagnostic output")
             show.click()
             expect(stack.get_by_role("article")).to_have_attribute("data-variant", "console")
             expect(stack.get_by_text("Details", exact=True)).to_be_visible()
+            assert stack.get_by_role("article").evaluate("card => card.scrollWidth <= card.clientWidth")
             page.get_by_role("combobox", name="Toast style", exact=True).select_option("status")
             show.click()
             expect(page.get_by_role("alert")).to_contain_text("expandable details")
@@ -243,7 +248,7 @@ def test_semantic_palette_and_operation_colours(browser_server: tuple[str, ModWe
                 page.get_by_role("button", name="Start operation", exact=True).click()
                 card = stack.get_by_role("article", name="Sample operation", exact=True)
                 expect(card).to_have_attribute("data-tone", "ongoing")
-                expect(card.locator(".persistent-rail")).to_have_css("background-color", "rgb(34, 197, 94)")
+                expect(card.locator(".notification-rail progress")).to_have_css("accent-color", "rgb(34, 197, 94)")
                 page.get_by_role("button", name=button, exact=True).click()
                 expect(card).to_have_attribute("data-tone", tone)
                 expect(card.locator(".notification-rail > span")).to_have_css("background-color", colour)
@@ -286,9 +291,11 @@ def test_toast_scroll_boundary_handles_short_viewports(
                 assert stack.get_by_role("article").last.evaluate("element => element.getBoundingClientRect().bottom <= innerHeight")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             picker.select_option("bottom-center", force=True)
-            page.set_viewport_size({"width": 451, "height": 360})
+            scrollbar = cast(int, page.evaluate("innerWidth - document.body.clientWidth"))
+            threshold = 420 + 2 * max(4, scrollbar)
+            page.set_viewport_size({"width": threshold - 1, "height": 360})
             assert stack.evaluate("el => el.clientWidth === document.body.clientWidth")
-            page.set_viewport_size({"width": 452, "height": 360})
+            page.set_viewport_size({"width": threshold, "height": 360})
             expect(stack).to_have_css("width", "420px")
             page.set_viewport_size({"width": 800, "height": 360})
             shell = page.locator(".app-shell")
@@ -329,21 +336,35 @@ def test_notification_placement_actions_and_history(
             card = stack.get_by_role("article")
             expect(card).to_be_visible()
             expect(page.get_by_role("alert")).to_have_count(0)
-            expect(page.locator('[aria-live="polite"]').filter(has_text="Your changes have been saved.")).to_have_count(1)
+            expect(card).to_have_accessible_name("Notification")
+            expect(card.get_by_role("img", name="Notice", exact=True)).to_be_visible()
+            expect(page.locator('[aria-live="polite"]').filter(has_text="Changes saved")).to_have_count(1)
             expect(page.get_by_role("button", name="Show message", exact=True)).to_be_focused()
-            bounds = stack.bounding_box()
-            assert bounds is not None
-            assert abs(bounds["x"] + bounds["width"] / 2 - width / 2) <= 8
-            assert 12 <= 1000 - bounds["y"] - bounds["height"] <= 24
-            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
-            action = card.get_by_role("button", name="Run sample action", exact=True)
+            picker = page.get_by_role("combobox", name="Placement", exact=True)
+            expect(picker).to_have_value("bottom-center")
+            for option in picker.locator("option").all():
+                position = option.get_attribute("value")
+                assert position is not None
+                picker.select_option(position, force=True)
+                vertical, horizontal = position.split("-")
+                bounds = stack.bounding_box()
+                assert bounds is not None
+                gap = bounds["y"] if vertical == "top" else 1000 - bounds["y"] - bounds["height"]
+                assert gap == pytest.approx(4, abs=1)
+                if horizontal == "center":
+                    assert bounds["x"] + bounds["width"] / 2 == width / 2
+                else:
+                    side = bounds["x"] if horizontal == "left" else width - bounds["x"] - bounds["width"]
+                    assert side == (0 if width == 320 else 4)
+            picker.select_option("bottom-center", force=True)
+            action = card.get_by_role("button", name="Run action", exact=True)
             expect(action).to_be_disabled()
             expect(action).to_have_attribute("title", "This action is no longer available.")
             page.get_by_role("checkbox", name="Enable sample action", exact=True).check()
             expect(action).to_be_enabled()
             expect(action).not_to_have_attribute("title", "This action is no longer available.")
             action.click()
-            expect(card.get_by_text("The sample action completed.", exact=True)).to_be_visible()
+            expect(card.get_by_text("Action complete", exact=True)).to_be_visible()
             expect(page.get_by_text("Sample actions completed: 1", exact=True)).to_be_visible()
             page.screenshot(path=str(directory / f"notifications-{width}.png"))
 
@@ -351,7 +372,7 @@ def test_notification_placement_actions_and_history(
             expect(page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")).to_have_count(0)
             page.get_by_role("button", name="Notification history", exact=True).click()
             history = page.get_by_role("dialog", name="Notification history", exact=True)
-            expect(history.get_by_text("The sample action completed.", exact=True)).to_be_visible()
+            expect(history.get_by_text("Action complete", exact=True)).to_be_visible()
             expect(history.get_by_text("restored", exact=True)).to_have_count(0)
             history.get_by_label("History options", exact=True).click()
             history.get_by_role("button", name="Clear past notifications", exact=True).click()
@@ -399,8 +420,8 @@ def test_operation_updates_and_notifications_inside_native_modals(
             expect(stack.get_by_role("progressbar", name="Operation progress", exact=True)).to_have_attribute("value", "0.25")
             page.get_by_role("button", name="Fail operation", exact=True).click()
             expect(stack.get_by_role("article")).to_have_count(1)
-            expect(stack.get_by_text("The sample operation failed.", exact=True)).to_be_visible()
-            expect(page.locator('[aria-live="assertive"]')).to_contain_text("The sample operation failed.")
+            expect(stack.get_by_text("Failed", exact=True)).to_be_visible()
+            expect(page.locator('[aria-live="assertive"]')).to_contain_text("Sample operation: Failed")
             assert page.evaluate("window.notificationModalScans") == initial_scans
             stack.get_by_role("button", name="Dismiss notification", exact=True).click()
 
@@ -409,10 +430,10 @@ def test_operation_updates_and_notifications_inside_native_modals(
             page.mouse.click(2, 400)
             expect(dialog).to_be_visible()
             dialog.get_by_role("button", name="Notify from dialog", exact=True).click()
-            expect(stack.get_by_text("This notification was created inside a dialog.", exact=True)).to_be_visible()
+            expect(stack.get_by_text("Dialog notification", exact=True)).to_be_visible()
             assert stack.evaluate("element => Boolean(element.closest('dialog:modal'))")
-            stack.get_by_role("button", name="Run sample action", exact=True).click()
-            expect(stack.get_by_text("The sample action completed.", exact=True)).to_be_visible()
+            stack.get_by_role("button", name="Run action", exact=True).click()
+            expect(stack.get_by_text("Action complete", exact=True)).to_be_visible()
             dialog.get_by_role("button", name="Close dialog", exact=True).click()
             expect(dialog).to_have_count(0)
             page.get_by_role("button", name="Notification history", exact=True).click()
@@ -434,7 +455,7 @@ def test_operation_updates_and_notifications_inside_native_modals(
             stack.get_by_role("button", name="Dismiss notification", exact=True).click()
             expect(stack.get_by_role("article")).to_have_count(0)
             page.get_by_role("button", name="Simulate backend event", exact=True).click()
-            expect(stack.get_by_text("A validated sample event reached the notification center.", exact=True)).to_be_visible()
+            expect(stack.get_by_text("Event received", exact=True)).to_be_visible()
             page.wait_for_function("sessionStorage.getItem('yukibot-notification-preview:v1')?.includes('preview-backend')")
             page.evaluate("sessionStorage.setItem('yukibot-notification-preview:v1', '{')")
             page.reload()
@@ -515,8 +536,8 @@ def test_removed_focused_controls_do_not_leave_the_toast_paused(
             page.goto(base_url + "/mod-web/dev/notifications")
             page.get_by_role("button", name="Start operation", exact=True).click()
             card = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
-            card.get_by_role("button", name="Cancel sample", exact=True).click()
-            expect(card).to_contain_text("The sample operation was cancelled.")
+            card.get_by_role("button", name="Cancel", exact=True).click()
+            expect(card).to_contain_text("Cancelled")
             page.mouse.move(5, 5)
             page.clock.run_for(5000)
             expect(card).to_have_count(0)
@@ -630,7 +651,7 @@ def test_history_drawer_reading_actions_and_new_arrivals(
             expect(history.get_by_role("heading", name="Yesterday", exact=True)).to_be_visible()
             expect(page.locator(".notification-stack")).to_be_hidden()
             expect(page.locator(".notification-stack article")).to_have_count(0)
-            expect(history.get_by_role("button", name="Run sample action", exact=True)).to_have_count(0)
+            expect(history.get_by_role("button", name="Run action", exact=True)).to_have_count(0)
             expect(history.get_by_role("link", name="Preview hub", exact=True)).to_be_visible()
             message_row = rows.filter(has=page.get_by_role("link", name="Preview hub", exact=True))
             expect(message_row.locator(".message").first).to_have_text(long_message[:179].rstrip() + "…")
@@ -706,8 +727,71 @@ def test_history_retains_active_operations_beyond_the_recent_history_window(
             history = page.get_by_role("dialog", name="Notification history", exact=True)
             row = history.locator(f'[data-notification-id="{operation_id}"]')
             expect(row).to_have_count(1)
-            row.get_by_role("button", name="Cancel sample", exact=True).click()
+            row.get_by_role("button", name="Cancel", exact=True).click()
             expect(row.get_by_text("Cancelled", exact=True)).to_be_visible()
             assert not errors
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_transfer_previews_are_isolated_and_support_parallel_progress(
+    browser_server: tuple[str, ModWebService], width: int, tmp_path: Path,
+) -> None:
+    base_url, _ = browser_server
+    directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+    directory.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        ) as browser:
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000},
+                is_mobile=width == 320, has_touch=width == 320, reduced_motion="reduce",
+            )
+            page.clock.install(time=datetime(2026, 12, 17, tzinfo=timezone.utc))
+            page.clock.pause_at(datetime(2026, 12, 17, 0, 0, 1, tzinfo=timezone.utc))
+            requests: list[str] = []
+            page.on("request", lambda request: requests.append(request.url))
+            page.goto(base_url + "/mod-web/dev/notifications")
+            stack = page.get_by_role("region", name="Notifications", exact=True)
+            page.get_by_role("button", name="Simulate download").click()
+            page.clock.run_for(2000)
+            page.get_by_role("button", name="Simulate upload").click()
+            page.clock.run_for(1600)
+            upload = stack.get_by_role("article", name="sample-mod.zip", exact=True)
+            download = stack.get_by_role("article", name="sample-world.zip", exact=True)
+            expect(upload).to_contain_text("25%")
+            expect(download).to_contain_text("56%")
+            for card, stage in ((upload, "Uploading"), (download, "Downloading")):
+                expect(card.get_by_text(stage, exact=True)).to_be_visible()
+                expect(card).not_to_contain_text("In progress")
+                expect(card).to_contain_text(" / 64.0 MiB")
+                expect(card.get_by_role("progressbar")).to_have_count(1)
+                assert card.evaluate("""card => {
+                    const progress = card.querySelector('progress');
+                    const cancel = card.querySelector('button');
+                    return progress.offsetWidth === card.clientWidth && progress.offsetTop === 0
+                        && cancel.offsetWidth < 100 && card.scrollWidth <= card.clientWidth
+                        && card.offsetHeight < 110;
+                }""")
+            page.get_by_role("button", name="Start operation", exact=True).evaluate("button => button.click()")
+            expect(stack.get_by_text("Preparing", exact=True)).to_be_visible()
+            stack.screenshot(path=str(directory / f"operation-toasts-{width}.png"))
+            page.get_by_role("button", name="Fail operation", exact=True).evaluate("button => button.click()")
+            expect(stack.get_by_text("Failed", exact=True)).to_be_visible()
+            stack.screenshot(path=str(directory / f"operation-failure-{width}.png"))
+            upload.get_by_role("button", name="Cancel", exact=True).click()
+            expect(upload).to_contain_text("Upload cancelled")
+            expect(download.get_by_role("progressbar")).to_be_visible()
+            page.clock.run_for(3200)
+            expect(download).to_contain_text("Transfer sent")
+            expect(download.get_by_role("progressbar")).to_have_count(0)
+            stack.screenshot(path=str(directory / f"operation-results-{width}.png"))
+            page.get_by_role("button", name="Dismiss all", exact=True).click()
+            page.get_by_label("Indeterminate progress").check()
+            page.get_by_role("button", name="Simulate download").click()
+            page.clock.run_for(400)
+            expect(download).to_contain_text("MiB")
+            expect(download).not_to_contain_text("%")
+            assert not any("/api/transfers" in url for url in requests)

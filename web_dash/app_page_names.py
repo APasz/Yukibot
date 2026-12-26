@@ -13,8 +13,7 @@ from nicegui.events import ValueChangeEventArguments
 
 from apps._mod_models import mod_capabilities_for_scope
 from apps._names import (
-    NAMES_DOWNLOAD_ROUTE, NameGroup, NameGroupEntry, NameGroupError, NodeNameGroupUpdate, name_list_archive_filename,
-    unique_name_groups,
+    NAMES_DOWNLOAD_ROUTE, NameGroup, NameGroupEntry, NameGroupError, NodeNameGroupUpdate, unique_name_groups,
 )
 
 from .app_names import write_name_group
@@ -414,14 +413,11 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
             async def download_names() -> None:
                 await self._start_download(
                     ui=ui,
-                    user=user,
-                    model=model,
                     url=(
                         f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(model.node_name, safe='')}"
                         f"/apps/{quote(model.app_name, safe='')}{NAMES_DOWNLOAD_ROUTE}"
                     ),
                     message=f"Preparing name files for {model.app_friendly}.",
-                    filenames=(name_list_archive_filename(model.app_name),),
                 )
 
             ui.button("Download names", icon="download", on_click=download_names).props("no-caps").classes(

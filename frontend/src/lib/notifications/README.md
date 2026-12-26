@@ -1,6 +1,6 @@
 # Svelte notification core
 
-`AppShell` mounts one `NotificationHost` for the current account. Get that same center with `notificationsFor(identity.user_id)`; use `null` for signed-out pages. Preview controls use a separate center and storage key. Application feedback uses the shared center; backend notification transports are not connected yet.
+`AppShell` mounts one `NotificationHost` for the current account. Get that same center with `notificationsFor(identity.user_id)`. Use `null` for signed-out pages. Application feedback and [file transfers](../../../APP_SHELL.md#file-transfers) use the shared center. Pages with sample identities set `liveTransfers={false}` during previews. The toast simulator uses its own center and storage key.
 
 ```ts
 import { notificationsFor } from './lib/notifications';
@@ -20,6 +20,10 @@ operation.finish('succeeded', 'Installation complete.');
 
 ## Delivery
 
+Give an operation a short title identifying the task or file. Use the message for the current stage, outcome or actionable failure. The card displays progress separately, so leave counters and percentages out of the message.
+
+For frequent counters, use `center.updateProgress(id, progress)` on a running operation. Use `center.updateProgressBatch([{ id, progress }, …])` for a sample covering several operations. Both keep actions and timers intact and save the latest counters on the next history write or page exit. Use `operation.update()` for changes to the message, phase or controls.
+
 - Bottom-center at every viewport size; three visible cards, fifty queued, priority followed by creation order. Overflow is archived with an `overflow` status.
 - Default timings, priorities, and announcement roles come from the Python notification policy. Running operations and failures persist; success, information, and warnings expire. Timed delivery always hides the close button; persistent delivery includes one unless explicitly disabled while an action remains available.
 - Only visible, unpaused time counts. Hover, keyboard focus, pending commands, open history, hidden documents, and an unmounted host pause timers. Queued messages are announced when displayed. Progress updates do not repeatedly announce the message.
@@ -37,16 +41,18 @@ Use `registerPreset(name, presentation)` for shared behaviour, then specify `pre
 Presentation separates layout, lifetime, and colour:
 
 - `variant: null` selects **Status** for transient messages without actions or expandable details, and **Console** for interactive messages, persistent delivery, and running operations. Explicit `status` and `console` overrides are supported; Status requires a timeout and cannot contain actions or expandable details.
-- Status uses the full text width and a thin countdown rail. Console adds a thicker rail and an integrated context/action header. A Console can expire; its rail counts down and its close button is hidden. Progress updates and completion retain the card identity; completed operations without remaining actions automatically become Status when no explicit variant overrides that choice.
+- Both variants show the title or message beside the tone icon, with optional node and app context beneath. Status uses a thin countdown rail. Console adds a thicker rail and attached controls. Multiple actions share a separate row on narrow screens.
+- Persistent operations use the top rail for progress. Timed cards reserve it for the countdown and hide the close button. Timed operations and history show progress below the message.
+- Progress updates and completion retain the card identity. Completed operations without remaining actions or details automatically become Status when no explicit variant overrides that choice.
 - `color: null` inherits the preset, defaulting to `semantic`: success, warning, error, and info use the shared tone palette; ongoing operations use the accent. `accent` explicitly uses the configured accent for every tone. These choices are independent of priority and live announcement roles.
 
 `NotificationHost` accepts an optional typed `content` Svelte snippet with the `NotificationView`. `AppShell` forwards `notificationContent`, and accepts a `notificationCenter` override for isolated surfaces. The host retains common actions, dismissal, and countdown rendering around custom content. CSS variables customise `--notification-width`, `--notification-gap`, `--notification-inset`, `--notification-padding`, `--notification-radius`, `--notification-background`, `--notification-accent` (defaults to `--mod-accent`), and `--notification-console-rail-height` (defaults to `5px`). Header tints and readable action text derive from the resolved tone; semantic colours use the shared palette, while ongoing operations and explicit accent mode use `--notification-accent`. Set variables globally or through the host's `style` prop; the host moves into the active modal/body to avoid clipping and inert controls. Its optional `onBottomInsetChange` callback reports the measured bottom stack clearance; `AppShell` reserves that scroll space so persistent toasts cannot trap controls at the bottom of a page.
 
-Toasts fill the safe viewport width when the configured width and both insets no longer fit (below 452px by default). The page scrollbar shares the outer inset. Drawers can reserve space for their controls with `--notification-top-offset` and `--notification-bottom-offset`.
+The default inset and gap between toasts are both 4px. Toasts fill the safe viewport width when the configured width and both insets no longer fit (below 428px without a scrollbar). Centred stacks account for the page scrollbar. Drawers can reserve space with `--notification-top-offset` and `--notification-bottom-offset`.
 
 Use `<Dialog reserveNotifications>` to keep modal actions clear of top or bottom toasts. This reserves the measured stack clearance on the active edge and caps the stack at `40dvh` via `--notification-max-height` while the host is inside the dialog.
 
-For a sticky page action bar, call `const bar = useNotificationBar()` during component setup and attach it to the active bar with `{@attach active ? bar : undefined}`. Apply `var(--notification-clearance, 0px)` as space before the bar so the last controls can scroll above persistent notifications.
+Bottom toasts sit just above the active action bar when it would overlap them. Otherwise they stay at the screen edge. In a workspace tab or drawer, call `const bar = useNotificationBar()` during setup and attach it with `{@attach active ? bar : undefined}` or `{@attach bar}` for an always-active drawer. Pages that own their shell can pass the bound element as `<AppShell {actionBar}>`. Page-level `.save-bar` elements reserve scroll space automatically. Other sticky bars can use `var(--notification-clearance, 0px)` as space before the bar.
 
 Entrance, exit, and stack movement respect reduced motion. Entrances follow placement: down from above at the top, up from below at the bottom. Stack movement preserves text size, and the scroll boundary leaves room for entrances and shadows. CSS animates countdowns and indeterminate progress without per-frame JavaScript or additional timers; both become static with reduced motion, and archived operations never imply live activity. A local update sequence restarts the countdown even when wall-clock timestamps do not advance. Stored history from before these presentation fields is upgraded with their shared defaults; malformed or oversized history is rejected before attempting that upgrade.
 
@@ -88,6 +94,6 @@ Python owns the contracts in `web_api/notification_models.py`. `pnpm api:generat
 
 `center.acceptEvent(unknown)` accepts version 1 `upsert` and `dismiss` envelopes. An upsert contains a complete notification plus `owner_id`, stable notification `id`, unique `event_id`, and increasing `revision`. Duplicate events and stale revisions are ignored; owner mismatch and invalid payloads throw. Dismissal requires a known notification; adapters must send its initial upsert first. Revisions retained in history continue rejecting stale updates after reload. Deduplication is bounded by retained history; a future reconnect adapter must reconcile a current snapshot rather than replay an unbounded event log.
 
-There is no live notification endpoint, stream, or backend bus yet. Future adapters own authentication, account routing, reconnects, and source-specific cancellation. The receiver's owner check supplements transport authorisation.
+The [transfer adapter](../transfers.ts) reconciles an account-specific stream of typed snapshots through `operation()`. Byte progress renders separately from the announced message. When access ends, `center.suspend(id)` keeps the last known state in history. On reconnect, `resumeRestored` can reactivate a restored card for a known transfer while respecting explicit dismissals. Dismissing a card never sends a cancellation. The stream carries transfer state only. General notification events still have no live transport.
 
-In `INDEV`, root users can open **Utilities → Dev Previews → Toast previews** to test messages, operations, grouping, queues, actions, modal layering, simulated backend events and history. Legacy toast URLs redirect to `/mod-web/dev/notifications`.
+In `INDEV`, root users can open **Utilities → Dev Previews → Toast previews** to test messages, simulated uploads and downloads, operations, grouping, queues, actions, modal layering, simulated backend events and history. Legacy toast URLs redirect to `/mod-web/dev/notifications`.

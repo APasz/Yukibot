@@ -697,10 +697,22 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_role("button", name="Discard changes").click()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
             assert 123 not in cache.by_id
+            # A queued toggle must not steal focus from a field that was already selected.
+            manual_name = page.get_by_label("Account display name (optional)", exact=True)
+            manual_name.evaluate("""async input => {
+                const panel = input.closest('details');
+                const toggled = new Promise(resolve => panel.addEventListener('toggle', resolve, { once: true }));
+                panel.open = true;
+                input.focus();
+                await toggled;
+            }""")
+            expect(manual_name).to_be_focused()
+            page.keyboard.press("Escape")
             page.get_by_text("Add user", exact=True).click()
             page.get_by_label("Discord user ID", exact=True).fill("123")
-            page.get_by_label("Account display name (optional)", exact=True).fill("Manual Finch")
+            manual_name.fill("Manual Finch")
             page.get_by_role("button", name="Open draft").click()
+            expect(page.get_by_label("Editing user")).to_have_value("123")
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
             assert cache.by_id[123].is_manual

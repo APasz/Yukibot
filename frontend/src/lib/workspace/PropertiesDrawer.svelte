@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getAbortSignal, untrack } from 'svelte';
   import { api, ApiError, readSignal, validatedData, errorMessage } from '../api';
-  import { useRecovery } from '../notifications';
+  import { useNotificationBar, useRecovery } from '../notifications';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import PropertyFields from './PropertyFields.svelte';
@@ -17,6 +17,7 @@
     type Values,
   } from './properties';
 
+  const notificationBar = useNotificationBar();
   let {
     open,
     onclose,
@@ -193,7 +194,7 @@
             {/each}
           </div>
         {/if}
-        <div class="save-bar">
+        <div class="save-bar" {@attach notificationBar}>
           <button
             type="button"
             class="save-bar-status"

@@ -78,6 +78,11 @@
         }
       ]
     },
+    "NotificationApp": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "NotificationCenterSettings": {
       "additionalProperties": false,
       "properties": {
@@ -274,30 +279,24 @@
         "node": {
           "anyOf": [
             {
-              "maxLength": 128,
-              "minLength": 1,
-              "type": "string"
+              "$ref": "#/$defs/NotificationNode"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Node"
+          "default": null
         },
         "app": {
           "anyOf": [
             {
-              "maxLength": 256,
-              "minLength": 1,
-              "type": "string"
+              "$ref": "#/$defs/NotificationApp"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "App"
+          "default": null
         },
         "operation_id": {
           "anyOf": [
@@ -387,6 +386,11 @@
       ],
       "title": "NotificationLinkAction",
       "type": "object"
+    },
+    "NotificationNode": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
     },
     "NotificationPosition": {
       "enum": [

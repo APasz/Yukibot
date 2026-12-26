@@ -1,34 +1,43 @@
-"""Byte progress for downloads streamed through the portal."""
+"""Byte progress for native downloads and archives streamed through Portal."""
 
 from __future__ import annotations
 
-import time
 import logging
 import re
+import time
 from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from contextlib import nullcontext
+from urllib.parse import quote, urlencode
 
+from fastapi import HTTPException, Request
+from pydantic import TypeAdapter, ValidationError
+from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from .backend import ModWebDashboardBackend
+from web_api.notification_models import LocalPath
+from web_api.transfers import Transfer
 
-DOWNLOAD_TRANSFER_QUERY_PARAMETER = "download_transfer_id"
-_PROGRESS_UPDATE_INTERVAL_SECONDS = 0.2
 log = logging.getLogger(__name__)
+_RETRY_PATH = TypeAdapter(LocalPath)
 
 
-def download_transfer_url(url: str, transfer_id: int) -> str:
-    """Attach portal tracking without changing the download's other query parameters."""
-    parts = urlsplit(url)
-    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
-             if key != DOWNLOAD_TRANSFER_QUERY_PARAMETER]
-    query.append((DOWNLOAD_TRANSFER_QUERY_PARAMETER, str(transfer_id)))
-    return urlunsplit(parts._replace(query=urlencode(query)))
+def retry_path(request: Request, query: Mapping[str, object] | None) -> str | None:
+    """Replay only local GET downloads, using the validated selection, never raw query fields."""
+    path = request.scope.get("path", "")
+    if request.scope.get("method") != "GET" or not path.startswith(("/api/workspace/", "/api/node-proxy/")):
+        return None
+    if any(segment in (".", "..") for segment in path.split("/")):
+        return None
+    url = quote(path) + ("?" + urlencode(query, doseq=True) if query else "")
+    try:
+        return _RETRY_PATH.validate_python(url)
+    except ValidationError:
+        return None
 
 
 class DownloadStreamingResponse(StreamingResponse):
-    """Track bytes handed to ASGI and close the upstream even when sending is interrupted."""
+    """Count bytes accepted by ASGI, closing the node even on a downstream disconnect."""
 
     def __init__(
         self,
@@ -37,73 +46,82 @@ class DownloadStreamingResponse(StreamingResponse):
         headers: Mapping[str, str],
         media_type: str | None,
         close_upstream: Callable[[], Awaitable[None]],
-        backend: ModWebDashboardBackend,
-        transfer_id: int | None,
+        transfer: Transfer | None,
+        filename: str | None = None,
         total_bytes: int | None,
         status_code: int = 200,
     ) -> None:
         super().__init__(content, headers=headers, media_type=media_type, status_code=status_code)
         self._close_upstream = close_upstream
-        self._backend = backend
-        self._transfer_id = transfer_id
+        self._transfer = transfer
         self._total_bytes = total_bytes
-        self._progress_offset = 0
-        self._progress_total = total_bytes
-        if self.status_code == 206 and (match := re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", self.headers.get("content-range", ""))):
-            start, end, total = (int(part) for part in match.groups())
-            if not 0 <= start <= end < total:
+        if transfer is None:
+            return
+        self.headers["X-Transfer-Id"] = transfer.id
+        offset, total = 0, total_bytes
+        # Multipart ranges carry one Content-Range per part. Count the complete response body.
+        if status_code == 206 and (media_type or "").partition(";")[0].strip().lower() != "multipart/byteranges":
+            match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", self.headers.get("content-range", ""), re.IGNORECASE)
+            if not match:
+                raise ValueError("Missing or invalid byte range.")
+            start, end = int(match[1]), int(match[2])
+            length = None if match[3] == "*" else int(match[3])
+            size = end - start + 1
+            if size <= 0 or (length is not None and end >= length) or total_bytes not in (None, size):
                 raise ValueError("Download response contains an invalid byte range.")
-            self._progress_offset, self._progress_total = start, total
-
-    @property
-    def initial_progress_percent(self) -> float | None:
-        return None if not self._progress_total else self._progress_offset * 100.0 / self._progress_total
+            self._total_bytes = total = size
+            if length == end + 1:
+                offset, total = start, length
+        transfer.begin(total, offset=offset, filename=filename)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        transfer = self._transfer
         sent_bytes = 0
-        last_percent = -1
-        last_update_at = -float("inf")
-        sent_complete_body = False
+        complete = False
         started_at = time.perf_counter()
 
         async def tracked_send(message: Message) -> None:
-            nonlocal sent_bytes, last_percent, last_update_at, sent_complete_body
-            await send(message)
+            nonlocal sent_bytes, complete
             if message["type"] != "http.response.body":
+                await send(message)
                 return
-            sent_bytes += len(message.get("body", b""))
-            if not message.get("more_body", False):
-                sent_complete_body = True
-                return
-            if self._transfer_id is None or not self._progress_total:
-                return
-            percent = min(100, (self._progress_offset + sent_bytes) * 100 // self._progress_total)
-            now = time.monotonic()
-            if percent == last_percent or now - last_update_at < _PROGRESS_UPDATE_INTERVAL_SECONDS:
-                return
-            self._backend.update_transfer_progress(transfer_id=self._transfer_id, progress_percent=float(percent))
-            last_percent = percent
-            last_update_at = now
+            size = len(message.get("body", b""))
+            next_sent = sent_bytes + size
+            final = not message.get("more_body", False)
+            expected = self._total_bytes
+            if expected is not None and (next_sent > expected or (final and next_sent != expected)):
+                raise RuntimeError("Download body does not match its declared length.")
+            await send(message)
+            sent_bytes = next_sent
+            if transfer and size:
+                transfer.advance(size)
+            complete = final
 
         try:
-            await super().__call__(scope, receive, tracked_send)
+            with transfer.interruptible() if transfer else nullcontext():
+                await super().__call__(scope, receive, tracked_send)
+        except HTTPException as error:
+            if transfer is None or transfer.phase != "cancelled":
+                raise
+            # Response headers are committed. Abort the body rather than closing a partial file as valid.
+            raise ClientDisconnect from error
         finally:
             try:
                 await self._close_upstream()
             finally:
-                if self._transfer_id is not None:
-                    if sent_complete_body and 200 <= self.status_code < 300:
-                        self._backend.complete_transfer(transfer_id=self._transfer_id, detail_text="Transfer sent.")
+                if transfer:
+                    if complete and 200 <= self.status_code < 300:
+                        transfer.finish("succeeded")
+                    elif self.status_code == 416:
+                        transfer.finish("failed", "Requested byte range is unavailable. Restart the download.")
+                    elif self.status_code >= 400:
+                        transfer.finish("failed", f"Download failed (HTTP {self.status_code}).")
                     else:
-                        self._backend.fail_transfer(
-                            transfer_id=self._transfer_id,
-                            detail_text=("Requested byte range is unavailable. Restart the download." if self.status_code == 416
-                                         else "Download interrupted before the transfer finished."),
-                        )
+                        transfer.finish("failed", "Download interrupted before the transfer finished.")
                 elapsed = time.perf_counter() - started_at
                 log.info(
                     "Download stream finished: transfer=%s status=%s complete=%s bytes=%s expected_bytes=%s "
                     "duration_seconds=%.3f bytes_per_second=%.0f partial=%s",
-                    self._transfer_id, self.status_code, sent_complete_body, sent_bytes, self._total_bytes,
+                    transfer.id if transfer else None, self.status_code, complete, sent_bytes, self._total_bytes,
                     elapsed, sent_bytes / elapsed if elapsed > 0 else 0, self.status_code == 206,
                 )

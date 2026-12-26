@@ -53,13 +53,10 @@ from .service_base import ModWebServiceSupport
 from .status_appearance import ModWebUserAppearanceMixin
 from .types import (
     ModWebNodeStatus,
-    ModWebNotificationTrayItemKind,
-    ModWebNotificationTrayItemState,
     RemoteNodeCircuitOpenError,
     _ModWebLinkSpec,
     _ModWebLoginAdministrator,
     _ModWebNodePresenceBadgeSpec,
-    _ModWebNotificationTrayItem,
     _ModWebStatusPageConfig,
 )
 from .ui_helpers import ModWebUiHelpersMixin
@@ -67,7 +64,6 @@ from .ui_helpers import ModWebUiHelpersMixin
 if TYPE_CHECKING:
     from nicegui.elements.button import Button
 
-_TRANSFER_OVERLAY_TRACK_HEIGHT_REM = 0.38
 _USER_HEADER_SURFACE_MIN_HEIGHT_REM = 4.9
 _USER_HEADER_ICON_BUTTON_CLASSES = (
     "mod-list-button secondary mod-user-header-icon-button px-3 py-2"
@@ -99,8 +95,6 @@ __all__ = (
     "MOD_WEB_ACTION_BASE_CLASSES",
     "Mapping",
     "ModWebNodeStatus",
-    "ModWebNotificationTrayItemKind",
-    "ModWebNotificationTrayItemState",
     "ModWebServiceSupport",
     "ModWebSessionPersistence",
     "ModWebStatusFeatureSupport",
@@ -123,9 +117,7 @@ __all__ = (
     "_ModWebLinkSpec",
     "_ModWebLoginAdministrator",
     "_ModWebNodePresenceBadgeSpec",
-    "_ModWebNotificationTrayItem",
     "_ModWebStatusPageConfig",
-    "_TRANSFER_OVERLAY_TRACK_HEIGHT_REM",
     "_USER_HEADER_ICON_BUTTON_CLASSES",
     "_USER_HEADER_SURFACE_MIN_HEIGHT_REM",
     "_status_svg_markup",

@@ -2778,6 +2778,76 @@
         }
       }
     },
+    "/api/transfers": {
+      "get": {
+        "tags": [
+          "transfers"
+        ],
+        "summary": "Snapshot",
+        "operationId": "transfer_snapshot",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferSnapshot"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/transfers/events": {
+      "get": {
+        "tags": [
+          "transfers"
+        ],
+        "summary": "Events",
+        "operationId": "transfer_events",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/api/transfers/{transfer_id}/cancel": {
+      "post": {
+        "tags": [
+          "transfers"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_transfer",
+        "parameters": [
+          {
+            "name": "transfer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Transfer Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/config": {
       "get": {
         "tags": [
@@ -9685,6 +9755,42 @@
           "unmatched"
         ],
         "title": "BulkLauncherMetadataStatus"
+      },
+      "ByteCount": {
+        "type": "integer",
+        "maximum": 9007199254740991.0,
+        "minimum": 0.0
+      },
+      "ByteProgress": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "bytes",
+            "title": "Kind",
+            "default": "bytes"
+          },
+          "transferred": {
+            "$ref": "#/components/schemas/ByteCount"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ByteCount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "transferred",
+          "total"
+        ],
+        "title": "ByteProgress"
       },
       "CapacityEdit": {
         "properties": {
@@ -21125,6 +21231,11 @@
           }
         }
       },
+      "NotificationApp": {
+        "type": "string",
+        "maxLength": 256,
+        "minLength": 1
+      },
       "NotificationCatalog": {
         "properties": {
           "common": {
@@ -21368,28 +21479,22 @@
           "node": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 128,
-                "minLength": 1
+                "$ref": "#/components/schemas/NotificationNode"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Node"
+            ]
           },
           "app": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 256,
-                "minLength": 1
+                "$ref": "#/components/schemas/NotificationApp"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "App"
+            ]
           },
           "operation_id": {
             "anyOf": [
@@ -21648,6 +21753,11 @@
         ],
         "title": "NotificationLinkAction"
       },
+      "NotificationNode": {
+        "type": "string",
+        "maxLength": 128,
+        "minLength": 1
+      },
       "NotificationPayload": {
         "$ref": "#/components/schemas/NotificationDefinition",
         "title": "NotificationPayload"
@@ -21772,11 +21882,15 @@
           },
           {
             "$ref": "#/components/schemas/DeterminateNotificationProgress"
+          },
+          {
+            "$ref": "#/components/schemas/ByteProgress"
           }
         ],
         "discriminator": {
           "propertyName": "kind",
           "mapping": {
+            "bytes": "#/components/schemas/ByteProgress",
             "determinate": "#/components/schemas/DeterminateNotificationProgress",
             "indeterminate": "#/components/schemas/IndeterminateNotificationProgress"
           }
@@ -26197,6 +26311,128 @@
         ],
         "title": "TimezoneSelectionOption",
         "description": "One timezone choice rendered by the timestamp picker."
+      },
+      "TransferDirection": {
+        "type": "string",
+        "enum": [
+          "upload",
+          "download"
+        ]
+      },
+      "TransferPhase": {
+        "type": "string",
+        "enum": [
+          "preparing",
+          "transferring",
+          "processing",
+          "ready",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "TransferSnapshot": {
+        "properties": {
+          "owner_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "heartbeat_seconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Heartbeat Seconds"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransferStatus"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "owner_id",
+          "heartbeat_seconds",
+          "items"
+        ],
+        "title": "TransferSnapshot"
+      },
+      "TransferStatus": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "direction": {
+            "$ref": "#/components/schemas/TransferDirection"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationNode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "app": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationApp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "$ref": "#/components/schemas/TransferPhase"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/ByteProgress"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retry_path": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalPath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "direction",
+          "label",
+          "node",
+          "app",
+          "phase",
+          "progress",
+          "failure",
+          "retry_path"
+        ],
+        "title": "TransferStatus"
       },
       "TuplePosition": {
         "properties": {

@@ -280,7 +280,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
 
     async def stream_workspace_upload[T: BaseModel](
         self, request: Request, node: ModWebNodeLink, app_name: str, user: ModWebUser, *,
-        scope: NodeApiScope, path: str, params: dict[str, str], result: type[T],
+        scope: NodeApiScope, path: str, params: dict[str, str], result: type[T], review: bool = False,
     ) -> T:
         content_type = require_multipart_upload(request)
         token = self._remote_token(node=node, app_name=app_name, scopes=(scope,), user=user)
@@ -289,13 +289,15 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         if length := request.headers.get("content-length"):
             headers["Content-Length"] = length
         session = await self._remote_http_client()
-        with node_request():
+        with node_request(), self._backend.transfers.upload(
+            request, user.discord_id, node=node.node_name, app=app_name, review=review,
+        ) as (_, body):
             try:
                 async with session.post(
                     base + path,
                     headers=headers,
                     params=params,
-                    data=request.stream(),
+                    data=body,
                     timeout=self._aiohttp_client_timeout(_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, streaming=True),
                     allow_redirects=False,
                 ) as response:

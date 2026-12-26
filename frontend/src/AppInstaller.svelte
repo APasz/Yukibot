@@ -719,7 +719,7 @@
   identity={configuration?.identity ?? null}
   currentPage="/mod-web/app-installer"
   pageTitle="App Installer"
-  notificationCenter={notifications}
+  liveTransfers={!preview}
 >
   <div class="installer">
     {#if notice}

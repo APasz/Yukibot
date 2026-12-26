@@ -119,11 +119,8 @@ class ModDownloadServices(Protocol):
         self,
         *,
         ui: ModWebUi,
-        user: ModWebUser,
-        model: ModWebBasePageModel,
         url: str,
         message: str,
-        filenames: tuple[str, ...],
     ) -> None: ...
 
 
@@ -291,15 +288,6 @@ class ModUploadServices(ModInteractionServices, ModRemoteServices, Protocol):
     def _ensure_mod_list_dropzone_style(self, *, ui: ModWebUi) -> None: ...
 
     def _register_timer_cleanup(self, *, ui: ModWebUi, timer: object) -> None: ...
-
-    def _start_direct_upload_transfer(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        label: str,
-        detail_text: str,
-    ) -> int: ...
 
 
 class ClientPackServices(ModDownloadServices, Protocol):

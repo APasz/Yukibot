@@ -7,21 +7,41 @@ export function result<T>(response: { data?: T; error?: unknown; response: Respo
   return validatedData(response, validationMessages);
 }
 
-function uploadBody(files: readonly File[]) {
-  const form = new FormData();
-  for (const file of files) form.append('upload', file);
-  return form;
+/** Only the tab holding the original files can interrupt an upload by navigating away. */
+async function sendUpload(request: Request) {
+  const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+  window.addEventListener('beforeunload', warn);
+  try {
+    return await fetch(request);
+  } finally {
+    window.removeEventListener('beforeunload', warn);
+  }
+}
+
+function uploadOptions(files: readonly File[]) {
+  const first = files[0];
+  if (!first) throw new Error('Select at least one file to upload.');
+  const label = files.length === 1 ? first.name : `${files.length} files`;
+  return {
+    headers: { 'X-Upload-Label': encodeURIComponent(label) },
+    fetch: sendUpload,
+    bodySerializer() {
+      const form = new FormData();
+      for (const file of files) form.append('upload', file);
+      return form;
+    },
+  };
 }
 
 export function multipartUpload(files: readonly File[]) {
   return {
     body: { upload: files.map((file) => file.name) },
-    bodySerializer: () => uploadBody(files),
+    ...uploadOptions(files),
   };
 }
 
 export function singleUpload(file: File) {
-  return { body: { upload: file.name }, bodySerializer: () => uploadBody([file]) };
+  return { body: { upload: file.name }, ...uploadOptions([file]) };
 }
 
 export function previewGone(response: Response) {

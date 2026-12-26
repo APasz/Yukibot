@@ -508,11 +508,7 @@
   }}
 />
 
-<AppShell
-  identity={configuration?.identity ?? null}
-  notificationCenter={notifications}
-  pageTitle="Network"
->
+<AppShell identity={configuration?.identity ?? null} liveTransfers={!preview} pageTitle="Network">
   <div class="network-page">
     <div class="panel page-toolbar network-toolbar">
       <p class="muted">Track connection delays alongside game and server activity.</p>

@@ -109,6 +109,33 @@ def page(browser: Browser) -> Iterator[Page]:
         yield page
 
 
+def test_account_transfer_survives_reload_and_cancels_from_another_session(
+    workspace_preview: str, page: Page, browser: Browser,
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    expect(page.get_by_role("tablist", name="App sections")).to_be_visible()
+    page.evaluate("() => { void fetch('/held-transfer'); }")
+    title = "shared.zip"
+    source = page.get_by_role("article", name=title)
+    expect(source).to_contain_text("25%")
+    with browser.new_page(viewport={"width": 320, "height": 740}) as other:
+        other.goto(workspace_preview)
+        card = other.get_by_role("article", name=title)
+        expect(card).to_contain_text("250.0 MiB / 1000.0 MiB")
+        assert card.locator(".readout").evaluate(
+            "row => [...row.children].every(cell => cell.offsetTop === row.firstElementChild.offsetTop)"
+        )
+        other.reload()
+        expect(card).to_have_count(1)
+        expect(card.get_by_role("progressbar", name=title)).to_have_attribute("value", "0.25")
+        card.get_by_role("button", name="Cancel", exact=True).click()
+        expect(source).to_contain_text("Download cancelled")
+        expect(card).to_contain_text("Download cancelled")
+        expect(card.get_by_role("progressbar")).to_have_count(0)
+
+
 @pytest.mark.parametrize("width", [390, 1280])
 def test_workspace_preserves_tabs_and_runtime_controls(
     workspace_preview: str, page: Page, width: int
@@ -1360,13 +1387,17 @@ def _generation_preview(state: GenerationState, source: PreviewSource, *, expire
     )
 
 
-def _expect_toast_above_generation_bar(page: Page) -> None:
+def _expect_toast_clear_of_bar(page: Page, bar: Locator) -> None:
     page.wait_for_function(
-        """() => {
+        """element => {
             const stack = document.querySelector('.notification-stack').getBoundingClientRect();
-            const bar = document.querySelector('#app-generation-panel .save-bar').getBoundingClientRect();
-            return stack.height > 0 && stack.bottom < bar.top && bar.bottom <= window.innerHeight;
+            const bar = element.getBoundingClientRect();
+            const overlaps = stack.left < bar.right && stack.right > bar.left && bar.bottom > innerHeight - stack.height - 4;
+            const edge = overlaps ? bar.top : innerHeight;
+            return stack.height > 0 && Math.abs(edge - stack.bottom - 4) < 1 && bar.bottom <= innerHeight;
         }""",
+        arg=bar.element_handle(),
+        timeout=5000,
     )
 
 
@@ -1396,13 +1427,13 @@ def test_generation_repair_preserves_draft_and_planet_filters(workspace_preview:
     assert planets.evaluate(bounds) == initial_bounds
     notices = page.get_by_role("region", name="Notifications")
     expect(notices.get_by_text("1 world setting missing")).to_be_visible()
-    _expect_toast_above_generation_bar(page)
+    _expect_toast_clear_of_bar(page, panel.locator(".save-bar"))
     planets.evaluate("bar => Promise.all([...bar.querySelectorAll('img')].map(img => img.decode()))")
     planets.get_by_role("button", name="Vulcanus").click()
     expect(field).to_have_count(0)
     expect(panel.get_by_text("Tungsten ore", exact=True)).to_be_visible()
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-    _expect_toast_above_generation_bar(page)
+    _expect_toast_clear_of_bar(page, panel.locator(".save-bar"))
     panel.get_by_role("button", name="Terrain").click()
     expect(planets.get_by_role("button", name="Nauvis, unsaved changes")).to_be_visible()
     panel.get_by_role("button", name="Resources").click()
@@ -2881,6 +2912,9 @@ def test_workspace_mods_cancel_zip_transfer(workspace_preview: str, page: Page) 
 
     from checks.factorio_mod_portal_check import mod_zip
 
+    def warns_before_leaving() -> bool:
+        return page.evaluate("() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+
     page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
     page.get_by_role("button", name="Install", exact=True).click()
     dialog = page.get_by_role("dialog", name="Install mods")
@@ -2888,10 +2922,12 @@ def test_workspace_mods_cancel_zip_transfer(workspace_preview: str, page: Page) 
         "name": "TrainLibrary_1.0.0.zip", "mimeType": "application/zip", "buffer": mod_zip("TrainLibrary", "1.0.0", ()),
     })
     transfer = _hold_request(page, "**/mods/upload?*", dialog.get_by_role("button", name="Review changes").click)
+    assert warns_before_leaving()
     with page.expect_event("requestfailed", predicate=lambda request: request == transfer.request, timeout=5000):
         dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_have_count(0)
     expect(page.get_by_role("button", name="Install", exact=True)).to_be_enabled()
+    assert not warns_before_leaving()
 
 
 def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> None:
@@ -4380,6 +4416,7 @@ def test_game_update_drawer(workspace_preview: str, page: Page, width: int) -> N
     warning = drawer.locator(".notification-stack article")
     assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
     expect(warning).to_contain_text("Node erin will reconnect automatically.")
+    _expect_toast_clear_of_bar(page, footer)
     expect(content).not_to_contain_text("Waiting to reconnect")
     expect(review).to_be_disabled()
     expect(drawer.get_by_text("Offline", exact=True)).to_be_visible()
@@ -4661,6 +4698,7 @@ def test_properties_stale_draft_and_independent_actions(
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     toast = page.locator(".notification-stack article")
     expect(toast).to_contain_text("Console")
+    _expect_toast_clear_of_bar(page, drawer.locator(".save-bar"))
     toast.get_by_role("button", name="Retry").click()
     expect(toast).to_have_count(0)
     expect(field).to_have_value("Newer edits")
@@ -6654,6 +6692,7 @@ def _serve_preview(port: int) -> None:
     from web_api.mod_routes import create_mod_router
     from web_api.name_routes import create_name_router
     from web_api.properties_routes import create_properties_router
+    from web_api.transfer_routes import create_transfer_router
     from web_api.workspace_routes import create_workspace_router
     from web_api.workspace_shell import ConsoleConnection
     from web_dash.constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
@@ -6707,6 +6746,7 @@ def _serve_preview(port: int) -> None:
         ),
         resource_points=NodeAppResourcePointSummary(2, 3, 6, 6, True),
     )
+    app.include_router(create_transfer_router(service._backend.transfers, service.authorize_utility))
     app.include_router(create_workspace_router(service))
     app.include_router(create_properties_router(service))
     app.include_router(create_mod_router(service))
@@ -7073,6 +7113,20 @@ def _serve_preview(port: int) -> None:
     service._remote_json_async = AsyncMock(side_effect=profiles)
 
     app.mount("/mod-web/frontend/assets", StaticFiles(directory="frontend/dist/assets"))
+
+    @app.get("/held-transfer")
+    async def held_transfer() -> None:
+        transfer = service._backend.transfers.download(
+            user.discord_id, node=node.node_name, app=entry.name, label="shared.zip", retry_path=None,
+        )
+        try:
+            with transfer.interruptible():
+                size = 1000 * 1024**2
+                transfer.begin(size)
+                transfer.advance(size // 4)
+                await asyncio.sleep(20)
+        finally:
+            transfer.finish("succeeded")
 
     @app.get("/clicked")
     def clicked() -> int:

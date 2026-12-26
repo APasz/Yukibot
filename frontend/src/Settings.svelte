@@ -34,6 +34,7 @@
   let conflicted = $state(false);
   let expired = $state(false);
   let saveBarHeight = $state(0);
+  let actionBar = $state<HTMLDivElement>();
   let appearanceResetRevision = $state(0);
   let suggestionsUnavailable = $state(false);
   const expiredSessionMessage = 'Sign in in another tab to save. Your draft is kept.';
@@ -141,6 +142,7 @@
 />
 
 <AppShell
+  {actionBar}
   identity={configuration?.identity ?? null}
   currentPage={USER_SETTINGS_PATH}
   pageTitle="Settings"
@@ -331,7 +333,11 @@
             </fieldset>
           </section>
         </div>
-        <div class="settings-save-bar save-bar" bind:clientHeight={saveBarHeight}>
+        <div
+          class="settings-save-bar save-bar"
+          bind:this={actionBar}
+          bind:clientHeight={saveBarHeight}
+        >
           <div class="save-status save-bar-status" aria-live="polite">
             <span class:changed={dirty} class="save-status-dot"></span>{saving
               ? 'Saving…'

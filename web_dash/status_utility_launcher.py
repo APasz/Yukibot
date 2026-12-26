@@ -8,13 +8,11 @@ from typing import cast
 
 from nicegui.element import Element
 
-import config
 from mod_web_auth import ModWebUser
 from user_preferences import ModWebUserPlateAction
 
 from .nicegui_protocols import ModWebUi
 from .status_support import _USER_HEADER_ICON_BUTTON_CLASSES, ModWebStatusFeatureSupport
-from .types import ModWebNotificationTrayItemKind
 from .ui_helpers import ModWebUiHelpersMixin
 from .user_plate import available_user_plate_actions
 
@@ -46,51 +44,7 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
 
             return _open
 
-        def _simulate(kind: ModWebNotificationTrayItemKind) -> None:
-            current_count: int = len(self._backend.user_transfer_items(user_id=user.discord_id))
-            filename = (
-                f"sim-upload-{current_count + 1:02d}.jar"
-                if kind is ModWebNotificationTrayItemKind.UPLOAD
-                else f"sim-download-{current_count + 1:02d}.zip"
-            )
-            detail_text = (
-                "Simulated upload transfer."
-                if kind is ModWebNotificationTrayItemKind.UPLOAD
-                else "Simulated download transfer."
-            )
-            try:
-                self._backend.start_simulated_transfer(
-                    user_id=user.discord_id,
-                    kind=kind,
-                    filename=filename,
-                    detail_text=detail_text,
-                    duration_seconds=6.0,
-                    node_color_hex=self._primary_guild_bot_role_color_hex(),
-                    app_color_hex=None,
-                )
-            except RuntimeError as xcp:
-                ui.notify(str(xcp), type="warning")
-
-        def _clear_transfers() -> None:
-            self._backend.clear_user_transfers(user_id=user.discord_id)
-
         action_specs: list[_UtilityActionSpec] = []
-        if config.INDEV:
-            action_specs.extend(
-                (
-                    _UtilityActionSpec(
-                        label="Sim Upload",
-                        icon=None,
-                        action=lambda: _simulate(ModWebNotificationTrayItemKind.UPLOAD),
-                    ),
-                    _UtilityActionSpec(
-                        label="Sim Download",
-                        icon=None,
-                        action=lambda: _simulate(ModWebNotificationTrayItemKind.DOWNLOAD),
-                    ),
-                    _UtilityActionSpec(label="Clear Transfers", icon=None, action=_clear_transfers),
-                )
-            )
         for spec in available_user_plate_actions(
             has_level=lambda level: self._user_has_level(user, level), include_mirrors=include_mirrors
         ):

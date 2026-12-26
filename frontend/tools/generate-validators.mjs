@@ -148,6 +148,7 @@ for (const [file, schema, validator, type, nested = {}] of [
   ],
   ['monitor', 'monitor-snapshot', 'validateMonitorSnapshot', 'MonitorSnapshot'],
   ['chat', 'chat-snapshot', 'validateChatSnapshot', 'ChatSnapshot'],
+  ['transfer', 'transfer-snapshot', 'validateTransferSnapshot', 'TransferSnapshot'],
   ['workspace', 'workspace-snapshot', 'validateWorkspaceSnapshot', 'WorkspaceSnapshot'],
   ['console', 'console-output', 'validateConsoleOutput', 'ConsoleOutput'],
   ['mod-feed', 'mod-feed', 'validateModFeed', 'ModPanelFeed'],

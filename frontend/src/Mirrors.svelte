@@ -494,7 +494,7 @@
   identity={configuration?.identity ?? null}
   currentPage="/mod-web/mirrors"
   pageTitle="Mirrors"
-  notificationCenter={notifications}
+  liveTransfers={!preview}
 >
   <div class="mirrors-page">
     <div class="panel page-toolbar">

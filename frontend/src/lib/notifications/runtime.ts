@@ -2,7 +2,7 @@ import { createContext } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import { NotificationCenter, type NotificationStorage } from './center';
 
-/** Attach the active page's sticky action bar so bottom notifications stay above it. */
+/** Register the sticky action bar for the active page or its containing dialog. */
 export const [useNotificationBar, provideNotificationBar] =
   createContext<Attachment<HTMLElement>>();
 

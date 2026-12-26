@@ -15,9 +15,15 @@ function remainder(range = 'bytes 3-5/6', etag = tag, body = 'def') {
 
 it('resumes a short archive at the exact byte boundary', async () => {
   const resume = vi.fn(async () => remainder());
-  const blob = await readArchive(firstPart(), resume);
+  const initial = firstPart();
+  initial.headers.set('x-transfer-id', 'owned-transfer');
+  const blob = await readArchive(initial, resume);
   expect(await blob.text()).toBe('abcdef');
-  expect(resume).toHaveBeenCalledExactlyOnceWith({ Range: 'bytes=3-', 'If-Range': tag });
+  expect(resume).toHaveBeenCalledExactlyOnceWith({
+    Range: 'bytes=3-',
+    'If-Range': tag,
+    'X-Transfer-Id': 'owned-transfer',
+  });
 });
 
 it('uses the range total after a dropped connection with no initial size', async () => {

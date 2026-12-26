@@ -46,7 +46,7 @@
 
 <AppShell
   identity={configuration?.identity ?? null}
-  notificationCenter={notifications}
+  liveTransfers={!preview}
   deployment={configuration?.deployment ?? null}
   currentPage="/auth/about"
   pageTitle="About"

@@ -5,6 +5,7 @@
   import Dialog from '../Dialog.svelte';
   import { api, ApiError, errorMessage, readSignal, sessionExpired, validatedData } from '../api';
   import { signInHref } from '../signin';
+  import { useNotificationBar } from '../notifications';
   import type { AppSettingsPageSize } from '../user-settings';
   import SettingsToolbar from './SettingsToolbar.svelte';
   import SettingsPages from './SettingsPages.svelte';
@@ -46,6 +47,7 @@
     disabledReason?: string;
     defaultPageSize: AppSettingsPageSize;
   } = $props();
+  const notificationBar = useNotificationBar();
   let config = $state.raw<Settings>();
   const drafts = new SvelteMap<string, ScalarEdit>();
   const nestedEdits = new SvelteMap<string, StructuredSetting>();
@@ -494,7 +496,7 @@
       {/each}
       <SettingsPages total={visible.length} {start} bind:pageSize {limit} onpage={showRow} />
     </fieldset>
-    <footer class="save-bar">
+    <footer class="save-bar" {@attach active ? notificationBar : undefined}>
       <div class="save-bar-status" aria-live="polite">
         {#if pending}<Icon name="spinner" />{pending === 'save' ? 'Saving…' : 'Loading…'}
         {:else if disabledReason}{disabledReason}
@@ -599,7 +601,7 @@
     padding-bottom: 10px;
   }
   .save-bar {
-    margin-top: var(--layout-gap);
+    --save-bar-gap: var(--layout-gap);
   }
   .heading {
     display: grid;

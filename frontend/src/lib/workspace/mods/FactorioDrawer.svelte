@@ -4,6 +4,7 @@
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
   import { bytes } from '../../metrics';
+  import { useNotificationBar } from '../../notifications';
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
   import type { Runtime } from '../model';
@@ -54,7 +55,7 @@
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
   let url = $state('');
   let archives = $state.raw<File[]>([]);
-  let upload: Schema['NodeModUploadPreview'] | undefined;
+  let upload = $state.raw<Schema['NodeModUploadPreview']>();
   const uploadSize = $derived(archives.reduce((size, file) => size + file.size, 0));
   const uploadError = $derived(
     archives.some((file) => !file.name.toLowerCase().endsWith('.zip'))
@@ -74,7 +75,7 @@
   let acceptedSkip = $state(false);
   let acceptedConflict = $state(false);
   let expired = $state(false);
-  let actionHeight = $state(0);
+  const notificationBar = useNotificationBar();
   const step = $derived(receipt ? 2 : reviewing ? 1 : 0);
   const disabled = $derived(blocked || stale || !!pending);
   const selection = $derived(releases?.versions.find((item) => item.version === version));
@@ -254,7 +255,6 @@
   closeOnBackdrop
   {onclose}
   --drawer-width="574px"
-  --notification-bottom-offset="{actionHeight}px"
   --notification-top-offset="52px"
   busy={pending === 'apply'}
   closeLabel={row ? 'Close Mod Portal' : 'Close installer'}
@@ -445,7 +445,7 @@
     {/if}
   </div>
   {#snippet footer()}
-    <footer class="save-bar" bind:offsetHeight={actionHeight}>
+    <footer class="save-bar" {@attach notificationBar}>
       <span class="save-bar-status muted">
         {#if receipt}<Icon name="check" />Complete
         {:else if reviewing && plan}<Icon name="package" />{quantity(files, 'file change')}
@@ -481,7 +481,10 @@
               class="primary"
               disabled={disabled ||
                 (archives.length ? !!uploadError || runtime.running : !selection)}
-              onclick={() => inspect()}>Review changes<Icon name="arrow-right" /></button
+              onclick={() => inspect()}
+              >{error && archives.length && !upload ? 'Retry upload' : 'Review changes'}<Icon
+                name="arrow-right"
+              /></button
             >
           {/if}
         {/if}

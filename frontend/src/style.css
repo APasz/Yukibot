@@ -716,6 +716,9 @@ main {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.save-bar:where(:not(dialog *)) {
+  margin-block-start: calc(var(--save-bar-gap, 0px) + var(--notification-clearance, 0px));
+}
 .save-bar {
   position: sticky;
   bottom: calc(var(--save-bar-inset, 8px) + env(safe-area-inset-bottom, 0px));

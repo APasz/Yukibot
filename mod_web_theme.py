@@ -3717,66 +3717,6 @@ class ModWebTheme:
                     width: 100%;
                     max-width: calc(var(--mod-user-plate-action-height) * 2);
                 }}
-                .mod-transfer-overlay {{
-                    display: flex;
-                    flex-direction: column;
-                    max-height: min(50dvh, 24rem);
-                }}
-                .mod-transfer-overlay-tracks {{
-                    display: flex;
-                    flex-direction: column;
-                    width: 100%;
-                    min-width: 0;
-                    max-height: min(15dvh, 6rem);
-                    flex-shrink: 0;
-                    overflow-y: auto;
-                    overscroll-behavior: contain;
-                    pointer-events: auto;
-                    gap: 1px;
-                }}
-                .mod-transfer-overlay-track {{
-                    position: relative;
-                    width: 100%;
-                    min-width: 0;
-                    overflow: hidden;
-                    background: color-mix(in srgb, var(--mod-transfer-colour) 22%, transparent);
-                }}
-                .mod-transfer-overlay-fill {{
-                    transition: width 180ms linear;
-                }}
-                .mod-transfer-overlay-track-indeterminate .mod-transfer-overlay-fill {{
-                    background: linear-gradient(90deg, transparent, var(--mod-transfer-colour), transparent) !important;
-                    background-size: 50% 100% !important;
-                    background-repeat: no-repeat !important;
-                    animation: mod-transfer-processing 1400ms linear infinite;
-                }}
-                @keyframes mod-transfer-processing {{
-                    from {{ background-position: -100% 0; }}
-                    to {{ background-position: 200% 0; }}
-                }}
-                .mod-transfer-overlay-detail {{
-                    align-self: flex-end;
-                    max-width: min(90vw, 32rem);
-                    min-height: 0;
-                    overflow-y: auto;
-                    overscroll-behavior: contain;
-                    pointer-events: auto;
-                    padding: 0.2rem 0.6rem;
-                    border: 1px solid var(--mod-border);
-                    border-top: 0;
-                    color: var(--mod-text);
-                    background: var(--mod-bg);
-                    font-size: 0.72rem;
-                    line-height: 1.4;
-                    white-space: pre-line;
-                    overflow-wrap: anywhere;
-                }}
-                .mod-transfer-overlay-dismiss {{
-                    align-self: flex-end;
-                    flex-shrink: 0;
-                    pointer-events: auto;
-                    font-size: 0.75rem;
-                }}
                 .mod-chat-entry-menu-item:hover,
                 .mod-chat-entry-menu-item.q-manual-focusable--focused,
                 .mod-chat-entry-menu-item[aria-selected="true"] {{

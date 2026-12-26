@@ -387,13 +387,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_skip_link"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_user_transfer_overlay"]) -> Callable[..., None]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_render_user_utility_launcher"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_user_header_surface_style"]) -> Callable[..., str]: ...
 
     @overload
     def __getattr__(self, name: Literal["_badge"]) -> Callable[..., Label]: ...
@@ -706,9 +700,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_direct_mod_upload_target"]) -> Callable[..., ModWebDirectUploadTarget]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_start_direct_upload_transfer"]) -> Callable[..., int]: ...
 
     @overload
     def __getattr__(
@@ -1033,9 +1024,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_tab_section_body_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_upload_mods"]) -> Callable[..., Awaitable[NodeModUploadBatchResult]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_warn_page_section_load_failure"]) -> Callable[..., None]: ...

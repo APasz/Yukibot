@@ -468,10 +468,22 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             self._forbidden_page_config(current_level=current_level, required_level=required_level), status_code=403
         )
 
+    @staticmethod
+    def _user_header_surface_style() -> str:
+        return (
+            f"min-height: {_USER_HEADER_SURFACE_MIN_HEIGHT_REM:.2f}rem;"
+            "width: 100%;"
+            "display: flex; flex-direction: column; justify-content: space-between;"
+            "padding: 0.5rem 0.75rem;"
+            "box-sizing: border-box;"
+            "border: 1px solid rgba(255,255,255,0.08);"
+            "background: rgba(0,0,0,0.28);"
+            "overflow: hidden;"
+        )
+
     def _render_user_header(self, *, ui: ModWebUi, user: ModWebUser) -> None:
         display_name: str = self._web_display_name(user)
         avatar_uri: str = self._user_avatar_uri(user)
-        self._render_user_transfer_overlay(ui=ui, user=user)
         with ui.element("div").classes("w-full mod-user-header-surface").style(self._user_header_surface_style()):
             with ui.column().classes("w-full h-full justify-between gap-2"):
                 with ui.row().classes("items-center gap-2 no-wrap min-w-0"):
@@ -480,7 +492,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                         ui.label(f"{display_name}").classes("text-sm text-white break-all leading-none")
                         self._badge(ui=ui, text=self._user_level_label(user), tone=self._user_level_tone(user))
                 with ui.row().classes("w-full mod-user-plate-actions"):
-                    self._render_user_home_button(ui=ui, user=user)
+                    self._render_user_home_button(ui=ui)
                     self._render_user_utility_launcher(
                         ui=ui,
                         user=user,
@@ -489,9 +501,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                         ),
                     )
 
-    def _render_user_home_button(self, *, ui: ModWebUi, user: ModWebUser) -> None:
+    def _render_user_home_button(self, *, ui: ModWebUi) -> None:
         def _handle_home_click(_: object | None = None) -> None:
-            self._navigate_home(ui=ui, user=user)
+            ui.navigate.to(self.index_path())
 
         home_button = ui.button("", on_click=_handle_home_click).props(
             "icon=home flat aria-label=Home"
@@ -499,18 +511,3 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             f"{_USER_HEADER_ICON_BUTTON_CLASSES} mod-user-home-button"
         )
         ModWebUiHelpersMixin._attach_badge_tooltip(ui=ui, target=home_button, text="Home")
-
-    def _navigate_home(self, *, ui: ModWebUi, user: ModWebUser) -> bool:
-        active_upload: bool = any(
-            item.kind is ModWebNotificationTrayItemKind.UPLOAD
-            and item.state is ModWebNotificationTrayItemState.ACTIVE
-            for item in self._backend.user_transfer_items(user_id=user.discord_id)
-        )
-        if active_upload:
-            ui.notify(
-                "An upload is still in progress. Stay on this page until it completes or fails.",
-                type="warning",
-            )
-            return False
-        ui.navigate.to(self.index_path())
-        return True

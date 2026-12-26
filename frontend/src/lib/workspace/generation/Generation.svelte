@@ -444,7 +444,6 @@
   }
   .machine {
     scroll-margin-top: calc(var(--pinned) + 64px);
-    margin-bottom: var(--notification-clearance, 0px);
     container: generation / inline-size;
     background: var(--steel);
     color: var(--light);

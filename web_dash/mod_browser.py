@@ -256,15 +256,12 @@ class ModBrowser:
         )
         await self.services._start_download(
             ui=self.page.ui,
-            user=self.page.user,
-            model=self.page.model,
             url=f"{self.services._download_base_url(self.page.model)}?{query}",
             message=self.services._download_feedback_message(
                 kind=ModDownloadKind.SELECTED,
                 app_friendly=self.page.model.app_friendly,
                 selected_count=len(mod_ids),
             ),
-            filenames=(f"{self.page.model.app_name}-selected-mods.zip",),
         )
 
     async def download_selected(self) -> None:
@@ -490,15 +487,12 @@ class ModBrowser:
                     return
                 await self.services._start_download(
                     ui=self.page.ui,
-                    user=self.page.user,
-                    model=self.page.model,
                     url=download_url,
                     message=self.services._download_feedback_message(
                         kind=ModDownloadKind.SINGLE,
                         app_friendly=self.page.model.app_friendly,
                         mod_friendly=entry.friendly,
                     ),
-                    filenames=(entry.name,),
                 )
 
             self.virtual_mod_table = (

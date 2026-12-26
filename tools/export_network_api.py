@@ -52,6 +52,8 @@ from web_api.home_routes import create_home_router  # noqa: E402
 from web_api.monitor_routes import create_monitor_router  # noqa: E402
 from web_api.monitor_models import MonitorSnapshot  # noqa: E402
 from web_api.home_models import HomeSnapshot  # noqa: E402
+from web_api.transfers import TransferSnapshot  # noqa: E402
+from web_api.transfer_routes import create_transfer_router  # noqa: E402
 from web_api.workspace_routes import create_workspace_router  # noqa: E402
 from web_api.workspace_shell import WorkspaceSnapshot, ConsoleOutput  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
@@ -124,6 +126,7 @@ def main() -> None:
     ):
         application.add_api_route(f"/contracts/notifications/{name}", contract_only, response_model=model)
     application.add_api_route("/contracts/status/document", contract_only, response_model=StatusPageDocument)
+    application.include_router(create_transfer_router())
     application.include_router(create_workspace_router())
     application.add_api_route("/contracts/workspace/snapshot", contract_only, response_model=WorkspaceSnapshot)
     application.add_api_route("/contracts/workspace/output", contract_only, response_model=ConsoleOutput)
@@ -144,6 +147,7 @@ def main() -> None:
         ("monitor-snapshot.schema.json", MonitorSnapshot.model_json_schema()),
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("chat-snapshot.schema.json", ChatSnapshot.model_json_schema()),
+        ("transfer-snapshot.schema.json", TransferSnapshot.model_json_schema(mode="serialization")),
         ("workspace-snapshot.schema.json", WorkspaceSnapshot.model_json_schema()),
         ("mod-feed.schema.json", ModPanelFeed.model_json_schema()),
         ("console-output.schema.json", ConsoleOutput.model_json_schema()),

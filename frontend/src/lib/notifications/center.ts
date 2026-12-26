@@ -16,6 +16,7 @@ import {
   type MessageInput,
   type MessagePatch,
   type Notification,
+  type NotificationAction,
   type NotificationPatch,
   type NotificationScope,
   type OperationInput,
@@ -68,6 +69,10 @@ export interface NotificationHandle<Patch extends NotificationPatch = Notificati
 export interface OperationHandle extends NotificationHandle<OperationPatch> {
   finish(phase: Exclude<OperationNotification['phase'], 'running'>, message: string): void;
 }
+export interface ProgressUpdate {
+  id: string;
+  progress: NonNullable<OperationNotification['progress']>;
+}
 export type ActionHandler = (notification: NotificationView) => void | Promise<void>;
 interface RecordState {
   entry: HistoryEntry;
@@ -75,7 +80,7 @@ interface RecordState {
   presentation: ResolvedPresentation;
   remainingMs: number;
   pauses: Set<'pointer' | 'focus'>;
-  busy: Set<string>;
+  busy: Map<string, NotificationAction>;
   actionError: string | null;
   announcedContent: string | null;
 }
@@ -150,7 +155,7 @@ export class NotificationCenter {
       `yukibot-notifications:v1:${this.ownerId === null ? 'anonymous' : `account:${this.ownerId}`}`;
     this.reportStorageError = options.onStorageError ?? ((error) => console.error(error));
     this.restore();
-    this.publish(false);
+    this.publish('unchanged');
   }
 
   subscribe = (subscriber: (snapshot: NotificationSnapshot) => void): (() => void) => {
@@ -170,7 +175,7 @@ export class NotificationCenter {
     if (this.attached) throw new Error('This notification center already has a renderer.');
     this.attached = true;
     this.lastTick = this.clock.now();
-    this.publish(false);
+    this.publish('unchanged');
     let attached = true;
     return () => {
       if (!attached) return;
@@ -179,7 +184,7 @@ export class NotificationCenter {
       this.attached = false;
       this.historyOpen = false;
       this.globalPauses.delete(HISTORY_PAUSE_REASON);
-      this.publish(false);
+      this.publish('unchanged');
       this.flushHistory();
     };
   }
@@ -211,13 +216,13 @@ export class NotificationCenter {
     parseIdentifier(id);
     if (this.actions.has(id)) throw new Error(`Notification action already registered: ${id}`);
     this.actions.set(id, handler);
-    this.publish(false);
+    this.publish('unchanged');
     let registered = true;
     return () => {
       if (!registered) return;
       registered = false;
       this.actions.delete(id);
-      this.publish(false);
+      this.publish('unchanged');
     };
   }
 
@@ -245,7 +250,7 @@ export class NotificationCenter {
     return this.handle(this.put(notification, input.id));
   }
 
-  operation(input: OperationInput): OperationHandle {
+  operation(input: OperationInput, { resumeRestored = false } = {}): OperationHandle {
     const notification = parseNotification(
       structuredClone({
         ...commonInput(input),
@@ -255,11 +260,35 @@ export class NotificationCenter {
         progress: input.progress === undefined ? { kind: 'indeterminate' } : input.progress,
       }),
     );
-    const handle = this.handle(this.put(notification, input.id));
+    const handle = this.handle(this.put(notification, input.id, undefined, resumeRestored));
     return {
       ...handle,
       finish: (phase, message) => this.update(handle.id, { phase, message, progress: null }),
     };
+  }
+
+  /** Keep live counters in memory until the next history write or page exit. */
+  updateProgress(id: string, progress: ProgressUpdate['progress']): void {
+    this.updateProgressBatch([{ id, progress }]);
+  }
+
+  /** Validate the complete sample before publishing a single snapshot to all renderers. */
+  updateProgressBatch(updates: readonly ProgressUpdate[]): void {
+    if (!updates.length) return;
+    const validated = updates.map(({ id, progress }) => {
+      const record = this.requireRecord(id);
+      const data = record.entry.notification;
+      if (data.kind !== 'operation' || data.phase !== 'running')
+        throw new Error('Only running operations can report progress.');
+      return { record, notification: parseNotification({ ...data, progress: { ...progress } }) };
+    });
+    const now = this.clock.epochMs();
+    for (const { record, notification } of validated) {
+      record.entry.notification = notification;
+      record.entry.updated_at_ms = Math.max(record.entry.updated_at_ms, now);
+      record.updateSequence = ++this.updateSequence;
+    }
+    this.publish('defer');
   }
 
   async track<T>(
@@ -319,6 +348,10 @@ export class NotificationCenter {
   dismiss(id: string): void {
     this.end(id, 'dismissed');
   }
+  /** Keep the last known state until its source can confirm whether to resume delivery. */
+  suspend(id: string): void {
+    this.end(id, 'restored');
+  }
   dismissAll(): void {
     for (const record of this.records.values())
       if (record.entry.status === 'active') this.end(record.entry.id, 'dismissed', false);
@@ -353,14 +386,14 @@ export class NotificationCenter {
     this.advance();
     if (paused) record.pauses.add(reason);
     else record.pauses.delete(reason);
-    this.publish(false);
+    this.publish('unchanged');
   }
   pauseAll(reason: string, paused: boolean): void {
     if (this.globalPauses.has(reason) === paused) return;
     this.advance();
     if (paused) this.globalPauses.add(reason);
     else this.globalPauses.delete(reason);
-    this.publish(false);
+    this.publish('unchanged');
   }
 
   async invoke(id: string, actionId: string): Promise<void> {
@@ -371,22 +404,25 @@ export class NotificationCenter {
       throw new Error(`Notification command is unavailable: ${actionId}`);
     if (record.busy.has(actionId)) return;
     this.advance();
-    record.busy.add(actionId);
+    record.busy.set(actionId, action);
     record.actionError = null;
-    this.publish(false);
+    this.publish('unchanged');
     try {
       await handler(this.view(record));
-      if (action.dismiss_on_success && this.records.get(id)?.busy === record.busy) this.dismiss(id);
+      if (action.dismiss_on_success && this.records.get(id)?.busy.get(actionId) === action)
+        this.dismiss(id);
     } catch (error) {
       const current = this.records.get(id);
-      if (current?.busy === record.busy)
+      if (current?.busy.get(actionId) === action)
         current.actionError =
           error instanceof Error ? error.message : 'The notification action failed.';
       throw error;
     } finally {
-      this.advance();
-      record.busy.delete(actionId);
-      this.publish(false);
+      if (record.busy.get(actionId) === action) {
+        this.advance();
+        record.busy.delete(actionId);
+        this.publish('unchanged');
+      }
     }
   }
 
@@ -491,12 +527,15 @@ export class NotificationCenter {
     notification: Notification,
     requestedId?: string,
     backend?: { revision: number; resurface: boolean },
+    resumeRestored = false,
   ): string {
     let id = requestedId === undefined ? undefined : parseIdentifier(requestedId);
     const previous = id === undefined ? undefined : this.records.get(id);
+    const resurface =
+      backend?.resurface || (resumeRestored && previous?.entry.status === 'restored');
     const presentation = this.resolve(
       notification,
-      !backend?.resurface &&
+      !resurface &&
         previous !== undefined &&
         previous.entry.status !== 'active' &&
         previous.entry.notification.preset === notification.preset,
@@ -531,15 +570,25 @@ export class NotificationCenter {
       occurrences: (old?.entry.occurrences ?? 1) + (grouped ? 1 : 0),
       backend_revision: backend?.revision ?? old?.entry.backend_revision ?? 0,
       source: backend ? 'backend' : (old?.entry.source ?? 'local'),
-      status: backend?.resurface ? 'active' : (old?.entry.status ?? 'active'),
+      status: resurface ? 'active' : (old?.entry.status ?? 'active'),
     };
+    const busy = old?.busy ?? new Map<string, NotificationAction>();
+    // An operation can move beyond a command (e.g. Cancel) before its request settles.
+    if (notification.kind === 'operation' && busy.size) {
+      for (const command of busy.keys()) {
+        if (
+          !notification.actions.some((action) => action.kind === 'command' && action.id === command)
+        )
+          busy.delete(command);
+      }
+    }
     const record: RecordState = {
       entry,
       updateSequence: ++this.updateSequence,
       presentation,
       remainingMs: presentation.timeout_ms,
       pauses: old?.pauses ?? new Set(),
-      busy: old?.busy ?? new Set(),
+      busy,
       actionError: null,
       announcedContent:
         entry.status === 'active' && old?.entry.status !== 'active'
@@ -594,14 +643,14 @@ export class NotificationCenter {
         this.globalPauses.size > 0 ||
         record.pauses.size > 0 ||
         record.busy.size > 0,
-      busy_actions: [...record.busy],
+      busy_actions: [...record.busy.keys()],
       available_actions: record.entry.notification.actions
         .filter((action) => action.kind === 'command' && this.actions.has(action.id))
         .map((action) => action.id),
       action_error: record.actionError,
     };
   }
-  private publish(persist = true): void {
+  private publish(persist: 'write' | 'defer' | 'unchanged' = 'write'): void {
     this.advance();
     if (this.timer !== null) {
       this.clock.cancel(this.timer);
@@ -697,8 +746,8 @@ export class NotificationCenter {
         },
         Math.min(...remaining),
       );
-    this.historyDirty ||= persist;
-    if (this.storage && this.historyDirty && this.storageTimer === null)
+    this.historyDirty ||= persist !== 'unchanged';
+    if (this.storage && this.historyDirty && this.storageTimer === null && persist !== 'defer')
       this.storageTimer = this.clock.schedule(() => this.flushHistory(), HISTORY_WRITE_DELAY_MS);
     this.emitSnapshot();
   }
@@ -727,7 +776,7 @@ export class NotificationCenter {
     this.historyDirty = false;
     const previousError = this.storageError;
     this.persist(this.snapshot.history);
-    if (previousError !== this.storageError) this.publish(false);
+    if (previousError !== this.storageError) this.publish('unchanged');
   }
   private storageFailed(error: unknown): void {
     const failure =
@@ -757,7 +806,7 @@ export class NotificationCenter {
           presentation,
           remainingMs: 0,
           pauses: new Set(),
-          busy: new Set(),
+          busy: new Map(),
           actionError: null,
           announcedContent: null,
         });

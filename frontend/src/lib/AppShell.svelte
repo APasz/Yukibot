@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import type { Deployment, Identity } from './types';
   import type { SettingsSaved } from './user-settings';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import NotificationHost from './notifications/NotificationHost.svelte';
+  import { watchTransfers } from './transfers';
   import { notificationsFor, provideNotificationBar } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
 
@@ -24,11 +26,12 @@
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
   let notificationBottomInset = $state(0);
-  let notificationBar = $state<HTMLElement>();
+  const actionBars = new SvelteMap<HTMLDialogElement | null, HTMLElement>();
   provideNotificationBar((bar) => {
-    notificationBar = bar;
+    const owner = bar.closest('dialog');
+    actionBars.set(owner, bar);
     return () => {
-      if (notificationBar === bar) notificationBar = undefined;
+      if (actionBars.get(owner) === bar) actionBars.delete(owner);
     };
   });
   const shellId = $props.id();
@@ -45,6 +48,8 @@
     pageTitle,
     notificationCenter,
     notificationContent,
+    liveTransfers = true,
+    actionBar,
     onSettingsSaved,
   }: {
     identity: Identity | null;
@@ -57,10 +62,17 @@
     pageTitle?: string;
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
+    liveTransfers?: boolean;
+    actionBar?: HTMLElement;
     onSettingsSaved?: SettingsSaved;
   } = $props();
+  const notificationBar = $derived(actionBars.get(null) ?? actionBar);
   let avatarUri = $derived(identity?.avatar_uri);
-  const center = $derived(notificationCenter ?? notificationsFor(identity?.user_id ?? null));
+  const accountId = $derived(identity?.user_id ?? null);
+  const center = $derived(notificationCenter ?? notificationsFor(accountId));
+  $effect(() => {
+    if (liveTransfers && accountId && center.ownerId === accountId) return watchTransfers(center);
+  });
   const deployedAt = $derived(
     deployment?.deployed_at
       ? new Date(deployment.deployed_at).toLocaleString(undefined, {
@@ -361,6 +373,7 @@
 {#key center}<NotificationHost
     {center}
     bottomBar={notificationBar}
+    dialogBar={(dialog) => actionBars.get(dialog)}
     content={notificationContent}
     onBottomInsetChange={(inset) => (notificationBottomInset = inset)}
   />{/key}

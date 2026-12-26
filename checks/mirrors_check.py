@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from _security import Power_Level
 from mirror_models import (
+    GitMirrorSource,
     MirrorArchiveLimits,
     MirrorError,
     MirrorProject,
@@ -35,6 +36,7 @@ from web_api.browser import (
 )
 from web_api.mirrors_models import MirrorUploadFields
 from web_api.mirrors_routes import create_mirrors_router
+from web_api.transfer_routes import create_transfer_router
 from web_dash.service import ModWebService
 from starlette.types import Message, Scope
 
@@ -93,6 +95,7 @@ def mirrors(tmp_path: Path) -> Iterator[MirrorsFixture]:
     (assets / "index.html").write_text('<html><div id="app"></div></html>')
     application = FastAPI()
     application.add_middleware(BrowserBodyLimitMiddleware)
+    application.include_router(create_transfer_router(service._backend.transfers, service.authorize_utility))
     application.include_router(create_mirrors_router(service, frontend_root=assets))
     with (
         patch.object(service, "_mirrors", store),
@@ -144,6 +147,12 @@ def create(mirrors: MirrorsFixture) -> None:
     response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
     assert response.status_code == 200, response.text
     assert response.json()["error"] is None
+
+
+def stored_project(store: MirrorService, project_id: str = "example") -> MirrorProject:
+    project = store.get_project(project_id)
+    assert project is not None
+    return project
 
 
 def test_page_is_standalone_and_access_is_checked(mirrors: MirrorsFixture) -> None:
@@ -253,7 +262,8 @@ def test_inspection_references_and_branch_picker_use_provider_default(
             headers=USER,
         )
     assert rejected.status_code == 422
-    assert store.get_project("example").source.ref == "develop"
+    source = stored_project(store).source
+    assert isinstance(source, GitMirrorSource) and source.ref == "develop"
 
 
 def test_failed_first_sync_returns_saved_project_and_retry(
@@ -462,7 +472,7 @@ def test_overlapping_mutations_fail_without_waiting(mirrors: MirrorsFixture) -> 
                 headers=USER,
             )
             assert response.status_code == 409
-    assert store.get_project("example").sync_state is MirrorSyncState.PUBLISHED
+    assert stored_project(store).sync_state is MirrorSyncState.PUBLISHED
 
 
 @pytest.mark.parametrize(
@@ -592,11 +602,27 @@ def test_zip_upload_preserves_name_and_publishes_selected_root(
     assert response.status_code == 200, response.text
     project = response.json()["project"]
     assert project["source"]["original_filename"] == "release.zip"
-    assert (
-        store.file_path(project_id="zip", relative_path="startup.lua").read_text()
-        == "hello"
-    )
+    startup = store.file_path(project_id="zip", relative_path="startup.lua")
+    assert startup is not None and startup.read_text() == "hello"
     assert store.file_path(project_id="zip", relative_path="readme.txt") is None
+
+
+def test_failed_zip_publication_preserves_the_project_and_reports_transfer_failure(
+    mirrors: MirrorsFixture,
+) -> None:
+    client, service, store = mirrors
+    with patch.object(store, "refresh_project", side_effect=MirrorError("Could not publish.")):
+        response = client.post(
+            "/api/mirrors/upload",
+            params={"project_id": "zip", "display_name": "ZIP mirror", "filename": "release.zip"},
+            content=archive_bytes(),
+            headers={**USER, "content-type": "application/zip"},
+        )
+    assert response.status_code == 200 and response.json()["error"] == "Could not publish."
+    assert store.get_project("zip") is not None
+    item, = service._backend.transfers.snapshot(42).items
+    assert item.phase == "failed" and item.retry_path is None
+    assert item.failure and "Publication failed" in item.failure
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -731,7 +757,7 @@ def test_cancelled_publication_retains_temp_file_until_worker_finishes(
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not saved_path[0].exists()
-        assert store.get_project("zip").sync_state is MirrorSyncState.PUBLISHED
+        assert stored_project(store, "zip").sync_state is MirrorSyncState.PUBLISHED
 
     with patch.object(store, "create_upload_project", side_effect=publish):
         asyncio.run(run())
@@ -915,7 +941,7 @@ def test_snapshot_cleanup_failure_keeps_successful_publication(
     ):
         response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
     assert response.status_code == 200 and response.json()["error"] is None
-    assert store.get_project("example").sync_state is MirrorSyncState.PUBLISHED
+    assert stored_project(store).sync_state is MirrorSyncState.PUBLISHED
     assert store.manifest_path("example") is not None
     assert "Could not prune retained mirror snapshots" in caplog.text
 

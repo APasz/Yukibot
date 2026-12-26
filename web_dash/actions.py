@@ -10,7 +10,6 @@ from .constants import (
     _DOWNLOAD_FEEDBACK_DELAY_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
 )
-from .download_progress import download_transfer_url
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import (
     Awaitable,
@@ -850,15 +849,12 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 async def download_single() -> None:
                     await self._start_download(
                         ui=ui,
-                        user=user,
-                        model=model,
                         url=download_url,
                         message=self._download_feedback_message(
                             kind=ModDownloadKind.SINGLE,
                             app_friendly=app_friendly,
                             mod_friendly=entry.friendly,
                         ),
-                        filenames=(entry.name,),
                     )
 
                 ui.button("Download", on_click=download_single).props("flat dense no-caps").classes(
@@ -877,37 +873,16 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self,
         *,
         ui: ModWebUi,
-        user: ModWebUser,
-        model: ModWebBasePageModel,
         url: str,
         message: str,
-        filenames: tuple[str, ...],
     ) -> None:
-        if len(filenames) != 1:
-            raise ValueError("A download request requires exactly one transfer label.")
-        try:
-            transfer_id = self._backend.start_download_transfers(
-                user_id=user.discord_id,
-                filenames=filenames,
-                detail_text=message,
-                node_color_hex=self._node_role_color_hex(node_name=model.node_name),
-                app_color_hex=model.app_color_hex,
-            )[0]
-        except RuntimeError as xcp:
-            ui.notify(str(xcp), type="warning")
-            return
-        try:
-            ui.notify(message, type="info")
-            await asyncio.sleep(_DOWNLOAD_FEEDBACK_DELAY_SECONDS)
-            tracked_url = download_transfer_url(url, transfer_id)
-            download = getattr(ui, "download", None)
-            if callable(download):
-                download(tracked_url)
-                return
-            ui.navigate.to(tracked_url)
-        except BaseException:
-            self._backend.fail_transfer(transfer_id=transfer_id, detail_text="Could not start the browser download.")
-            raise
+        ui.notify(message, type="info")
+        await asyncio.sleep(_DOWNLOAD_FEEDBACK_DELAY_SECONDS)
+        download = getattr(ui, "download", None)
+        if callable(download):
+            download(url)
+        else:
+            ui.navigate.to(url)
 
     @staticmethod
     def _download_feedback_message(

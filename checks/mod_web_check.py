@@ -20,7 +20,6 @@ import aiohttp
 import requests
 from aiohttp.client_reqrep import RequestInfo
 from multidict import CIMultiDict, CIMultiDictProxy
-from nicegui.elements.upload_files import FileUpload, SmallFileUpload
 from nicegui.props import Props
 from starlette.responses import Response
 from starlette.types import Message
@@ -131,7 +130,6 @@ from node_api.mod import (
     NodeModMutationAction,
     NodeModMutationResult,
     NodeModSummary,
-    NodeModUploadBatchResult,
 )
 from node_api.node import (
     NodeDiskEntry,
@@ -210,8 +208,6 @@ from web_dash.types import (
     ModWebModSortOrder,
     ModWebNodeLink,
     ModWebNodeStatus,
-    ModWebNotificationTrayItemKind,
-    ModWebNotificationTrayItemState,
     ModWebOverviewPageModel,
     ModWebPageLoadWarning,
     ModWebPageModel,
@@ -223,7 +219,6 @@ from web_dash.types import (
     _ModWebChatPanelSignal,
     _ModWebLoginAdministrator,
     _ModWebNodePresenceBadgeSpec,
-    _ModWebNotificationTrayItem,
     _ModWebTabActionSpec,
 )
 from web_dash.ui_helpers import distinct_status_detail
@@ -689,453 +684,11 @@ class ModWebTests(unittest.TestCase):
 
     _mod_list = staticmethod(mod_list)
 
-    def test_notification_tray_item_validates_progress_range(self) -> None:
-        item = _ModWebNotificationTrayItem(
-            kind=ModWebNotificationTrayItemKind.UPLOAD,
-            state=ModWebNotificationTrayItemState.ACTIVE,
-            label=" Uploading ",
-            detail_text=" Waiting ",
-            progress_percent=42.5,
-            node_color_hex=" #ff0000 ",
-            app_color_hex=" #00ffff ",
-            blink=True,
-        )
-
-        self.assertEqual(item.label, "Uploading")
-        self.assertEqual(item.detail_text, "Waiting")
-        self.assertEqual(item.progress_percent, 42.5)
-        self.assertEqual(item.node_color_hex, "#ff0000")
-        self.assertEqual(item.app_color_hex, "#00ffff")
-        self.assertTrue(item.blink)
-
-        with self.assertRaises(ValueError):
-            _ModWebNotificationTrayItem(
-                kind=ModWebNotificationTrayItemKind.DOWNLOAD,
-                state=ModWebNotificationTrayItemState.ERROR,
-                label="Broken",
-                progress_percent=101.0,
-            )
-
     def test_user_header_surface_spans_the_available_page_width(self) -> None:
         style = ModWebService._user_header_surface_style()
 
         self.assertIn("width: 100%;", style)
         self.assertNotIn("min-width:", style)
-
-    def test_user_transfer_overlay_is_fixed_and_outside_page_flow(self) -> None:
-        class FakeElement:
-            def __init__(self, *, tag: str) -> None:
-                self.tag: str = tag
-                self.class_values: list[str] = []
-                self.props_values: list[str] = []
-                self.style_values: list[str] = []
-                self.text = ""
-                self.visible = True
-
-            def classes(self, value: str = "", *, replace: str | None = None) -> "FakeElement":
-                self.class_values.append(value if replace is None else replace)
-                return self
-
-            def props(self, value: str, *, remove: str | None = None) -> "FakeElement":
-                del remove
-                self.props_values.append(value)
-                return self
-
-            def style(self, value: str = "", *, replace: str | None = None) -> "FakeElement":
-                self.style_values.append(value if replace is None else replace)
-                return self
-
-            def set_text(self, value: str) -> None:
-                self.text = value
-
-            def set_visibility(self, visible: bool) -> None:
-                self.visible = visible
-
-            def __enter__(self) -> "FakeElement":
-                return self
-
-            def __exit__(
-                self,
-                exc_type: type[BaseException] | None,
-                exc: BaseException | None,
-                traceback: object | None,
-            ) -> bool:
-                del exc_type, exc, traceback
-                return False
-
-        class FakeUi:
-            def __init__(self) -> None:
-                self.elements: list[FakeElement] = []
-                self.labels: list[str] = []
-                self.teleport = MagicMock()
-
-            def element(self, tag: str) -> FakeElement:
-                element = FakeElement(tag=tag)
-                self.elements.append(element)
-                return element
-
-            def label(self, text: str) -> FakeElement:
-                self.labels.append(text)
-                label = self.element("label")
-                label.text = text
-                return label
-
-        class FakeRefreshable:
-            def __init__(self, callback: Callable[[], None], ui: FakeUi) -> None:
-                self.callback = callback
-                self.ui = ui
-                self.refresh_count = 0
-
-            def __call__(self) -> None:
-                self.callback()
-
-            def refresh(self) -> None:
-                self.refresh_count += 1
-                self.ui.elements.clear()
-                self.callback()
-
-        class FakeLiveUi(FakeUi):
-            def __init__(self) -> None:
-                super().__init__()
-                self.context = SimpleNamespace(client=SimpleNamespace(safe_invoke=Mock(side_effect=lambda callback: callback()), on_delete=Mock()))
-                self.overlay: FakeRefreshable | None = None
-
-            def refreshable(self, callback: Callable[[], None]) -> FakeRefreshable:
-                self.overlay = FakeRefreshable(callback, self)
-                return self.overlay
-
-        service = ModWebService()
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        transfer_id = service._backend.start_transfers(
-            user_id=user.discord_id,
-            kind=ModWebNotificationTrayItemKind.UPLOAD,
-            filenames=("archive.zip",),
-            detail_text="Uploading archive.",
-            initial_progress_percent=37.5,
-        )[0]
-        ui = FakeUi()
-
-        service._render_user_transfer_overlay(ui=cast(ModWebUi, cast(object, ui)), user=user)
-
-        self.assertEqual(len(ui.elements), 5)
-        overlay, tracks, track, fill, detail = ui.elements
-        ui.teleport.assert_called_once_with("body")
-        self.assertEqual(ui.labels, ["Upload · archive.zip · 38%"])
-        self.assertEqual(detail.class_values, ["mod-transfer-overlay-detail"])
-        self.assertEqual(overlay.tag, "div")
-        self.assertEqual(overlay.class_values, ["mod-transfer-overlay"])
-        self.assertEqual(overlay.props_values, ["role=status aria-live=polite"])
-        self.assertEqual(
-            overlay.style_values,
-            ["position: fixed; top: 0; right: 0; left: 0; z-index: 2000; pointer-events: none;"],
-        )
-        self.assertEqual(tracks.class_values, ["mod-transfer-overlay-tracks"])
-        self.assertEqual(track.class_values, ["mod-transfer-overlay-track animate-pulse"])
-        self.assertEqual(
-            track.props_values,
-            ['role=progressbar aria-valuemin=0 aria-valuemax=100 aria-label="Upload · archive.zip" aria-valuenow=37.50'],
-        )
-        self.assertEqual(
-            track.style_values,
-            ["--mod-transfer-colour: #0f766e; height: 0.38rem; flex: 0 0 0.38rem;"],
-        )
-        self.assertEqual(fill.class_values, ["mod-transfer-overlay-fill"])
-        self.assertEqual(
-            fill.style_values,
-            [
-                "position: absolute; top: 0; right: 0; height: 100%; width: 37.50%;"
-                " background: var(--mod-transfer-colour);"
-            ],
-        )
-
-        service._backend.update_transfer_progress(
-            transfer_id=transfer_id, progress_percent=None, detail_text="Preparing mods…",
-        )
-        ui.elements.clear()
-        service._render_user_transfer_overlay(ui=cast(ModWebUi, cast(object, ui)), user=user)
-        self.assertIn("mod-transfer-overlay-track-indeterminate", ui.elements[2].class_values[0])
-        self.assertNotIn("aria-valuenow", ui.elements[2].props_values[0])
-        self.assertEqual(ui.labels[-1], "Upload · archive.zip · Preparing mods…")
-
-        service._backend.update_transfer_progress(
-            transfer_id=transfer_id, progress_percent=None, detail_text="Select mods to install.", blink=False,
-        )
-        ui.elements.clear()
-        service._render_user_transfer_overlay(ui=cast(ModWebUi, cast(object, ui)), user=user)
-        self.assertEqual(ui.elements[2].class_values, ["mod-transfer-overlay-track"])
-        self.assertEqual(ui.labels[-1], "Upload · archive.zip · Select mods to install.")
-
-        async def check_live_updates() -> None:
-            live_ui = FakeLiveUi()
-            service._render_user_transfer_overlay(ui=cast(ModWebUi, cast(object, live_ui)), user=user)
-            original_elements = tuple(live_ui.elements)
-            service._backend.update_transfer_progress(transfer_id=transfer_id, progress_percent=60, blink=True)
-            await asyncio.sleep(0)
-            self.assertEqual(tuple(live_ui.elements), original_elements)
-            self.assertIn("width: 60.00%", live_ui.elements[3].style_values[-1])
-            self.assertEqual(live_ui.elements[4].text, "Upload · archive.zip · 60%")
-            service._backend.update_transfer_progress(transfer_id=transfer_id, progress_percent=None, detail_text="Preparing mods…")
-            await asyncio.sleep(0)
-            self.assertEqual(tuple(live_ui.elements), original_elements)
-            self.assertNotIn("aria-valuenow", live_ui.elements[2].props_values[-1])
-            self.assertIn("aria-valuetext=", live_ui.elements[2].props_values[-1])
-            self.assertEqual(live_ui.elements[4].text, "Upload · archive.zip · Preparing mods…")
-            service._backend.complete_transfer(transfer_id=transfer_id)
-            await asyncio.sleep(0)
-            self.assertEqual(tuple(live_ui.elements), original_elements)
-            self.assertTrue(live_ui.elements[4].visible)
-            self.assertEqual(live_ui.elements[4].text, "Upload · archive.zip · Complete.")
-            self.assertIsNotNone(live_ui.overlay)
-            assert live_ui.overlay is not None
-            self.assertEqual(live_ui.overlay.refresh_count, 0)
-            service._backend.clear_user_transfers(user_id=user.discord_id)
-            await asyncio.sleep(0)
-            self.assertEqual(live_ui.overlay.refresh_count, 1)
-
-            service._backend.start_upload_transfers(user_id=user.discord_id, filenames=("next.zip",), detail_text="Uploading…")
-            live_ui.context.client.on_delete.call_args.args[0]()
-            live_ui.context.client.safe_invoke.reset_mock()
-            await asyncio.sleep(0)
-            live_ui.context.client.safe_invoke.assert_not_called()
-            self.assertEqual(live_ui.overlay.refresh_count, 1)
-            service._backend.clear_user_transfers(user_id=user.discord_id)
-
-        asyncio.run(check_live_updates())
-
-    def test_dashboard_backend_limits_active_transfers_per_user(self) -> None:
-        backend = ModWebDashboardBackend()
-
-        transfer_ids = backend.start_upload_transfers(
-            user_id=42,
-            filenames=("alpha.jar", "beta.jar", "gamma.jar"),
-            detail_text="Uploading mods.",
-            node_color_hex="#ff0000",
-            app_color_hex="#00ffff",
-        )
-
-        self.assertEqual(len(transfer_ids), 3)
-        self.assertEqual(backend.user_active_transfer_slots(user_id=42), 3)
-        self.assertEqual(len(backend.user_transfer_items(user_id=42)), 3)
-        self.assertEqual(backend.user_transfer_items(user_id=42)[0].node_color_hex, "#ff0000")
-        self.assertEqual(backend.user_transfer_items(user_id=42)[0].app_color_hex, "#00ffff")
-
-        with self.assertRaises(RuntimeError):
-            backend.start_download_transfers(
-                user_id=42,
-                filenames=("delta.jar",),
-                detail_text="Preparing download.",
-            )
-
-        backend.complete_transfer(transfer_id=transfer_ids[0], detail_text="Uploaded.")
-
-        resumed_transfer_ids = backend.start_download_transfers(
-            user_id=42,
-            filenames=("delta.jar",),
-            detail_text="Preparing download.",
-        )
-
-        self.assertEqual(len(resumed_transfer_ids), 1)
-
-    def test_dashboard_backend_notifies_transfer_subscribers_on_transfer_changes(
-        self,
-    ) -> None:
-        backend = ModWebDashboardBackend()
-        notifications: list[str] = []
-
-        def _record_notification() -> None:
-            notifications.append("changed")
-
-        unsubscribe = backend.subscribe_user_transfers(user_id=42, subscriber=_record_notification)
-
-        transfer_id = backend.start_upload_transfers(
-            user_id=42,
-            filenames=("alpha.jar",),
-            detail_text="Uploading mods.",
-        )[0]
-        backend.update_transfer_progress(
-            transfer_id=transfer_id,
-            progress_percent=55.0,
-            detail_text="Receiving mod payload.",
-        )
-        backend.complete_transfer(transfer_id=transfer_id, detail_text="Installed.")
-        backend.clear_user_transfers(user_id=42)
-
-        self.assertEqual(len(notifications), 4)
-
-        unsubscribe()
-        backend.start_upload_transfers(
-            user_id=42,
-            filenames=("beta.jar",),
-            detail_text="Uploading mods.",
-        )
-        self.assertEqual(len(notifications), 4)
-
-    def test_home_navigation_warns_while_upload_is_active(self) -> None:
-        service = ModWebService()
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        navigated_to: list[str] = []
-        notifications: list[tuple[str, str | None]] = []
-        ui = cast(
-            ModWebUi,
-            cast(
-                object,
-                SimpleNamespace(
-                    navigate=SimpleNamespace(to=navigated_to.append),
-                    notify=lambda message, type=None: notifications.append((message, type)),
-                ),
-            ),
-        )
-        transfer_id = service._backend.start_upload_transfers(
-            user_id=user.discord_id,
-            filenames=("Mod upload",),
-            detail_text="Sending mods directly.",
-        )[0]
-
-        self.assertFalse(service._navigate_home(ui=ui, user=user))
-        self.assertEqual(navigated_to, [])
-        self.assertEqual(notifications[0][1], "warning")
-
-        service._backend.fail_transfer(transfer_id=transfer_id, detail_text="Interrupted.")
-
-        self.assertTrue(service._navigate_home(ui=ui, user=user))
-        self.assertEqual(navigated_to, [service.index_path()])
-
-    def test_persist_uploaded_file_for_transfer_updates_backend_progress(self) -> None:
-        service = ModWebService()
-        transfer_id = service._backend.start_upload_transfers(
-            user_id=42,
-            filenames=("alpha.jar",),
-            detail_text="Staging mods.",
-        )[0]
-
-        async def _run_upload() -> Path:
-            return await service._persist_uploaded_file_for_transfer(
-                upload_file=SmallFileUpload("alpha.jar", "application/java-archive", b"mod-payload" * 32),
-                transfer_id=transfer_id,
-                active_detail_text="Receiving mods for Minecraft Alpha.",
-            )
-
-        temp_path = asyncio.run(_run_upload())
-        self.addCleanup(temp_path.unlink, missing_ok=True)
-
-        item = service._backend.user_transfer_items(user_id=42)[0]
-
-        self.assertEqual(temp_path.read_bytes(), b"mod-payload" * 32)
-        self.assertEqual(item.detail_text, "Receiving mods for Minecraft Alpha.")
-        self.assertEqual(item.progress_percent, 72.0)
-
-    def test_wait_for_upload_transfer_capacity_respects_transfer_limit(self) -> None:
-        service = ModWebService()
-        transfer_ids = service._backend.start_upload_transfers(
-            user_id=42,
-            filenames=("alpha.jar", "beta.jar"),
-            detail_text="Staging mods.",
-        )
-
-        available_slots = asyncio.run(
-            service._wait_for_upload_transfer_capacity(
-                user_id=42,
-                requested_slots=4,
-            )
-        )
-
-        self.assertEqual(available_slots, 1)
-
-        for transfer_id in transfer_ids:
-            service._backend.complete_transfer(transfer_id=transfer_id, detail_text="Installed.")
-
-    def test_upload_mods_batches_files_when_drop_exceeds_transfer_limit(self) -> None:
-        service = ModWebService()
-        model = ModWebPageModel(
-            node_name="yuki",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=ConfigCatalogue(
-                app_name="minecraft_alpha",
-                app_friendly="Minecraft Alpha",
-                node="yuki",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-            console_actions=None,
-            mods=NodeModList(
-                app_name="minecraft_alpha",
-                app_friendly="Minecraft Alpha",
-                node="yuki",
-                summary=NodeModSummary(
-                    total_count=0,
-                    enabled_count=0,
-                    disabled_count=0,
-                    coremod_count=0,
-                    downloadable_count=0,
-                    non_downloadable_count=0,
-                ),
-                mods=(),
-                app_stats=None,
-            ),
-            supports_chat=False,
-            chat_url=None,
-            map_url=None,
-            download_all_url="/mods/download",
-            download_enabled_url="/mods/download?enabled_only=true",
-            mod_download_urls={},
-        )
-        user = ModWebUser(discord_id=42, username="finch", global_name="Finch", avatar_hash=None)
-        service._user_has_level = lambda *_args, **_kwargs: True  # type: ignore[method-assign]
-
-        upload_files = tuple(
-            SmallFileUpload(name, "application/java-archive", b"x")
-            for name in ("alpha.jar", "beta.jar", "gamma.jar", "delta.jar")
-        )
-        observed_batches: list[tuple[str, ...]] = []
-
-        async def _fake_wait_for_upload_transfer_capacity(*, user_id: int, requested_slots: int) -> int:
-            del user_id, requested_slots
-            return 3 if not observed_batches else 1
-
-        async def _fake_upload_mod_batch(
-            *,
-            model: ModWebPageModel,
-            upload_files: tuple[FileUpload, ...],
-            user: ModWebUser,
-        ) -> NodeModUploadBatchResult:
-            del user
-            batch_names = tuple(upload_file.name for upload_file in upload_files)
-            observed_batches.append(batch_names)
-            uploaded_mods = tuple(self._mod_entry(name=name) for name in batch_names)
-            return NodeModUploadBatchResult(
-                app_name=model.app_name,
-                app_friendly=model.app_friendly,
-                node=model.node_name,
-                message=f"Uploaded {len(uploaded_mods)} mods for {model.app_friendly}.",
-                mods=uploaded_mods,
-            )
-
-        with (
-            patch.object(service, "_wait_for_upload_transfer_capacity", _fake_wait_for_upload_transfer_capacity),
-            patch.object(service, "_upload_mod_batch", _fake_upload_mod_batch),
-        ):
-            result = asyncio.run(service._upload_mods(model=model, upload_files=upload_files, user=user))
-
-        self.assertEqual(
-            observed_batches,
-            [
-                ("alpha.jar", "beta.jar", "gamma.jar"),
-                ("delta.jar",),
-            ],
-        )
-        self.assertEqual(
-            tuple(mod.name for mod in result.mods),
-            tuple(upload_file.name for upload_file in upload_files),
-        )
-        self.assertEqual(result.message, "Uploaded 4 mods for Minecraft Alpha.")
 
     _mod_entry = staticmethod(mod_entry)
 
@@ -3655,10 +3208,11 @@ class ModWebTests(unittest.TestCase):
                 "/api/workspace/yuki/sevendays_alpha/map/worlds/world/tiles/0/0_0.png"
             )
         )
-        self.assertTrue(_ModWebGZipMiddleware._should_skip_compression("/api/node/apps/minecraft_alpha/mods/download"))
-        for prefix in ("/api/node/apps", "/api/workspace/yuki"):
-            self.assertTrue(_ModWebGZipMiddleware._should_skip_compression(f"{prefix}/minecraft_alpha/mods/archive"))
-            self.assertFalse(_ModWebGZipMiddleware._should_skip_compression(f"{prefix}/minecraft_alpha/mods/catalogue"))
+        for prefix in ("/api/node/apps", "/api/node-proxy/yuki/apps", "/api/workspace/yuki"):
+            app = f"{prefix}/minecraft_alpha"
+            for suffix in ("mods/download", "mods/archive", "saves/download", "configs/download", "logs/archive"):
+                self.assertTrue(_ModWebGZipMiddleware._should_skip_compression(f"{app}/{suffix}"))
+            self.assertFalse(_ModWebGZipMiddleware._should_skip_compression(f"{app}/mods/catalogue"))
         self.assertTrue(_ModWebGZipMiddleware._should_skip_compression("/mod-web/assets/fonts/test.woff2"))
         self.assertFalse(_ModWebGZipMiddleware._should_skip_compression("/mod-web/assets/theme.css"))
 
@@ -9881,27 +9435,9 @@ class ModWebTests(unittest.TestCase):
         )
         self.assertEqual(ui.upload_control.props["field-name"], "upload")
         self.assertTrue(ui.upload_control.props["batch"])
-        self.assertEqual(set(ui.upload_control.handlers), {"start", "uploading", "uploaded", "failed", "rejected"})
+        self.assertEqual(set(ui.upload_control.handlers), {"start", "uploaded", "failed", "rejected"})
         ui.upload_control.handlers["start"]()
-        active_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
-        self.assertEqual(active_transfer.label, "Mod upload")
-        self.assertIs(active_transfer.state, ModWebNotificationTrayItemState.ACTIVE)
-        upload_progress = cast(Callable[[object], None], ui.upload_control.handlers["uploading"])
-        upload_progress(SimpleNamespace(args=35))
-        self.assertEqual(service._backend.user_transfer_items(user_id=user.discord_id)[0].progress_percent, 35)
-        upload_progress(SimpleNamespace(args=None))
-        processing_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
-        self.assertIsNone(processing_transfer.progress_percent)
-        self.assertIn("Preparing mods", processing_transfer.detail_text or "")
         ui.upload_control.handlers["uploaded"]()
-        completed_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
-        self.assertIs(completed_transfer.state, ModWebNotificationTrayItemState.SUCCESS)
-        ui.upload_control.handlers["start"]()
-        for cleanup in ui.cleanups:
-            cleanup()
-        interrupted_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
-        self.assertIs(interrupted_transfer.state, ModWebNotificationTrayItemState.ERROR)
-        self.assertIn("interrupted", interrupted_transfer.detail_text or "")
         self.assertEqual(
             can_select_by_mod,
             {
@@ -14634,9 +14170,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(
             [item.text for item in ui.menu_items],
             [
-                "Sim Upload",
-                "Sim Download",
-                "Clear Transfers",
                 "Install App",
                 "Settings",
                 "Network",

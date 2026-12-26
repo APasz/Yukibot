@@ -270,7 +270,9 @@
       <button class="primary" disabled={!canInspect} onclick={inspect}
         ><Icon name={inspecting ? 'spinner' : 'upload'} />{inspecting
           ? 'Inspecting…'
-          : 'Upload for review'}</button
+          : inspectionError
+            ? 'Retry upload'
+            : 'Upload for review'}</button
       >
     </div>
   {/if}

@@ -39,6 +39,7 @@ from web_api.generation_routes import create_generation_router
 from web_api.name_routes import create_name_router
 from web_api.save_routes import create_save_router
 from web_api.mod_routes import create_mod_router
+from web_api.transfer_routes import create_transfer_router
 from web_api.workspace_routes import create_workspace_router
 from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
@@ -139,18 +140,16 @@ class _ModWebGZipMiddleware(GZipMiddleware):
     _EXCLUDED_PATH_PREFIXES: tuple[str, ...] = (
         "/mod-web/assets/fonts/",
     )
-    _EXCLUDED_API_SUFFIXES = ("/mods/archive", NAMES_DOWNLOAD_ROUTE, RECIPES_ROUTE + ITEM_ICON_SUFFIX)
+    _EXCLUDED_API_SUFFIXES = ("/download", "/mods/archive", "/logs/archive", RECIPES_ROUTE + ITEM_ICON_SUFFIX)
 
     @classmethod
     def _should_skip_compression(cls, path: str) -> bool:
-        # Resumable archives use byte offsets in the original ZIP on both hops.
-        if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith(cls._EXCLUDED_API_SUFFIXES):
+        # Both hops must preserve byte offsets, Content-Length and ETags for resumable files.
+        if path.startswith(cls._EXCLUDED_PATH_PREFIXES):
             return True
-        if path.startswith(("/api/node/", "/api/workspace/")) and "/map/worlds/" in path and "/tiles/" in path:
-            return True
-        if not path.startswith(("/api/node/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
+        if not path.startswith(("/api/node/", "/api/workspace/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
             return False
-        return "/download" in path
+        return path.endswith(cls._EXCLUDED_API_SUFFIXES) or ("/map/worlds/" in path and "/tiles/" in path)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -242,6 +241,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_home_router(self))
         nicegui_app.include_router(create_chat_router(self))
+        nicegui_app.include_router(create_transfer_router(self._backend.transfers, self.authorize_utility))
         nicegui_app.include_router(create_workspace_router(self))
         nicegui_app.include_router(create_properties_router(self))
         nicegui_app.include_router(create_mod_router(self))

@@ -5,6 +5,42 @@
       "pattern": "(?:^(?:/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?|https?://[^/?#\\s\\\\\\x00-\\x1f\\x7f]+(?:[/?#][^\\s\\\\\\x00-\\x1f\\x7f]*)?)$)(?![\\s\\S])",
       "type": "string"
     },
+    "ByteCount": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ByteProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "bytes",
+          "default": "bytes",
+          "title": "Kind",
+          "type": "string"
+        },
+        "transferred": {
+          "$ref": "#/$defs/ByteCount"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteCount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "transferred",
+        "total"
+      ],
+      "title": "ByteProgress",
+      "type": "object"
+    },
     "DeterminateNotificationProgress": {
       "additionalProperties": false,
       "properties": {
@@ -230,6 +266,11 @@
         }
       ]
     },
+    "NotificationApp": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "NotificationCommandAction": {
       "additionalProperties": false,
       "properties": {
@@ -269,30 +310,24 @@
         "node": {
           "anyOf": [
             {
-              "maxLength": 128,
-              "minLength": 1,
-              "type": "string"
+              "$ref": "#/$defs/NotificationNode"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Node"
+          "default": null
         },
         "app": {
           "anyOf": [
             {
-              "maxLength": 256,
-              "minLength": 1,
-              "type": "string"
+              "$ref": "#/$defs/NotificationApp"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "App"
+          "default": null
         },
         "operation_id": {
           "anyOf": [
@@ -367,6 +402,11 @@
       ],
       "title": "NotificationLinkAction",
       "type": "object"
+    },
+    "NotificationNode": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
     },
     "NotificationPresentation": {
       "additionalProperties": false,
@@ -479,6 +519,7 @@
     "NotificationProgress": {
       "discriminator": {
         "mapping": {
+          "bytes": "#/$defs/ByteProgress",
           "determinate": "#/$defs/DeterminateNotificationProgress",
           "indeterminate": "#/$defs/IndeterminateNotificationProgress"
         },
@@ -490,6 +531,9 @@
         },
         {
           "$ref": "#/$defs/DeterminateNotificationProgress"
+        },
+        {
+          "$ref": "#/$defs/ByteProgress"
         }
       ]
     },
