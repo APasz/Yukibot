@@ -74,7 +74,8 @@ from apps._names import NameRevision, validate_name
 log = logging.getLogger(__name__)
 
 _CLIENT_PACK_VERSION_RE: Pattern[str] = re.compile(r"(?:\d+|\d{4}-\d{2}-\d{2}(?:\.\d+)?)")
-_CLIENT_PACK_NAMES_CHANGELOG_HEADING = "Updated names lists:"
+
+
 def next_client_pack_version(current_version: str | None, *, published_on: date | None = None) -> str:
     release_date = published_on or date.today()
     date_version = release_date.isoformat()
@@ -227,32 +228,6 @@ class ClientPackNameChange(BaseModel):
     @classmethod
     def validate_group_text(cls, value: str) -> str:
         return validate_name(value)
-
-
-def append_client_pack_name_changes(changelog: str, changes: tuple[ClientPackNameChange, ...]) -> str:
-    """Append pending names entries that are not already present in the submitted notes."""
-    if not changes:
-        return changelog
-    existing_lines: set[str] = set()
-    in_names_section = False
-    for raw_line in changelog.splitlines():
-        line = raw_line.strip()
-        if line == _CLIENT_PACK_NAMES_CHANGELOG_HEADING:
-            in_names_section = True
-        elif in_names_section and line.startswith("- "):
-            existing_lines.add(line)
-        elif line:
-            in_names_section = False
-    missing_lines: list[str] = []
-    for change in changes:
-        line = f"- {change.label}"
-        if line not in existing_lines:
-            missing_lines.append(line)
-            existing_lines.add(line)
-    if not missing_lines:
-        return changelog
-    names_changelog = _CLIENT_PACK_NAMES_CHANGELOG_HEADING + "\n" + "\n".join(missing_lines)
-    return f"{changelog}\n\n{names_changelog}" if changelog else names_changelog
 
 
 def normalise_client_pack_mod_snapshots(

@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StringConstraints,
     TypeAdapter,
     field_validator,
     model_validator,
@@ -29,6 +30,7 @@ from ._mod_models import (
     ModAction,
     ModDownloadBlockReason,
     ModMetadataOverrides,
+    ModPackPreview as ModPackPreview,
     ModPageLink,
     ModPlacement,
     ModReference,
@@ -36,7 +38,6 @@ from ._mod_models import (
     ModSourceStatus,
     ModType,
     factorio_mod_url,
-    normalise_client_pack_changelog,
 )
 from ._workshop_models import WorkshopIds, WorkshopReference
 
@@ -116,15 +117,16 @@ class ModRequest(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class NodeClientPackPublishRequest(BaseModel):
-    changelog: str = Field(min_length=1, max_length=CLIENT_PACK_CHANGELOG_MAX_LENGTH)
+DraftText = Annotated[
+    str, StringConstraints(strict=True, strip_whitespace=True, max_length=CLIENT_PACK_CHANGELOG_MAX_LENGTH),
+]
 
-    @field_validator("changelog", mode="before")
-    @classmethod
-    def validate_changelog(cls, value: object) -> str:
-        changelog = normalise_client_pack_changelog(value, required=True)
-        assert changelog is not None
-        return changelog
+
+class NodeClientPackPublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    changelog: DraftText
+    include_automatic: StrictBool = True
 
 
 class ModPublishRequest(ModRequest, NodeClientPackPublishRequest):

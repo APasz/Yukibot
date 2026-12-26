@@ -1,48 +1,15 @@
 from __future__ import annotations
 
-import asyncio
-from dataclasses import replace
 from functools import partial
 from typing import cast
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
-import pytest
 from nicegui.elements.checkbox import Checkbox
 
 from checks.mod_page_helpers import mod_entry, page_context
 from node_api.mod import NodeModMutationAction
 from web_dash.mod_browser import ModBrowser
-from web_dash.mod_client_pack import ClientPackPanel
 from web_dash.service import ModWebService
-
-
-@pytest.mark.parametrize("manual_changelog", ["", "Adjusted server settings."])
-def test_names_changes_can_be_published_without_a_manual_changelog(manual_changelog: str) -> None:
-    service = ModWebService()
-    notify = Mock()
-    ui = MagicMock(notify=notify)
-    page = page_context(ui)
-    automated_changelog = "Updated names lists:\n- Eko’s Familiar Foes · Zombies and animals"
-    page = replace(page, model=replace(
-        page.model,
-        client_pack_changelog=manual_changelog,
-        client_pack_automated_changelog=automated_changelog,
-    ))
-    panel = ClientPackPanel(page=page, services=service)
-    remote_json = AsyncMock(return_value={"message": "Published client pack."})
-    with (
-        patch.object(panel, "persist_client_pack_configuration", new_callable=AsyncMock),
-        patch.object(service, "_remote_node_link", return_value=Mock()),
-        patch.object(service, "_remote_json_async", new=remote_json),
-        patch.object(service._backend, "clear_client_pack_changelog_draft"),
-        patch.object(service, "_guarded_reload"),
-    ):
-        asyncio.run(panel._publish_client_pack_configuration())
-    remote_json.assert_awaited_once()
-    assert remote_json.call_args.kwargs["json_payload"] == {
-        "changelog": f"{manual_changelog}\n\n{automated_changelog}" if manual_changelog else automated_changelog,
-    }
-    notify.assert_called_once_with("Published client pack.", type="positive")
 
 
 def test_bulk_selection_batches_checkbox_events_and_preserves_page_order() -> None:

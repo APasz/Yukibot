@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import struct
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from time import perf_counter
@@ -39,18 +39,17 @@ from _mod_ops import (
 )
 from _security import Access_Control, Power_Level
 from apps._app import App, ConfigT
+from apps._client_pack_changelog import client_pack_changelog
 from apps._config import (
     ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
-    ClientPackNameChange,
     ClientPackPolicy,
     ModType,
-    append_client_pack_name_changes,
 )
 from apps._mod import Mod, RunningModClassificationError
-from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
+from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS, ModPackPreview
 from apps.minecraft import Minecraft
 from apps.minecraft.pack_export import (
     MinecraftPackExportError,
@@ -364,25 +363,13 @@ class NodeClientPackService:
                 snapshots.append(ClientPackModSnapshot(name=mod.name, friendly=mod.friendly, version=mod.version))
         return tuple(sorted(snapshots, key=lambda mod: mod.friendly.casefold()))
 
-    def automated_changelog(self, app: App[ConfigT]) -> str:
-        if not app.mod_capabilities.supports_client_pack:
-            return ""
+    def preview_changelog(self, app: App, update: NodeClientPackPublishRequest) -> ModPackPreview:
         try:
-            current = self.default_mod_snapshots(app)
-        except Exception as xcp:
-            self._log.warning("Client-pack automated changelog failed: app=%s error=%s", app.name, xcp)
-            return f"Automated client-pack changelog is unavailable: {xcp}"
-        mod_changelog = self._automated_changelog_text(
-            current=current,
-            published=app.cfg.client_pack_published_mods,
-            has_published_pack=app.cfg.client_pack_published_hash is not None,
-        )
-        name_changes: tuple[ClientPackNameChange, ...] = app.cfg.client_pack_name_changes
-        if not name_changes:
-            return mod_changelog
-        if mod_changelog == "No automated client-pack changes detected.":
-            mod_changelog = ""
-        return append_client_pack_name_changes(mod_changelog, name_changes)
+            current = self.default_mod_snapshots(app) if update.include_automatic else None
+        except (ClientPackValidationError, ModuleNotFoundError, NonDownloadableModError, OSError) as error:
+            self._log.warning("Client-pack changelog unavailable: app=%s error=%s", app.name, error)
+            return ModPackPreview(automation="unavailable", changelog=update.changelog)
+        return client_pack_changelog(app.cfg, current, update.changelog, include_automatic=update.include_automatic)
 
     async def _load_mods(self, app: App, reviewed: tuple[NodeModEntry, ...] | None) -> None:
         manager = app.has_mod_manager
@@ -572,6 +559,7 @@ class NodeClientPackService:
                 version = app.publish_client_pack(
                     content_hash,
                     changelog=update.changelog,
+                    include_automatic=update.include_automatic,
                     mods=snapshots,
                 )
             except ValueError as xcp:
@@ -1063,108 +1051,3 @@ class NodeClientPackService:
         server_compound = string_tag("name", server_name) + string_tag("ip", server_address) + b"\x00"
         servers_list = b"\x09" + tag_name("servers") + b"\x0a" + struct.pack(">i", 1) + server_compound
         return b"\x0a" + tag_name("") + servers_list + b"\x00"
-
-    @classmethod
-    def _automated_changelog_text(
-        cls,
-        *,
-        current: tuple[ClientPackModSnapshot, ...],
-        published: tuple[ClientPackModSnapshot, ...],
-        has_published_pack: bool,
-    ) -> str:
-        if not current and not published:
-            return "No automated client-pack changes detected."
-        current_by_name = {snapshot.name.casefold(): snapshot for snapshot in current}
-        published_by_name = {snapshot.name.casefold(): snapshot for snapshot in published}
-        matched_pairs: list[tuple[ClientPackModSnapshot, ClientPackModSnapshot]] = []
-        current_unmatched_keys = set(current_by_name)
-        published_unmatched_keys = set(published_by_name)
-        for key in sorted(current_unmatched_keys & published_unmatched_keys):
-            matched_pairs.append((published_by_name[key], current_by_name[key]))
-            current_unmatched_keys.remove(key)
-            published_unmatched_keys.remove(key)
-
-        current_unmatched = tuple(current_by_name[key] for key in current_unmatched_keys)
-        published_unmatched = tuple(published_by_name[key] for key in published_unmatched_keys)
-        current_by_friendly = cls._unique_by_friendly(current_unmatched)
-        published_by_friendly = cls._unique_by_friendly(published_unmatched)
-        for friendly_key in sorted(current_by_friendly.keys() & published_by_friendly.keys()):
-            before = published_by_friendly[friendly_key]
-            after = current_by_friendly[friendly_key]
-            matched_pairs.append((before, after))
-            current_unmatched_keys.remove(after.name.casefold())
-            published_unmatched_keys.remove(before.name.casefold())
-
-        added = tuple(
-            current_by_name[key]
-            for key in sorted(
-                current_unmatched_keys,
-                key=lambda item: current_by_name[item].friendly.casefold(),
-            )
-        )
-        removed = tuple(
-            published_by_name[key]
-            for key in sorted(
-                published_unmatched_keys,
-                key=lambda item: published_by_name[item].friendly.casefold(),
-            )
-        )
-        updated = tuple(
-            (before, after)
-            for before, after in sorted(matched_pairs, key=lambda item: item[1].friendly.casefold())
-            if before.version != after.version or before.name != after.name or before.friendly != after.friendly
-        )
-
-        lines: list[str] = []
-        if not published and not has_published_pack:
-            lines.append("Initial client pack contents:")
-            lines.extend(f"- {cls._snapshot_label(snapshot)}" for snapshot in current)
-            return "\n".join(lines)
-        if not published and has_published_pack:
-            lines.append("Published mod snapshot will be tracked after the next publish.")
-            lines.append("Current default client pack contents:")
-            lines.extend(f"- {cls._snapshot_label(snapshot)}" for snapshot in current)
-            return "\n".join(lines)
-        if added:
-            lines.append("Added mods:")
-            lines.extend(f"- {cls._snapshot_label(snapshot)}" for snapshot in added)
-        if removed:
-            if lines:
-                lines.append("")
-            lines.append("Removed mods:")
-            lines.extend(f"- {cls._snapshot_label(snapshot)}" for snapshot in removed)
-        if updated:
-            if lines:
-                lines.append("")
-            lines.append("Updated mods:")
-            lines.extend(f"- {cls._update_label(before, after)}" for before, after in updated)
-        return "\n".join(lines) if lines else "No automated client-pack changes detected."
-
-    @staticmethod
-    def _unique_by_friendly(
-        snapshots: Sequence[ClientPackModSnapshot],
-    ) -> dict[str, ClientPackModSnapshot]:
-        friendly_counts: dict[str, int] = {}
-        for snapshot in snapshots:
-            key = snapshot.friendly.casefold()
-            friendly_counts[key] = friendly_counts.get(key, 0) + 1
-        return {
-            snapshot.friendly.casefold(): snapshot
-            for snapshot in snapshots
-            if friendly_counts[snapshot.friendly.casefold()] == 1
-        }
-
-    @staticmethod
-    def _snapshot_label(snapshot: ClientPackModSnapshot) -> str:
-        return snapshot.friendly if snapshot.version is None else f"{snapshot.friendly} ({snapshot.version})"
-
-    @classmethod
-    def _update_label(cls, before: ClientPackModSnapshot, after: ClientPackModSnapshot) -> str:
-        changes: list[str] = []
-        if before.version != after.version:
-            changes.append(f"{before.version or 'unknown'} -> {after.version or 'unknown'}")
-        if before.name != after.name:
-            changes.append(f"file {before.name} -> {after.name}")
-        if before.friendly != after.friendly:
-            changes.append(f"name {before.friendly} -> {after.friendly}")
-        return cls._snapshot_label(after) if not changes else f"{after.friendly}: {'; '.join(changes)}"

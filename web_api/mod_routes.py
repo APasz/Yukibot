@@ -28,6 +28,7 @@ from apps._mod_workspace import (
     ModEdit,
     ModOutcome,
     ModPackEdit,
+    ModPackPreview,
     ModPackSaved,
     ModPublished,
     ModPublishRequest,
@@ -52,7 +53,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
-from .mod_models import ModListOptions, ModPackDetails, ModPanelFeed
+from .mod_models import ModListOptions, ModPackDetails, ModPackDraft, ModPackPublication, ModPanelFeed
 
 if TYPE_CHECKING:
     from web_dash.app_mods import ModWebModsMixin
@@ -173,19 +174,21 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
             level=Power_Level.admin,
         )
 
-    @router.post("/publish", operation_id="workspace_publish_client_pack", dependencies=write)
-    async def publish(request: Request, node_name: str, app_name: str, payload: ModPublishRequest) -> ModPublished:
+    @router.put("/pack/draft", operation_id="workspace_save_client_pack_draft", dependencies=write)
+    async def save_draft(request: Request, node_name: str, app_name: str, payload: ModPackDraft) -> ModPackDraft:
+        return await service().save_pack_draft(request, node_name, app_name, payload)
+
+    @router.post("/pack/preview", operation_id="workspace_preview_client_pack", dependencies=write)
+    async def preview_pack(request: Request, node_name: str, app_name: str, payload: ModPublishRequest) -> ModPackPreview:
         from _security import Power_Level
 
         return await service().mod_command(
-            request,
-            node_name,
-            app_name,
-            "publish",
-            ModPublished,
-            payload,
-            level=Power_Level.admin,
+            request, node_name, app_name, "pack/preview", ModPackPreview, payload, level=Power_Level.admin, read_only=True,
         )
+
+    @router.post("/publish", operation_id="workspace_publish_client_pack", dependencies=write)
+    async def publish(request: Request, node_name: str, app_name: str, payload: ModPackPublication) -> ModPublished:
+        return await service().publish_pack(request, node_name, app_name, payload)
 
     @router.post("/sources/{source}/refresh", operation_id="workspace_refresh_mod_source", dependencies=write)
     async def refresh(request: Request, node_name: str, app_name: str, source: ModSourceKind) -> ModRefreshed:

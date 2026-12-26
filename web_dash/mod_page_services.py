@@ -228,7 +228,6 @@ class ModBrowserServices(ModInteractionServices, ModDownloadServices, Protocol):
         start_selection: Callable[[], None] | None = ...,
         open_client_pack: Callable[[], None] | None = ...,
         open_modlist: Callable[[], None] | None = ...,
-        open_client_pack_config: Callable[[], None] | None = ...,
         upload_mod: Callable[[], object] | None = ...,
         show_search: bool = ...,
         search_query: str = ...,
@@ -303,9 +302,7 @@ class ModUploadServices(ModInteractionServices, ModRemoteServices, Protocol):
     ) -> int: ...
 
 
-class ClientPackServices(
-    ModInteractionServices, ModDownloadServices, ModRemoteServices, Protocol
-):
+class ClientPackServices(ModDownloadServices, Protocol):
     def _client_pack_format_options(self, app_scope: str | None) -> dict[str, str]: ...
 
     def _default_client_pack_format(self, app_scope: str | None) -> PackFormat: ...

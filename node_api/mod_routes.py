@@ -41,6 +41,7 @@ from apps._mod_workspace import (
     ModFeed,
     ModOutcome,
     ModPackEdit,
+    ModPackPreview,
     ModPackSaved,
     ModPublished,
     ModPublishRequest,
@@ -56,8 +57,6 @@ from node_auth import NodeApiScope
 
 from .downloads import NodeDownloadStore
 from .mod import (
-    NodeClientPackConfigUpdateRequest,
-    NodeClientPackPublishRequest,
     NodeDownloadRequest,
     NodeModMutationRequest,
     NodeModNotesUpdateRequest,
@@ -164,6 +163,11 @@ def register_mod_routes(
     async def _pack(app_name: str, request: Request, payload: ModPackEdit) -> ModPackSaved:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.configure_pack(app, actor, payload)
+
+    @nicegui_app.post(f"{mods_path}/pack/preview")
+    async def _preview_pack(app_name: str, request: Request, payload: ModPublishRequest) -> ModPackPreview:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
+        return await workspace.preview_pack(app, actor, payload)
 
     @nicegui_app.post(f"{mods_path}/publish")
     async def _publish(app_name: str, request: Request, payload: ModPublishRequest) -> ModPublished:
@@ -453,42 +457,3 @@ def register_mod_routes(
                 actor_user_id=actor_user_id,
             )
         return result.to_mapping()
-
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/client-pack-config")
-    async def _update_client_pack_config(
-        app_name: str,
-        payload: NodeClientPackConfigUpdateRequest,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API client-pack configuration request: node=%s app=%s",
-            auth.node_name,
-            app_name,
-        )
-        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            return await client_packs.update_config(
-                app=app,
-                update=payload,
-                actor_user_id=actor_user_id,
-            )
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/client-pack-config/publish")
-    async def _publish_client_pack_config(
-        app_name: str,
-        payload: NodeClientPackPublishRequest,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            return await client_packs.publish_config(
-                app=app,
-                update=payload,
-                actor_user_id=actor_user_id,
-            )

@@ -37,13 +37,12 @@ from apps._config import (
     ClientPackRelease,
     Mod_Config,
     RelayChannelSource,
-    append_client_pack_name_changes,
     mod_capabilities_for_scope,
     next_client_pack_version,
     normalise_app_version,
-    normalise_client_pack_changelog,
     normalise_client_pack_mod_snapshots,
 )
+from apps._client_pack_changelog import client_pack_changelog
 from apps._config_files import AppConfigFileRoot, ConfigFiles
 from apps._config_models import ConfigDocument
 from apps._console import ConsoleAction, ConsoleResponseSource
@@ -775,17 +774,15 @@ class App(Generic[ConfigT], ABC):
         *,
         changelog: str,
         mods: Collection[ClientPackModSnapshot] | None = None,
+        include_automatic: bool = True,
     ) -> str:
-        normalised_changelog = normalise_client_pack_changelog(
-            append_client_pack_name_changes(changelog.strip(), self.cfg.client_pack_name_changes), required=True,
-        )
-        assert normalised_changelog is not None
         published_mods = None if mods is None else normalise_client_pack_mod_snapshots(mods)
+        preview = client_pack_changelog(self.cfg, published_mods, changelog, include_automatic=include_automatic)
         releases = list(self.client_pack_releases)
         published_version = self.cfg.client_pack_published_version
         if published_version is None or self.cfg.client_pack_published_hash != content_hash:
             published_version = next_client_pack_version(published_version)
-        release = ClientPackRelease(version=published_version, changelog=normalised_changelog)
+        release = ClientPackRelease(version=published_version, changelog=preview.changelog)
         for index, existing_release in enumerate(releases):
             if existing_release.version == published_version:
                 releases[index] = release
@@ -796,7 +793,7 @@ class App(Generic[ConfigT], ABC):
         self.cfg.client_pack_current_hash = content_hash
         self.cfg.client_pack_published_version = published_version
         self.cfg.client_pack_published_hash = content_hash
-        self.cfg.client_pack_published_changelog = normalised_changelog
+        self.cfg.client_pack_published_changelog = release.changelog
         self.cfg.client_pack_releases = tuple(releases)
         if published_mods is not None:
             self.cfg.client_pack_published_mods = published_mods

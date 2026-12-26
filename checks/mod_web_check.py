@@ -182,8 +182,6 @@ from web_dash.backend import ModWebDashboardBackend
 from web_dash.constants import (
     _PORTAL_HEALTH_PATH,
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
-    _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-    _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
 )
 from web_dash.monitor_controls import (
     build_app_installer_settings,
@@ -9591,13 +9589,9 @@ class ModWebTests(unittest.TestCase):
                 self.labels: list[FakeLabel] = []
                 self.inputs: list[FakeInput] = []
                 self.textareas: list[FakeInput] = []
-                self.config_search_inputs: list[FakeInput] = []
                 self.buttons: list[FakeButton] = []
                 self.menu_items: list[FakeButton] = []
-                self.policy_select_labels: list[object] = []
-                self.policy_selects: list[FakeInput] = []
                 self.checkboxes: dict[str, FakeInput] = {}
-                self.group_inputs: list[FakeInput] = []
                 self.rows: list[FakeContainer] = []
                 self.dialogs: list[FakeDialog] = []
                 self.tooltips: list[str] = []
@@ -9672,10 +9666,6 @@ class ModWebTests(unittest.TestCase):
                 )
                 if control.placeholder == "Search mods":
                     self.inputs.append(control)
-                elif control.placeholder == "Search pack mods":
-                    self.config_search_inputs.append(control)
-                if args and args[0] == "Group ID":
-                    self.group_inputs.append(control)
                 return control
 
             def textarea(self, *args: object, **kwargs: object) -> FakeInput:
@@ -9807,8 +9797,6 @@ class ModWebTests(unittest.TestCase):
             },
             client_pack_content_dirty=True,
             client_pack_published_version="2026-07-03",
-            client_pack_next_version="2026-07-04",
-            client_pack_changelog="Shared draft notes.",
             client_pack_published_changelog=(
                 "Added client performance fixes.\nUpdated the default renderer."
             ),
@@ -9849,28 +9837,12 @@ class ModWebTests(unittest.TestCase):
                     content_text="autoJump:false\n",
                 ),
             ),
-            client_pack_automated_changelog="Added mods:\n- Alpha Fabric (1.0.0)",
         )
         user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
         ui = FakeUi()
         rendered_mod_names: list[str] = []
-        remote_json = AsyncMock(return_value={"changelog": "Persisted after Save."})
-        set_changelog_draft = Mock()
-        get_changelog_draft = Mock(side_effect=[None, "Fresh shared draft."])
-
         with (
             patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_json_async", new=remote_json),
-            patch.object(
-                service._backend,
-                "set_client_pack_changelog_draft",
-                new=set_changelog_draft,
-            ),
-            patch.object(
-                service._backend,
-                "client_pack_changelog_draft",
-                new=get_changelog_draft,
-            ),
             patch.object(
                 ModWebService,
                 "_render_mod_download_row",
@@ -9879,14 +9851,7 @@ class ModWebTests(unittest.TestCase):
         ):
             service._render_mods_section(ui=cast(ModWebUi, cast(object, ui)), model=model, user=user)
 
-            self.assertEqual(ui.config_search_inputs, [])
             self.assertNotIn("Include configured KubeJS scripts", ui.checkboxes)
-            configure_button = next(
-                item for item in ui.menu_items if item.text == "Configure <!>"
-            )
-            self.assertIsNotNone(configure_button.on_click)
-            assert configure_button.on_click is not None
-            configure_button.on_click()
             client_pack_button = next(button for button in ui.buttons if button.text == "Download Client Pack")
             self.assertIsNotNone(client_pack_button.on_click)
             assert client_pack_button.on_click is not None
@@ -9900,46 +9865,17 @@ class ModWebTests(unittest.TestCase):
                 [label.text for label in ui.labels],
             )
 
-            changelog_handler = ui.textareas[-2].handlers["change"]
-            changelog_handler(SimpleNamespace(value="Persisted after Save."))
-            ui.checkboxes["server_scripts/events.js"].value = False
-            save_button = next(button for button in ui.buttons if button.text == "Save")
-            self.assertTrue(save_button.enabled)
-            self.assertIsNotNone(save_button.on_click)
-            assert save_button.on_click is not None
-            asyncio.run(cast(Any, save_button.on_click()))
-            self.assertEqual(save_button.props_value, "remove:loading")
-            remote_json.assert_awaited_once()
-            payload = remote_json.await_args_list[0].kwargs["json_payload"]
-            self.assertIsNone(payload.get("changelog"))
-            self.assertEqual(
-                payload["kubejs_scripts"],
-                [
-                    {"relative_path": "server_scripts/events.js", "included": False},
-                    {"relative_path": "startup_scripts/registry.js", "included": False},
-                ],
-            )
-            self.assertEqual(
-                payload["metadata"],
-                {
-                    "name": "Example Pack",
-                    "description": "Example description",
-                    "filename_template": "{pack_name}-{version}",
-                    "include_servers_dat": True,
-                    "include_options_txt": True,
-                },
-            )
             self.assertTrue(ui.checkboxes["Include configured KubeJS scripts"].value)
             self.assertTrue(ui.checkboxes["Include servers.dat"].value)
             self.assertTrue(ui.checkboxes["Include options.txt"].value)
-            self.assertEqual(ui.tooltips.count("View servers.dat"), 2)
-            self.assertEqual(ui.tooltips.count("View options.txt"), 2)
+            self.assertEqual(ui.tooltips.count("View servers.dat"), 1)
+            self.assertEqual(ui.tooltips.count("View options.txt"), 1)
             view_buttons = [
                 button
                 for button in ui.buttons
                 if button.props_value is not None and "aria-label=View" in button.props_value
             ]
-            self.assertEqual(len(view_buttons), 4)
+            self.assertEqual(len(view_buttons), 2)
             self.assertIsNotNone(view_buttons[0].on_click)
             assert view_buttons[0].on_click is not None
             view_buttons[0].on_click()
@@ -9949,61 +9885,7 @@ class ModWebTests(unittest.TestCase):
                 "Minecraft servers.dat entry\nname=YokoServer\nip=play.example.test:25565\n",
             )
             ui.dialogs[-1].opened = False
-            set_changelog_draft.assert_called_once_with(
-                node_name="yuki",
-                app_name="minecraft_alpha",
-                changelog="Persisted after Save.",
-            )
-            changelog_handler(SimpleNamespace(value="Shared draft notes."))
-            remote_json.reset_mock()
-            publish_button = next(button for button in ui.buttons if button.text == "Publish")
-            self.assertTrue(publish_button.enabled)
-            self.assertIsNotNone(publish_button.on_click)
-            assert publish_button.on_click is not None
-            asyncio.run(cast(Any, publish_button.on_click()))
-            publish_calls = [
-                call_args
-                for call_args in remote_json.await_args_list
-                if call_args.kwargs["method"] == "POST"
-            ]
-            self.assertEqual(len(publish_calls), 1)
-            self.assertEqual(
-                publish_calls[0].kwargs.get("timeout", _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS),
-                (_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS, _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS),
-            )
-            self.assertEqual(
-                publish_calls[0].kwargs["json_payload"]["changelog"],
-                "Shared draft notes.\n\nAdded mods:\n- Alpha Fabric (1.0.0)",
-            )
-
             self.assertEqual([control.placeholder for control in ui.inputs], ["Search mods"])
-            self.assertEqual(
-                [control.placeholder for control in ui.config_search_inputs],
-                ["Search pack mods"],
-            )
-            self.assertEqual(ui.policy_select_labels, [None, None])
-            config_rows = [
-                row
-                for row in ui.rows
-                if row.class_value is not None and "mod-client-pack-config-option" in row.class_value
-            ]
-            config_layout_rows = [
-                row
-                for row in ui.rows
-                if row.class_value is not None and "mod-client-pack-config-layout" in row.class_value
-            ]
-            self.assertEqual(len(config_layout_rows), 1)
-            self.assertEqual(len(config_rows), 2)
-            ui.config_search_inputs[0].handlers["update:model-value"](SimpleNamespace(args="beta"))
-            self.assertEqual([row.visible for row in config_rows], [False, True])
-            ui.policy_selects[0].value = ClientPackPolicy.ALTERNATIVE.value
-            ui.policy_selects[0].handlers["update:model-value"](SimpleNamespace(args=None))
-            ui.group_inputs[0].handlers["update:model-value"](SimpleNamespace(args="renderer"))
-            self.assertIn("Default alternatives", [label.text for label in ui.labels])
-            ui.group_inputs[0].handlers["update:model-value"](SimpleNamespace(args="bad group"))
-            self.assertIn("mod-client-pack-config-invalid", ui.group_inputs[0].class_value or "")
-            ui.group_inputs[0].handlers["update:model-value"](SimpleNamespace(args="renderer_2"))
-            self.assertNotIn("mod-client-pack-config-invalid", ui.group_inputs[0].class_value or "")
             self.assertEqual(
                 ui.inputs[0].class_value,
                 "mod-config-search mod-settings-search mod-mods-toolbar-search",
@@ -10042,7 +9924,6 @@ class ModWebTests(unittest.TestCase):
                     "Select",
                     "Modlist",
                     "Upload",
-                    "Configure <!>",
                     "Delete",
                 ],
             )
@@ -10119,47 +10000,7 @@ class ModWebTests(unittest.TestCase):
             assert changes_button.on_click is not None
             changes_button.on_click()
             self.assertEqual(sum(dialog.opened for dialog in ui.dialogs), 1)
-            self.assertEqual(all_button_text.count("Save"), 1)
-            self.assertEqual(all_button_text.count("Publish"), 1)
-            self.assertEqual(
-                [control.placeholder for control in ui.textareas],
-                [None, "Describe client-pack changes in this release…", None, None],
-            )
-            self.assertEqual(
-                [control.value for control in ui.textareas],
-                [
-                    "Example description",
-                    "Shared draft notes.",
-                    "Added mods:\n- Alpha Fabric (1.0.0)",
-                    "Minecraft servers.dat entry\nname=YokoServer\nip=play.example.test:25565\n",
-                ],
-            )
-            self.assertIn("rows=2", ui.textareas[0].props_value or "")
-            self.assertIn("stack-label", ui.textareas[1].props_value or "")
-            self.assertIn("rows=3", ui.textareas[1].props_value or "")
-            self.assertNotIn("debounce=", ui.textareas[1].props_value or "")
-            self.assertIn("change", ui.textareas[1].handlers)
-            self.assertIn("readonly", ui.textareas[2].props_value or "")
-            self.assertIn("rows=6", ui.textareas[2].props_value or "")
             label_texts = [label.text for label in ui.labels]
-            self.assertIn("Mods", label_texts)
-            self.assertIn(
-                "Draft notes are shared when this configuration is saved.",
-                label_texts,
-            )
-            self.assertIn("Publish reasons", label_texts)
-            self.assertIn(
-                "Saved client-pack configuration changes are waiting to be published.",
-                label_texts,
-            )
-            self.assertIn("Added mods: Alpha Fabric (1.0.0)", label_texts)
-            configure_button = next(
-                item for item in ui.menu_items if item.text == "Configure <!>"
-            )
-            self.assertIsNotNone(configure_button.on_click)
-            assert configure_button.on_click is not None
-            configure_button.on_click()
-            self.assertIn("Fresh shared draft.", [control.value for control in ui.textareas])
             changelog_labels = [
                 label.text
                 for label in ui.labels
@@ -10177,7 +10018,6 @@ class ModWebTests(unittest.TestCase):
             ]
             self.assertEqual(release_version_labels[-2:], ["2026-07-03", "2026-07-02"])
             self.assertIn("2026-07-03", label_texts)
-            self.assertIn("2026-07-04", label_texts)
             self.assertLess(label_texts.index("Pack format"), label_texts.index("Optional mods"))
             self.assertLess(label_texts.index("Optional mods"), label_texts.index("Required"))
             self.assertEqual(label_texts.count("Required"), 1)
@@ -10281,7 +10121,6 @@ class ModWebTests(unittest.TestCase):
         fallback_ui = FakeUi()
         with (
             patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service._backend, "client_pack_changelog_draft", return_value=None),
             patch.object(ModWebService, "_render_mod_download_row", return_value=None),
         ):
             service._render_mods_section(
@@ -10289,12 +10128,6 @@ class ModWebTests(unittest.TestCase):
                 model=fallback_model,
                 user=user,
             )
-            configure_button = next(
-                item for item in fallback_ui.menu_items if item.text == "Configure <!>"
-            )
-            self.assertIsNotNone(configure_button.on_click)
-            assert configure_button.on_click is not None
-            configure_button.on_click()
             client_pack_button = next(
                 button for button in fallback_ui.buttons if button.text == "Download Client Pack"
             )

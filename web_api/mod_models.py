@@ -1,10 +1,11 @@
 """Portal-specific data for the Mods panel."""
 
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from apps._mod_workspace import ModFeed
+from apps._mod_workspace import DraftText, ModFeed, ModRequest, ReviewId
 
 
 class ModPanelFeed(ModFeed):
@@ -12,10 +13,28 @@ class ModPanelFeed(ModFeed):
     heartbeat_seconds: float = Field(gt=0)
 
 
+DraftRevision = ReviewId | Literal["legacy"]
+
+
+class ModPackDraft(BaseModel):
+    """A null revision denotes a missing draft, distinct from saved blank notes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    revision: DraftRevision | None
+    changelog: DraftText
+
+
+class ModPackPublication(ModRequest):
+    draft_revision: DraftRevision | None
+    include_automatic: StrictBool
+
+
 class ModPackDetails(BaseModel):
     releases: dict[str, str]
     file_previews: dict[str, str]
-    suggested_changelog: str
+    draft: ModPackDraft | None
+    changelog_limit: int
     has_scripts: bool
 
 

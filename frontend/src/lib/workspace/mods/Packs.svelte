@@ -8,6 +8,7 @@
   import { modsPath, type InstancePath } from '../api';
   import { sameFields, type Catalogue, type Row, type PackConfig } from './catalogue';
   import PackPolicy from './PackPolicy.svelte';
+  import { PackDraft } from './packDraft.svelte';
   import { result } from '../requests';
   import type { Run } from './requests';
 
@@ -53,7 +54,11 @@
   ] as const;
   let overrides = $state({ include_servers_dat: true, include_options_txt: true });
   let format = $state(capabilities.supports_launcher_formats ? 'mrpack' : 'generic_zip');
-  let changelog = $state('');
+  const draft = $derived(
+    reviewed.can_publish_pack && details.data?.draft
+      ? new PackDraft(path, revision, details.data.draft, details.data.changelog_limit)
+      : undefined,
+  );
   let filter = $state('');
   let metadata = $state(settings?.metadata ? { ...settings.metadata } : null);
   let scriptSettings = $state(settings?.kubejs_scripts?.map((item) => ({ ...item })));
@@ -104,31 +109,20 @@
     return term ? local.filter((row) => row.friendly.toLowerCase().includes(term)) : local;
   });
   function save() {
-    void run(
-      async () =>
-        result(
-          await api.PUT(`${modsPath}/pack`, {
-            params: { path },
-            body: {
-              revision,
-              mods: Object.fromEntries(changed),
-              metadata: metadataChanged ? metadata : undefined,
-              kubejs_scripts: scriptsChanged ? scriptSettings : undefined,
-            },
-          }),
-        ).message,
-    );
-  }
-  function publish() {
-    void run(
-      async () =>
-        result(
-          await api.POST(`${modsPath}/publish`, {
-            params: { path },
-            body: { revision, changelog },
-          }),
-        ).message,
-    );
+    void run(async () => {
+      await draft?.save();
+      return result(
+        await api.PUT(`${modsPath}/pack`, {
+          params: { path },
+          body: {
+            revision,
+            mods: Object.fromEntries(changed),
+            metadata: metadataChanged ? metadata : undefined,
+            kubejs_scripts: scriptsChanged ? scriptSettings : undefined,
+          },
+        }),
+      ).message;
+    });
   }
 </script>
 
@@ -260,24 +254,26 @@
               />
             </div>
           {/each}
-          <button class="primary" disabled={!dirty}><Icon name="save" />Save configuration</button>
+          <button class="primary" disabled={!dirty || draft?.tooLong}
+            ><Icon name="save" />{draft?.dirty
+              ? 'Save configuration and draft'
+              : 'Save configuration'}</button
+          >
         </form>
       {/if}
     </details>
   {/if}
-  {#if reviewed.can_publish_pack}
+  {#if draft}
+    {@const editor = draft}
     <details>
       <summary>Publish saved configuration</summary>
-      <label>Changelog<textarea rows="5" bind:value={changelog}></textarea></label>
+      <label>Changelog<textarea rows="5" bind:value={editor.text}></textarea></label>
       <div class="action-group">
-        {#if details.data?.suggested_changelog}
-          <button onclick={() => (changelog = details.data?.suggested_changelog ?? '')}
-            >Use suggested changes</button
-          >
-        {/if}
         {#if dirty}<p>Save configuration changes before publishing.</p>{/if}
-        <button disabled={dirty || !changelog.trim()} class="primary" onclick={publish}
-          >Publish pack</button
+        <button
+          disabled={dirty || editor.tooLong || !editor.notes}
+          class="primary"
+          onclick={() => run(() => editor.publish())}>Publish pack</button
         >
       </div>
     </details>

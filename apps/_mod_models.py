@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
 from string import Formatter
+from typing import Literal
 from urllib.parse import SplitResult, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from modmux.models import Provider
@@ -34,6 +35,13 @@ CLIENT_PACK_FILENAME_PLACEHOLDERS: tuple[str, ...] = (
     "minecraft_version",
     "format",
 )
+
+
+class ModPackPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    automation: Literal["available", "unchanged", "unavailable", "disabled"]
+    changelog: str
 
 
 def normalise_client_pack_changelog(raw: object, *, required: bool = False) -> str | None:

@@ -454,13 +454,27 @@ def test_publication_is_an_explicit_reviewed_action(workspace: tuple[FastAPI, Mo
         assert client.post(f"{MODS}/publish", json=publish).status_code == 403
 
 
-def test_legacy_pack_requests_validate_before_mutation(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
-    api, manager, _ = workspace
-    with TestClient(api) as client, patch.object(manager, "reload_mods") as reload:
-        path = f"{MODS}/client-pack-config"
-        assert client.put(path, json={"mods": [{"mod_name": "alpha.jar"}]}).status_code == 422
-        assert client.post(f"{path}/publish", json={"changelog": " "}).status_code == 422
-        reload.assert_not_called()
+def test_pack_preview_and_publication_share_a_reviewed_revision(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
+    api, manager, acl = workspace
+    with TestClient(api) as client:
+        revision = client.get(f"{MODS}/catalogue").json()["catalogue"]["revision"]
+        preview = f"{MODS}/pack/preview"
+        payload = {"revision": revision, "changelog": ""}
+        initial = client.post(preview, json=payload)
+        assert initial.status_code == 200
+        assert initial.json()["automation"] == "available"
+        notes = initial.json()["changelog"]
+        assert notes.startswith("Initial client pack contents:") and "alpha.jar" in notes
+        assert client.post(preview, json={**payload, "changelog": notes}).json() == initial.json()
+        assert client.post(f"{MODS}/publish", json=payload).status_code == 200
+        assert client.post(preview, json=payload).status_code == 412
+        payload["revision"] = client.get(f"{MODS}/catalogue").json()["catalogue"]["revision"]
+        assert client.post(preview, json=payload).json() == {"automation": "unchanged", "changelog": ""}
+        assert client.post(f"{MODS}/publish", json=payload).status_code == 400
+        (manager.folder / "late.jar").write_bytes(b"late arrival")
+        assert client.post(preview, json=payload).status_code == 412
+        acl.level_of.return_value = Power_Level.user
+        assert client.post(preview, json=payload).status_code == 403
 
 
 def test_failed_pack_save_restores_mod_file_and_review(
@@ -582,7 +596,7 @@ def test_visitor_mod_list_and_published_details() -> None:
     inventory = mod_list(mods=(mod_entry(name="alpha.jar"), mod_entry(name="beta.jar", enabled=False)))
 
     entry = replace(
-        ENTRY, client_pack_automated_changelog="Draft changes", client_pack_published_version="2026-07-03",
+        ENTRY, name="example", client_pack_published_version="2026-07-03",
         client_pack_content_dirty=False,
         client_pack_file_previews=(
             ClientPackFilePreview(path="overrides/options.txt", display_name="options.txt", content_text="settings"),
@@ -606,7 +620,7 @@ def test_visitor_mod_list_and_published_details() -> None:
         assert "alpha.jar" in response.json() and "beta.jar" not in response.json()
         assert "[2026-07-03]" in response.json()
         details = client.get(f"{BASE}/mods/pack")
-        assert details.status_code == 200 and details.json()["suggested_changelog"] == ""
+        assert details.status_code == 200 and details.json()["draft"] is None
         assert details.json()["file_previews"] == {"options.txt": "settings"}
         for unavailable in (
             replace(entry, client_pack_content_dirty=True),

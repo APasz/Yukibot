@@ -1945,7 +1945,6 @@ class ModWebAppPageMixin(
         start_selection: Callable[[], None] | None = None,
         open_client_pack: Callable[[], None] | None = None,
         open_modlist: Callable[[], None] | None = None,
-        open_client_pack_config: Callable[[], None] | None = None,
         upload_mod: Callable[[], object] | None = None,
         show_search: bool = False,
         search_query: str = "",
@@ -2082,11 +2081,9 @@ class ModWebAppPageMixin(
                     can_upload_mod
                     or start_selection is not None
                     or open_modlist is not None
-                    or open_client_pack_config is not None
                     or can_delete_mods
                 )
                 if has_menu_actions:
-                    configure_label = "Configure <!>" if model.client_pack_content_dirty else "Configure"
                     if menu_supported:
                         menu_button = (
                             ui.button("")
@@ -2110,10 +2107,6 @@ class ModWebAppPageMixin(
                                     ui.menu_item("Upload", on_click=upload_mod).classes(
                                         "mod-chat-entry-menu-item mod-toolbar-menu-item"
                                     )
-                                if open_client_pack_config is not None:
-                                    ui.menu_item(configure_label, on_click=open_client_pack_config).classes(
-                                        "mod-chat-entry-menu-item mod-toolbar-menu-item"
-                                    )
                                 if can_delete_mods:
                                     delete_control = cast(
                                         _ModWebEnableableControl,
@@ -2131,11 +2124,6 @@ class ModWebAppPageMixin(
                                 "mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill"
                             )
                             normal_action_buttons.append(upload_button)
-                        if open_client_pack_config is not None:
-                            configure_button = ui.button(configure_label, on_click=open_client_pack_config).classes(
-                                "mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill"
-                            )
-                            normal_action_buttons.append(configure_button)
                         if can_delete_mods:
                             delete_button = ui.button("Delete", on_click=delete_selected).classes(
                                 "mod-list-button danger mod-toolbar-button mod-toolbar-button-fill"

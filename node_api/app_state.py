@@ -427,13 +427,11 @@ class NodeAppEntry:
     supports_minecraft_recipes: StrictBool = False
     client_pack_content_dirty: StrictBool = False
     client_pack_published_version: NodeString | None = None
-    client_pack_next_version: NodeString | None = None
     client_pack_published_changelog: NodeString | None = None
     client_pack_releases: NodeRecords[NodeJsonModel[ClientPackRelease]] = ()
     client_pack_kubejs_scripts: NodeRecords[NodeJsonModel[ClientPackKubeJsScript]] = ()
     client_pack_metadata: NodeJsonModel[ClientPackMetadataConfig] | None = None
     client_pack_file_previews: NodeRecords[NodeMapping[ClientPackFilePreview]] = ()
-    client_pack_automated_changelog: Annotated[StrictStr, AfterValidator(str.strip)] = ""
     runtime_fault: NodeMapping[AppRuntimeFault] | None = None
     update_progress: NodeJsonModel[UpdateProgress] | None = None
     config_read_level: NodePowerLevel = _DEFAULT_REMOTE_CONFIG_READ_LEVEL

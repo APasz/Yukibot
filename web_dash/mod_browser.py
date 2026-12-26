@@ -11,7 +11,6 @@ from nicegui.elements.label import Label
 from nicegui.elements.table import Table
 from nicegui.events import TableSelectionEventArguments
 
-from _security import Power_Level
 from apps._config import ClientPackPolicy, ModDownloadBlockReason, ModPlacement, ModType
 from apps._mod_catalog import ModAction, ModSourceKind
 from node_api.mod import (
@@ -887,14 +886,6 @@ class ModBrowser:
                     if self.client_pack.supports_client_pack
                     else None,
                     open_modlist=self.open_modlist,
-                    open_client_pack_config=(
-                        self.client_pack.open_client_pack_configuration
-                        if self.client_pack.supports_client_pack
-                        and self.services._user_has_level(
-                            self.page.user, Power_Level.admin
-                        )
-                        else None
-                    ),
                     delete_selected=self.open_delete_dialog,
                     upload_mod=upload_picker_action,
                     show_search=self.show_search,

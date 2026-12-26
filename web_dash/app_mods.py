@@ -13,28 +13,33 @@ from pydantic import BaseModel
 from _async_utils import run_blocking
 from _security import Power_Level
 from apps._launcher_models import MetadataPath
-from apps._mod_models import ModPlacement, mod_capabilities_for_scope
+from apps._mod_models import CLIENT_PACK_CHANGELOG_MAX_LENGTH, ModPlacement, mod_capabilities_for_scope
 from apps._mod_workspace import (
     ModFeed,
+    ModPublished,
+    ModPublishRequest,
     ModSelection,
     ModUploadResult,
     NodeModUploadPreview,
 )
 from mod_web_auth import ModWebUser
+from node_api.app_state import NodeAppEntry
 from node_api.mod import NodeModMutationAction, required_mod_mutation_level
 from node_auth import NodeApiScope
-from web_api.mod_models import ModListOptions, ModPackDetails, ModPanelFeed
+from web_api.mod_models import ModListOptions, ModPackDetails, ModPackDraft, ModPackPublication, ModPanelFeed
 
 from .app_properties import node_request
 from .constants import (
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
+    log,
 )
 from .types import ModWebNodeLink
 from .workspace import ModWebWorkspaceMixin
 
 _CATALOGUE_POLL_SECONDS = 5.0
 _PROGRESS_POLL_SECONDS = 1.0
+_DRAFT_CONFLICT = "The shared draft changed. Reload it before saving or publishing."
 
 
 def _path(app_name: str, suffix: str) -> str:
@@ -77,20 +82,66 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         user, node = await self.workspace_access(request, node_name)
         return await self._mod_feed(node, app_name, user, known)
 
-    async def mod_pack_details(self, request: Request, node_name: str, app_name: str) -> ModPackDetails:
-        user, node = await self.workspace_access(request, node_name)
+    async def _pack_entry(
+        self, node: ModWebNodeLink, app_name: str, user: ModWebUser, *, properties_only: bool = False,
+    ) -> NodeAppEntry:
         with node_request():
-            entry = await self._remote_app_entry_async(node, app_name, user)
+            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=properties_only)
+        if entry.name.casefold() != app_name.casefold():
+            raise HTTPException(502, "The node returned a different client-pack instance.")
         if not mod_capabilities_for_scope(entry.scope).supports_client_pack:
             raise HTTPException(404, "This instance does not support client packs.")
+        return entry
+
+    async def mod_pack_details(self, request: Request, node_name: str, app_name: str) -> ModPackDetails:
+        user, node = await self.workspace_access(request, node_name)
+        entry = await self._pack_entry(node, app_name, user)
+        draft = None
+        if self._user_level(user) >= Power_Level.admin:
+            draft = await run_blocking(self._backend.client_pack_drafts.get, node.node_name, entry.name)
         return ModPackDetails(
             releases={release.version: release.changelog for release in entry.client_pack_releases},
             file_previews={preview.display_name: preview.content_text for preview in entry.client_pack_file_previews}
             if entry.client_pack_published_version and not entry.client_pack_content_dirty
             else {},
-            suggested_changelog=entry.client_pack_automated_changelog if self._user_level(user) >= Power_Level.admin else "",
+            draft=draft,
+            changelog_limit=CLIENT_PACK_CHANGELOG_MAX_LENGTH,
             has_scripts=any(script.included for script in entry.client_pack_kubejs_scripts),
         )
+
+    async def save_pack_draft(
+        self, request: Request, node_name: str, app_name: str, draft: ModPackDraft,
+    ) -> ModPackDraft:
+        user, node = await self.workspace_access(request, node_name, level=Power_Level.admin)
+        entry = await self._pack_entry(node, app_name, user, properties_only=True)
+        saved = await run_blocking(self._backend.client_pack_drafts.save, node.node_name, entry.name, draft)
+        if saved is None:
+            raise HTTPException(409, _DRAFT_CONFLICT)
+        return saved
+
+    async def publish_pack(
+        self, request: Request, node_name: str, app_name: str, publication: ModPackPublication,
+    ) -> ModPublished:
+        user, node = await self.workspace_access(request, node_name, level=Power_Level.admin)
+        drafts = self._backend.client_pack_drafts
+        draft = await run_blocking(drafts.get, node.node_name, app_name)
+        if draft.revision != publication.draft_revision:
+            raise HTTPException(409, _DRAFT_CONFLICT)
+        payload = ModPublishRequest(
+            revision=publication.revision, changelog=draft.changelog, include_automatic=publication.include_automatic,
+        )
+        result = await self._node_mod_command(user, node, app_name, "publish", ModPublished, payload)
+        if draft.revision is not None:
+            try:
+                cleared = await run_blocking(drafts.clear, node.node_name, app_name, draft.revision)
+            except Exception:
+                # The node has committed the release. Retrying publication would be misleading.
+                log.exception("Failed to clear published draft: node=%s app=%s", node.node_name, app_name)
+                result.message += " Could not clear the shared draft."
+            else:
+                if not cleared:
+                    result.message += " The shared draft changed during publication and was kept."
+        return result
 
     async def mod_list_text(
         self, request: Request, node_name: str, app_name: str, options: ModListOptions
@@ -173,6 +224,12 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         read_only: bool = False,
     ) -> T:
         user, node = await self.workspace_access(request, node_name, level=level)
+        return await self._node_mod_command(user, node, app_name, suffix, result, payload, method=method, read_only=read_only)
+
+    async def _node_mod_command[T: BaseModel](
+        self, user: ModWebUser, node: ModWebNodeLink, app_name: str, suffix: str, result: type[T],
+        payload: BaseModel | None, *, method: Literal["POST", "PUT"] = "POST", read_only: bool = False,
+    ) -> T:
         with node_request():
             data = await self._remote_json_async(
                 node=node,

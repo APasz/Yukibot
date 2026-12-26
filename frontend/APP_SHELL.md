@@ -253,10 +253,19 @@ The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/
 - Send files as repeated multipart `upload` fields. A failed installation rolls back the whole upload. For supported bundles, use `?inspect=true` and apply or discard the preview on the same node. Replacements must be explicit. If a 7D2D upload and an installed folder have different game IDs, remove the old mod first.
 - Resume an archive with the original selection and revision, `Range` and the original ETag in `If-Range`. The original owner can finish a retained download after a mod is blocked, provided they still have download access.
 - Use `GET /list` for formatted mod lists and `GET /pack` for release notes and published file previews.
-- The table shows effective pack eligibility. Properties retains each saved policy even while a mod is disabled. Use `can_change_pack_inclusion` to gate inclusion changes. Save client-pack settings with `PUT /pack`. Publish the reviewed revision with a changelog using `POST /publish`. Visitors can download raw mods and published client packs. Server and admin packs require sudo. Downloading never publishes.
+- The table shows effective pack eligibility. Properties retains each saved policy even while a mod is disabled. Use `can_change_pack_inclusion` to gate inclusion changes. Save client-pack settings with `PUT /pack`. Visitors can download raw mods and published client packs. Server and admin packs require sudo. Downloading never publishes.
 - Publication covers every eligible mod, including optional files, alternative groups and their default selections. Republish existing packs with choices once after the upgrade. The publisher controls whether Minecraft packs may include `options.txt` and `servers.dat`. Players can omit either file. Files the publisher excludes stay out of downloads and previews.
 
 The first local scan assigns IDs to existing JSONL records. An external rename preserves an installation only when a stored game ID matches exactly one old and one new entry in that scan. Operator names, descriptions, classification and links are shared within the game on one node. Stop every instance using the mod before changing its type or download block. Notes, placement and client-pack choices stay with each installation.
+
+### Client pack changelogs
+
+Admins share one manual draft per node and instance. Portal stores it under the existing session cache in `client_pack_drafts`. Draft edits do not change the pack or its catalogue revision.
+
+- `GET /pack` returns the draft to admins only. A null draft revision means no saved notes. Saving an empty draft creates a revision.
+- `PUT /pack/draft` accepts the last draft revision and the manual changelog. Keep the returned revision for the next save or publish. A stale draft returns HTTP 409.
+- `POST /pack/preview` takes the catalogue revision, manual changelog and `include_automatic`. The node compares the default selection with the last published snapshot and merges changed name lists. Disabled, unchanged and unavailable states stay separate from the text.
+- `POST /publish` takes the catalogue revision, draft revision and `include_automatic`. Portal reads the reviewed draft. The node recomputes the notes from the publication snapshots and requires a non-empty result within `changelog_limit`. Only a successful publication clears the matching draft. A later edit survives.
 
 ### Garry's Mod Workshop
 

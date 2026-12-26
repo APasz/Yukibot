@@ -1715,6 +1715,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/pack/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Draft */
+        put: operations["workspace_save_client_pack_draft"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/pack/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Pack */
+        post: operations["workspace_preview_client_pack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/publish": {
         parameters: {
             query?: never;
@@ -5118,10 +5152,21 @@ export interface components {
             file_previews: {
                 [key: string]: string;
             };
-            /** Suggested Changelog */
-            suggested_changelog: string;
+            draft: components["schemas"]["ModPackDraft"] | null;
+            /** Changelog Limit */
+            changelog_limit: number;
             /** Has Scripts */
             has_scripts: boolean;
+        };
+        /**
+         * ModPackDraft
+         * @description A null revision denotes a missing draft, distinct from saved blank notes.
+         */
+        ModPackDraft: {
+            /** Revision */
+            revision: string | "legacy" | null;
+            /** Changelog */
+            changelog: string;
         };
         /** ModPackEdit */
         ModPackEdit: {
@@ -5134,6 +5179,25 @@ export interface components {
             mods: {
                 [key: string]: components["schemas"]["ClientPackConfig"];
             };
+        };
+        /** ModPackPreview */
+        ModPackPreview: {
+            /**
+             * Automation
+             * @enum {string}
+             */
+            automation: "available" | "unchanged" | "unavailable" | "disabled";
+            /** Changelog */
+            changelog: string;
+        };
+        /** ModPackPublication */
+        ModPackPublication: {
+            /** Revision */
+            revision: string;
+            /** Draft Revision */
+            draft_revision: string | "legacy" | null;
+            /** Include Automatic */
+            include_automatic: boolean;
         };
         /** ModPackSaved */
         ModPackSaved: {
@@ -5258,6 +5322,11 @@ export interface components {
         ModPublishRequest: {
             /** Changelog */
             changelog: string;
+            /**
+             * Include Automatic
+             * @default true
+             */
+            include_automatic: boolean;
             /** Revision */
             revision: string;
         };
@@ -12087,7 +12156,43 @@ export interface operations {
             };
         };
     };
-    workspace_publish_client_pack: {
+    workspace_save_client_pack_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModPackDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackDraft"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_preview_client_pack: {
         parameters: {
             query?: never;
             header?: never;
@@ -12100,6 +12205,42 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ModPublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_publish_client_pack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModPackPublication"];
             };
         };
         responses: {

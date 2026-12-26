@@ -51,6 +51,7 @@ from apps._mod_workspace import (
     ModNotesEdit,
     ModOutcome,
     ModPackEdit,
+    ModPackPreview,
     ModPackSaved,
     ModPackSettings,
     ModProgress,
@@ -218,6 +219,7 @@ def _revision(app: App, inventory: TimedModInventory, level: Power_Level, runnin
         cfg.client_pack_published_hash,
         cfg.client_pack_published_version,
         cfg.client_pack_published_changelog,
+        tuple((mod.name, mod.friendly, mod.version) for mod in cfg.client_pack_published_mods),
         cfg.client_pack_name_changes,
         NodeClientPackService.publication_context(app),
         cfg.join_direct_ip_address or cfg.join_address,
@@ -328,6 +330,12 @@ class NodeModWorkspace:
                 raise HTTPException(422, "Invalid client-pack settings.") from error
             result = await self.packs.update_config(app=app, update=update, actor_user_id=actor, reviewed=entries)
             return ModPackSaved.model_validate(result)
+
+    async def preview_pack(self, app: App, actor: int, payload: ModPublishRequest) -> ModPackPreview:
+        async with self.service.scope_lock(app):
+            await self._pack_inventory(app, actor, payload.revision)
+            async with self.packs._client_pack_lock(app.name):
+                return await run_blocking(self.packs.preview_changelog, app, payload)
 
     async def publish(self, app: App, actor: int, payload: ModPublishRequest) -> ModPublished:
         async with self.service.scope_lock(app):

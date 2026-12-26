@@ -72,7 +72,7 @@ class ModWebDashboardBackend:
             if session_cache_directory is None
             else session_cache_directory / "client_pack_drafts"
         )
-        self._client_pack_drafts = client_pack_drafts or ClientPackDraftStore(
+        self.client_pack_drafts = client_pack_drafts or ClientPackDraftStore(
             draft_cache_directory
         )
         self._user_settings = user_settings or ModWebUserSettingsStore()
@@ -164,26 +164,7 @@ class ModWebDashboardBackend:
     def begin_shutdown(self) -> None:
         self._node_api.begin_shutdown()
         self._auth.close()
-        self._client_pack_drafts.close()
-
-    def client_pack_changelog_draft(self, *, node_name: str, app_name: str) -> str | None:
-        return self._client_pack_drafts.get(node_name=node_name, app_name=app_name)
-
-    def set_client_pack_changelog_draft(
-        self,
-        *,
-        node_name: str,
-        app_name: str,
-        changelog: str,
-    ) -> None:
-        self._client_pack_drafts.set(
-            node_name=node_name,
-            app_name=app_name,
-            changelog=changelog,
-        )
-
-    def clear_client_pack_changelog_draft(self, *, node_name: str, app_name: str) -> None:
-        self._client_pack_drafts.clear(node_name=node_name, app_name=app_name)
+        self.client_pack_drafts.close()
 
     def resolve_app(self, app_name: str) -> ManagedApp:
         if self._manager is None:

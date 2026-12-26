@@ -329,7 +329,6 @@ def test_loading_mods_after_names_refreshes_the_client_pack_state(is_current: bo
     )
     current_entry = replace(
         entry, client_pack_content_dirty=True, client_pack_published_version="2026-07-03",
-        client_pack_next_version="2026-07-04", client_pack_automated_changelog="Updated names lists:\n- Eko names",
     )
     with (
         patch.object(service, "_remote_mod_list_async", new=AsyncMock(return_value=model.mods)) as load_mods,
@@ -340,8 +339,6 @@ def test_loading_mods_after_names_refreshes_the_client_pack_state(is_current: bo
             user=context.user,
         ))
     assert loaded.client_pack_content_dirty
-    assert loaded.client_pack_automated_changelog == current_entry.client_pack_automated_changelog
-    assert loaded.client_pack_next_version == current_entry.client_pack_next_version
     assert loaded.name_groups is groups
     load_mods.assert_awaited_once_with(node, model.app_name, context.user)
     load_entry.assert_awaited_once_with(node, model.app_name, context.user)

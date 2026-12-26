@@ -5312,6 +5312,128 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/pack/draft": {
+      "put": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Save Draft",
+        "operationId": "workspace_save_client_pack_draft",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModPackDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/pack/preview": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Preview Pack",
+        "operationId": "workspace_preview_client_pack",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModPublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/publish": {
       "post": {
         "tags": [
@@ -5344,7 +5466,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ModPublishRequest"
+                "$ref": "#/components/schemas/ModPackPublication"
               }
             }
           }
@@ -16113,9 +16235,19 @@
             "type": "object",
             "title": "File Previews"
           },
-          "suggested_changelog": {
-            "type": "string",
-            "title": "Suggested Changelog"
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModPackDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changelog_limit": {
+            "type": "integer",
+            "title": "Changelog Limit"
           },
           "has_scripts": {
             "type": "boolean",
@@ -16126,10 +16258,44 @@
         "required": [
           "releases",
           "file_previews",
-          "suggested_changelog",
+          "draft",
+          "changelog_limit",
           "has_scripts"
         ],
         "title": "ModPackDetails"
+      },
+      "ModPackDraft": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "string",
+                "const": "legacy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "changelog": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Changelog"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "changelog"
+        ],
+        "title": "ModPackDraft",
+        "description": "A null revision denotes a missing draft, distinct from saved blank notes."
       },
       "ModPackEdit": {
         "properties": {
@@ -16180,6 +16346,68 @@
           "mods"
         ],
         "title": "ModPackEdit"
+      },
+      "ModPackPreview": {
+        "properties": {
+          "automation": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unchanged",
+              "unavailable",
+              "disabled"
+            ],
+            "title": "Automation"
+          },
+          "changelog": {
+            "type": "string",
+            "title": "Changelog"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "automation",
+          "changelog"
+        ],
+        "title": "ModPackPreview"
+      },
+      "ModPackPublication": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "draft_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "string",
+                "const": "legacy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Revision"
+          },
+          "include_automatic": {
+            "type": "boolean",
+            "title": "Include Automatic"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "draft_revision",
+          "include_automatic"
+        ],
+        "title": "ModPackPublication"
       },
       "ModPackSaved": {
         "properties": {
@@ -16567,8 +16795,12 @@
           "changelog": {
             "type": "string",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Changelog"
+          },
+          "include_automatic": {
+            "type": "boolean",
+            "title": "Include Automatic",
+            "default": true
           },
           "revision": {
             "type": "string",

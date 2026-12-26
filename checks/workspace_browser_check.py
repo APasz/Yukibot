@@ -52,7 +52,7 @@ def workspace_preview(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
         _, port = cast(tuple[str, int], listener.getsockname())
     url = f"http://127.0.0.1:{port}"
     log_path = tmp_path_factory.mktemp("workspace-preview") / "server.log"
-    env = {**os.environ, "BOT_PROFILE": "yuki"}
+    env = {**os.environ, "BOT_PROFILE": "yuki", "MOD_WEB_SESSION_CACHE_DIR": str(log_path.parent / "sessions")}
     env.pop("PYTEST_CURRENT_TEST", None)
     with log_path.open("w") as log:
         process = subprocess.Popen(

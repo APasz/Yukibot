@@ -367,39 +367,12 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-client-pack-checkbox .q-checkbox__inner--truthy", css)
         self.assertIn(".mod-client-pack-select", css)
         self.assertIn(".mod-client-pack-select .q-field__native", css)
-        self.assertIn(".mod-client-pack-config-layout", css)
-        self.assertIn(".mod-client-pack-config-column", css)
-        self.assertIn(".mod-client-pack-changelog textarea", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-client-pack-release-section \{.*?gap: 0\.65rem;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-client-pack-changelog-block \{.*?gap: 0\.4rem;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-client-pack-changelog-hint \{.*?margin-top: 0;",
-        )
-        self.assertIn(".mod-client-pack-publish-reasons", css)
-        self.assertIn(".mod-client-pack-publish-reason", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-client-pack-changelog textarea.*?color: var\(--mod-text\) !important;",
-        )
         self.assertNotIn("padding-top: 1.8rem !important;", css)
         self.assertIn(".mod-client-pack-changelog-content", css)
         self.assertRegex(
             css,
             r"(?s)\.mod-client-pack-changelog-content \{.*?white-space: pre-wrap;",
         )
-        self.assertIn(".mod-client-pack-config-search", css)
-        self.assertIn(".mod-client-pack-config-option", css)
-        self.assertIn(".mod-client-pack-config-control", css)
-        self.assertIn(".mod-client-pack-config-group", css)
-        self.assertIn(".mod-client-pack-config-policy", css)
-        self.assertIn(".mod-client-pack-config-invalid .q-field__control", css)
         self.assertIn(".mod-toolbar-button-fill", css)
         self.assertIn(".mod-setting-control-surface", css)
         self.assertIn(".mod-setting-field-secondary", css)

@@ -483,14 +483,11 @@ class ModWebBasePageModel:
     supports_chat: bool = field(default=False, kw_only=True)
     client_pack_content_dirty: bool = field(default=False, kw_only=True)
     client_pack_published_version: str | None = field(default=None, kw_only=True)
-    client_pack_next_version: str | None = field(default=None, kw_only=True)
-    client_pack_changelog: str | None = field(default=None, kw_only=True)
     client_pack_published_changelog: str | None = field(default=None, kw_only=True)
     client_pack_releases: tuple[ClientPackRelease, ...] = field(default=(), kw_only=True)
     client_pack_kubejs_scripts: tuple[ClientPackKubeJsScript, ...] = field(default=(), kw_only=True)
     client_pack_metadata: ClientPackMetadataConfig | None = field(default=None, kw_only=True)
     client_pack_file_previews: tuple[ClientPackFilePreview, ...] = field(default=(), kw_only=True)
-    client_pack_automated_changelog: str = field(default="", kw_only=True)
     chat_url: str | None = field(default=None, kw_only=True)
     resource_points: NodeAppResourcePointSummary | None = field(default=None, kw_only=True)
     join_address: str | None = field(default=None, kw_only=True)
@@ -516,13 +513,11 @@ class ModWebPageModel(ModWebBasePageModel):
             self,
             client_pack_content_dirty=entry.client_pack_content_dirty,
             client_pack_published_version=entry.client_pack_published_version,
-            client_pack_next_version=entry.client_pack_next_version,
             client_pack_published_changelog=entry.client_pack_published_changelog,
             client_pack_releases=entry.client_pack_releases,
             client_pack_kubejs_scripts=entry.client_pack_kubejs_scripts,
             client_pack_metadata=entry.client_pack_metadata,
             client_pack_file_previews=entry.client_pack_file_previews,
-            client_pack_automated_changelog=entry.client_pack_automated_changelog,
         )
 
 

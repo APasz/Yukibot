@@ -41,6 +41,7 @@ from apps._app import (
     AppVersionSource,
     ChatRelaySupport,
 )
+from apps._client_pack_changelog import client_pack_changelog
 from apps._config import (
     CLIENT_PACK_CHANGELOG_MAX_LENGTH,
     App_Config,
@@ -3025,27 +3026,19 @@ class NodeApiTests(unittest.TestCase):
             metadata.model_dump(mode="json"),
         )
 
-    def test_node_app_entry_round_trips_client_pack_automated_changelog(self) -> None:
-        entry = NodeAppEntry.from_mapping(
-            {
-                "name": "minecraft_alpha",
-                "friendly": "Minecraft Alpha",
-                "node": "erin",
-                "supports_mods": True,
-                "client_pack_automated_changelog": "Added mods:\n- Sodium (0.5.11)",
-            }
-        )
-
-        self.assertEqual(entry.client_pack_automated_changelog, "Added mods:\n- Sodium (0.5.11)")
-        self.assertEqual(
-            entry.to_mapping()["client_pack_automated_changelog"],
-            "Added mods:\n- Sodium (0.5.11)",
-        )
+    @staticmethod
+    def _mod_changes(
+        *, current: tuple[ClientPackModSnapshot, ...], published: tuple[ClientPackModSnapshot, ...],
+    ) -> str:
+        cfg = _app_config()
+        cfg.client_pack_published_hash = "a" * 64
+        cfg.client_pack_published_mods = published
+        return client_pack_changelog(cfg, current, "", include_automatic=True).changelog
 
     def test_client_pack_automated_changelog_reports_added_removed_and_updated_mods(
         self,
     ) -> None:
-        text = NodeClientPackService._automated_changelog_text(
+        text = self._mod_changes(
             current=(
                 ClientPackModSnapshot(name="alpha.jar", friendly="Alpha", version="2.0.0"),
                 ClientPackModSnapshot(name="gamma.jar", friendly="Gamma", version=None),
@@ -3054,7 +3047,6 @@ class NodeApiTests(unittest.TestCase):
                 ClientPackModSnapshot(name="alpha.jar", friendly="Alpha", version="1.0.0"),
                 ClientPackModSnapshot(name="beta.jar", friendly="Beta", version="1.0.0"),
             ),
-            has_published_pack=True,
         )
 
         self.assertEqual(
@@ -3103,13 +3095,12 @@ class NodeApiTests(unittest.TestCase):
 
             current = service._client_packs.default_mod_snapshots(app)
 
-        text = NodeClientPackService._automated_changelog_text(
+        text = self._mod_changes(
             current=current,
             published=(
                 ClientPackModSnapshot(name="enabled.jar", friendly="Enabled Mod", version="1.0.0"),
                 ClientPackModSnapshot(name="disabled.jar", friendly="Disabled Mod", version="1.0.0"),
             ),
-            has_published_pack=True,
         )
 
         self.assertEqual(
@@ -3121,7 +3112,7 @@ class NodeApiTests(unittest.TestCase):
     def test_client_pack_automated_changelog_matches_versioned_filename_changes_by_friendly_name(
         self,
     ) -> None:
-        text = NodeClientPackService._automated_changelog_text(
+        text = self._mod_changes(
             current=(
                 ClientPackModSnapshot(name="alpha-2.0.0.jar", friendly="Alpha", version="2.0.0"),
                 ClientPackModSnapshot(name="gamma.jar", friendly="Gamma", version=None),
@@ -3130,7 +3121,6 @@ class NodeApiTests(unittest.TestCase):
                 ClientPackModSnapshot(name="alpha-1.0.0.jar", friendly="Alpha", version="1.0.0"),
                 ClientPackModSnapshot(name="beta.jar", friendly="Beta", version="1.0.0"),
             ),
-            has_published_pack=True,
         )
 
         self.assertEqual(
@@ -5216,10 +5206,11 @@ class NodeApiTests(unittest.TestCase):
             self.assertTrue(app.cfg.client_pack_content_dirty)
             self.assertEqual(app.cfg.client_pack_name_changes[0].original_revision, group.revision)
             with patch.object(service._client_packs, "default_mod_snapshots", return_value=(snapshot,)):
-                changelog = service._client_packs.automated_changelog(app)
+                update = NodeClientPackPublishRequest(changelog="")
+                changelog = service._client_packs.preview_changelog(app, update).changelog
                 self.assertEqual(changelog, f"Updated names lists:\n- {saved.label}")
                 app.publish_client_pack("b" * 64, changelog=changelog, mods=(snapshot,))
-                self.assertEqual(service._client_packs.automated_changelog(app), "No automated client-pack changes detected.")
+                self.assertEqual(service._client_packs.preview_changelog(app, update).automation, "unchanged")
             self.assertEqual(app.cfg.client_pack_published_changelog, changelog)
             self.assertEqual(app.instance_config_overrides["client_pack_name_changes"], [])
 
@@ -5248,7 +5239,7 @@ class NodeApiTests(unittest.TestCase):
         service = NodeApiService()._client_packs
         with patch.object(service, "default_mod_snapshots", return_value=()):
             self.assertEqual(
-                service.automated_changelog(app),
+                service.preview_changelog(app, NodeClientPackPublishRequest(changelog="")).changelog,
                 f"Updated names lists:\n- {second.label}\n- {first.label}",
             )
         app.record_client_pack_name_change(first.model_copy(update={"revision": "a" * 64}), previous_revision="c" * 64)
@@ -5292,13 +5283,13 @@ class NodeApiTests(unittest.TestCase):
         service = NodeApiService()._client_packs
         with patch.object(service, "default_mod_snapshots", return_value=(snapshot,)):
             self.assertEqual(
-                service.automated_changelog(app),
+                service.preview_changelog(app, NodeClientPackPublishRequest(changelog="")).changelog,
                 "Initial client pack contents:\n- Alpha (2.0)\n\nUpdated names lists:\n- Eko names",
             )
             app.cfg.client_pack_published_hash = "a" * 64
             app.cfg.client_pack_published_mods = (snapshot.model_copy(update={"version": "1.0"}),)
             self.assertEqual(
-                service.automated_changelog(app),
+                service.preview_changelog(app, NodeClientPackPublishRequest(changelog="")).changelog,
                 "Updated mods:\n- Alpha: 1.0 -> 2.0\n\nUpdated names lists:\n- Eko names",
             )
 
@@ -5418,8 +5409,10 @@ class NodeApiTests(unittest.TestCase):
         self.assertIsNone(app.cfg.client_pack_published_hash)
 
     def test_publish_client_pack_requires_changelog(self) -> None:
+        app = _build_app(Mock())
         with self.assertRaisesRegex(ValueError, "requires a changelog"):
-            NodeClientPackPublishRequest(changelog="   ")
+            app.publish_client_pack("a" * 64, changelog="   ", mods=())
+        self.assertIsNone(app.cfg.client_pack_published_version)
 
     def test_publish_client_pack_config_while_running_saves_default_pack_without_downloading(
         self,
@@ -5460,11 +5453,9 @@ class NodeApiTests(unittest.TestCase):
         perm_check.assert_awaited_once_with(42, Power_Level.admin)
         self.assertEqual(result["published_version"], "2026-07-04")
         self.assertEqual(app.cfg.client_pack_published_hash, "a" * 64)
-        self.assertEqual(app.cfg.client_pack_published_changelog, "Initial release.")
-        self.assertEqual(
-            app.cfg.client_pack_releases,
-            (ClientPackRelease(version="2026-07-04", changelog="Initial release."),),
-        )
+        expected = "Initial release.\n\nInitial client pack contents:\n- Alpha (1.0.0)"
+        self.assertEqual(app.cfg.client_pack_published_changelog, expected)
+        self.assertEqual(app.cfg.client_pack_releases, (ClientPackRelease(version="2026-07-04", changelog=expected),))
         self.assertEqual(
             app.cfg.client_pack_published_mods,
             (ClientPackModSnapshot(name="alpha.jar", friendly="Alpha", version="1.0.0"),),

@@ -524,10 +524,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             raise ValueError("Mod page data must include mods.")
         entry = page_data.app_entry
         app_api_url: str = self._node_app_api_url(node, page_data.mods.app_name)
-        shared_changelog_draft = self._backend.client_pack_changelog_draft(
-            node_name=node.node_name,
-            app_name=page_data.mods.app_name,
-        )
         return cast(
             ModWebPageModel,
             self._page_model_with_tabs(
@@ -552,7 +548,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     blueprints=page_data.blueprints,
                     map_url=entry.map_url,
                     supports_chat=entry.supports_chat,
-                    client_pack_changelog=shared_changelog_draft,
                     chat_url=chat_url,
                     resource_points=entry.resource_points,
                     join_address=entry.join_address,
