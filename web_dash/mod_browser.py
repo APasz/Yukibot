@@ -15,14 +15,11 @@ from _security import Power_Level
 from apps._config import ClientPackPolicy, ModDownloadBlockReason, ModPlacement, ModType
 from apps._mod_catalog import ModAction, ModSourceKind
 from node_api.mod import (
-    MetadataKind,
     NodeModEntry,
     NodeModMutationAction,
-    required_mod_mutation_level,
 )
 
 from .mod_client_pack import ClientPackPanel
-from .mod_metadata import ModMetadataPanel
 from .mod_page_context import VIRTUALIZED_LIST_MIN_ITEMS as _VIRTUALIZED_LIST_MIN_ITEMS
 from .mod_page_context import ModPageContext
 from .mod_page_services import ModBrowserServices, ModPageServices
@@ -130,7 +127,6 @@ class ModBrowser:
         self.delete_dialog = page.ui.dialog()
         self.uploads = ModUploadControls(page=page, services=services)
         self.client_pack = ClientPackPanel(page=page, services=services)
-        self.metadata = ModMetadataPanel(page=page, services=services)
 
     def update_result_count(self, visible_count: int) -> None:
         if self.result_count_label is None:
@@ -166,7 +162,6 @@ class ModBrowser:
         )
         for normal_action_button in self.normal_action_buttons:
             normal_action_button.set_visibility(not self.mod_selection_mode)
-        self.metadata.set_selection_mode(self.mod_selection_mode)
         if self.select_all_button is not None:
             self.select_all_button.set_visibility(self.mod_selection_mode)
             self.select_all_button.set_enabled(bool(self.selectable_ids))
@@ -831,8 +826,7 @@ class ModBrowser:
         self.render_delete_dialog()
         with self.page.ui.card().classes(
             f"{self.services._flat_tab_card_classes()} mod-mod-list-card"
-        ) as rendered_metadata_container:
-            self.metadata.attach(rendered_metadata_container)
+        ):
             with self.page.ui.column().classes(
                 self.services._tab_section_body_classes()
             ):
@@ -919,24 +913,6 @@ class ModBrowser:
                         )
                         else None
                     ),
-                    find_metadata=(
-                        (
-                            lambda: self.metadata.start_metadata_operation(
-                                kind=MetadataKind.DISCOVERY,
-                                start=self.metadata.start_bulk_mod_metadata_discovery,
-                                on_succeeded=self.metadata.show_bulk_mod_metadata_discovery,
-                            )
-                        )
-                        if self.page.is_minecraft_app
-                        and self.services._user_has_level(
-                            self.page.user,
-                            required_mod_mutation_level(
-                                NodeModMutationAction.UPDATE_PROPERTIES
-                            ),
-                        )
-                        else None
-                    ),
-                    cancel_metadata=self.metadata.cancel_metadata_operation,
                     delete_selected=self.open_delete_dialog,
                     upload_mod=upload_picker_action,
                     show_search=self.show_search,
@@ -954,11 +930,7 @@ class ModBrowser:
                 self.selection_delete_button = toolbar_bindings.selection_delete_button
                 self.delete_control = toolbar_bindings.delete_control
                 self.result_count_label = toolbar_bindings.result_count_label
-                self.metadata.metadata_status_button = (
-                    toolbar_bindings.metadata_status_button
-                )
                 self.update_count()
-                self.metadata.schedule_metadata_operation_resume()
 
                 self.uploads.render_dropzone(
                     lambda: self._mod_download_rows(self.current_search_query)

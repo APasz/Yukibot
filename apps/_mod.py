@@ -7,8 +7,10 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from copy import copy
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from threading import Event
 from typing import Protocol
 from uuid import uuid4
 from weakref import ref
@@ -17,12 +19,10 @@ from modmux import parse_url
 from modmux.models import Provider
 
 import config
-from _async_utils import run_blocking, run_blocking_owned
-from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, atomic_write_bytes
+from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
+from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, artifact_state, atomic_write_bytes
 from apps._config import (
     App_Config,
-    BulkLauncherMetadataEntry,
-    BulkLauncherMetadataStatus,
     ClientPackConfig,
     ClientPackPolicy,
     Mod_Config,
@@ -31,9 +31,13 @@ from apps._config import (
     ModMetadataOverrides,
     ModPageLink,
     ModPlacement,
-    ModPlatformMetadata,
     ModType,
     is_client_pack_candidate,
+)
+from apps._launcher_models import (
+    BulkLauncherMetadataEntry,
+    BulkLauncherMetadataStatus,
+    ModPlatformMetadata,
 )
 from apps._mod_metadata import ModIdentity, ModIdentityKind, ScopeModMetadataStore, SharedModMetadata
 
@@ -66,6 +70,13 @@ def humanise_mod_identifier(raw: str, *, split_single_camel: bool) -> str:
         else:
             rendered.append(piece)
     return " ".join(rendered)
+
+
+@dataclass(frozen=True, slots=True)
+class LauncherUpdate:
+    match: BulkLauncherMetadataEntry
+    installation: tuple[str, str]
+    apply_type: bool = False
 
 
 class ModUploadRollbackError(RuntimeError):
@@ -140,6 +151,10 @@ class Mod(ABC):
     @property
     def storage_path(self) -> Path:
         return self.placement_path
+
+    def installation_state(self) -> tuple[str, str]:
+        """The installation ID and current artifact revision, including in-place changes."""
+        return self.cfg.installation_id.hex, artifact_state(self.storage_path)[1]
 
     @property
     def placement_path(self) -> Path:
@@ -657,9 +672,6 @@ class Mod_Manager:
     def _require_stopped_instances(self, identities: tuple[ModIdentity, ...]) -> None:
         if self._running():
             raise RunningModClassificationError(self.app_name)
-        shared = self.shared_metadata.resolve(identities)
-        if shared is not None:
-            identities += shared.identities
         for manager in tuple(self._instances.values()):
             if manager is self or getattr(manager, "shared_metadata", None) is not self.shared_metadata:
                 continue
@@ -813,7 +825,7 @@ class Mod_Manager:
             self._apply_shared_metadata(mod, shared)
         self.shared_metadata.save_if_dirty()
 
-    def _set_shared_metadata(self, mod: Mod) -> None:
+    def _set_shared_metadata(self, mod: Mod, *, persist: bool = True) -> None:
         shared = self.shared_metadata.set(
             identities=mod.metadata_identities(scope=self.scope),
             friendly_name=mod.cfg.metadata_overrides.friendly_name,
@@ -821,7 +833,8 @@ class Mod_Manager:
             classification_override=mod.cfg.classification_override,
             mod_pages=mod.cfg.mod_pages,
         )
-        self.shared_metadata.save_if_dirty()
+        if persist:
+            self.shared_metadata.save_if_dirty()
         self._apply_shared_metadata(mod, shared)
 
     @staticmethod
@@ -1302,9 +1315,27 @@ class Mod_Manager:
         platforms: ModPlatformMetadata | None = None,
         enrich: bool = False,
     ) -> Mod:
-        """Commit a single shared edit, including any placement change, or restore it in full."""
-        previous = mod.cfg
-        candidate = previous.model_copy(deep=True)
+        draft = self._property_draft(
+            mod, mod_type=mod_type, reason=reason, metadata_overrides=metadata_overrides,
+            mod_pages=mod_pages, client_pack=client_pack, platforms=platforms,
+        )
+        if enrich:
+            await self.mod_cls.sync_external_metadata_batch((draft,))
+        await self._commit_properties(((mod, draft),))
+        return mod
+
+    @staticmethod
+    def _property_draft(
+        mod: Mod,
+        *,
+        mod_type: ModType,
+        reason: ModDownloadBlockReason | None,
+        metadata_overrides: ModMetadataOverrides | None = None,
+        mod_pages: tuple[ModPageLink, ...] | None = None,
+        client_pack: ClientPackConfig | None = None,
+        platforms: ModPlatformMetadata | None = None,
+    ) -> Mod:
+        candidate = mod.cfg.model_copy(deep=True)
         if mod_pages is not None:
             candidate.mod_pages = mod_pages
         if metadata_overrides is not None:
@@ -1319,51 +1350,110 @@ class Mod_Manager:
         if changed:
             candidate.classification_override = ModClassificationOverride(mod_type=mod_type, download_block_reason=reason)
 
-        # Provider lookups and sibling inspection may suspend. Keep the live row unchanged until accepted.
         draft = copy(mod)
         draft.cfg = candidate
-        if enrich:
-            await self.mod_cls.sync_external_metadata_batch((draft,))
-        identities = mod.metadata_identities(scope=self.scope) + draft.metadata_identities(scope=self.scope)
-        shared = self.shared_metadata.resolve(identities)
-        if not changed and shared is not None and shared.classification_override != candidate.classification_override:
-            raise ValueError("Shared classification changed. Refresh before editing this mod.")
-        existing_keys = {identity.key for identity in shared.identities} if shared else set()
-        expands_classification = candidate.classification_override is not None and any(
-            identity.key not in existing_keys for identity in identities
-        )
-        if changed or expands_classification:
-            await run_blocking(self._require_stopped_instances, identities)
+        return draft
 
-        previous_friendly = mod.friendly
-        snapshot = self.shared_metadata.snapshot()
+    async def _commit_properties(
+        self,
+        edits: tuple[tuple[Mod, Mod], ...],
+        *,
+        reviewed: dict[str, tuple[str, str]] | None = None,
+        on_stage: Callable[[int], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
+    ) -> None:
+        """Stage shared edits and placement changes, then persist each database once."""
+        if not edits or len({mod.name for mod, _ in edits}) != len(edits):
+            raise ValueError("Select one or more distinct mods to edit.")
+        cancelled = Event()
+        affected: list[ModIdentity] = []
         database = await run_blocking(self.db_path.read_bytes)
+        snapshot = self.shared_metadata.snapshot()
         written: bytes | None = None
-        pending = tuple(self.index.values())
+        staged: dict[str, Mod] = {}
 
-        def apply() -> None:
+        def commit() -> None:
             nonlocal written
-            if (changed or expands_classification) and self._running():
-                raise RunningModClassificationError(self.app_name)
-            mod.sync_metadata()
-            self._set_shared_metadata(mod)
-            written = self._write_mods(pending, original=database)
+            protected: list[ModIdentity] = []
+            claimed: dict[tuple[ModIdentityKind, str, str], Mod] = {}
+            for mod, draft in edits:
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                self.get(mod)
+                identities = mod.metadata_identities(scope=self.scope) + draft.metadata_identities(scope=self.scope)
+                affected.extend(identities)
+                shared = self.shared_metadata.resolve(identities)
+                if reviewed is not None:
+                    self._check_launcher_aliases(draft, identities, shared, claimed)
+                classification = draft.cfg.classification_override
+                changed = mod.cfg.classification_override != classification
+                if not changed and shared is not None and shared.classification_override != classification:
+                    raise ValueError("Shared classification changed. Refresh before editing this mod.")
+                known = {identity.key for identity in shared.identities} if shared else set()
+                if changed or (classification is not None and any(identity.key not in known for identity in identities)):
+                    protected.extend(identities)
+                    if shared:
+                        protected.extend(shared.identities)
+            if protected:
+                self._require_stopped_instances(tuple(protected))
 
-        mod.cfg = candidate
-        try:
-            await run_blocking_owned(apply)
-        except BaseException as error:
+            for mod, draft in edits:
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                if protected and self._running():
+                    raise RunningModClassificationError(self.app_name)
+                if reviewed is not None and mod.installation_state() != reviewed[mod.name]:
+                    raise ValueError(f"Installation changed for {mod.name}. Scan again.")
+                staged[mod.name] = draft
+                if reviewed is None:
+                    draft.sync_metadata()
+                else:
+                    # The reviewed archive is unchanged. Only its placement can need resyncing.
+                    draft.sync_placement()
+                    if draft.cfg.placement is not mod.cfg.placement:
+                        reviewed[mod.name] = draft.installation_state()
+                self._set_shared_metadata(draft, persist=False)
+                if on_stage:
+                    on_stage(len(staged))
+            pending = tuple(staged.get(name, mod) for name, mod in self.index.items())
+            written = self._write_mods(pending, original=database)
+            if reviewed is not None:
+                # A file staged early in a large batch can change while later rows are processed.
+                for name, draft in staged.items():
+                    if draft.installation_state() != reviewed[name]:
+                        raise ValueError(f"Installation changed for {name}. Scan again.")
+
+        def rollback() -> None:
+            if not staged:
+                return
+            failures: list[Exception] = []
+            for mod, draft in reversed(edits):
+                if mod.name in staged and draft.cfg.placement is not mod.cfg.placement:
+                    try:
+                        draft.move_to_placement(mod.cfg.placement)
+                    except Exception as error:
+                        failures.append(error)
             try:
-                if candidate.placement is not previous.placement:
-                    mod.move_to_placement(previous.placement)
-            finally:
-                mod.cfg = previous
-                mod.friendly = previous_friendly
-                self.shared_metadata.restore(snapshot, identities=identities)
-                if isinstance(error, asyncio.CancelledError) and written is not None and self.db_path.read_bytes() == written:
-                    atomic_write_bytes(self.db_path, database)
+                self.shared_metadata.restore(snapshot, identities=tuple(affected))
+            except Exception as error:
+                failures.append(error)
+            if written is not None:
+                if self.db_path.read_bytes() != written:
+                    raise RuntimeError("Cannot roll back a concurrently modified mod database.")
+                atomic_write_bytes(self.db_path, database)
+            if failures:
+                raise ExceptionGroup("Could not fully restore mod properties", failures)
+
+        try:
+            await run_blocking_cancellable(cancelled, commit)
+            if before_publish:
+                before_publish()
+        except BaseException:
+            await run_blocking_owned(rollback)
             raise
-        return mod
+        for mod, draft in edits:
+            mod.cfg = draft.cfg
+            mod.friendly = draft.friendly
 
     async def update_notes(self, mod_name: str | Mod, *, notes: str | None) -> Mod:
         mod = self.get(mod_name)
@@ -1376,38 +1466,75 @@ class Mod_Manager:
             raise
         return mod
 
-    async def apply_discovered_launcher_metadata(
+    @staticmethod
+    def _check_launcher_aliases(
+        draft: Mod,
+        identities: tuple[ModIdentity, ...],
+        shared: SharedModMetadata | None,
+        claimed: dict[tuple[ModIdentityKind, str, str], Mod],
+    ) -> None:
+        """A provider match may connect two installations to the same shared settings."""
+        cfg = draft.cfg
+        overrides = cfg.metadata_overrides
+        if shared:
+            if (
+                shared.friendly_name != overrides.friendly_name
+                or shared.description != overrides.description
+                or not set(shared.mod_pages).issubset(cfg.mod_pages)
+            ):
+                raise ValueError(f"Shared metadata conflicts with the match for {draft.name}. Review it individually.")
+            identities += shared.identities
+        for identity in identities:
+            previous = claimed.setdefault(identity.key, draft)
+            if previous is draft:
+                continue
+            other = previous.cfg
+            if (
+                cfg.classification_override != other.classification_override
+                or cfg.mod_pages != other.mod_pages
+                or overrides.friendly_name != other.metadata_overrides.friendly_name
+                or overrides.description != other.metadata_overrides.description
+            ):
+                raise ValueError(f"Conflicting shared metadata for {previous.name} and {draft.name}.")
+
+    async def apply_launcher_batch(
         self,
-        mod_name: str | Mod,
-        discovery: BulkLauncherMetadataEntry,
+        updates: tuple[LauncherUpdate, ...],
         *,
-        apply_suggested_mod_type: bool = False,
-    ) -> Mod:
-        mod = self.get(mod_name)
-        if discovery.mod_name != mod.name:
-            raise ValueError("Bulk launcher metadata entry does not match the target mod")
+        on_stage: Callable[[int], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
+    ) -> None:
+        """Apply only exact matches, retaining manually configured links and providers."""
+
+        def prepare() -> tuple[tuple[Mod, Mod], ...]:
+            return tuple(self._launcher_edit(update) for update in updates)
+
+        edits = await run_blocking(prepare)
+        await self._commit_properties(
+            edits,
+            reviewed={update.match.mod_name: update.installation for update in updates},
+            on_stage=on_stage,
+            before_publish=before_publish,
+        )
+
+    def _launcher_edit(self, update: LauncherUpdate) -> tuple[Mod, Mod]:
+        discovery = update.match
+        mod = self.get(discovery.mod_name)
         if discovery.status is not BulkLauncherMetadataStatus.EXACT:
             raise ValueError("Only exact launcher metadata matches can be applied")
         if mod.mod_type.classification_locked:
             raise ValueError(f"{mod.mod_type.label} mod metadata cannot be discovered")
-        suggested_mod_type = discovery.suggested_mod_type
-        if apply_suggested_mod_type and (
-            suggested_mod_type is None
-            or suggested_mod_type is ModType.REGULAR
-            or suggested_mod_type.classification_locked
-        ):
+        suggested_mod_type = discovery.assignable_type if update.apply_type else None
+        if update.apply_type and suggested_mod_type is None:
             raise ValueError("Only non-Regular, operator-assignable launcher metadata type suggestions can be applied")
 
         known_page_urls = {page.url for page in mod.cfg.mod_pages}
-        return await self._edit_properties(
+        return mod, self._property_draft(
             mod,
-            mod_type=suggested_mod_type if apply_suggested_mod_type and suggested_mod_type else mod.mod_type,
+            mod_type=suggested_mod_type or mod.mod_type,
             reason=mod.download_block_reason,
             mod_pages=(*mod.cfg.mod_pages, *(page for page in discovery.mod_pages if page.url not in known_page_urls)),
-            platforms=ModPlatformMetadata(
-                modrinth=mod.cfg.platforms.modrinth or discovery.platforms.modrinth,
-                curseforge=mod.cfg.platforms.curseforge or discovery.platforms.curseforge,
-            ),
+            platforms=mod.cfg.platforms.fill_missing(discovery.platforms),
         )
 
     async def update_client_pack_configs(

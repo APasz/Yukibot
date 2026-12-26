@@ -1579,6 +1579,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Metadata Preview */
+        post: operations["workspace_metadata_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Metadata Discover */
+        post: operations["workspace_metadata_discover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Metadata Apply */
+        post: operations["workspace_metadata_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Metadata Job */
+        post: operations["workspace_metadata_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Metadata Cancel */
+        post: operations["workspace_metadata_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/batch": {
         parameters: {
             query?: never;
@@ -2823,6 +2908,11 @@ export interface components {
             /** Dialog */
             dialog?: ("standard_drinks" | "currency" | "discord_time" | "unit_converter") | null;
         };
+        /**
+         * BulkLauncherMetadataStatus
+         * @enum {string}
+         */
+        BulkLauncherMetadataStatus: "exact" | "unmatched";
         /** CapacityEdit */
         CapacityEdit: {
             /**
@@ -4305,6 +4395,122 @@ export interface components {
             app_name: string;
             snapshot: components["schemas"]["ItemRegistry"] | null;
         };
+        /**
+         * LauncherLookup
+         * @description Omitted providers keep their saved data. Only explicit clears remove metadata.
+         */
+        LauncherLookup: {
+            /** Revision */
+            revision: string;
+            /** Id */
+            id: string;
+            /** @default detect */
+            mode: components["schemas"]["LauncherLookupMode"];
+            /** Providers */
+            providers?: components["schemas"]["Provider"][] | null;
+            /** Mod Pages */
+            mod_pages?: components["schemas"]["ModPageLink"][] | null;
+            launcher_urls?: components["schemas"]["LauncherProviderUrls"];
+            /**
+             * Clear
+             * @default []
+             */
+            clear: components["schemas"]["Provider"][];
+        };
+        /**
+         * LauncherLookupMode
+         * @enum {string}
+         */
+        LauncherLookupMode: "inspect" | "pages" | "files" | "fetch" | "detect";
+        /** LauncherMetadataCandidate */
+        LauncherMetadataCandidate: {
+            provider: components["schemas"]["Provider"];
+            /** Project Page Url */
+            project_page_url: string;
+            /** File Page Url */
+            file_page_url: string;
+            /** Version */
+            version: string;
+            /** Filename */
+            filename: string;
+            /** Size */
+            size?: number | null;
+            /**
+             * Game Versions
+             * @default []
+             */
+            game_versions: string[];
+            /**
+             * Loaders
+             * @default []
+             */
+            loaders: string[];
+            /** @default unknown */
+            release_channel: components["schemas"]["LauncherMetadataReleaseChannel"];
+            /** Match Reasons */
+            match_reasons: components["schemas"]["LauncherMetadataMatchReason"][];
+        };
+        /** LauncherMetadataDiscovery */
+        LauncherMetadataDiscovery: {
+            /**
+             * Providers
+             * @default []
+             */
+            providers: components["schemas"]["LauncherMetadataProviderCandidates"][];
+        };
+        /**
+         * LauncherMetadataMatchReason
+         * @enum {string}
+         */
+        LauncherMetadataMatchReason: "explicit_file_page" | "sha1" | "filename_and_size" | "filename";
+        /** LauncherMetadataProviderCandidates */
+        LauncherMetadataProviderCandidates: {
+            provider: components["schemas"]["Provider"];
+            /** Project Page Url */
+            project_page_url: string;
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: components["schemas"]["LauncherMetadataCandidate"][];
+            /** Error */
+            error?: string | null;
+        };
+        /** LauncherMetadataProviderError */
+        LauncherMetadataProviderError: {
+            provider: components["schemas"]["Provider"];
+            /** Message */
+            message: string;
+        };
+        /**
+         * LauncherMetadataReleaseChannel
+         * @enum {string}
+         */
+        LauncherMetadataReleaseChannel: "release" | "beta" | "alpha" | "unknown";
+        /** LauncherPreview */
+        LauncherPreview: {
+            current: components["schemas"]["LauncherProviderUrls"];
+            /** Curseforge Api Available */
+            curseforge_api_available: boolean;
+            /** Mod Pages */
+            mod_pages: components["schemas"]["ModPageLink"][];
+            pages?: components["schemas"]["ModPageDiscovery"] | null;
+            files?: components["schemas"]["LauncherMetadataDiscovery"] | null;
+            proposed: components["schemas"]["LauncherProviderUrls"];
+            /** Clear */
+            clear: components["schemas"]["Provider"][];
+            suggested_mod_type?: components["schemas"]["ModType"] | null;
+            suggestion_provider?: components["schemas"]["Provider"] | null;
+            /**
+             * Provider Errors
+             * @default []
+             */
+            provider_errors: components["schemas"]["LauncherMetadataProviderError"][];
+            /** Preview Id */
+            preview_id?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+        };
         /** LauncherProviderUrls */
         LauncherProviderUrls: {
             /** Modrinth */
@@ -4566,6 +4772,101 @@ export interface components {
             tone: components["schemas"]["NotificationTone"];
         };
         MessageText: string;
+        /** MetadataApplied */
+        MetadataApplied: {
+            /** Ids */
+            ids: string[];
+            /** Type Ids */
+            type_ids: string[];
+        };
+        /** MetadataApply */
+        MetadataApply: {
+            /** Revision */
+            revision: string;
+            /** Ids */
+            ids: string[];
+            /** Discovery Id */
+            discovery_id: string;
+            /**
+             * Type Ids
+             * @default []
+             */
+            type_ids: string[];
+        };
+        /** MetadataCancel */
+        MetadataCancel: {
+            /** Job Id */
+            job_id: string;
+        };
+        /** MetadataJobQuery */
+        MetadataJobQuery: {
+            /** Job Id */
+            job_id?: string | null;
+        };
+        /** MetadataJobResponse */
+        MetadataJobResponse: {
+            job: components["schemas"]["MetadataJobStatus"] | null;
+        };
+        /** MetadataJobStatus */
+        MetadataJobStatus: {
+            /** Job Id */
+            job_id: string;
+            kind: components["schemas"]["MetadataKind"];
+            /** Total */
+            total: number;
+            /**
+             * Staged
+             * @default 0
+             */
+            staged: number;
+            /** @default running */
+            state: components["schemas"]["MetadataState"];
+            /** Detail */
+            detail?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Result */
+            result?: components["schemas"]["MetadataReview"] | components["schemas"]["MetadataApplied"] | null;
+        };
+        /** @enum {string} */
+        MetadataKind: "discovery" | "apply";
+        /** MetadataMatch */
+        MetadataMatch: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Friendly */
+            friendly: string;
+            status: components["schemas"]["BulkLauncherMetadataStatus"];
+            /** Matched Providers */
+            matched_providers: components["schemas"]["Provider"][];
+            /** Mod Pages */
+            mod_pages: components["schemas"]["ModPageLink"][];
+            launcher_urls: components["schemas"]["LauncherProviderUrls"];
+            suggested_mod_type: components["schemas"]["ModType"] | null;
+            /** Can Apply Type */
+            can_apply_type: boolean;
+        };
+        /** MetadataReview */
+        MetadataReview: {
+            /** Entries */
+            entries: components["schemas"]["MetadataMatch"][];
+            /** Provider Errors */
+            provider_errors: components["schemas"]["LauncherMetadataProviderError"][];
+        };
+        /** MetadataScan */
+        MetadataScan: {
+            /** Revision */
+            revision: string;
+            /** Ids */
+            ids?: string[] | null;
+        };
+        /**
+         * MetadataState
+         * @enum {string}
+         */
+        MetadataState: "running" | "cancel_requested" | "succeeded" | "cancelled" | "failed";
         MigrationPath: string;
         /** MirrorAction */
         MirrorAction: {
@@ -4835,12 +5136,67 @@ export interface components {
             /** Kubejs Scripts */
             kubejs_scripts?: components["schemas"]["ClientPackKubeJsScript"][] | null;
         };
+        /** ModPageCandidate */
+        ModPageCandidate: {
+            provider: components["schemas"]["Provider"];
+            page: components["schemas"]["ModPageLink"];
+            /** Project Id */
+            project_id: string;
+            /** Title */
+            title: string;
+            /** Author */
+            author?: string | null;
+            /** Summary */
+            summary?: string | null;
+            /**
+             * Game Versions
+             * @default []
+             */
+            game_versions: string[];
+            /**
+             * Loaders
+             * @default []
+             */
+            loaders: string[];
+            confidence: components["schemas"]["ModPageMatchConfidence"];
+            /** Match Reasons */
+            match_reasons: components["schemas"]["ModPageMatchReason"][];
+        };
+        /** ModPageDiscovery */
+        ModPageDiscovery: {
+            /**
+             * Providers
+             * @default []
+             */
+            providers: components["schemas"]["ModPageProviderCandidates"][];
+        };
         /** ModPageLink */
         ModPageLink: {
             /** Name */
             name: string;
             /** Url */
             url: string;
+        };
+        /**
+         * ModPageMatchConfidence
+         * @enum {string}
+         */
+        ModPageMatchConfidence: "exact" | "strong" | "possible";
+        /**
+         * ModPageMatchReason
+         * @enum {string}
+         */
+        ModPageMatchReason: "file_hash" | "file_fingerprint" | "name" | "game_version" | "loader";
+        /** ModPageProviderCandidates */
+        ModPageProviderCandidates: {
+            provider: components["schemas"]["Provider"];
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: components["schemas"]["ModPageCandidate"][];
+            /** Error */
+            error?: string | null;
         };
         /** ModPanelFeed */
         ModPanelFeed: {
@@ -4874,12 +5230,14 @@ export interface components {
             /** Mod Pages */
             mod_pages?: components["schemas"]["ModPageLink"][] | null;
             client_pack?: components["schemas"]["ClientPackConfig"] | null;
-            launcher_urls?: components["schemas"]["LauncherProviderUrls"];
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
             action: "update_properties";
+            launcher_urls?: components["schemas"]["LauncherProviderUrls"] | null;
+            /** Launcher Preview Id */
+            launcher_preview_id?: string | null;
         };
         /**
          * ModPublishRequest
@@ -11345,6 +11703,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModUploadResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_metadata_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LauncherLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LauncherPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_metadata_discover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataScan"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataJobStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_metadata_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataApply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataJobStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_metadata_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataJobQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_metadata_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataCancel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataJobStatus"];
                 };
             };
             /** @description Validation Error */

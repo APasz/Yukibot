@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from typing import Any, cast, get_type_hints
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 
 import hikari
@@ -22,7 +22,6 @@ from fastapi import FastAPI, HTTPException, Request, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from httpx import ASGITransport, AsyncClient, Response
-from modmux.models import Provider
 from pydantic import ValidationError
 
 import authority_service
@@ -49,9 +48,6 @@ from apps._config import (
     AppResourcePointProfile,
     AppTitleFont,
     AppVersion,
-    BulkLauncherMetadataDiscovery,
-    BulkLauncherMetadataEntry,
-    BulkLauncherMetadataStatus,
     ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
@@ -59,15 +55,10 @@ from apps._config import (
     ClientPackNameChange,
     ClientPackPolicy,
     ClientPackRelease,
-    CurseForgeModMetadata,
-    LauncherMetadataDiscovery,
-    LauncherMetadataResolution,
-    LauncherProviderUrls,
     Mod_Config,
     ModClassificationOverride,
     ModDownloadBlockReason,
     ModMetadataOverrides,
-    ModPageDiscovery,
     ModPageLink,
     ModPlacement,
     ModPlatformMetadata,
@@ -198,9 +189,6 @@ from node_api.files import (
     NodeSaveList,
 )
 from node_api.mod import (
-    NodeBulkLauncherMetadataApplyRequest,
-    NodeBulkLauncherMetadataApplyResult,
-    NodeBulkLauncherMetadataRequest,
     NodeClientPackConfigUpdateRequest,
     NodeClientPackModConfigUpdate,
     NodeClientPackPublishRequest,
@@ -212,11 +200,8 @@ from node_api.mod import (
     NodeGmodWorkshopSourceState,
     NodeModEntry,
     NodeModList,
-    NodeModMetadataFetchRequest,
-    NodeModMetadataResolveRequest,
     NodeModMutationAction,
     NodeModMutationResult,
-    NodeModPageResolveRequest,
     NodeModPropertiesUpdateRequest,
     NodeModSourceStatus,
     NodeModSummary,
@@ -233,7 +218,6 @@ from node_api.node import (
     NodeDiskSettingsMutationResult,
     NodeFontSourceSettingsMutationResult,
 )
-from node_api.mod import MetadataJobStatus, MetadataState
 from node_api.realtime_service import NodeRealtimeService
 from node_api.relay import NodeRelayTTSRequest, RemoteRelayTTSForwarder
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
@@ -1612,8 +1596,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertIn("/api/node/node-font-sources", handlers)
         self.assertIn("/api/node/discord-settings", handlers)
         self.assertFalse(any(path.startswith("/api/node/operations") for path in handlers))
-        self.assertIn("/api/node/apps/{app_name}/mods/metadata/job", handlers)
-        self.assertIn("/api/node/apps/{app_name}/mods/metadata/job/{job_id}/cancel", handlers)
+        self.assertIn("/api/node/apps/{app_name}/mods/minecraft/metadata/job", handlers)
+        self.assertIn("/api/node/apps/{app_name}/mods/minecraft/metadata/cancel", handlers)
         self.assertIn("/api/node/apps/{app_name}/chat/stream", handlers)
         # The OpenAPI schema includes nested private routers.
         paths = app.openapi()["paths"]
@@ -4632,7 +4616,6 @@ class NodeApiTests(unittest.TestCase):
                         metadata_overrides=overrides,
                         mod_pages=mod_pages,
                         client_pack=client_pack,
-                        launcher_urls=LauncherProviderUrls(),
                     ),
                     actor_user_id=42,
                 )
@@ -4646,7 +4629,7 @@ class NodeApiTests(unittest.TestCase):
             metadata_overrides=overrides,
             mod_pages=mod_pages,
             client_pack=client_pack,
-            platforms=ModPlatformMetadata(),
+            platforms=None,
         )
         self.assertEqual(result.action, NodeModMutationAction.UPDATE_PROPERTIES)
         self.assertIsNotNone(result.mod)
@@ -4655,481 +4638,6 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.mod.version, "3.0.0")
         self.assertEqual(result.mod.metadata_overrides, overrides)
         self.assertEqual(result.mod.mod_pages, mod_pages)
-
-    def test_mod_properties_save_uses_current_inventory_and_serializes_client_pack_updates(self) -> None:
-        async def exercise(directory: Path) -> None:
-            mod = _TestMod(Mod_Config(name="managed.zip", directory=directory, mod_type=ModType.YUKIBOT))
-            current_mod = _TestMod(Mod_Config(
-                name=mod.name, directory=directory, mod_type=ModType.YUKIBOT,
-                client_pack=ClientPackConfig(included_in_client=True),
-            ))
-            manager = Mock(
-                reload_mods=AsyncMock(), get=Mock(return_value=mod),
-                update_properties=AsyncMock(return_value=current_mod),
-                update_client_pack_configs=AsyncMock(return_value=()),
-            )
-            app = _build_app(manager)
-            service = NodeApiService()
-            service.set_acl(cast(Any, Mock(perm_check=AsyncMock())))
-            started = asyncio.Event()
-            release = asyncio.Event()
-
-            async def resolve(**_kwargs: object) -> ModPlatformMetadata:
-                started.set()
-                await release.wait()
-                return ModPlatformMetadata()
-
-            async with asyncio.timeout(2):
-                with patch("node_api.mod_service.resolve_launcher_metadata", side_effect=resolve):
-                    properties = asyncio.create_task(service.update_mod_properties(
-                        app=app, mod_name=mod.name, actor_user_id=42,
-                        update=NodeModPropertiesUpdateRequest(
-                            mod_type=ModType.YUKIBOT, download_block_reason=None,
-                            metadata_overrides=ModMetadataOverrides(),
-                            launcher_urls=LauncherProviderUrls(),
-                        ),
-                    ))
-                    await started.wait()
-                    manager.get.return_value = current_mod
-                    pack = asyncio.create_task(service.update_client_pack_config(
-                        app=app, actor_user_id=42, update=NodeClientPackConfigUpdateRequest(mods=()),
-                    ))
-                    await asyncio.sleep(0)
-                    self.assertFalse(pack.done())
-                    manager.reload_mods.assert_awaited_once()
-                    release.set()
-                    await asyncio.gather(properties, pack)
-            self.assertIs(manager.update_properties.call_args.args[0], current_mod)
-            self.assertIs(manager.update_properties.call_args.kwargs["client_pack"], current_mod.cfg.client_pack)
-            self.assertEqual(manager.reload_mods.await_count, 2)
-
-        with TemporaryDirectory() as temp_dir:
-            asyncio.run(exercise(Path(temp_dir)))
-
-    def test_fetch_mod_launcher_metadata_resolves_without_updating_mod(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            mod = _TestMod(Mod_Config(name="client.jar", directory=Path(temp_dir)))
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.return_value = mod
-            app = _build_app(manager)
-            service = NodeApiService()
-            perm_check = _allow_permissions(service)
-            launcher_urls = LauncherProviderUrls(
-                modrinth="https://modrinth.com/mod/client-mod/version/client-version"
-            )
-            expected = LauncherMetadataResolution(
-                suggested_mod_type=ModType.CLIENT,
-                suggestion_provider=Provider.MODRINTH,
-            )
-
-            with patch(
-                "node_api.mod_service.resolve_launcher_metadata_resolution",
-                new=AsyncMock(return_value=expected),
-            ) as resolve_metadata:
-                result = asyncio.run(
-                    service.fetch_mod_launcher_metadata(
-                        app=app,
-                        mod_name=mod.name,
-                        fetch_request=NodeModMetadataFetchRequest(
-                            launcher_urls=launcher_urls,
-                            providers=(Provider.MODRINTH,),
-                        ),
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertEqual(result, expected)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        resolve_metadata.assert_awaited_once_with(
-            scope=app.scope,
-            urls=launcher_urls,
-            local_filename=mod.name,
-            local_path=mod.storage_path,
-            providers=(Provider.MODRINTH,),
-        )
-        manager.update_properties.assert_not_called()
-
-    def test_fetch_mod_launcher_metadata_returns_404_when_mod_disappears(self) -> None:
-        manager = Mock()
-        manager.reload_mods = AsyncMock()
-        manager.get.side_effect = ModuleNotFoundError("No such Mod: removed.jar")
-        app = _build_app(manager)
-        service = NodeApiService()
-        perm_check = _allow_permissions(service)
-
-        with self.assertRaises(Exception) as raised:
-            asyncio.run(
-                service.fetch_mod_launcher_metadata(
-                    app=app,
-                    mod_name="removed.jar",
-                    fetch_request=NodeModMetadataFetchRequest(
-                        launcher_urls=LauncherProviderUrls()
-                    ),
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertEqual(getattr(raised.exception, "status_code"), 404)
-        self.assertEqual(getattr(raised.exception, "detail"), "No such Mod: removed.jar")
-        manager.reload_mods.assert_awaited_once_with()
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-
-    def test_resolve_mod_launcher_metadata_uses_effective_pages_without_mutating_mod(
-        self,
-    ) -> None:
-        with TemporaryDirectory() as temp_dir:
-            mod_path = Path(temp_dir) / "example.jar"
-            mod_path.write_bytes(b"mod-data")
-            mod = _TestMod(Mod_Config(name=mod_path.name, directory=Path(temp_dir)))
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.return_value = mod
-            app = _build_app(manager)
-            app.cfg.version = AppVersion(main="1.20.1", loader="forge")
-            service = NodeApiService()
-            perm_check = _allow_permissions(service)
-            mod_pages = (
-                ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example"),
-            )
-            existing_urls = LauncherProviderUrls(
-                curseforge="https://www.curseforge.com/minecraft/mc-mods/example/files/123"
-            )
-            expected = LauncherMetadataDiscovery()
-
-            with patch(
-                "node_api.mod_service.discover_launcher_metadata",
-                new=AsyncMock(return_value=expected),
-            ) as discover_metadata:
-                result = asyncio.run(
-                    service.resolve_mod_launcher_metadata(
-                        app=app,
-                        mod_name=mod.name,
-                        resolve_request=NodeModMetadataResolveRequest(
-                            mod_pages=mod_pages,
-                            existing_launcher_urls=existing_urls,
-                            providers=(Provider.MODRINTH,),
-                        ),
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertEqual(result, expected)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        discover_metadata.assert_awaited_once_with(
-            scope=app.scope,
-            mod_pages=mod_pages,
-            existing_urls=existing_urls,
-            local_path=mod.storage_path,
-            local_filename=mod.name,
-            game_version="1.20.1",
-            loader="forge",
-            providers=(Provider.MODRINTH,),
-        )
-        manager.update_properties.assert_not_called()
-
-    def test_find_mod_pages_uses_local_mod_data_without_mutating_mod(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            mod_path = Path(temp_dir) / "example.jar"
-            mod_path.write_bytes(b"mod-data")
-            mod = _TestMod(Mod_Config(name=mod_path.name, directory=Path(temp_dir)))
-            mod.friendly = "Example Mod"
-            mod.cfg.version = "2.0.0"
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.return_value = mod
-            app = _build_app(manager)
-            app.cfg.version = AppVersion(main="1.20.1", loader="forge")
-            service = NodeApiService()
-            perm_check = _allow_permissions(service)
-            mod_pages = (
-                ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example"),
-            )
-            expected = ModPageDiscovery()
-
-            with patch(
-                "node_api.mod_service.discover_mod_pages",
-                new=AsyncMock(return_value=expected),
-            ) as discover_pages:
-                result = asyncio.run(
-                    service.find_mod_pages(
-                        app=app,
-                        mod_name=mod.name,
-                        resolve_request=NodeModPageResolveRequest(
-                            mod_pages=mod_pages,
-                            providers=(Provider.CURSEFORGE,),
-                        ),
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertEqual(result, expected)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        discover_pages.assert_awaited_once_with(
-            scope=app.scope,
-            existing_mod_pages=mod_pages,
-            local_path=mod.storage_path,
-            local_filename=mod.name,
-            friendly_name="Example Mod",
-            detected_version="2.0.0",
-            game_version="1.20.1",
-            loader="forge",
-            providers=(Provider.CURSEFORGE,),
-        )
-        manager.update_properties.assert_not_called()
-
-    def test_bulk_metadata_targets_only_include_recoverable_missing_pages(self) -> None:
-        modrinth = ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example")
-        curseforge = ModPageLink(name="CurseForge", url="https://www.curseforge.com/minecraft/mc-mods/example")
-        platforms = ModPlatformMetadata(
-            modrinth=ModrinthModMetadata(
-                page_url=modrinth.url,
-                project_id="project-id",
-                version_id="version-id",
-                download_url="https://cdn.modrinth.com/example.jar",
-            ),
-            curseforge=CurseForgeModMetadata(project_id=1, file_id=2, page_url=curseforge.url),
-        )
-        manager = Mock()
-        manager.list_mods.return_value = [
-            _TestMod(Mod_Config(name=name, directory=Path("."), mod_pages=pages, platforms=metadata))
-            for name, pages, metadata in (
-                ("complete.jar", (modrinth, curseforge), platforms),
-                ("missing-modrinth.jar", (curseforge,), platforms),
-                ("missing-curseforge.jar", (modrinth,), platforms),
-                ("no-curseforge-url.jar", (modrinth,), ModPlatformMetadata(
-                    modrinth=platforms.modrinth, curseforge=CurseForgeModMetadata(project_id=1, file_id=2),
-                )),
-            )
-        ]
-        targets = NodeModService._bulk_launcher_metadata_targets(
-            manager=manager, discovery_request=NodeBulkLauncherMetadataRequest(),
-        )
-        self.assertEqual(tuple(target.mod_name for target in targets), ("missing-modrinth.jar", "missing-curseforge.jar"))
-
-    @staticmethod
-    async def _finished_metadata_job(service: NodeApiService, app: App, job_id: str) -> MetadataJobStatus:
-        async with asyncio.timeout(3):
-            while True:
-                status = await service._mod_service.metadata_job(app=app, actor_user_id=42)
-                assert status is not None and status.job_id == job_id
-                if not status.state.active:
-                    return status
-                await asyncio.sleep(0)
-
-    def test_bulk_metadata_discovery_uses_all_non_builtin_mods_without_mutating(
-        self,
-    ) -> None:
-        with TemporaryDirectory() as temp_dir:
-            mod_path = Path(temp_dir) / "example.jar"
-            mod_path.write_bytes(b"mod-data")
-            mod = _TestMod(Mod_Config(name=mod_path.name, directory=Path(temp_dir)))
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.list_mods.return_value = [mod]
-            app = _build_app(manager)
-            service = NodeApiService()
-            perm_check = _allow_permissions(service)
-            expected = BulkLauncherMetadataDiscovery()
-
-            with patch(
-                "node_api.mod_service.discover_bulk_launcher_metadata",
-                new=AsyncMock(return_value=expected),
-            ) as discover_metadata:
-                async def exercise() -> BulkLauncherMetadataDiscovery:
-                    operation = await service._mod_service.start_bulk_metadata_discovery(
-                        app=app,
-                        discovery_request=NodeBulkLauncherMetadataRequest(),
-                        actor_user_id=42,
-                    )
-                    status = await self._finished_metadata_job(service, app, operation.job_id)
-                    self.assertEqual(status.state, MetadataState.SUCCEEDED)
-                    replacement = _build_app(manager)
-                    self.assertIsNone(await service._mod_service.metadata_job(app=replacement, actor_user_id=42))
-                    with self.assertRaises(HTTPException) as missing:
-                        await service._mod_service.bulk_metadata_discovery_result(
-                            app=replacement, job_id=operation.job_id, actor_user_id=42,
-                        )
-                    self.assertEqual(missing.exception.status_code, 404)
-                    return await service._mod_service.bulk_metadata_discovery_result(
-                        app=app,
-                        job_id=operation.job_id,
-                        actor_user_id=42,
-                    )
-
-                result = asyncio.run(exercise())
-
-        self.assertEqual(result, expected)
-        self.assertGreaterEqual(perm_check.await_count, 3)
-        self.assertTrue(all(args == call(42, Power_Level.sudo) for args in perm_check.await_args_list))
-        (discovery,) = discover_metadata.await_args_list
-        targets = discovery.kwargs["targets"]
-        self.assertEqual(len(targets), 1)
-        self.assertEqual(targets[0].mod_name, mod.name)
-        manager.apply_discovered_launcher_metadata.assert_not_called()
-
-    def test_bulk_metadata_apply_uses_cached_exact_matches_without_provider_requests(
-        self,
-    ) -> None:
-        with TemporaryDirectory() as temp_dir:
-            exact_path = Path(temp_dir) / "exact.jar"
-            unmatched_path = Path(temp_dir) / "unmatched.jar"
-            exact_path.write_bytes(b"exact")
-            unmatched_path.write_bytes(b"unmatched")
-            exact_mod = _TestMod(Mod_Config(name=exact_path.name, directory=Path(temp_dir)))
-            unmatched_mod = _TestMod(Mod_Config(name=unmatched_path.name, directory=Path(temp_dir)))
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.side_effect = lambda name: {
-                exact_mod.name: exact_mod,
-                unmatched_mod.name: unmatched_mod,
-            }[name]
-            manager.apply_discovered_launcher_metadata = AsyncMock(return_value=exact_mod)
-            app = _build_app(manager)
-            service = NodeApiService()
-            _allow_permissions(service)
-            exact_entry = BulkLauncherMetadataEntry(
-                mod_name=exact_mod.name,
-                friendly_name="Exact",
-                status=BulkLauncherMetadataStatus.EXACT,
-                platforms=ModPlatformMetadata(
-                    modrinth=ModrinthModMetadata(
-                        page_url="https://modrinth.com/mod/exact/version/version-id",
-                        project_id="project-id",
-                        version_id="version-id",
-                        download_url="https://cdn.modrinth.com/exact.jar",
-                    )
-                ),
-                suggested_mod_type=ModType.SERVER,
-                matched_providers=(Provider.MODRINTH,),
-            )
-            unmatched_entry = BulkLauncherMetadataEntry(
-                mod_name=unmatched_mod.name,
-                friendly_name="Unmatched",
-                status=BulkLauncherMetadataStatus.UNMATCHED,
-            )
-            discovery = BulkLauncherMetadataDiscovery(entries=(exact_entry, unmatched_entry))
-            with (
-                patch(
-                    "node_api.mod_service.discover_bulk_launcher_metadata",
-                    new=AsyncMock(return_value=discovery),
-                ) as discover_metadata,
-                patch.object(service, "_invalidate_client_pack_content"),
-                patch.object(service, "_invalidate_mod_inventory"),
-            ):
-                async def exercise() -> NodeBulkLauncherMetadataApplyResult:
-                    discovery_operation = await service._mod_service.start_bulk_metadata_discovery(
-                        app=app,
-                        discovery_request=NodeBulkLauncherMetadataRequest(
-                            mod_names=(exact_mod.name, unmatched_mod.name),
-                        ),
-                        actor_user_id=42,
-                    )
-                    status = await self._finished_metadata_job(service, app, discovery_operation.job_id)
-                    self.assertEqual(status.state, MetadataState.SUCCEEDED)
-                    apply_operation = await service._mod_service.start_bulk_metadata_apply(
-                        app=app,
-                        apply_request=NodeBulkLauncherMetadataApplyRequest(
-                            discovery_id=discovery_operation.job_id,
-                            mod_names=(exact_mod.name,),
-                            apply_suggested_type_mod_names=(exact_mod.name,),
-                        ),
-                        actor_user_id=42,
-                    )
-                    self.assertEqual(await service._mod_service.metadata_job(
-                        app=app, actor_user_id=42, job_id=discovery_operation.job_id,
-                    ), status)
-                    status = await self._finished_metadata_job(service, app, apply_operation.job_id)
-                    self.assertEqual(status.state, MetadataState.SUCCEEDED)
-                    return await service._mod_service.bulk_metadata_apply_result(
-                        app=app,
-                        job_id=apply_operation.job_id,
-                        actor_user_id=42,
-                    )
-
-                result = asyncio.run(exercise())
-
-        self.assertEqual(result.applied_mod_names, (exact_mod.name,))
-        self.assertEqual(result.applied_type_mod_names, (exact_mod.name,))
-        discover_metadata.assert_awaited_once()
-        manager.apply_discovered_launcher_metadata.assert_awaited_once_with(
-            exact_mod.name,
-            exact_entry,
-            apply_suggested_mod_type=True,
-        )
-
-    def test_bulk_metadata_rejects_scalar_selections_as_validation_errors(self) -> None:
-        for field in ("mod_names", "apply_suggested_type_mod_names"):
-            with self.subTest(field=field), self.assertRaises(ValidationError) as raised:
-                NodeBulkLauncherMetadataApplyRequest.model_validate({
-                    "discovery_id": "discovery",
-                    "mod_names": ["mod.jar"],
-                    field: "mod.jar",
-                })
-            self.assertEqual(raised.exception.errors()[0]["loc"], (field,))
-
-    def test_bulk_metadata_apply_type_selections_must_be_selected_mods(self) -> None:
-        with self.assertRaisesRegex(ValueError, "requires at least one selected mod"):
-            NodeBulkLauncherMetadataApplyRequest(
-                discovery_id="c50f39cb-acde-441f-ab92-3fd507c7b295",
-            )
-        with self.assertRaisesRegex(ValueError, "must be selected for apply"):
-            NodeBulkLauncherMetadataApplyRequest(
-                discovery_id="c50f39cb-acde-441f-ab92-3fd507c7b295",
-                mod_names=("metadata-only.jar",),
-                apply_suggested_type_mod_names=("type-only.jar",),
-            )
-
-    def test_bulk_metadata_operation_can_be_cancelled_by_job_id(self) -> None:
-        async def exercise() -> None:
-            with TemporaryDirectory() as temp_dir:
-                mod_path = Path(temp_dir) / "example.jar"
-                mod_path.write_bytes(b"mod-data")
-                mod = _TestMod(Mod_Config(name=mod_path.name, directory=Path(temp_dir)))
-                manager = Mock()
-                manager.reload_mods = AsyncMock()
-                manager.list_mods.return_value = [mod]
-                app = _build_app(manager)
-                service = NodeApiService()
-                _allow_permissions(service)
-                discovery_started = asyncio.Event()
-                allow_discovery_to_finish = asyncio.Event()
-
-                async def discover(*, scope: str, targets: object) -> BulkLauncherMetadataDiscovery:
-                    del scope, targets
-                    discovery_started.set()
-                    await allow_discovery_to_finish.wait()
-                    return BulkLauncherMetadataDiscovery()
-
-                with patch(
-                    "node_api.mod_service.discover_bulk_launcher_metadata",
-                    new=discover,
-                ):
-                    operation = await service._mod_service.start_bulk_metadata_discovery(
-                        app=app,
-                        discovery_request=NodeBulkLauncherMetadataRequest(),
-                        actor_user_id=42,
-                    )
-                    await asyncio.wait_for(discovery_started.wait(), timeout=3)
-                    with self.assertRaises(HTTPException) as conflict:
-                        await service._mod_service.start_bulk_metadata_discovery(
-                            app=app, discovery_request=NodeBulkLauncherMetadataRequest(), actor_user_id=42
-                        )
-                    self.assertEqual(conflict.exception.status_code, 409)
-                    with self.assertRaises(HTTPException) as missing:
-                        await service._mod_service.cancel_metadata_job(app=app, job_id="stale", actor_user_id=42)
-                    self.assertEqual(missing.exception.status_code, 404)
-                    cancelled = await service._mod_service.cancel_metadata_job(
-                        app=app, job_id=operation.job_id, actor_user_id=42,
-                    )
-                    self.assertEqual(
-                        cancelled.state,
-                        MetadataState.CANCEL_REQUESTED,
-                    )
-                    status = await self._finished_metadata_job(service, app, operation.job_id)
-                    self.assertEqual(status.state, MetadataState.CANCELLED)
-
-        asyncio.run(exercise())
 
     def test_update_client_pack_config_while_running_uses_admin_access_and_single_bulk_write(
         self,

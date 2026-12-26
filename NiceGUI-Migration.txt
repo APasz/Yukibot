@@ -34,4 +34,5 @@ H. [ ] Update the lock file and documentation.
 I. [ ] Test Portal and the node server on a clean installation without NiceGUI.
 
 5. Polish
-A. Make the latency icon reflect health
+A. [ ] Make the latency icon reflect health
+B. [ ] Ensure things line up and are aligned in the integrated/connected style

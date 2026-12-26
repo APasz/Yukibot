@@ -24,11 +24,8 @@ from _mod_ops import (
 )
 from apps._config import (
     App_Config,
-    BulkLauncherMetadataEntry,
-    BulkLauncherMetadataStatus,
     ClientPackConfig,
     ClientPackPolicy,
-    CurseForgeModMetadata,
     KnownModPageProvider,
     Mod_Config,
     ModClassificationOverride,
@@ -36,13 +33,18 @@ from apps._config import (
     ModMetadataOverrides,
     ModPageLink,
     ModPlacement,
-    ModPlatformMetadata,
-    ModrinthModMetadata,
     ModType,
     known_mod_page_provider_for_url,
     mod_pages_in_display_order,
 )
-from apps._mod import Mod, Mod_Manager
+from apps._launcher_models import (
+    BulkLauncherMetadataEntry,
+    BulkLauncherMetadataStatus,
+    CurseForgeModMetadata,
+    ModPlatformMetadata,
+    ModrinthModMetadata,
+)
+from apps._mod import LauncherUpdate, Mod, Mod_Manager
 
 
 class _FileMod(Mod):
@@ -928,7 +930,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             matched_providers=(Provider.MODRINTH,),
         )
 
-        await manager.apply_discovered_launcher_metadata(mod, discovery)
+        await manager.apply_launcher_batch((LauncherUpdate(discovery, mod.installation_state()),))
         await manager.reload_mods()
 
         reloaded = manager.get(mod.name)
@@ -958,10 +960,10 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         manager.bind_app(app)
         app.check_running.return_value = True
         with self.assertRaisesRegex(ValueError, "Stop test_app"):
-            await manager.apply_discovered_launcher_metadata(mod, discovery, apply_suggested_mod_type=True)
+            await manager.apply_launcher_batch((LauncherUpdate(discovery, mod.installation_state(), apply_type=True),))
         self.assertIsNone(mod.cfg.platforms.modrinth)
         app.check_running.return_value = False
-        await manager.apply_discovered_launcher_metadata(mod, discovery, apply_suggested_mod_type=True)
+        await manager.apply_launcher_batch((LauncherUpdate(discovery, mod.installation_state(), apply_type=True),))
         await manager.reload_mods()
         self.assertIs(manager.get(mod.name).mod_type, ModType.SERVER)
 
@@ -983,11 +985,8 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             matched_providers=(Provider.MODRINTH,),
         )
 
-        updated = await manager.apply_discovered_launcher_metadata(
-            mod,
-            discovery,
-            apply_suggested_mod_type=True,
-        )
+        await manager.apply_launcher_batch((LauncherUpdate(discovery, mod.installation_state(), apply_type=True),))
+        updated = manager.get(mod.name)
 
         self.assertIs(updated.mod_type, ModType.CLIENT)
         self.assertIs(updated.cfg.placement, ModPlacement.CLIENT_ONLY)
@@ -1014,9 +1013,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
                     matched_providers=(Provider.MODRINTH,),
                 )
                 with self.assertRaisesRegex(ValueError, "Only non-Regular"):
-                    await manager.apply_discovered_launcher_metadata(
-                        mod, discovery, apply_suggested_mod_type=True,
-                    )
+                    await manager.apply_launcher_batch((LauncherUpdate(discovery, mod.installation_state(), apply_type=True),))
                 self.assertIs(mod.mod_type, ModType.REGULAR)
                 self.assertIsNone(mod.cfg.platforms.modrinth)
 

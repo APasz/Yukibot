@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from fastapi import HTTPException, UploadFile
-from modmux.models import Provider
 from pydantic import BaseModel, Field, model_validator
 from pydantic.config import ConfigDict
 
@@ -23,11 +22,9 @@ from _errors import require_type
 from _security import Access_Control, Power_Level
 from node_auth import NodeApiScope
 from apps._config import (
-    BulkLauncherMetadataDiscovery,
     ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
-    LauncherProviderUrls,
     ModDownloadBlockReason,
     ModMetadataOverrides,
     ModPageLink,
@@ -55,7 +52,7 @@ from apps._mod_catalog import (
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from .app_state import NodeAppRuntimeSummary
-from .transport import NodeTuple, mapping_object, optional_record, parse_records
+from .transport import mapping_object, optional_record, parse_records
 
 if TYPE_CHECKING:
     from apps.gmod.workshop import GmodWorkshopSourceState
@@ -327,6 +324,11 @@ class NodeModEntry:
     @property
     def id(self) -> str:
         return self.reference.id
+
+    @property
+    def installation_state(self) -> tuple[str, str]:
+        """Compare the reviewed installation and artifact with the live Mod."""
+        return self.reference.source_key, self.artifact_revision
 
     def supports_action(self, action: ModAction) -> bool:
         """Return whether this source explicitly permits an entry action.
@@ -628,92 +630,6 @@ class NodeGmodWorkshopClientRequirementUpdateRequest(BaseModel):
     client_required: bool
 
     model_config = ConfigDict(extra="forbid")
-
-
-class NodeLauncherProviderSelectionRequest(BaseModel):
-    providers: tuple[Provider, ...] | None = None
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class NodeModMetadataFetchRequest(NodeLauncherProviderSelectionRequest):
-    launcher_urls: LauncherProviderUrls
-
-
-class NodeModMetadataResolveRequest(NodeLauncherProviderSelectionRequest):
-    mod_pages: tuple[ModPageLink, ...]
-    existing_launcher_urls: LauncherProviderUrls = Field(default_factory=LauncherProviderUrls)
-
-
-class NodeModPageResolveRequest(NodeLauncherProviderSelectionRequest):
-    mod_pages: tuple[ModPageLink, ...]
-
-
-class MetadataKind(StrEnum):
-    DISCOVERY = "discovery"
-    APPLY = "apply"
-
-
-class MetadataState(StrEnum):
-    RUNNING = "running"
-    CANCEL_REQUESTED = "cancel_requested"
-    SUCCEEDED = "succeeded"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-
-    @property
-    def active(self) -> bool:
-        return self in (MetadataState.RUNNING, MetadataState.CANCEL_REQUESTED)
-
-
-class MetadataJobStatus(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    job_id: str = Field(min_length=1)
-    kind: MetadataKind
-    state: MetadataState = MetadataState.RUNNING
-    summary: str
-    detail: str | None = None
-
-
-class NodeBulkLauncherMetadataRequest(BaseModel):
-    mod_names: NodeTuple[str] = ()
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    @model_validator(mode="after")
-    def validate_unique_mod_names(self) -> NodeBulkLauncherMetadataRequest:
-        if any(not name for name in self.mod_names):
-            raise ValueError("bulk launcher metadata mod names must not be blank")
-        if len(self.mod_names) != len(set(self.mod_names)):
-            raise ValueError("bulk launcher metadata mod names must be unique")
-        return self
-
-
-class NodeBulkLauncherMetadataApplyRequest(NodeBulkLauncherMetadataRequest):
-    discovery_id: str = Field(min_length=1)
-    apply_suggested_type_mod_names: NodeTuple[str] = ()
-
-    @model_validator(mode="after")
-    def validate_type_selections(self) -> NodeBulkLauncherMetadataApplyRequest:
-        if not self.mod_names:
-            raise ValueError("bulk metadata apply requires at least one selected mod")
-        selected_names = self.apply_suggested_type_mod_names
-        if any(not name for name in selected_names):
-            raise ValueError("bulk launcher metadata type selection names must not be blank")
-        if len(selected_names) != len(set(selected_names)):
-            raise ValueError("bulk launcher metadata type selection names must be unique")
-        if not set(selected_names).issubset(self.mod_names):
-            raise ValueError("bulk launcher metadata type selections must be selected for apply")
-        return self
-
-
-class NodeBulkLauncherMetadataApplyResult(BaseModel):
-    discovery: BulkLauncherMetadataDiscovery
-    applied_mod_names: tuple[str, ...] = ()
-    applied_type_mod_names: tuple[str, ...] = ()
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class NodeClientPackModConfigUpdate(BaseModel):

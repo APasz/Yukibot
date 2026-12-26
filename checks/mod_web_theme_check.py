@@ -335,13 +335,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-fake-chat-menu", css)
         self.assertIn(".mod-fake-chat-footer", css)
         self.assertIn(".mod-app-details-dialog-card", css)
-        self.assertIn(".mod-metadata-review-card", css)
-        self.assertIn(".mod-metadata-review-provider-title", css)
-        self.assertIn(".mod-metadata-review-link", css)
-        self.assertIn(".mod-bulk-metadata-dialog-card", css)
-        self.assertIn(".mod-bulk-metadata-table", css)
-        self.assertIn(".mod-bulk-metadata-selection-checkbox", css)
-        self.assertIn(".mod-bulk-metadata-type-checkbox", css)
         self.assertIn(".mod-app-details-section", css)
         self.assertIn(".mod-app-details-field", css)
         self.assertIn(".mod-user-appearance-grid", css)
@@ -408,11 +401,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-client-pack-config-policy", css)
         self.assertIn(".mod-client-pack-config-invalid .q-field__control", css)
         self.assertIn(".mod-toolbar-button-fill", css)
-        self.assertIn(".mod-toolbar-status-button", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-toolbar-status-button \.q-btn__content \{.*?color: var\(--mod-accent-text-strong\) !important;",
-        )
         self.assertIn(".mod-setting-control-surface", css)
         self.assertIn(".mod-setting-field-secondary", css)
         self.assertIn(".mod-settings-group-divider", css)

@@ -2160,8 +2160,6 @@ class ModWebAppPageMixin(
         open_client_pack: Callable[[], None] | None = None,
         open_modlist: Callable[[], None] | None = None,
         open_client_pack_config: Callable[[], None] | None = None,
-        find_metadata: Callable[[], None] | None = None,
-        cancel_metadata: Callable[[], None] | None = None,
         upload_mod: Callable[[], object] | None = None,
         show_search: bool = False,
         search_query: str = "",
@@ -2192,7 +2190,6 @@ class ModWebAppPageMixin(
                 selection_delete_button=None,
                 delete_control=None,
                 result_count_label=None,
-                metadata_status_button=None,
             )
 
         normal_action_buttons: list[Button] = []
@@ -2203,7 +2200,6 @@ class ModWebAppPageMixin(
         selection_delete_button: Button | None = None
         delete_control: _ModWebEnableableControl | None = None
         result_count_label: Label | None = None
-        metadata_status_button: Button | None = None
         menu_supported: bool = callable(getattr(ui, "menu", None)) and callable(getattr(ui, "menu_item", None))
         mobile_secondary_class: str = " mod-toolbar-mobile-secondary" if menu_supported else ""
 
@@ -2246,18 +2242,6 @@ class ModWebAppPageMixin(
                     )
                 ).classes("mod-mods-toolbar-result-count")
             with ui.row().classes("mod-tab-toolbar-actions mod-mods-toolbar-actions"):
-                if find_metadata is not None:
-                    if cancel_metadata is None:
-                        raise ValueError("Metadata cancellation handler is not available.")
-                    metadata_status_button = (
-                        ui.button("Metadata: Running", on_click=cancel_metadata)
-                        .props("flat no-caps aria-live=polite")
-                        .classes(
-                            "mod-list-button secondary mod-toolbar-button "
-                            "mod-toolbar-status-button"
-                        )
-                    )
-                    metadata_status_button.set_visibility(False)
                 if show_bulk_mod_actions:
                     if open_client_pack is not None:
                         client_pack_button = ui.button("Download Client Pack", on_click=open_client_pack).classes(
@@ -2313,7 +2297,6 @@ class ModWebAppPageMixin(
                     or start_selection is not None
                     or open_modlist is not None
                     or open_client_pack_config is not None
-                    or find_metadata is not None
                     or can_delete_mods
                 )
                 if has_menu_actions:
@@ -2345,10 +2328,6 @@ class ModWebAppPageMixin(
                                     ui.menu_item(configure_label, on_click=open_client_pack_config).classes(
                                         "mod-chat-entry-menu-item mod-toolbar-menu-item"
                                     )
-                                if find_metadata is not None:
-                                    ui.menu_item("Find Metadata", on_click=find_metadata).classes(
-                                        "mod-chat-entry-menu-item mod-toolbar-menu-item"
-                                    )
                                 if can_delete_mods:
                                     delete_control = cast(
                                         _ModWebEnableableControl,
@@ -2371,11 +2350,6 @@ class ModWebAppPageMixin(
                                 "mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill"
                             )
                             normal_action_buttons.append(configure_button)
-                        if find_metadata is not None:
-                            find_metadata_button = ui.button("Find Metadata", on_click=find_metadata).classes(
-                                "mod-list-button secondary mod-toolbar-button mod-toolbar-button-fill"
-                            )
-                            normal_action_buttons.append(find_metadata_button)
                         if can_delete_mods:
                             delete_button = ui.button("Delete", on_click=delete_selected).classes(
                                 "mod-list-button danger mod-toolbar-button mod-toolbar-button-fill"
@@ -2391,7 +2365,6 @@ class ModWebAppPageMixin(
             selection_delete_button=selection_delete_button,
             delete_control=delete_control,
             result_count_label=result_count_label,
-            metadata_status_button=metadata_status_button,
         )
 
     @staticmethod

@@ -199,10 +199,7 @@
           <label>Origin override<input bind:value={origin} placeholder={row.origin} /></label>
         </div>
         {#if capabilities.supports_launcher_formats}
-          <p>
-            Supplying file links replaces the current launcher metadata. Leave both empty to keep
-            it.
-          </p>
+          <p>Leave a file link empty to keep that provider’s current metadata.</p>
           <label>Modrinth file URL<input type="url" bind:value={modrinth} /></label>
           <label>CurseForge file URL<input type="url" bind:value={curseforge} /></label>
         {/if}

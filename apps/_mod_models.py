@@ -549,6 +549,8 @@ class ClientPackConfig(BaseModel):
 
 
 class CurseForgeFileReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     project_id: int
     file_id: int
 
@@ -573,12 +575,16 @@ class LauncherProviderUrls(BaseModel):
     curseforge: str | None = None
     curseforge_reference: CurseForgeFileReference | None = None
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    @field_validator("modrinth", "curseforge", mode="before")
+    @field_validator("modrinth", "curseforge")
     @classmethod
-    def validate_optional_url(cls, raw: object) -> str | None:
-        return normalise_optional_text(raw)
+    def validate_optional_url(cls, value: str | None) -> str | None:
+        return value or None
+
+    @property
+    def providers(self) -> frozenset[Provider]:
+        return frozenset(p for p in MOD_PAGE_PROVIDER_BY_LAUNCHER if self.has_provider(p))
 
     def for_provider(self, provider: Provider) -> str | None:
         match provider:

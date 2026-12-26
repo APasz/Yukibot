@@ -47,7 +47,6 @@ class NodeModPropertiesUpdateRequest(BaseModel):
     metadata_overrides: ModMetadataOverrides
     mod_pages: tuple[ModPageLink, ...] | None = None
     client_pack: ClientPackConfig | None = None
-    launcher_urls: LauncherProviderUrls = Field(default_factory=LauncherProviderUrls)
 
 
 class NodeModNotesUpdateRequest(BaseModel):
@@ -77,7 +76,8 @@ class NodeModUploadComponent(BaseModel):
     installed_version: str | None = None
 
 
-UploadId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+ReviewId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+UploadId = ReviewId
 
 
 class NodeModUploadPreview(BaseModel):
@@ -329,15 +329,17 @@ class ModPackSaved(BaseModel):
     message: str
 
 
-class ModSelection(ModRequest):
-    ids: tuple[ModId, ...] = Field(min_length=1)
+def _unique_ids(ids: tuple[str, ...]) -> tuple[str, ...]:
+    if len(ids) != len(set(ids)):
+        raise ValueError("Select each mod only once.")
+    return ids
 
-    @field_validator("ids")
-    @classmethod
-    def unique_ids(cls, ids: tuple[str, ...]) -> tuple[str, ...]:
-        if len(ids) != len(set(ids)):
-            raise ValueError("Select each mod only once.")
-        return ids
+
+ModIds = Annotated[tuple[ModId, ...], AfterValidator(_unique_ids)]
+
+
+class ModSelection(ModRequest):
+    ids: ModIds = Field(min_length=1)
 
 
 class ModBatch(ModSelection):
@@ -351,6 +353,16 @@ class ModNotesEdit(NodeModNotesUpdateRequest):
 
 class ModPropertiesEdit(NodeModPropertiesUpdateRequest):
     action: Literal[ModAction.UPDATE_PROPERTIES]
+    launcher_urls: LauncherProviderUrls | None = None
+    launcher_preview_id: ReviewId | None = None
+
+    @model_validator(mode="after")
+    def one_launcher_source(self) -> Self:
+        if self.launcher_preview_id is not None and self.launcher_urls is not None:
+            raise ValueError("Choose either a reviewed preview or explicit file links.")
+        if self.launcher_urls is not None and not self.launcher_urls.providers:
+            raise ValueError("Provide at least one launcher file link.")
+        return self
 
 
 class ModDescriptionEdit(BaseModel):

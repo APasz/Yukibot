@@ -1073,22 +1073,6 @@ class ModWebTheme:
                     min-width: 2.5rem;
                     padding: 0 !important;
                 }}
-                .mod-mods-toolbar .mod-toolbar-status-button,
-                .mod-mods-toolbar .mod-toolbar-status-button.q-btn--disabled {{
-                    flex: 0 0 auto;
-                    min-width: 9.5rem;
-                    width: auto;
-                    opacity: 1 !important;
-                    color: var(--mod-accent-text-strong) !important;
-                    border-color: var(--mod-accent-border) !important;
-                    background: rgba(24, 16, 34, 0.78) !important;
-                    cursor: default !important;
-                }}
-                .mod-mods-toolbar .mod-toolbar-status-button .q-btn__content {{
-                    opacity: 1 !important;
-                    color: var(--mod-accent-text-strong) !important;
-                    text-shadow: 0 0 12px var(--mod-accent-glow);
-                }}
                 .mod-toolbar-menu {{
                     min-width: 12rem;
                 }}
@@ -3478,114 +3462,6 @@ class ModWebTheme:
                 .mod-app-details-dialog-card {{
                     width: min(44rem, calc(100vw - 1.5rem)) !important;
                 }}
-                .mod-metadata-review-card {{
-                    width: min(34rem, calc(100vw - 1.5rem)) !important;
-                }}
-                .mod-metadata-review-summary {{
-                    gap: 0.2rem;
-                    padding: 0.75rem 0.85rem;
-                    border: 1px solid rgba(82, 82, 91, 0.7);
-                    background: rgba(15, 15, 20, 0.92) !important;
-                }}
-                .mod-metadata-review-suggestion {{
-                    color: var(--mod-text) !important;
-                    font-size: 1rem;
-                    font-weight: 850;
-                    line-height: 1.25;
-                }}
-                .mod-metadata-review-providers {{
-                    gap: 0.65rem;
-                }}
-                .mod-metadata-review-provider {{
-                    gap: 0.28rem;
-                    padding: 0.8rem 0.85rem;
-                    border: 1px solid rgba(63, 63, 70, 0.82);
-                    background: rgba(10, 10, 14, 0.72) !important;
-                }}
-                .mod-metadata-review-provider-title {{
-                    margin-bottom: 0.2rem;
-                    color: var(--mod-text) !important;
-                    font-size: 0.9rem;
-                    font-weight: 900;
-                    line-height: 1.25;
-                }}
-                .mod-metadata-review-field-label {{
-                    color: var(--mod-muted) !important;
-                    font-size: 0.68rem;
-                    font-weight: 850;
-                    letter-spacing: 0.07em;
-                    line-height: 1.2;
-                    text-transform: uppercase;
-                }}
-                .mod-metadata-review-link {{
-                    min-width: 0;
-                    color: var(--mod-accent-text) !important;
-                    font-size: 0.78rem;
-                    line-height: 1.35;
-                    overflow-wrap: anywhere;
-                    text-decoration-color: var(--mod-accent-border) !important;
-                    text-underline-offset: 0.18rem;
-                }}
-                .mod-metadata-review-link:hover {{
-                    color: var(--mod-accent-text-strong) !important;
-                    text-decoration-color: rgba(243, 232, 255, 0.8) !important;
-                }}
-                .mod-metadata-review-reference {{
-                    color: var(--mod-text) !important;
-                    font-size: 0.8rem;
-                    line-height: 1.35;
-                }}
-                .mod-metadata-review-actions {{
-                    padding-top: 0.8rem;
-                    border-top: 1px solid rgba(63, 63, 70, 0.72);
-                }}
-                .mod-bulk-metadata-dialog-card {{
-                    width: min(72rem, calc(100vw - 2rem)) !important;
-                    max-width: 72rem !important;
-                    padding: 1.25rem;
-                }}
-                .mod-bulk-metadata-table .q-table__middle {{
-                    max-height: min(62vh, 42rem);
-                    overflow-y: auto;
-                }}
-                .mod-bulk-metadata-table .q-table {{
-                    table-layout: fixed;
-                }}
-                .mod-bulk-metadata-table .q-table th:first-child,
-                .mod-bulk-metadata-table .q-table td:first-child {{
-                    width: 3rem;
-                    min-width: 3rem;
-                    max-width: 3rem;
-                    padding-right: 0.25rem !important;
-                    padding-left: 0.25rem !important;
-                    text-align: center;
-                }}
-                .mod-bulk-metadata-selection-checkbox {{
-                    display: inline-flex !important;
-                    width: 2.5rem;
-                    height: 2.5rem;
-                    margin: 0 auto;
-                    align-items: center;
-                    justify-content: center;
-                    vertical-align: middle;
-                }}
-                .mod-bulk-metadata-selection-checkbox .q-checkbox__inner {{
-                    margin: 0 !important;
-                }}
-                .mod-bulk-metadata-type-suggestion {{
-                    display: flex;
-                    min-height: 2.5rem;
-                    align-items: center;
-                    gap: 0.25rem;
-                }}
-                .mod-bulk-metadata-type-checkbox {{
-                    flex: 0 0 2.5rem;
-                    width: 2.5rem;
-                    height: 2.5rem;
-                    margin-left: -0.5rem;
-                    align-items: center;
-                    justify-content: center;
-                }}
                 .mod-app-details-layout {{
                     gap: 1rem;
                 }}
@@ -3879,9 +3755,6 @@ class ModWebTheme:
                 .mod-mod-details-metadata-label {{
                     margin-top: 0.1rem;
                 }}
-                .mod-mod-details-metadata-tabs {{
-                    gap: 0.55rem !important;
-                }}
                 .mod-mod-details-metadata-panel {{
                     padding: 0.85rem;
                     border: 1px solid rgba(82, 82, 91, 0.62);
@@ -3889,10 +3762,6 @@ class ModWebTheme:
                 }}
                 .mod-mod-details-inline-actions {{
                     justify-content: flex-end;
-                }}
-                .mod-mod-details-discovery-button {{
-                    border-color: var(--mod-accent-border-strong) !important;
-                    box-shadow: inset 0 -2px 0 var(--mod-accent-glow) !important;
                 }}
                 .mod-mod-details-danger-zone {{
                     width: calc(100% - 2.5rem) !important;
@@ -4705,12 +4574,6 @@ class ModWebTheme:
                         width: 2.5rem;
                         min-width: 2.5rem;
                     }}
-                    .mod-mods-toolbar-actions .mod-toolbar-status-button {{
-                        flex: 1 0 100%;
-                        width: 100%;
-                        min-width: 0;
-                        order: -1;
-                    }}
                     .mod-mods-toolbar-actions .mod-list-button.danger {{
                         margin-left: 0;
                     }}
@@ -4838,10 +4701,6 @@ class ModWebTheme:
                         grid-column: 2;
                         width: 2.5rem;
                         justify-self: end;
-                    }}
-                    .mod-mods-toolbar-actions .mod-toolbar-status-button {{
-                        grid-column: 1;
-                        width: 100%;
                     }}
                     .mod-mods-toolbar-actions .mod-list-button.danger {{
                         grid-column: 2;

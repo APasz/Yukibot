@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from _async_utils import run_blocking
 from _security import Power_Level
+from apps._launcher_models import MetadataPath
 from apps._mod_models import ModPlacement, mod_capabilities_for_scope
 from apps._mod_workspace import (
     ModFeed,
@@ -20,6 +21,7 @@ from apps._mod_workspace import (
     NodeModUploadPreview,
 )
 from mod_web_auth import ModWebUser
+from node_api.mod import NodeModMutationAction, required_mod_mutation_level
 from node_auth import NodeApiScope
 from web_api.mod_models import ModListOptions, ModPackDetails, ModPanelFeed
 
@@ -147,6 +149,15 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
                 yield "event: heartbeat\ndata: {}\n\n"
             previous = feed.progress
             await asyncio.sleep(_PROGRESS_POLL_SECONDS if previous else _CATALOGUE_POLL_SECONDS)
+
+    async def metadata_command[T: BaseModel](
+        self, request: Request, node_name: str, app_name: str, path: MetadataPath, result: type[T], payload: BaseModel,
+    ) -> T:
+        return await self.mod_command(
+            request, node_name, app_name, path, result, payload,
+            level=required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES),
+            read_only=path.read_only,
+        )
 
     async def mod_command[T: BaseModel](
         self,

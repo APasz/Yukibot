@@ -33,9 +33,6 @@ from _sys import Stats_System
 from apps._app import App, AppActivityProviderEntry, ConfigT
 from apps._config import (
     AppTitleFont,
-    LauncherMetadataDiscovery,
-    LauncherMetadataResolution,
-    ModPageDiscovery,
     ModPlacement,
 )
 from apps._config_models import NodeFactorioModSettings
@@ -100,6 +97,7 @@ from .name_routes import register_name_routes
 from .names import NodeNameService
 from .map_routes import register_map_routes
 from .mod_routes import register_mod_routes
+from .mod_workspace import NodeModWorkspace
 from .node_routes import register_node_management_routes
 from .realtime_service import NodeRealtimeService
 from .request_auth import NodeRequestAuth
@@ -382,6 +380,7 @@ class NodeApiService:
             invalidate_client_pack_content=self._invalidate_client_pack_content,
             invalidate_mod_inventory=self._invalidate_mod_inventory,
         )
+        self._mod_workspace = NodeModWorkspace(self._mod_service, self._client_packs)
         self._routes_registered = False
         self._shutting_down = False
 
@@ -464,7 +463,7 @@ class NodeApiService:
         self._system_history_task = None
         self._app_mutations.cancel_pending()
         self._app_installer.cancel_pending()
-        self._mod_service.cancel_pending()
+        self._mod_workspace.metadata.cancel_pending()
         self._app_state_subscriptions.close()
         if history_task is not None:
             history_task.cancel()
@@ -616,8 +615,7 @@ class NodeApiService:
             nicegui_app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
-            mod_service=self._mod_service,
-            client_packs=self._client_packs,
+            workspace=self._mod_workspace,
             api_prefix=_NODE_API_PREFIX,
             traffic_log=traffic_log,
             downloads=downloads,
@@ -1383,51 +1381,6 @@ class NodeApiService:
             app=app,
             mod_name=mod_name,
             action=action,
-            actor_user_id=actor_user_id,
-        )
-
-    async def find_mod_pages(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        resolve_request: mod_contracts.NodeModPageResolveRequest,
-        actor_user_id: int,
-    ) -> ModPageDiscovery:
-        return await self._mod_service.find_mod_pages(
-            app=app,
-            mod_name=mod_name,
-            resolve_request=resolve_request,
-            actor_user_id=actor_user_id,
-        )
-
-    async def resolve_mod_launcher_metadata(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        resolve_request: mod_contracts.NodeModMetadataResolveRequest,
-        actor_user_id: int,
-    ) -> LauncherMetadataDiscovery:
-        return await self._mod_service.resolve_mod_launcher_metadata(
-            app=app,
-            mod_name=mod_name,
-            resolve_request=resolve_request,
-            actor_user_id=actor_user_id,
-        )
-
-    async def fetch_mod_launcher_metadata(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        fetch_request: mod_contracts.NodeModMetadataFetchRequest,
-        actor_user_id: int,
-    ) -> LauncherMetadataResolution:
-        return await self._mod_service.fetch_mod_launcher_metadata(
-            app=app,
-            mod_name=mod_name,
-            fetch_request=fetch_request,
             actor_user_id=actor_user_id,
         )
 

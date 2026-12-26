@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
-import secrets
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from weakref import ref
@@ -23,12 +21,14 @@ from _audit import audit_log
 from _file import InsufficientDiskSpaceError
 from _security import Power_Level
 from apps._app import App
+from apps._launcher_models import LauncherLookup, LauncherLookupMode
 from apps._mod_models import (
     ModAction,
     ModDownloadBlockReason,
     ModPlacement,
     ModSourceKind,
     ModType,
+    launcher_provider_label,
     mod_pages_in_display_order,
 )
 from apps._mod_workspace import (
@@ -54,6 +54,7 @@ from apps._mod_workspace import (
     ModPackSaved,
     ModPackSettings,
     ModProgress,
+    ModPropertiesEdit,
     ModPublished,
     ModPublishRequest,
     ModResults,
@@ -79,11 +80,12 @@ from .mod import (
     required_mod_download_level,
     required_mod_mutation_level,
 )
+from .launcher_metadata import MetadataJobs
 from .mod_files import reviewed_mod
+from .mod_previews import STALE_CATALOGUE, ModPreview, preview_expiry, require_preview, retain_preview
 from .mod_service import NodeModService, upload_inspection
 
 log = logging.getLogger(__name__)
-_STALE = "The mod catalogue changed. Review the latest inventory before retrying."
 _FILE_ACTIONS = frozenset({ModAction.ENABLE, ModAction.DISABLE, ModAction.DELETE})
 _WORKSPACE_ACTIONS = _FILE_ACTIONS | {
     ModAction.DOWNLOAD,
@@ -91,16 +93,11 @@ _WORKSPACE_ACTIONS = _FILE_ACTIONS | {
     ModAction.UPDATE_NOTES,
     ModAction.UPDATE_CLIENT_REQUIRED,
 }
-_PREVIEW_LIFETIME = timedelta(minutes=15)
 _MAX_PREVIEWS = 32
 
 
 @dataclass(frozen=True, slots=True)
-class _PortalPreview:
-    app: ref[App]
-    actor: int
-    revision: str
-    expires: datetime
+class _PortalPreview(ModPreview):
     state: ModState
     resolution: Resolution
     upload_id: str | None
@@ -224,6 +221,7 @@ class NodeModWorkspace:
     def __init__(self, service: NodeModService, packs: NodeClientPackService) -> None:
         self.service = service
         self.packs = packs
+        self.metadata = MetadataJobs(service, self._metadata_selection)
         self._progress: dict[str, Callable[[], ModProgress]] = {}
         self._previews: dict[str, _PortalPreview] = {}
         self._portal_projects: mod_portal.ProjectCache = OrderedDict()
@@ -290,7 +288,7 @@ class NodeModWorkspace:
         level = self._level(actor)
         running = app.check_running()
         if revision != _revision(app, inventory, level, running):
-            raise HTTPException(412, _STALE)
+            raise HTTPException(412, STALE_CATALOGUE)
         return inventory, level, running
 
     async def _pack_inventory(self, app: App, actor: int, revision: str) -> TimedModInventory:
@@ -305,7 +303,7 @@ class NodeModWorkspace:
             entries = tuple(entry for entry in inventory.mods if entry.source is ModSourceKind.LOCAL)
             by_id = {entry.id: entry for entry in entries}
             if not payload.mods.keys() <= by_id.keys():
-                raise HTTPException(412, _STALE)
+                raise HTTPException(412, STALE_CATALOGUE)
             try:
                 update = NodeClientPackConfigUpdateRequest(
                     mods=tuple(
@@ -341,12 +339,18 @@ class NodeModWorkspace:
         action: ModAction,
     ) -> tuple[NodeModEntry, ...]:
         inventory, level, running = await self._review(app, actor, revision)
+        return self._selected_entries(app, inventory, level, running, ids, action)
+
+    @staticmethod
+    def _selected_entries(
+        app: App, inventory: TimedModInventory, level: Power_Level, running: bool, ids: tuple[str, ...], action: ModAction,
+    ) -> tuple[NodeModEntry, ...]:
         by_id = {entry.id: entry for entry in inventory.mods}
         selected: list[NodeModEntry] = []
         for mod_id in ids:
             entry = by_id.get(mod_id)
             if entry is None:
-                raise HTTPException(412, _STALE)
+                raise HTTPException(412, STALE_CATALOGUE)
             actions = _actions(app, entry, level, running)
             if action not in actions:
                 raise HTTPException(403, "Action unavailable for the selected mods.")
@@ -354,6 +358,18 @@ class NodeModWorkspace:
                 raise HTTPException(409, reason)
             selected.append(entry)
         return tuple(selected)
+
+    async def _metadata_selection(
+        self, app: App, actor: int, revision: str, ids: tuple[str, ...] | None,
+    ) -> tuple[str, tuple[NodeModEntry, ...]]:
+        inventory, level, running = await self._review(app, actor, revision)
+        if ids is None:
+            ids = tuple(
+                entry.id for entry in inventory.mods
+                if entry.source is ModSourceKind.LOCAL and not entry.mod_type.classification_locked
+            )
+        entries = self._selected_entries(app, inventory, level, running, ids, ModAction.UPDATE_PROPERTIES)
+        return inventory.revision, entries
 
     async def archive(self, app: App, actor: int, selection: ModSelection) -> FileResponse:
         async with self.service.scope_lock(app):
@@ -365,8 +381,27 @@ class NodeModWorkspace:
             )
 
     async def edit(self, app: App, actor: int, edit: ModEdit) -> ModOutcome:
+        change = edit.change
+        metadata = self.metadata
+        preview_id = None
+        warning = ""
+        if isinstance(change, ModPropertiesEdit):
+            preview_id = change.launcher_preview_id
+            if change.launcher_urls is not None:
+                preview = await metadata.preview(app, actor, LauncherLookup(
+                    id=edit.id, revision=edit.revision, mode=LauncherLookupMode.FETCH,
+                    launcher_urls=change.launcher_urls, mod_pages=change.mod_pages,
+                ))
+                if preview.provider_errors:
+                    warning = " ".join(
+                        f"{launcher_provider_label(error.provider)} unchanged. {error.message}"
+                        for error in preview.provider_errors
+                    )
+                    if len(preview.provider_errors) == len(change.launcher_urls.providers):
+                        raise HTTPException(409, warning)
+                preview_id = preview.preview_id
+                change = change.model_copy(update={"mod_pages": preview.mod_pages})
         async with self.service.scope_lock(app):
-            change = edit.change
             (entry,) = await self._select(app, actor, edit.revision, (edit.id,), change.action)
             if isinstance(change, ModDescriptionEdit):
                 await self.service.update_description(
@@ -389,14 +424,19 @@ class NodeModWorkspace:
                     reviewed=entry,
                 )
             else:
+                reviewed = metadata.consume(app, actor, edit.revision, edit.id, preview_id) if preview_id else None
+                if reviewed and change.mod_pages is None:
+                    change = change.model_copy(update={"mod_pages": reviewed.pages})
                 result = await self.service.update_mod_properties(
                     app=app,
+                    platforms=reviewed.platforms if reviewed else None,
                     actor_user_id=actor,
                     mod_name=entry.name,
                     update=change,
                     reviewed=entry,
                 )
-            return ModOutcome(id=edit.id, success=True, message=result.message)
+            message = f"{result.message} {warning}" if warning else result.message
+            return ModOutcome(id=edit.id, success=True, message=message)
 
     def _portal_access(self, app: App, actor: int) -> Power_Level:
         level = self._level(actor)
@@ -458,19 +498,11 @@ class NodeModWorkspace:
             plan = plan.model_copy(update={"blocked": "Stop the server before changing mod files."})
         if plan.blocked or not (upload_id or resolution.downloads):
             return FactorioModPreview(plan=plan, preview_id=None, expires_at=None)
-        now = datetime.now(UTC)
-        self._previews = {
-            key: item for key, item in self._previews.items() if item.expires > now and item.app() is not None
-        }
-        if len(self._previews) >= _MAX_PREVIEWS:
-            del self._previews[next(iter(self._previews))]
-        key = secrets.token_hex(16)
-        lifetime = _PREVIEW_LIFETIME
-        if upload_id:
-            # The upload can expire or be discarded while the Portal resolves dependencies.
-            lifetime = min(lifetime, self.service.factorio_upload(app, actor, upload_id).remaining)
-        expires = now + lifetime
-        self._previews[key] = _PortalPreview(ref(app), actor, selection.revision, expires, state, resolution, upload_id)
+        # The upload can expire or be discarded while the Portal resolves dependencies.
+        remaining = self.service.factorio_upload(app, actor, upload_id).remaining if upload_id else None
+        expires = preview_expiry(remaining)
+        item = _PortalPreview(ref(app), actor, selection.revision, expires, state, resolution, upload_id)
+        key = retain_preview(self._previews, item, limit=_MAX_PREVIEWS)
         return FactorioModPreview(plan=plan, preview_id=key, expires_at=expires)
 
     @asynccontextmanager
@@ -484,7 +516,7 @@ class NodeModWorkspace:
             except RuntimeError as error:
                 raise HTTPException(409, "Stop the server and wait for maintenance to finish.") from error
             if await self._portal_state(app, item.actor) != item.state:
-                raise HTTPException(412, _STALE)
+                raise HTTPException(412, STALE_CATALOGUE)
             if app.check_running():
                 raise HTTPException(409, "Stop the server before changing mod files.")
             yield
@@ -493,11 +525,7 @@ class NodeModWorkspace:
         self, app: App, actor: int, request: FactorioModApply, node_name: str,
     ) -> ModUploadResult:
         self._portal_access(app, actor)
-        item = self._previews.get(request.preview_id)
-        if not item or item.app() is not app or item.actor != actor or item.expires <= datetime.now(UTC):
-            raise HTTPException(412, "Preview unavailable. Review the mod selection again.")
-        if item.revision != request.revision:
-            raise HTTPException(412, _STALE)
+        item = require_preview(self._previews, request.preview_id, app, actor, request.revision)
         plan = item.resolution.plan
         if (plan.skipped and not request.acknowledge_skipped) or (plan.conflicts and not request.acknowledge_conflicts):
             raise HTTPException(409, plan.warning)
@@ -573,7 +601,7 @@ class NodeModWorkspace:
             async def check(entry: NodeModEntry) -> ModOutcome:
                 self._portal_access(app, actor)
                 if entry.name not in by_file:
-                    raise HTTPException(412, _STALE)
+                    raise HTTPException(412, STALE_CATALOGUE)
                 with _portal_errors():
                     resolution = await portal.resolve(by_file[entry.name])
                 plan = resolution.plan

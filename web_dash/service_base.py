@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NoReturn, Protocol, overload
+from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, overload
 
 from _security import BLUEPRINT_ACCESS
 from user_preferences import ModWebUserSettings
@@ -13,7 +13,6 @@ from web_api.status_models import StatusRecoveryState
 from web_api.workspace_shell import WorkspaceRuntime
 
 from mirror_service import MirrorService
-from node_api.mod import MetadataJobStatus
 from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
@@ -30,13 +29,11 @@ from .runtime_imports import (
     App_Manager,
     Awaitable,
     BadgeTone,
-    BulkLauncherMetadataDiscovery,
     Callable,
     Checkbox,
     GatewayBot,
     Html,
     Label,
-    Literal,
     ManagedApp,
     Mapping,
     ModWebAuthService,
@@ -50,7 +47,6 @@ from .runtime_imports import (
     NodeAppStateStreamEvent,
     NodeBlueprintList,
     NodeBlueprintMutationResult,
-    NodeBulkLauncherMetadataApplyResult,
     NodeCapacityMutationResult,
     ConfigCatalogue,
     NodeConsoleActionExecutionResult,
@@ -551,32 +547,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_mutate_mod"]) -> Callable[..., Awaitable[NodeModMutationResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_start_bulk_mod_metadata_discovery"]
-    ) -> Callable[..., Awaitable[MetadataJobStatus]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_bulk_mod_metadata_discovery_result"]
-    ) -> Callable[..., Awaitable[BulkLauncherMetadataDiscovery]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_start_bulk_mod_metadata_apply"]
-    ) -> Callable[..., Awaitable[MetadataJobStatus]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_bulk_mod_metadata_apply_result"]
-    ) -> Callable[..., Awaitable[NodeBulkLauncherMetadataApplyResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_metadata_job"]) -> Callable[..., Awaitable[MetadataJobStatus | None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_cancel_metadata_job"]) -> Callable[..., Awaitable[MetadataJobStatus]]: ...
 
     @overload
     def __getattr__(

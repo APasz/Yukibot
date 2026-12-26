@@ -2,18 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from modmux.models import Provider
-
-from apps._config import (
-    MOD_PAGE_PROVIDER_BY_LAUNCHER,
-    LauncherMetadataMatchReason,
-    LauncherProviderUrls,
-    ModPageMatchConfidence,
-    known_mod_page_providers,
-)
 from apps._mod_catalog import ModAction, ModSourceKind
 
-from node_api.mod import MetadataJobStatus
 from node_api.app_state import NodeAppMutationRequest
 
 from .constants import (
@@ -25,17 +15,13 @@ from .nicegui_protocols import ModWebUi
 from .runtime_imports import (
     Awaitable,
     BadgeTone,
-    BulkLauncherMetadataDiscovery,
     Button,
     Callable,
     Checkbox,
     ClientPackConfig,
     ClientPackPolicy,
-    LauncherMetadataDiscovery,
-    LauncherMetadataResolution,
     ModDownloadBlockReason,
     ModMetadataOverrides,
-    ModPageDiscovery,
     ModPageLink,
     ModPlacement,
     ModType,
@@ -44,7 +30,6 @@ from .runtime_imports import (
     NodeAppInstallerSettingsMutationResult,
     NodeAppInstallerSettingsState,
     NodeAppMutationResult,
-    NodeBulkLauncherMetadataApplyResult,
     NodeCapacityMutationResult,
     NodeDiscordSettingsMutationResult,
     NodeDiskManagementState,
@@ -82,14 +67,6 @@ if TYPE_CHECKING:
     from nicegui.events import ValueChangeEventArguments
 
 
-def _launcher_provider_selection_payload(
-    providers: tuple[Provider, ...] | None,
-) -> dict[str, list[str]]:
-    if providers is None:
-        return {}
-    return {"providers": [provider.value for provider in providers]}
-
-
 class ModWebActionsMixin(ModWebServiceSupport):
     @staticmethod
     async def _run_with_loading_button(
@@ -102,53 +79,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
             await action()
         finally:
             button.props(remove="loading")
-
-    @staticmethod
-    def _automatic_mod_pages(discovery: ModPageDiscovery) -> tuple[ModPageLink, ...] | None:
-        selected_pages: list[ModPageLink] = []
-        for provider_result in discovery.providers:
-            if not provider_result.candidates:
-                continue
-            confident_candidates = tuple(
-                candidate
-                for candidate in provider_result.candidates
-                if candidate.confidence is not ModPageMatchConfidence.POSSIBLE
-            )
-            if len(confident_candidates) != 1:
-                return None
-            selected_pages.append(confident_candidates[0].page)
-        return tuple(selected_pages)
-
-    @staticmethod
-    def _automatic_launcher_urls(
-        discovery: LauncherMetadataDiscovery,
-    ) -> dict[Provider, str] | None:
-        selected_urls: dict[Provider, str] = {}
-        for provider_result in discovery.providers:
-            if not provider_result.candidates:
-                continue
-            if len(provider_result.candidates) != 1:
-                return None
-            candidate = provider_result.candidates[0]
-            if candidate.match_reasons == (LauncherMetadataMatchReason.FILENAME,):
-                return None
-            selected_urls[provider_result.provider] = candidate.file_page_url
-        return selected_urls
-
-    @staticmethod
-    def _launcher_providers_missing_mod_pages(
-        *,
-        providers: tuple[Provider, ...],
-        launcher_urls: LauncherProviderUrls,
-        mod_pages: tuple[ModPageLink, ...],
-    ) -> frozenset[Provider]:
-        existing_page_providers = known_mod_page_providers(mod_pages)
-        return frozenset(
-            provider
-            for provider in providers
-            if not launcher_urls.has_provider(provider)
-            and MOD_PAGE_PROVIDER_BY_LAUNCHER[provider] not in existing_page_providers
-        )
 
     @staticmethod
     def _client_pack_default_selected_after_policy_change(
@@ -749,7 +679,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         metadata_overrides: ModMetadataOverrides,
         mod_pages: tuple[ModPageLink, ...] = (),
         client_pack: ClientPackConfig | None = None,
-        launcher_urls: LauncherProviderUrls,
         user: ModWebUser,
     ) -> NodeModMutationResult:
         self._require_local_entry_action(entry=entry, action=ModAction.UPDATE_PROPERTIES)
@@ -773,7 +702,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 "metadata_overrides": metadata_overrides.model_dump(mode="json"),
                 "mod_pages": [page.model_dump(mode="json") for page in mod_pages],
                 "client_pack": (client_pack or entry.client_pack).model_dump(mode="json"),
-                "launcher_urls": launcher_urls.model_dump(mode="json"),
             },
         )
         result = NodeModMutationResult.from_mapping(payload)
@@ -800,228 +728,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
             json_payload={"notes": notes},
         )
         return NodeModMutationResult.from_mapping(payload)
-
-    async def _fetch_mod_launcher_metadata(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        launcher_urls: LauncherProviderUrls,
-        providers: tuple[Provider, ...] | None = None,
-        user: ModWebUser,
-    ) -> LauncherMetadataResolution:
-        self._require_local_entry_action(entry=entry, action=ModAction.UPDATE_PROPERTIES)
-        if self._is_builtin_mod(entry):
-            raise PermissionError("Built-in mod metadata cannot be fetched from mod web.")
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to fetch mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}/launcher-metadata"
-            ),
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "launcher_urls": launcher_urls.model_dump(mode="json"),
-                **_launcher_provider_selection_payload(providers),
-            },
-        )
-        return LauncherMetadataResolution.model_validate(payload)
-
-    async def _resolve_mod_launcher_metadata(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        mod_pages: tuple[ModPageLink, ...],
-        existing_launcher_urls: LauncherProviderUrls,
-        providers: tuple[Provider, ...] | None = None,
-        user: ModWebUser,
-    ) -> LauncherMetadataDiscovery:
-        self._require_local_entry_action(entry=entry, action=ModAction.UPDATE_PROPERTIES)
-        if self._is_builtin_mod(entry):
-            raise PermissionError("Built-in mod metadata cannot be resolved from mod web.")
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to resolve mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}"
-                "/launcher-metadata/resolve"
-            ),
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "mod_pages": [page.model_dump(mode="json") for page in mod_pages],
-                "existing_launcher_urls": existing_launcher_urls.model_dump(mode="json"),
-                **_launcher_provider_selection_payload(providers),
-            },
-        )
-        return LauncherMetadataDiscovery.model_validate(payload)
-
-    async def _find_mod_pages(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        mod_pages: tuple[ModPageLink, ...],
-        providers: tuple[Provider, ...] | None = None,
-        user: ModWebUser,
-    ) -> ModPageDiscovery:
-        self._require_local_entry_action(entry=entry, action=ModAction.UPDATE_PROPERTIES)
-        if self._is_builtin_mod(entry):
-            raise PermissionError("Built-in mod pages cannot be resolved from mod web.")
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to resolve mod pages.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}"
-                "/mod-pages/resolve"
-            ),
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "mod_pages": [page.model_dump(mode="json") for page in mod_pages],
-                **_launcher_provider_selection_payload(providers),
-            },
-        )
-        return ModPageDiscovery.model_validate(payload)
-
-    async def _start_bulk_mod_metadata_discovery(
-        self,
-        *,
-        model: ModWebPageModel,
-        mod_names: tuple[str, ...] = (),
-        user: ModWebUser,
-    ) -> MetadataJobStatus:
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to resolve mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/metadata/discover",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"mod_names": list(mod_names)},
-        )
-        return MetadataJobStatus.model_validate(payload)
-
-    async def _bulk_mod_metadata_discovery_result(
-        self,
-        *,
-        model: ModWebPageModel,
-        job_id: str,
-        user: ModWebUser,
-    ) -> BulkLauncherMetadataDiscovery:
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to view mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/metadata/discover/"
-                f"{quote(job_id, safe='')}/result"
-            ),
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
-        return BulkLauncherMetadataDiscovery.model_validate(payload)
-
-    async def _start_bulk_mod_metadata_apply(
-        self,
-        *,
-        model: ModWebPageModel,
-        discovery_id: str,
-        mod_names: tuple[str, ...],
-        apply_suggested_type_mod_names: tuple[str, ...] = (),
-        user: ModWebUser,
-    ) -> MetadataJobStatus:
-        if not mod_names:
-            raise ValueError("Select at least one exact metadata match to apply.")
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to update mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/metadata/apply",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "discovery_id": discovery_id,
-                "mod_names": list(mod_names),
-                "apply_suggested_type_mod_names": list(apply_suggested_type_mod_names),
-            },
-        )
-        return MetadataJobStatus.model_validate(payload)
-
-    async def _bulk_mod_metadata_apply_result(
-        self,
-        *,
-        model: ModWebPageModel,
-        job_id: str,
-        user: ModWebUser,
-    ) -> NodeBulkLauncherMetadataApplyResult:
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to view mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/metadata/apply/"
-                f"{quote(job_id, safe='')}/result"
-            ),
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
-        return NodeBulkLauncherMetadataApplyResult.model_validate(payload)
-
-    async def _metadata_job(
-        self, *, model: ModWebPageModel, user: ModWebUser, job_id: str | None = None,
-    ) -> MetadataJobStatus | None:
-        query = f"?job_id={quote(job_id, safe='')}" if job_id is not None else ""
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/metadata/job{query}",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
-        job = payload["job"]
-        return MetadataJobStatus.model_validate(job) if job is not None else None
-
-    async def _cancel_metadata_job(
-        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
-    ) -> MetadataJobStatus:
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to cancel mod metadata.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/metadata/job/{quote(job_id, safe='')}/cancel",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={},
-        )
-        return MetadataJobStatus.model_validate(payload)
 
     @staticmethod
     def _mod_action_label(action: NodeModMutationAction, entry: NodeModEntry) -> str:

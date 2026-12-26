@@ -11,31 +11,32 @@ from modmux.models import Provider
 
 import config
 from apps._config import (
-    BulkLauncherMetadataStatus,
     CurseForgeFileReference,
-    CurseForgeModMetadata,
-    LauncherMetadataCandidate,
-    LauncherMetadataMatchReason,
     LauncherProviderUrls,
-    ModPageCandidate,
-    ModPageMatchConfidence,
-    ModPageMatchReason,
     ModPageLink,
-    ModPlatformMetadata,
-    ModrinthModMetadata,
     ModType,
 )
 from apps._launcher_metadata import (
-    BulkLauncherMetadataTarget,
+    LauncherMetadataTarget,
     ModrinthSideSupport,
     _curseforge_fingerprint,
     _suggest_mod_type_from_modrinth,
-    discover_mod_pages,
     discover_bulk_launcher_metadata,
     discover_launcher_metadata,
+    discover_mod_pages,
     launcher_project_page_url,
     resolve_launcher_metadata,
-    resolve_launcher_metadata_resolution,
+)
+from apps._launcher_models import (
+    BulkLauncherMetadataStatus,
+    CurseForgeModMetadata,
+    LauncherMetadataCandidate,
+    LauncherMetadataMatchReason,
+    ModPageCandidate,
+    ModPageMatchConfidence,
+    ModPageMatchReason,
+    ModPlatformMetadata,
+    ModrinthModMetadata,
 )
 
 
@@ -165,14 +166,14 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(404, request=request)
 
             targets = (
-                BulkLauncherMetadataTarget(
+                LauncherMetadataTarget(
                     mod_name=exact_path.name,
                     friendly_name="Example",
                     local_path=exact_path,
                     existing_mod_pages=(),
                     existing_platforms=ModPlatformMetadata(),
                 ),
-                BulkLauncherMetadataTarget(
+                LauncherMetadataTarget(
                     mod_name=unmatched_path.name,
                     friendly_name="Unknown",
                     local_path=unmatched_path,
@@ -212,7 +213,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request_paths.count("/v1/fingerprints/432"), 1)
 
     async def test_bulk_discovery_derives_missing_project_pages_from_saved_file_metadata(self) -> None:
-        target = BulkLauncherMetadataTarget(
+        target = LauncherMetadataTarget(
             mod_name="example.jar",
             friendly_name="Example",
             local_path=Path("/path/does/not/need/to/exist.jar"),
@@ -253,7 +254,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as temp_dir:
             local_path = Path(temp_dir) / "example.jar"
             local_path.write_bytes(b"mod-data")
-            target = BulkLauncherMetadataTarget(
+            target = LauncherMetadataTarget(
                 mod_name=local_path.name,
                 friendly_name="Example",
                 local_path=local_path,
@@ -857,7 +858,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(404, request=request)
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
-                metadata = await resolve_launcher_metadata(
+                resolution = await resolve_launcher_metadata(
                     scope="minecraft",
                     urls=LauncherProviderUrls(
                         modrinth="https://modrinth.com/mod/example/version/version-id"
@@ -866,6 +867,8 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     local_path=local_path,
                     http=http,
                 )
+                self.assertEqual(resolution.provider_errors, ())
+                metadata = resolution.platforms
 
         assert metadata.modrinth is not None
         self.assertEqual(metadata.modrinth.filename, "renamed-example.jar")
@@ -1054,12 +1057,14 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 "env_opt",
                 side_effect=env_value,
             ):
-                metadata = await resolve_launcher_metadata(
+                resolution = await resolve_launcher_metadata(
                     scope="minecraft",
                     urls=LauncherProviderUrls(modrinth=modrinth_page, curseforge=curseforge_page),
                     local_filename="journeymap.jar",
                     http=http,
                 )
+                self.assertEqual(resolution.provider_errors, ())
+                metadata = resolution.platforms
 
         self.assertIsNotNone(metadata.modrinth)
         assert metadata.modrinth is not None
@@ -1120,7 +1125,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         new=curseforge_lookup,
                     ),
                 ):
-                    resolution = await resolve_launcher_metadata_resolution(
+                    resolution = await resolve_launcher_metadata(
                         scope="minecraft",
                         urls=LauncherProviderUrls(
                             modrinth=modrinth_page,
@@ -1159,7 +1164,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 new=curseforge_lookup,
             ),
         ):
-            resolution = await resolve_launcher_metadata_resolution(
+            resolution = await resolve_launcher_metadata(
                 scope="minecraft",
                 urls=LauncherProviderUrls(
                     modrinth=modrinth_page,
@@ -1208,7 +1213,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(404, request=request)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
-            resolution = await resolve_launcher_metadata_resolution(
+            resolution = await resolve_launcher_metadata(
                 scope="minecraft",
                 urls=LauncherProviderUrls(modrinth=page_url),
                 local_filename="client.jar",
@@ -1230,27 +1235,30 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_curseforge_file_page_requires_api_key(self) -> None:
         with patch.object(config, "env_opt", return_value=None):
-            with self.assertRaisesRegex(ValueError, "CURSEFORGE_API_KEY is required"):
-                await resolve_launcher_metadata(
-                    scope="minecraft",
-                    urls=LauncherProviderUrls(
-                        curseforge="https://www.curseforge.com/minecraft/mc-mods/journeymap/files/5789363"
-                    ),
-                    local_filename="journeymap.jar",
-                )
+            resolution = await resolve_launcher_metadata(
+                scope="minecraft",
+                urls=LauncherProviderUrls(
+                    curseforge="https://www.curseforge.com/minecraft/mc-mods/journeymap/files/5789363"
+                ),
+                local_filename="journeymap.jar",
+            )
+        self.assertIsNone(resolution.platforms.curseforge)
+        self.assertIn("CURSEFORGE_API_KEY is required", resolution.provider_errors[0].message)
 
     async def test_curseforge_reference_does_not_require_api_key(self) -> None:
         with (
             patch.object(config, "env_opt", return_value=None),
             self.assertLogs("apps._launcher_metadata", level="WARNING") as captured,
         ):
-            metadata = await resolve_launcher_metadata(
+            resolution = await resolve_launcher_metadata(
                 scope="minecraft",
                 urls=LauncherProviderUrls(
                     curseforge_reference=CurseForgeFileReference(project_id=32274, file_id=5789363)
                 ),
                 local_filename="journeymap.jar",
             )
+            self.assertEqual(resolution.provider_errors, ())
+            metadata = resolution.platforms
 
         self.assertIsNotNone(metadata.curseforge)
         assert metadata.curseforge is not None
@@ -1276,7 +1284,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
             with patch.object(config, "env_opt", return_value="curseforge-test-key"):
-                metadata = await resolve_launcher_metadata(
+                resolution = await resolve_launcher_metadata(
                     scope="minecraft",
                     urls=LauncherProviderUrls(
                         curseforge_reference=CurseForgeFileReference(
@@ -1287,6 +1295,8 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     local_filename="journeymap.jar",
                     http=http,
                 )
+                self.assertEqual(resolution.provider_errors, ())
+                metadata = resolution.platforms
 
         self.assertIsNotNone(metadata.curseforge)
         assert metadata.curseforge is not None
@@ -1302,21 +1312,17 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"data": {"modId": 999, "id": 5789363}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
-            with (
-                patch.object(config, "env_opt", return_value="curseforge-test-key"),
-                self.assertRaisesRegex(ValueError, "different project/file pair"),
-            ):
-                await resolve_launcher_metadata(
+            with patch.object(config, "env_opt", return_value="curseforge-test-key"):
+                resolution = await resolve_launcher_metadata(
                     scope="minecraft",
                     urls=LauncherProviderUrls(
-                        curseforge_reference=CurseForgeFileReference(
-                            project_id=32274,
-                            file_id=5789363,
-                        )
+                        curseforge_reference=CurseForgeFileReference(project_id=32274, file_id=5789363)
                     ),
                     local_filename="journeymap.jar",
                     http=http,
                 )
+        self.assertIsNone(resolution.platforms.curseforge)
+        self.assertIn("different project/file pair", resolution.provider_errors[0].message)
 
     def test_rejects_multiple_curseforge_sources(self) -> None:
         with self.assertRaisesRegex(ValueError, "either a CurseForge file page"):

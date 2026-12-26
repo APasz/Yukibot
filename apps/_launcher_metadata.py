@@ -6,7 +6,9 @@ import hashlib
 import json
 import logging
 import re
+import struct
 from collections.abc import Awaitable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -18,18 +20,17 @@ from modmux.models import ModID, Provider
 from modmux.modmux_errors import ModMuxError
 from modmux.providers.curseforge import CurseforgeCreds
 from modmux.utils.urls import parse_url
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 import config
-from _async_utils import run_blocking
-from apps._config import (
-    MOD_PAGE_PROVIDER_BY_LAUNCHER,
+from _async_utils import run_blocking, run_blocking_owned
+from apps._launcher_models import (
     BulkLauncherMetadataDiscovery,
     BulkLauncherMetadataEntry,
     BulkLauncherMetadataStatus,
-    CurseForgeFileReference,
     CurseForgeModMetadata,
-    KnownModPageProvider,
+    LauncherLookup,
+    LauncherLookupMode,
     LauncherMetadataCandidate,
     LauncherMetadataDiscovery,
     LauncherMetadataMatchReason,
@@ -37,31 +38,53 @@ from apps._config import (
     LauncherMetadataProviderError,
     LauncherMetadataReleaseChannel,
     LauncherMetadataResolution,
-    LauncherProviderUrls,
+    LauncherPreview,
     ModPageCandidate,
     ModPageDiscovery,
-    ModPageLink,
     ModPageMatchConfidence,
     ModPageMatchReason,
     ModPageProviderCandidates,
     ModPlatformMetadata,
     ModrinthModMetadata,
+)
+from apps._mod_models import (
+    MOD_PAGE_PROVIDER_BY_LAUNCHER,
+    CurseForgeFileReference,
+    KnownModPageProvider,
+    LauncherProviderUrls,
+    ModPageLink,
     ModType,
     known_mod_page_provider_for_url,
     known_mod_page_providers,
     launcher_provider_label,
     mod_capabilities_for_scope,
+    normalise_mod_page_url,
 )
 
 log = logging.getLogger(__name__)
+_LAUNCHER_BY_MOD_PAGE = {page: provider for provider, page in MOD_PAGE_PROVIDER_BY_LAUNCHER.items()}
+
+
+def _provider_session(http: httpx.AsyncClient | None) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+    return httpx.AsyncClient() if http is None else nullcontext(http)
+
+
+def _provider_message(error: ValueError | httpx.HTTPError) -> str:
+    """Keep provider payloads and request URLs out of workspace errors."""
+    if isinstance(error, httpx.TimeoutException):
+        return "The provider timed out."
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"Provider returned HTTP {error.response.status_code}."
+    if isinstance(error, (ValidationError, json.JSONDecodeError)):
+        return "Provider returned invalid metadata."
+    return str(error).strip() or type(error).__name__
 
 
 def _metadata_provider_error(
     provider: Provider,
     exception: ValueError | httpx.HTTPError,
 ) -> LauncherMetadataProviderError:
-    message = str(exception).strip() or type(exception).__name__
-    return LauncherMetadataProviderError(provider=provider, message=message)
+    return LauncherMetadataProviderError(provider=provider, message=_provider_message(exception))
 
 
 def _selected_launcher_metadata_providers(
@@ -99,11 +122,17 @@ class _LocalFileIdentity:
     filename: str
     size: int
     sha1: str
-    curseforge_fingerprint: int
+    fingerprint: int | None
+
+    @property
+    def curseforge_fingerprint(self) -> int:
+        if self.fingerprint is None:
+            raise ValueError("A CurseForge project lookup requires a file fingerprint.")
+        return self.fingerprint
 
 
 @dataclass(frozen=True, slots=True)
-class BulkLauncherMetadataTarget:
+class LauncherMetadataTarget:
     mod_name: str
     friendly_name: str
     local_path: Path
@@ -111,29 +140,19 @@ class BulkLauncherMetadataTarget:
     existing_platforms: ModPlatformMetadata
 
 
-@dataclass(frozen=True, slots=True)
-class _BulkModrinthMatch:
-    mod_page: ModPageLink
-    metadata: ModrinthModMetadata
-    suggested_mod_type: ModType | None
+type _ModrinthMatch = tuple[ModrinthModMetadata, ModType | None]
 
 
-@dataclass(frozen=True, slots=True)
-class _BulkCurseForgeMatch:
-    mod_page: ModPageLink
-    metadata: CurseForgeModMetadata
-
-
-_CURSEFORGE_FINGERPRINT_WHITESPACE = frozenset({9, 10, 13, 32})
+_CURSEFORGE_FINGERPRINT_WHITESPACE = b"\t\n\r "
 _UINT32_MASK = 0xFFFFFFFF
+_SCAN_WORKERS = 4
 
 
 def _murmur2_32(data: bytes | bytearray, *, seed: int = 1) -> int:
     multiplier = 0x5BD1E995
     value = (seed ^ len(data)) & _UINT32_MASK
     block_end = len(data) - (len(data) % 4)
-    for offset in range(0, block_end, 4):
-        block = int.from_bytes(data[offset : offset + 4], byteorder="little")
+    for (block,) in struct.iter_unpack("<I", memoryview(data)[:block_end]):
         block = (block * multiplier) & _UINT32_MASK
         block ^= block >> 24
         block = (block * multiplier) & _UINT32_MASK
@@ -156,7 +175,7 @@ def _murmur2_32(data: bytes | bytearray, *, seed: int = 1) -> int:
 
 
 def _curseforge_fingerprint(data: bytes) -> int:
-    normalised = bytes(value for value in data if value not in _CURSEFORGE_FINGERPRINT_WHITESPACE)
+    normalised = data.translate(None, _CURSEFORGE_FINGERPRINT_WHITESPACE)
     return _murmur2_32(normalised)
 
 
@@ -164,6 +183,7 @@ def _local_file_identity(
     path: Path,
     *,
     logical_filename: str | None = None,
+    fingerprint: bool = False,
 ) -> _LocalFileIdentity:
     filename = path.name if logical_filename is None else logical_filename.strip()
     if not filename or Path(filename).name != filename:
@@ -175,14 +195,13 @@ def _local_file_identity(
         while chunk := file.read(1024 * 1024):
             size += len(chunk)
             digest.update(chunk)
-            fingerprint_data.extend(
-                value for value in chunk if value not in _CURSEFORGE_FINGERPRINT_WHITESPACE
-            )
+            if fingerprint:
+                fingerprint_data.extend(chunk.translate(None, _CURSEFORGE_FINGERPRINT_WHITESPACE))
     return _LocalFileIdentity(
         filename=filename,
         size=size,
         sha1=digest.hexdigest(),
-        curseforge_fingerprint=_murmur2_32(fingerprint_data),
+        fingerprint=_murmur2_32(fingerprint_data) if fingerprint else None,
     )
 
 
@@ -250,79 +269,46 @@ def _candidate_sort_key(
 def _provider_mod_id(page_url: str, expected_provider: Provider) -> ModID:
     mod_id = parse_url(page_url)
     if mod_id is None or mod_id.provider is not expected_provider:
-        raise ValueError(f"URL is not a valid {launcher_provider_label(expected_provider)} mod page: {page_url}")
+        raise ValueError(f"URL is not a valid {launcher_provider_label(expected_provider)} mod page.")
     return mod_id
 
 
-def _version_reference(page_url: str, provider: Provider) -> str:
-    segments = [unquote(segment) for segment in urlsplit(page_url).path.split("/") if segment]
-    marker = "version" if provider is Provider.MODRINTH else "files"
-    try:
-        marker_index = segments.index(marker)
-        reference = segments[marker_index + 1]
-    except (ValueError, IndexError) as xcp:
-        raise ValueError(f"{launcher_provider_label(provider)} URL must identify a specific file or version.") from xcp
-    if not reference.strip():
-        raise ValueError(f"{launcher_provider_label(provider)} URL has an empty file or version identifier.")
-    return reference
+def _split_launcher_page(page_url: str, provider: Provider) -> tuple[str, str | None]:
+    """Split a project link from its file reference, allowing marker words as project slugs."""
+    parsed = urlsplit(normalise_mod_page_url(page_url))
+    _provider_mod_id(page_url, provider)
+    match provider:
+        case Provider.MODRINTH:
+            depth, marker = 2, "version"
+        case Provider.CURSEFORGE:
+            depth, marker = 3, "files"
+        case _:
+            raise ValueError(f"Launcher project pages do not support {provider.value}.")
+    parts = tuple(part for part in parsed.path.split("/") if part)
+    project = urlunsplit(("https", parsed.netloc, "/" + "/".join(parts[:depth]), "", ""))
+    if len(parts) <= depth or parts[depth] != marker:
+        return project, None
+    if len(parts) != depth + 2 or not (reference := unquote(parts[-1]).strip()):
+        raise ValueError(f"{launcher_provider_label(provider)} URL must identify a specific file or version.")
+    return project, reference
+
+
+def _file_reference(page_url: str, provider: Provider) -> tuple[str, str]:
+    project, reference = _split_launcher_page(page_url, provider)
+    if reference is None:
+        raise ValueError(f"{launcher_provider_label(provider)} URL must identify a specific file or version.")
+    return project, reference
 
 
 def launcher_project_page_url(page_url: str, provider: Provider) -> str:
-    if provider not in {Provider.MODRINTH, Provider.CURSEFORGE}:
-        raise ValueError(f"Launcher project pages do not support {provider.value}.")
-    _provider_mod_id(page_url, provider)
-    _version_reference(page_url, provider)
-    parsed = urlsplit(page_url)
-    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
-    marker = "version" if provider is Provider.MODRINTH else "files"
-    marker_index = segments.index(marker)
-    if marker_index < 2:
-        raise ValueError(f"{launcher_provider_label(provider)} URL has an invalid project path.")
-    assert parsed.hostname is not None
-    project_path = "/" + "/".join(segments[:marker_index])
-    return urlunsplit(("https", parsed.hostname.casefold(), project_path, "", ""))
-
-
-def _normalise_launcher_project_page(page_url: str, provider: Provider) -> str:
-    _provider_mod_id(page_url, provider)
-    parsed = urlsplit(page_url)
-    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
-    marker = "version" if provider is Provider.MODRINTH else "files"
-    if marker in segments:
-        return launcher_project_page_url(page_url, provider)
-    assert parsed.hostname is not None
-    return urlunsplit(
-        (
-            "https",
-            parsed.hostname.casefold(),
-            "/" + "/".join(segments),
-            "",
-            "",
-        )
-    )
+    return _file_reference(page_url, provider)[0]
 
 
 @dataclass(frozen=True, slots=True)
 class _LauncherProjectPageCollection:
     project_pages: dict[Provider, str]
-    explicit_file_pages: dict[Provider, str]
+    file_references: dict[Provider, str]
     errors: dict[Provider, LauncherMetadataProviderCandidates]
-
-
-def _normalise_explicit_launcher_file_page(
-    page_url: str,
-    provider: Provider,
-) -> str | None:
-    parsed = urlsplit(page_url)
-    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
-    marker = "version" if provider is Provider.MODRINTH else "files"
-    if marker not in segments:
-        return None
-    _version_reference(page_url, provider)
-    assert parsed.hostname is not None
-    return urlunsplit(
-        ("https", parsed.hostname.casefold(), "/" + "/".join(segments), "", "")
-    )
 
 
 def _collect_launcher_project_pages(
@@ -331,99 +317,48 @@ def _collect_launcher_project_pages(
     supported: frozenset[Provider],
     excluded: frozenset[Provider],
 ) -> _LauncherProjectPageCollection:
-    known_to_launcher = {
-        KnownModPageProvider.MODRINTH: Provider.MODRINTH,
-        KnownModPageProvider.CURSEFORGE: Provider.CURSEFORGE,
-    }
     project_pages: dict[Provider, str] = {}
-    explicit_file_pages: dict[Provider, str] = {}
+    references: dict[Provider, str] = {}
     errors: dict[Provider, LauncherMetadataProviderCandidates] = {}
     for mod_page in mod_pages:
-        known_provider = known_mod_page_provider_for_url(mod_page.url)
-        if known_provider is None:
-            continue
-        provider = known_to_launcher.get(known_provider)
-        if provider is None or provider not in supported or provider in excluded:
-            continue
-        if provider in errors:
+        known = known_mod_page_provider_for_url(mod_page.url)
+        provider = _LAUNCHER_BY_MOD_PAGE.get(known) if known else None
+        if provider is None or provider not in supported or provider in excluded or provider in errors:
             continue
         try:
-            project_page = _normalise_launcher_project_page(mod_page.url, provider)
-            explicit_file_page = _normalise_explicit_launcher_file_page(
-                mod_page.url,
-                provider,
-            )
-        except ValueError as xcp:
+            project, reference = _split_launcher_page(mod_page.url, provider)
+            if project_pages.setdefault(provider, project) != project:
+                raise ValueError(f"Multiple {launcher_provider_label(provider)} project pages were supplied.")
+            if reference is not None and references.setdefault(provider, reference) != reference:
+                raise ValueError(f"Multiple {launcher_provider_label(provider)} file pages were supplied.")
+        except ValueError as error:
             project_pages.pop(provider, None)
-            explicit_file_pages.pop(provider, None)
+            references.pop(provider, None)
             errors[provider] = LauncherMetadataProviderCandidates(
-                provider=provider,
-                project_page_url=mod_page.url,
-                error=str(xcp),
+                provider=provider, project_page_url=mod_page.url, error=_provider_message(error),
             )
-            continue
-        existing = project_pages.get(provider)
-        if existing is not None and existing != project_page:
-            project_pages.pop(provider, None)
-            explicit_file_pages.pop(provider, None)
-            errors[provider] = LauncherMetadataProviderCandidates(
-                provider=provider,
-                project_page_url=mod_page.url,
-                error=(
-                    f"Multiple {launcher_provider_label(provider)} project pages were supplied."
-                ),
-            )
-            continue
-        existing_file_page = explicit_file_pages.get(provider)
-        if (
-            explicit_file_page is not None
-            and existing_file_page is not None
-            and existing_file_page != explicit_file_page
-        ):
-            project_pages.pop(provider, None)
-            explicit_file_pages.pop(provider, None)
-            errors[provider] = LauncherMetadataProviderCandidates(
-                provider=provider,
-                project_page_url=mod_page.url,
-                error=f"Multiple {launcher_provider_label(provider)} file pages were supplied.",
-            )
-            continue
-        project_pages[provider] = project_page
-        if explicit_file_page is not None:
-            explicit_file_pages[provider] = explicit_file_page
-    return _LauncherProjectPageCollection(
-        project_pages=project_pages,
-        explicit_file_pages=explicit_file_pages,
-        errors=errors,
-    )
+    return _LauncherProjectPageCollection(project_pages, references, errors)
 
 
 def _candidates_for_explicit_file_page(
     candidates: tuple[LauncherMetadataCandidate, ...],
     *,
     provider: Provider,
-    file_page_url: str | None,
+    explicit_reference: str | None,
 ) -> tuple[LauncherMetadataCandidate, ...]:
-    if file_page_url is None:
+    if explicit_reference is None:
         return candidates
-    explicit_reference = _version_reference(file_page_url, provider)
-    matching = tuple(
+    matching = tuple(c for c in candidates if _file_reference(c.file_page_url, provider)[1] == explicit_reference)
+    if not matching and provider is Provider.MODRINTH:
+        matching = tuple(c for c in candidates if c.version == explicit_reference)
+    if not matching:
+        raise ValueError(f"The specified {launcher_provider_label(provider)} release does not match the local file.")
+    return tuple(
         candidate.model_copy(
-            update={
-                "match_reasons": (
-                    LauncherMetadataMatchReason.EXPLICIT_FILE_PAGE,
-                    *candidate.match_reasons,
-                )
-            }
+            update={"match_reasons": (LauncherMetadataMatchReason.EXPLICIT_FILE_PAGE, *candidate.match_reasons)}
         )
-        for candidate in candidates
-        if explicit_reference
-        in {
-            _version_reference(candidate.file_page_url, provider),
-            candidate.version,
-        }
+        for candidate in matching
     )
-    return matching or candidates
 
 
 def _modrinth_candidate(
@@ -460,17 +395,16 @@ def _modrinth_candidate(
     )
 
 
-async def _discover_modrinth_candidates(
-    project_page_url: str,
-    *,
-    local: _LocalFileIdentity,
-    game_version: str | None,
-    loader: str | None,
-    http: httpx.AsyncClient,
-) -> tuple[LauncherMetadataCandidate, ...]:
-    mod_id = _provider_mod_id(project_page_url, Provider.MODRINTH)
+type _Versions = tuple[Mapping[str, object], ...]
+type _VersionCache = dict[str, _Versions]
+
+
+async def _modrinth_versions(project_id: str, http: httpx.AsyncClient, cache: _VersionCache | None) -> _Versions:
+    """Resolve a file from the same release list used to find its candidates."""
+    if cache is not None and project_id in cache:
+        return cache[project_id]
     response = await http.get(
-        f"https://api.modrinth.com/v2/project/{mod_id.id}/version",
+        f"https://api.modrinth.com/v2/project/{project_id}/version",
         params={"include_changelog": "false"},
         timeout=30,
     )
@@ -479,9 +413,24 @@ async def _discover_modrinth_candidates(
     if not isinstance(raw_versions, list):
         raise ValueError("Modrinth returned invalid version metadata.")
 
+    versions = tuple(_required_mapping(raw, label="Modrinth version") for raw in cast(list[object], raw_versions))
+    if cache is not None:
+        cache[project_id] = versions
+    return versions
+
+
+async def _discover_modrinth_candidates(
+    project_page_url: str,
+    *,
+    local: _LocalFileIdentity,
+    game_version: str | None,
+    loader: str | None,
+    http: httpx.AsyncClient,
+    versions: _VersionCache | None,
+) -> tuple[LauncherMetadataCandidate, ...]:
+    mod_id = _provider_mod_id(project_page_url, Provider.MODRINTH)
     candidates_by_page: dict[str, LauncherMetadataCandidate] = {}
-    for raw_version in cast(list[object], raw_versions):
-        version = _required_mapping(raw_version, label="Modrinth version")
+    for version in await _modrinth_versions(mod_id.id, http, versions):
         raw_files = version.get("files")
         if not isinstance(raw_files, list):
             raise ValueError("Modrinth version returned invalid file metadata.")
@@ -566,33 +515,24 @@ async def _resolve_modrinth(
     local_filename: str,
     local_sha1: str | None,
     http: httpx.AsyncClient,
-) -> tuple[ModrinthModMetadata, ModType | None]:
-    mod_id = _provider_mod_id(page_url, Provider.MODRINTH)
-    version_reference = _version_reference(page_url, Provider.MODRINTH)
-    versions_response, project_response = await asyncio.gather(
-        http.get(
-            f"https://api.modrinth.com/v2/project/{mod_id.id}/version",
-            timeout=30,
-        ),
-        http.get(
-            f"https://api.modrinth.com/v2/project/{mod_id.id}",
-            timeout=30,
-        ),
+    versions: _VersionCache | None,
+) -> _ModrinthMatch:
+    project_url, version_reference = _file_reference(page_url, Provider.MODRINTH)
+    mod_id = _provider_mod_id(project_url, Provider.MODRINTH)
+    page_url = f"{project_url}/version/{quote(version_reference, safe='')}"
+    releases, project_response = await asyncio.gather(
+        _modrinth_versions(mod_id.id, http, versions),
+        http.get(f"https://api.modrinth.com/v2/project/{mod_id.id}", timeout=30),
     )
-    versions_response.raise_for_status()
     project_response.raise_for_status()
-    raw_versions = cast(object, versions_response.json())
-    if not isinstance(raw_versions, list):
-        raise ValueError("Modrinth returned invalid version metadata.")
-
-    version: Mapping[str, object] | None = None
-    for raw_version in cast(list[object], raw_versions):
-        candidate = _required_mapping(raw_version, label="Modrinth version")
-        if version_reference in {candidate.get("id"), candidate.get("version_number")}:
-            version = candidate
-            break
+    version = next((release for release in releases if release.get("id") == version_reference), None)
     if version is None:
-        raise ValueError(f"Modrinth version {version_reference!r} was not found for {mod_id.id!r}.")
+        matches = [release for release in releases if release.get("version_number") == version_reference]
+        if not matches:
+            raise ValueError(f"Modrinth version {version_reference!r} was not found for {mod_id.id!r}.")
+        if len(matches) > 1:
+            raise ValueError("Multiple Modrinth releases have that version number. Use a specific version ID.")
+        version = matches[0]
 
     raw_files = version.get("files")
     if not isinstance(raw_files, list) or not raw_files:
@@ -625,9 +565,17 @@ async def _resolve_modrinth(
     if selected_file is None:
         selected_file = next((file_payload for file_payload in files if file_payload.get("primary") is True), files[0])
 
-    hashes = _required_mapping(selected_file.get("hashes"), label="Modrinth file hashes")
-
     project = _required_mapping(cast(object, project_response.json()), label="Modrinth project")
+    return _modrinth_metadata(page_url, project, version, selected_file)
+
+
+def _modrinth_metadata(
+    page_url: str,
+    project: Mapping[str, object],
+    version: Mapping[str, object],
+    selected_file: Mapping[str, object],
+) -> _ModrinthMatch:
+    hashes = _required_mapping(selected_file.get("hashes"), label="Modrinth file hashes")
     suggested_mod_type = _suggest_mod_type_from_modrinth(
         client=_required_modrinth_side_support(project, "client_side"),
         server=_required_modrinth_side_support(project, "server_side"),
@@ -707,8 +655,8 @@ async def _resolve_curseforge(
     *,
     http: httpx.AsyncClient,
 ) -> CurseForgeModMetadata:
-    mod_id = _provider_mod_id(page_url, Provider.CURSEFORGE)
-    file_reference = _version_reference(page_url, Provider.CURSEFORGE)
+    project_url, file_reference = _file_reference(page_url, Provider.CURSEFORGE)
+    mod_id = _provider_mod_id(project_url, Provider.CURSEFORGE)
     if not file_reference.isdecimal():
         raise ValueError("CurseForge file URL must end with a numeric file ID.")
     project_id = await _resolve_curseforge_project_id(mod_id, http=http)
@@ -716,7 +664,7 @@ async def _resolve_curseforge(
         CurseForgeFileReference(project_id=project_id, file_id=int(file_reference)),
         http=http,
     )
-    return metadata.model_copy(update={"page_url": page_url})
+    return metadata.model_copy(update={"page_url": f"{project_url}/files/{metadata.file_id}"})
 
 
 async def _resolve_curseforge_project_id(
@@ -732,7 +680,7 @@ async def _resolve_curseforge_project_id(
         async with Muxer(creds=credentials, http=http) as muxer:
             resolved_mod = await muxer.get_mod(Provider.CURSEFORGE, mod_id, author_resolution=False)
     except ModMuxError as xcp:
-        raise ValueError(f"CurseForge metadata lookup failed: {xcp}") from xcp
+        raise ValueError("CurseForge could not resolve this project.") from xcp
     if not resolved_mod.id.id.isdecimal():
         raise ValueError("CurseForge returned a non-numeric project ID.")
     return int(resolved_mod.id.id)
@@ -1285,31 +1233,35 @@ async def _search_curseforge_projects(
 
 
 async def _bulk_local_file_identities(
-    targets: tuple[BulkLauncherMetadataTarget, ...],
+    targets: tuple[LauncherMetadataTarget, ...], *, fingerprint: bool,
 ) -> dict[str, _LocalFileIdentity]:
     log.info("Bulk launcher metadata identity scan started: files=%s", len(targets))
-    semaphore = asyncio.Semaphore(4)
+    pending = iter(targets)
+    identities: dict[str, _LocalFileIdentity] = {}
 
-    async def calculate(target: BulkLauncherMetadataTarget) -> tuple[str, _LocalFileIdentity]:
-        async with semaphore:
-            identity = await run_blocking(
+    async def calculate() -> None:
+        for target in pending:
+            identities[target.mod_name] = await run_blocking_owned(
                 _local_file_identity,
                 target.local_path,
                 logical_filename=target.mod_name,
+                fingerprint=fingerprint and target.existing_platforms.curseforge is None,
             )
-        return target.mod_name, identity
 
-    identities = dict(await asyncio.gather(*(calculate(target) for target in targets)))
+    # Bound both the queued work and the number of normalized files held in memory.
+    async with asyncio.TaskGroup() as workers:
+        for _ in range(min(_SCAN_WORKERS, len(targets))):
+            workers.create_task(calculate())
     log.info("Bulk launcher metadata identity scan completed: files=%s", len(identities))
     return identities
 
 
 async def _bulk_modrinth_exact_matches(
-    targets: tuple[BulkLauncherMetadataTarget, ...],
+    targets: tuple[LauncherMetadataTarget, ...],
     identities: Mapping[str, _LocalFileIdentity],
     *,
     http: httpx.AsyncClient,
-) -> dict[str, _BulkModrinthMatch]:
+) -> dict[str, _ModrinthMatch]:
     eligible_targets = tuple(
         target for target in targets if target.existing_platforms.modrinth is None
     )
@@ -1354,7 +1306,7 @@ async def _bulk_modrinth_exact_matches(
             project_id = _required_text(project, "id", label="Modrinth project")
             projects_by_id[project_id] = project
 
-    matches: dict[str, _BulkModrinthMatch] = {}
+    matches: dict[str, _ModrinthMatch] = {}
     for target in eligible_targets:
         local = identities[target.mod_name]
         raw_version = versions_by_hash.get(local.sha1)
@@ -1387,32 +1339,7 @@ async def _bulk_modrinth_exact_matches(
         )
         version_id = _required_text(version, "id", label="Modrinth version")
         file_page_url = f"{project_page_url}/version/{quote(version_id, safe='')}"
-        hashes_payload = _required_mapping(
-            selected_file.get("hashes"),
-            label="Modrinth file hashes",
-        )
-        suggested_mod_type = _suggest_mod_type_from_modrinth(
-            client=_required_modrinth_side_support(project, "client_side"),
-            server=_required_modrinth_side_support(project, "server_side"),
-        )
-        matches[target.mod_name] = _BulkModrinthMatch(
-            mod_page=ModPageLink(
-                name=KnownModPageProvider.MODRINTH.value,
-                url=project_page_url,
-            ),
-            metadata=ModrinthModMetadata(
-                page_url=file_page_url,
-                project_id=project_id,
-                version_id=version_id,
-                download_url=_required_text(selected_file, "url", label="Modrinth file"),
-                description=_optional_text(project.get("description")),
-                filename=_required_text(selected_file, "filename", label="Modrinth file"),
-                sha1=_required_text(hashes_payload, "sha1", label="Modrinth file hashes"),
-                sha512=_required_text(hashes_payload, "sha512", label="Modrinth file hashes"),
-                size=_required_positive_int(selected_file, "size", label="Modrinth file"),
-            ),
-            suggested_mod_type=suggested_mod_type,
-        )
+        matches[target.mod_name] = _modrinth_metadata(file_page_url, project, version, selected_file)
     log.info(
         "Bulk Modrinth file lookup completed: hashes=%s matches=%s projects=%s",
         len(hashes),
@@ -1422,12 +1349,19 @@ async def _bulk_modrinth_exact_matches(
     return matches
 
 
+@dataclass(frozen=True, slots=True)
+class _FingerprintMatch:
+    project_id: int
+    file_id: int
+    sha1: str | None
+
+
 async def _bulk_curseforge_exact_matches(
-    targets: tuple[BulkLauncherMetadataTarget, ...],
+    targets: tuple[LauncherMetadataTarget, ...],
     identities: Mapping[str, _LocalFileIdentity],
     *,
     http: httpx.AsyncClient,
-) -> dict[str, _BulkCurseForgeMatch]:
+) -> dict[str, CurseForgeModMetadata]:
     eligible_targets = tuple(
         target for target in targets if target.existing_platforms.curseforge is None
     )
@@ -1454,21 +1388,24 @@ async def _bulk_curseforge_exact_matches(
     raw_matches = data.get("exactMatches")
     if not isinstance(raw_matches, list):
         raise ValueError("CurseForge returned invalid exact fingerprint matches.")
-    files_by_fingerprint: dict[int, Mapping[str, object]] = {}
+    requested = set(fingerprints)
+    files: dict[int, _FingerprintMatch | None] = {}
     for raw_match in cast(list[object], raw_matches):
         match = _required_mapping(raw_match, label="CurseForge fingerprint match")
-        file_payload = _required_mapping(match.get("file"), label="CurseForge fingerprint file")
-        raw_fingerprint = file_payload.get("fileFingerprint", match.get("id"))
-        if isinstance(raw_fingerprint, bool) or not isinstance(raw_fingerprint, int):
-            raise ValueError("CurseForge fingerprint match omitted its fingerprint.")
-        files_by_fingerprint[raw_fingerprint] = file_payload
-
-    project_ids = tuple(
-        dict.fromkeys(
-            _required_positive_int(file_payload, "modId", label="CurseForge fingerprint file")
-            for file_payload in files_by_fingerprint.values()
+        file = _required_mapping(match.get("file"), label="CurseForge fingerprint file")
+        fingerprint = file.get("fileFingerprint")
+        if isinstance(fingerprint, bool) or not isinstance(fingerprint, int) or fingerprint not in requested:
+            raise ValueError("CurseForge returned an invalid file fingerprint.")
+        candidate = _FingerprintMatch(
+            project_id=_required_positive_int(file, "modId", label="CurseForge fingerprint file"),
+            file_id=_required_positive_int(file, "id", label="CurseForge fingerprint file"),
+            sha1=_curseforge_sha1(file),
         )
-    )
+        # Multiple files can share a fingerprint. Never choose one by response order.
+        if files.setdefault(fingerprint, candidate) != candidate:
+            files[fingerprint] = None
+
+    project_ids = tuple(dict.fromkeys(item.project_id for item in files.values() if item is not None))
     projects_by_id: dict[int, Mapping[str, object]] = {}
     for offset in range(0, len(project_ids), 50):
         project_id_chunk = project_ids[offset : offset + 50]
@@ -1491,35 +1428,24 @@ async def _bulk_curseforge_exact_matches(
             project_id = _required_positive_int(project, "id", label="CurseForge project")
             projects_by_id[project_id] = project
 
-    matches: dict[str, _BulkCurseForgeMatch] = {}
+    matches: dict[str, CurseForgeModMetadata] = {}
     for target in eligible_targets:
         local = identities[target.mod_name]
-        file_payload = files_by_fingerprint.get(local.curseforge_fingerprint)
-        if file_payload is None:
+        matched = files.get(local.curseforge_fingerprint)
+        if matched is None or (matched.sha1 and matched.sha1.casefold() != local.sha1):
             continue
-        project_id = _required_positive_int(
-            file_payload,
-            "modId",
-            label="CurseForge fingerprint file",
-        )
+        project_id, file_id = matched.project_id, matched.file_id
         project = projects_by_id.get(project_id)
         if project is None:
             raise ValueError(f"CurseForge omitted bulk project metadata for {project_id}.")
         project_page_url = _curseforge_project_page_url(project)
-        file_id = _required_positive_int(file_payload, "id", label="CurseForge fingerprint file")
         file_page_url = f"{project_page_url}/files/{file_id}"
-        matches[target.mod_name] = _BulkCurseForgeMatch(
-            mod_page=ModPageLink(
-                name=KnownModPageProvider.CURSEFORGE.value,
-                url=project_page_url,
-            ),
-            metadata=CurseForgeModMetadata(
-                page_url=file_page_url,
-                project_id=project_id,
-                file_id=file_id,
-                description=_optional_text(project.get("summary")),
-                verified=True,
-            ),
+        matches[target.mod_name] = CurseForgeModMetadata(
+            page_url=file_page_url,
+            project_id=project_id,
+            file_id=file_id,
+            description=_optional_text(project.get("summary")),
+            verified=True,
         )
     log.info(
         "Bulk CurseForge fingerprint lookup completed: fingerprints=%s matches=%s projects=%s",
@@ -1530,10 +1456,20 @@ async def _bulk_curseforge_exact_matches(
     return matches
 
 
+def _missing_project_pages(
+    known: set[KnownModPageProvider], platforms: ModPlatformMetadata, providers: tuple[Provider, ...],
+) -> tuple[ModPageLink, ...]:
+    return tuple(
+        ModPageLink(name=launcher_provider_label(provider), url=launcher_project_page_url(url, provider))
+        for provider in providers
+        if MOD_PAGE_PROVIDER_BY_LAUNCHER[provider] not in known and (url := platforms.page_url_for(provider))
+    )
+
+
 async def discover_bulk_launcher_metadata(
     *,
     scope: str,
-    targets: tuple[BulkLauncherMetadataTarget, ...],
+    targets: tuple[LauncherMetadataTarget, ...],
     http: httpx.AsyncClient | None = None,
 ) -> BulkLauncherMetadataDiscovery:
     capabilities = mod_capabilities_for_scope(scope)
@@ -1546,17 +1482,15 @@ async def discover_bulk_launcher_metadata(
     if not targets:
         return BulkLauncherMetadataDiscovery()
 
+    fingerprint = Provider.CURSEFORGE in supported and has_curseforge_api_key()
     identity_targets = tuple(
-        target
-        for target in targets
-        if target.existing_platforms.modrinth is None
-        or target.existing_platforms.curseforge is None
+        target for target in targets
+        if (Provider.MODRINTH in supported and target.existing_platforms.modrinth is None)
+        or (fingerprint and target.existing_platforms.curseforge is None)
     )
-    identities = await _bulk_local_file_identities(identity_targets)
-    owned_http = http is None
-    client = http or httpx.AsyncClient()
-    modrinth_matches: dict[str, _BulkModrinthMatch] = {}
-    curseforge_matches: dict[str, _BulkCurseForgeMatch] = {}
+    identities = await _bulk_local_file_identities(identity_targets, fingerprint=fingerprint)
+    modrinth_matches: dict[str, _ModrinthMatch] = {}
+    curseforge_matches: dict[str, CurseForgeModMetadata] = {}
     provider_errors: list[LauncherMetadataProviderError] = []
 
     async def discover_modrinth() -> None:
@@ -1585,88 +1519,31 @@ async def discover_bulk_launcher_metadata(
         except (ValueError, httpx.HTTPError) as xcp:
             provider_errors.append(_metadata_provider_error(Provider.CURSEFORGE, xcp))
 
-    try:
+    async with _provider_session(http) as client:
         await asyncio.gather(discover_modrinth(), discover_curseforge())
-    finally:
-        if owned_http:
-            await client.aclose()
 
     entries: list[BulkLauncherMetadataEntry] = []
     for target in targets:
-        modrinth_match = modrinth_matches.get(target.mod_name)
-        curseforge_match = curseforge_matches.get(target.mod_name)
-        existing_page_providers = known_mod_page_providers(target.existing_mod_pages)
-        if (
-            modrinth_match is None
-            and target.existing_platforms.modrinth is not None
-            and KnownModPageProvider.MODRINTH not in existing_page_providers
-        ):
-            existing_modrinth = target.existing_platforms.modrinth
-            modrinth_match = _BulkModrinthMatch(
-                mod_page=ModPageLink(
-                    name=KnownModPageProvider.MODRINTH.value,
-                    url=launcher_project_page_url(
-                        existing_modrinth.page_url,
-                        Provider.MODRINTH,
-                    ),
-                ),
-                metadata=existing_modrinth,
-                suggested_mod_type=None,
-            )
-        if (
-            curseforge_match is None
-            and target.existing_platforms.curseforge is not None
-            and target.existing_platforms.curseforge.page_url is not None
-            and KnownModPageProvider.CURSEFORGE not in existing_page_providers
-        ):
-            existing_curseforge = target.existing_platforms.curseforge
-            assert existing_curseforge.page_url is not None
-            curseforge_match = _BulkCurseForgeMatch(
-                mod_page=ModPageLink(
-                    name=KnownModPageProvider.CURSEFORGE.value,
-                    url=launcher_project_page_url(
-                        existing_curseforge.page_url,
-                        Provider.CURSEFORGE,
-                    ),
-                ),
-                metadata=existing_curseforge,
-            )
-        matched_providers = tuple(
-            provider
-            for provider, match in (
-                (Provider.MODRINTH, modrinth_match),
-                (Provider.CURSEFORGE, curseforge_match),
-            )
-            if match is not None
-        )
-        proposed_pages = tuple(
-            match.mod_page
-            for known_provider, match in (
-                (KnownModPageProvider.MODRINTH, modrinth_match),
-                (KnownModPageProvider.CURSEFORGE, curseforge_match),
-            )
-            if match is not None and known_provider not in existing_page_providers
-        )
-        entries.append(
-            BulkLauncherMetadataEntry(
-                mod_name=target.mod_name,
-                friendly_name=target.friendly_name,
-                status=(
-                    BulkLauncherMetadataStatus.EXACT
-                    if matched_providers
-                    else BulkLauncherMetadataStatus.UNMATCHED
-                ),
-                mod_pages=proposed_pages,
-                platforms=ModPlatformMetadata(
-                    modrinth=None if modrinth_match is None else modrinth_match.metadata,
-                    curseforge=None if curseforge_match is None else curseforge_match.metadata,
-                ),
-                suggested_mod_type=(
-                    None if modrinth_match is None else modrinth_match.suggested_mod_type
-                ),
-                matched_providers=matched_providers,
-            )
-        )
+        known = known_mod_page_providers(target.existing_mod_pages)
+        existing = target.existing_platforms
+        modrinth, suggestion = modrinth_matches.get(target.mod_name, (None, None))
+        curseforge = curseforge_matches.get(target.mod_name)
+        # Saved file links can supply missing project pages without another provider request.
+        if KnownModPageProvider.MODRINTH not in known:
+            modrinth = modrinth or existing.modrinth
+        if KnownModPageProvider.CURSEFORGE not in known and existing.page_url_for(Provider.CURSEFORGE):
+            curseforge = curseforge or existing.curseforge
+        platforms = ModPlatformMetadata(modrinth=modrinth, curseforge=curseforge)
+        matched = tuple(p for p in capabilities.launcher_metadata_providers if platforms.page_url_for(p))
+        entries.append(BulkLauncherMetadataEntry(
+            mod_name=target.mod_name,
+            friendly_name=target.friendly_name,
+            status=BulkLauncherMetadataStatus.EXACT if matched else BulkLauncherMetadataStatus.UNMATCHED,
+            mod_pages=_missing_project_pages(known, platforms, matched),
+            platforms=platforms,
+            suggested_mod_type=suggestion,
+            matched_providers=matched,
+        ))
     return BulkLauncherMetadataDiscovery(
         entries=tuple(entries),
         provider_errors=tuple(sorted(provider_errors, key=lambda error: error.provider.value)),
@@ -1684,6 +1561,7 @@ async def discover_mod_pages(
     game_version: str | None = None,
     loader: str | None = None,
     providers: tuple[Provider, ...] | None = None,
+    identity: _LocalFileIdentity | None = None,
     http: httpx.AsyncClient | None = None,
 ) -> ModPageDiscovery:
     capabilities = mod_capabilities_for_scope(scope)
@@ -1701,10 +1579,11 @@ async def discover_mod_pages(
     if not unresolved_providers:
         raise ValueError("Mod Pages already contains all supported project providers.")
 
-    local = await run_blocking(
+    local = identity or await run_blocking(
         _local_file_identity,
         local_path,
         logical_filename=local_filename,
+        fingerprint=Provider.CURSEFORGE in unresolved_providers and has_curseforge_api_key(),
     )
     search_terms = _project_search_terms(
         friendly_name=friendly_name,
@@ -1715,8 +1594,6 @@ async def discover_mod_pages(
     )
     if not search_terms:
         raise ValueError("No usable local mod name was found for project search.")
-    owned_http = http is None
-    client = http or httpx.AsyncClient()
 
     async def discover_provider(provider: Provider) -> ModPageProviderCandidates:
         try:
@@ -1756,17 +1633,14 @@ async def discover_mod_pages(
                 case _:
                     raise ValueError(f"Unsupported mod page provider: {provider.value}")
         except (ValueError, httpx.HTTPError) as xcp:
-            return ModPageProviderCandidates(provider=provider, error=str(xcp))
+            return ModPageProviderCandidates(provider=provider, error=_provider_message(xcp))
         return ModPageProviderCandidates(provider=provider, candidates=candidates)
 
-    try:
+    async with _provider_session(http) as client:
         results = await asyncio.gather(
             *(discover_provider(provider) for provider in unresolved_providers)
         )
         return ModPageDiscovery(providers=tuple(results))
-    finally:
-        if owned_http:
-            await client.aclose()
 
 
 async def discover_launcher_metadata(
@@ -1779,7 +1653,9 @@ async def discover_launcher_metadata(
     game_version: str | None = None,
     loader: str | None = None,
     providers: tuple[Provider, ...] | None = None,
+    identity: _LocalFileIdentity | None = None,
     http: httpx.AsyncClient | None = None,
+    versions: _VersionCache | None = None,
 ) -> LauncherMetadataDiscovery:
     capabilities = mod_capabilities_for_scope(scope)
     selected_providers = _selected_launcher_metadata_providers(
@@ -1807,13 +1683,11 @@ async def discover_launcher_metadata(
             "No unresolved Modrinth or CurseForge project pages were found in Mod Pages."
         )
 
-    local = await run_blocking(
+    local = identity or await run_blocking(
         _local_file_identity,
         local_path,
         logical_filename=local_filename,
     )
-    owned_http = http is None
-    client = http or httpx.AsyncClient()
 
     async def discover_provider(
         provider: Provider,
@@ -1827,6 +1701,7 @@ async def discover_launcher_metadata(
                         local=local,
                         game_version=game_version,
                         loader=loader,
+                        versions=versions,
                         http=client,
                     )
                 case Provider.CURSEFORGE:
@@ -1842,13 +1717,13 @@ async def discover_launcher_metadata(
             candidates = _candidates_for_explicit_file_page(
                 candidates,
                 provider=provider,
-                file_page_url=page_collection.explicit_file_pages.get(provider),
+                explicit_reference=page_collection.file_references.get(provider),
             )
         except (ValueError, httpx.HTTPError) as xcp:
             return LauncherMetadataProviderCandidates(
                 provider=provider,
                 project_page_url=project_page_url,
-                error=str(xcp),
+                error=_provider_message(xcp),
             )
         return LauncherMetadataProviderCandidates(
             provider=provider,
@@ -1856,7 +1731,7 @@ async def discover_launcher_metadata(
             candidates=candidates,
         )
 
-    try:
+    async with _provider_session(http) as client:
         provider_results = await asyncio.gather(
             *(
                 discover_provider(provider, project_page_url)
@@ -1874,19 +1749,18 @@ async def discover_launcher_metadata(
                 if provider in results_by_provider
             )
         )
-    finally:
-        if owned_http:
-            await client.aclose()
 
 
-async def resolve_launcher_metadata_resolution(
+async def resolve_launcher_metadata(
     *,
     scope: str,
     urls: LauncherProviderUrls,
     local_filename: str,
     local_path: Path | None = None,
     providers: tuple[Provider, ...] | None = None,
+    identity: _LocalFileIdentity | None = None,
     http: httpx.AsyncClient | None = None,
+    versions: _VersionCache | None = None,
 ) -> LauncherMetadataResolution:
     capabilities = mod_capabilities_for_scope(scope)
     selected_providers = _selected_launcher_metadata_providers(
@@ -1894,45 +1768,20 @@ async def resolve_launcher_metadata_resolution(
         supported=capabilities.launcher_metadata_providers,
         requested=providers,
     )
-    supported = frozenset(selected_providers)
-    app_supported = frozenset(capabilities.launcher_metadata_providers)
-    all_supplied_providers = {
-        provider
-        for provider in (Provider.MODRINTH, Provider.CURSEFORGE)
-        if urls.has_provider(provider)
-    }
-    unsupported = tuple(
-        provider for provider in all_supplied_providers if provider not in app_supported
-    )
+    supplied = urls.providers
+    unsupported = supplied.difference(capabilities.launcher_metadata_providers)
     if unsupported:
         names = ", ".join(launcher_provider_label(provider) for provider in unsupported)
         raise ValueError(f"{scope} does not support launcher metadata from: {names}.")
-    supplied_urls = {
-        provider: page_url
-        for provider in (Provider.MODRINTH, Provider.CURSEFORGE)
-        if provider in supported and (page_url := urls.for_provider(provider)) is not None
-    }
-    supplied_providers = {
-        provider for provider in supported if urls.has_provider(provider)
-    }
+    supplied_providers = supplied.intersection(selected_providers)
     if providers is not None and not supplied_providers:
         names = ", ".join(launcher_provider_label(provider) for provider in selected_providers)
         raise ValueError(f"No launcher metadata source was supplied for: {names}.")
 
-    owned_http = http is None
-    client = http or httpx.AsyncClient()
-    try:
-        local_sha1 = (
-            None
-            if local_path is None or Provider.MODRINTH not in supplied_urls
-            else (
-                await run_blocking(
-                    _local_file_identity,
-                    local_path,
-                    logical_filename=local_filename,
-                )
-            ).sha1
-        )
+    async with _provider_session(http) as client:
+        if identity is None and local_path is not None and Provider.MODRINTH in supplied_providers:
+            identity = await run_blocking(_local_file_identity, local_path, logical_filename=local_filename)
+        local_sha1 = identity.sha1 if identity else None
         modrinth: ModrinthModMetadata | None = None
         curseforge: CurseForgeModMetadata | None = None
         suggested_mod_type: ModType | None = None
@@ -1941,10 +1790,12 @@ async def resolve_launcher_metadata_resolution(
         async def resolve_modrinth_provider() -> None:
             nonlocal modrinth, suggested_mod_type
             try:
+                assert urls.modrinth is not None
                 modrinth, suggested_mod_type = await _resolve_modrinth(
-                    supplied_urls[Provider.MODRINTH],
+                    urls.modrinth,
                     local_filename=local_filename,
                     local_sha1=local_sha1,
+                    versions=versions,
                     http=client,
                 )
             except (ValueError, httpx.HTTPError) as xcp:
@@ -1958,19 +1809,13 @@ async def resolve_launcher_metadata_resolution(
                 provider_errors.append(_metadata_provider_error(Provider.CURSEFORGE, xcp))
 
         provider_resolutions: list[Awaitable[None]] = []
-        if Provider.MODRINTH in supplied_urls:
+        if Provider.MODRINTH in supplied_providers:
             provider_resolutions.append(resolve_modrinth_provider())
         if Provider.CURSEFORGE in supplied_providers:
             provider_resolutions.append(resolve_curseforge_provider())
         await asyncio.gather(*provider_resolutions)
 
         provider_errors.sort(key=lambda error: error.provider.value)
-        if provider_errors and modrinth is None and curseforge is None:
-            details = "; ".join(
-                f"{launcher_provider_label(error.provider)}: {error.message}"
-                for error in provider_errors
-            )
-            raise ValueError(f"Launcher metadata lookup failed: {details}")
         for error in provider_errors:
             log.warning(
                 "%s launcher metadata lookup failed; other providers will be retained: %s",
@@ -1983,26 +1828,127 @@ async def resolve_launcher_metadata_resolution(
             suggestion_provider=(Provider.MODRINTH if suggested_mod_type is not None else None),
             provider_errors=tuple(provider_errors),
         )
-    finally:
-        if owned_http:
-            await client.aclose()
 
 
-async def resolve_launcher_metadata(
+async def preview_launcher_metadata(
     *,
     scope: str,
-    urls: LauncherProviderUrls,
-    local_filename: str,
-    local_path: Path | None = None,
-    providers: tuple[Provider, ...] | None = None,
-    http: httpx.AsyncClient | None = None,
-) -> ModPlatformMetadata:
-    resolution = await resolve_launcher_metadata_resolution(
-        scope=scope,
-        urls=urls,
-        local_filename=local_filename,
-        local_path=local_path,
-        providers=providers,
-        http=http,
+    target: LauncherMetadataTarget,
+    lookup: LauncherLookup,
+    detected_version: str | None,
+    game_version: str | None,
+    loader: str | None,
+) -> tuple[LauncherPreview, ModPlatformMetadata]:
+    """Run one non-mutating search, reusing a single local scan and provider session."""
+    mode = lookup.mode
+    selected = _selected_launcher_metadata_providers(
+        scope=scope, supported=mod_capabilities_for_scope(scope).launcher_metadata_providers,
+        requested=lookup.providers,
     )
-    return resolution.platforms
+    existing = target.existing_platforms
+    current = existing.sources()
+    providers = tuple(provider for provider in selected if provider not in lookup.clear)
+    pages = target.existing_mod_pages if lookup.mod_pages is None else lookup.mod_pages
+    available = has_curseforge_api_key()
+    if mode is LauncherLookupMode.INSPECT:
+        return LauncherPreview(
+            current=current, proposed=current, mod_pages=pages, clear=(), curseforge_api_available=available,
+        ), existing
+
+    supplied = lookup.launcher_urls
+    if mode is LauncherLookupMode.FETCH and not lookup.clear and not any(supplied.has_provider(p) for p in providers):
+        supplied = current
+        if not any(supplied.has_provider(p) for p in providers):
+            raise ValueError("Provide a launcher file link or select saved metadata to refresh.")
+    if mode is LauncherLookupMode.DETECT:
+        pages += _missing_project_pages(
+            known_mod_page_providers(pages), existing, tuple(p for p in providers if not supplied.has_provider(p)),
+        )
+    known = known_mod_page_providers(pages)
+    find_pages = mode in (LauncherLookupMode.PAGES, LauncherLookupMode.DETECT)
+    find_files = mode in (LauncherLookupMode.FILES, LauncherLookupMode.DETECT)
+    errors: list[LauncherMetadataProviderError] = []
+    missing: list[Provider] = []
+    for provider in providers:
+        if supplied.has_provider(provider) or (mode is LauncherLookupMode.DETECT and current.has_provider(provider)):
+            continue
+        has_page = MOD_PAGE_PROVIDER_BY_LAUNCHER[provider] in known
+        if not (find_files if has_page else find_pages):
+            continue
+        if provider is Provider.CURSEFORGE and not available:
+            errors.append(LauncherMetadataProviderError(
+                provider=provider, message="A CurseForge API key is needed to search for projects and files.",
+            ))
+        else:
+            missing.append(provider)
+    search = tuple(p for p in missing if MOD_PAGE_PROVIDER_BY_LAUNCHER[p] not in known)
+    scan = bool(missing) or (Provider.MODRINTH in providers and supplied.modrinth is not None)
+    identity = None
+    if scan:
+        identity = await run_blocking(
+            _local_file_identity, target.local_path, logical_filename=target.mod_name,
+            fingerprint=Provider.CURSEFORGE in search,
+        )
+
+    projects: ModPageDiscovery | None = None
+    files: LauncherMetadataDiscovery | None = None
+    resolution = LauncherMetadataResolution()
+    versions: _VersionCache = {}
+    session = httpx.AsyncClient() if scan or supplied.providers else nullcontext()
+    async with session as client:
+        if search:
+            projects = await discover_mod_pages(
+                scope=scope, existing_mod_pages=pages, local_path=target.local_path, identity=identity,
+                friendly_name=target.friendly_name, detected_version=detected_version, game_version=game_version,
+                loader=loader, providers=search, http=client,
+            )
+            for result in projects.providers:
+                if result.error:
+                    errors.append(LauncherMetadataProviderError(provider=result.provider, message=result.error))
+                elif page := result.automatic_page:
+                    pages += (page,)
+
+            known = known_mod_page_providers(pages)
+        targets = tuple(p for p in missing if MOD_PAGE_PROVIDER_BY_LAUNCHER[p] in known)
+        if find_files and targets:
+            files = await discover_launcher_metadata(
+                scope=scope, mod_pages=pages, local_path=target.local_path, identity=identity,
+                existing_urls=supplied, game_version=game_version, loader=loader, providers=targets, http=client, versions=versions,
+            )
+            automatic: dict[Provider, str] = {}
+            for match in files.providers:
+                if match.error:
+                    errors.append(LauncherMetadataProviderError(provider=match.provider, message=match.error))
+                elif url := match.automatic_url:
+                    automatic[match.provider] = url
+            supplied = LauncherProviderUrls(
+                modrinth=supplied.modrinth or automatic.get(Provider.MODRINTH),
+                curseforge=supplied.curseforge or automatic.get(Provider.CURSEFORGE),
+                curseforge_reference=supplied.curseforge_reference,
+            )
+        resolve = tuple(p for p in providers if supplied.has_provider(p))
+        if resolve:
+            resolution = await resolve_launcher_metadata(
+                scope=scope, urls=supplied, local_filename=target.mod_name, identity=identity,
+                providers=resolve, http=client, versions=versions,
+            )
+            errors.extend(resolution.provider_errors)
+            pages += _missing_project_pages(known, resolution.platforms, resolve)
+
+    resolved = resolution.platforms
+    saved = existing.curseforge
+    proposed = resolved.curseforge
+    if (
+        saved and saved.verified and proposed and not proposed.verified
+        and (saved.project_id, saved.file_id) == (proposed.project_id, proposed.file_id)
+    ):
+        errors.append(LauncherMetadataProviderError(
+            provider=Provider.CURSEFORGE, message="A CurseForge API key is needed to refresh the verified file.",
+        ))
+        resolved = ModPlatformMetadata(modrinth=resolved.modrinth)
+    merged = resolved.fill_missing(existing, clear=lookup.clear)
+    return LauncherPreview(
+        current=current, proposed=merged.sources(), clear=lookup.clear, mod_pages=pages,
+        curseforge_api_available=available, pages=projects, files=files, provider_errors=tuple(errors),
+        suggested_mod_type=resolution.suggested_mod_type, suggestion_provider=resolution.suggestion_provider,
+    ), merged

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Literal
 
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
@@ -28,7 +29,6 @@ from .runtime_imports import (
     ClientPackRelease,
     Enum,
     Label,
-    Literal,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
     NodeAppMutationAction,
@@ -227,7 +227,6 @@ class _ModWebModToolbarBindings:
     selection_delete_button: Button | None
     delete_control: _ModWebEnableableControl | None
     result_count_label: Label | None
-    metadata_status_button: Button | None
 
 
 @dataclass(frozen=True, slots=True)

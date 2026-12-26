@@ -36,6 +36,7 @@ from node_api.app_routes import register_app_routes
 from node_api.app_state import ClientPackFilePreview
 from node_api.client_pack import NodeClientPackService
 from node_api.mod_routes import register_mod_routes
+from node_api.mod_workspace import NodeModWorkspace
 from node_api.mod_service import NodeModService
 from node_auth import NodeApiScope
 from web_api.browser import BrowserBodyLimitMiddleware
@@ -51,7 +52,7 @@ def workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
     return local_workspace(tmp_path)
 
 
-def local_workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
+def local_workspace(tmp_path: Path, *, actor: Callable[[], int] = lambda: 42) -> tuple[FastAPI, Mod_Manager, Mock]:
     folder = tmp_path / "mods"
     folder.mkdir()
     for name in ("alpha.jar", "beta.jar", "gamma.jar"):
@@ -71,7 +72,7 @@ def local_workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
     app.directory = tmp_path
     app.cfg = cfg
     manager.bind_app(app)
-    api, acl = _node_workspace(app)
+    api, acl = _node_workspace(app, actor=actor)
     return api, manager, acl
 
 
@@ -113,8 +114,7 @@ def _node_workspace(app: App, *, actor: Callable[[], int] = lambda: 42) -> tuple
         api,
         auth=auth,
         resolve_app=lambda _: app,
-        mod_service=service,
-        client_packs=packs,
+        workspace=NodeModWorkspace(service, packs),
         api_prefix="/api/node",
         traffic_log=Mock(),
     )
@@ -645,7 +645,7 @@ def test_display_name_collision_cannot_redirect_a_batch(workspace: tuple[FastAPI
             metadata_overrides={"friendly_name": alpha["name"], "description": "custom"},
         )
         edit = dict(id=beta["id"], revision=catalogue["revision"], change=change)
-        with patch("node_api.mod_service.resolve_launcher_metadata") as resolve:
+        with patch("node_api.launcher_metadata.preview_launcher_metadata") as resolve:
             assert client.put(f"{MODS}/edit", json=edit).status_code == 200
             resolve.assert_not_called()
         updated = client.get(f"{MODS}/catalogue").json()["catalogue"]

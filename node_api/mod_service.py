@@ -14,8 +14,8 @@ import tempfile
 import time
 from threading import Event
 from uuid import uuid4
-from weakref import WeakKeyDictionary, ref
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from weakref import ref
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -29,27 +29,12 @@ from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, require_free_disk_space
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
 from _security import Access_Control, Power_Level
 from _utils import Utilities
-from apps._app import App, ConfigT
+from apps._app import App
 from apps._config import (
-    BulkLauncherMetadataDiscovery,
-    BulkLauncherMetadataEntry,
-    BulkLauncherMetadataStatus,
-    KnownModPageProvider,
-    LauncherMetadataDiscovery,
-    LauncherMetadataResolution,
     ModDownloadBlockReason,
-    ModPageDiscovery,
     ModPlacement,
+    ModPlatformMetadata,
     ModType,
-    known_mod_page_providers,
-)
-from apps._launcher_metadata import (
-    BulkLauncherMetadataTarget,
-    discover_bulk_launcher_metadata,
-    discover_launcher_metadata,
-    discover_mod_pages,
-    resolve_launcher_metadata,
-    resolve_launcher_metadata_resolution,
 )
 from apps._mod import Mod, Mod_Manager, ModUploadRollbackError, RunningModClassificationError
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
@@ -62,13 +47,10 @@ from apps.sevendays.mod_upload import PreparedModComponent, prepare_mod_archive
 from apps.gmod import Gmod
 from .app_state import NodeAppRuntimeSummary
 from .client_pack import NodeClientPackService
-from .mod_files import artifact_state, installation_state, reviewed_mod
-from .background import BackgroundJob
-from .mod import MetadataJobStatus, MetadataKind, MetadataState
+from .mod_files import artifact_state, reviewed_mod
 from .upload import persist_upload_to_temp, validated_upload_filename
 
 _MOD_INVENTORY_CACHE_TTL_SECONDS = 5.0
-_BULK_METADATA_RESULT_TTL_SECONDS = 60 * 60
 _MOD_UPLOAD_PREVIEW_TTL_SECONDS = 30 * 60
 
 log = logging.getLogger(__name__)
@@ -160,28 +142,6 @@ async def _edit_target(
     return await run_blocking(reviewed_mod, manager, reviewed)
 
 
-def _needs_launcher_metadata(mod: Mod) -> bool:
-    if mod.mod_type.classification_locked:
-        return False
-    platforms = mod.cfg.platforms
-    if platforms.modrinth is None or platforms.curseforge is None:
-        return True
-    providers = known_mod_page_providers(mod.cfg.mod_pages)
-    return KnownModPageProvider.MODRINTH not in providers or (
-        platforms.curseforge.page_url is not None and KnownModPageProvider.CURSEFORGE not in providers
-    )
-
-
-type _MetadataJob = BackgroundJob[MetadataJobStatus]
-type _MetadataResult = BulkLauncherMetadataDiscovery | mod_contracts.NodeBulkLauncherMetadataApplyResult
-
-
-@dataclass(frozen=True, slots=True)
-class _MetadataOutcome:
-    status: MetadataJobStatus
-    result: _MetadataResult | None
-
-
 @dataclass(frozen=True, slots=True)
 class _StagedUpload:
     app_name: str
@@ -238,9 +198,6 @@ class NodeModService:
         self._build_runtime_summary = build_runtime_summary
         self._invalidate_client_pack_content = invalidate_client_pack_content
         self._invalidate_mod_inventory = invalidate_mod_inventory
-        # Recreating an instance with the same name must not restore its old review data.
-        self._metadata_jobs: WeakKeyDictionary[App, _MetadataJob] = WeakKeyDictionary()
-        self._metadata_results: dict[tuple[ref[App], str], _MetadataOutcome] = {}
         self._inventory_cache: dict[str, mod_contracts.TimedModInventory] = {}
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._inventory_cache_locks: dict[str, asyncio.Lock] = {}
@@ -402,167 +359,6 @@ class NodeModService:
             message=message,
             mod=None,
         )
-
-    def _start_metadata_job(
-        self,
-        app: App,
-        kind: MetadataKind,
-        summary: str,
-        run: Callable[[_MetadataJob], Coroutine[object, object, _MetadataResult]],
-    ) -> MetadataJobStatus:
-        current = self._metadata_jobs.get(app)
-        if current is not None and not current.task.done():
-            raise _http_exception(409, "Another metadata job is already running for this app.")
-        status = MetadataJobStatus(job_id=uuid4().hex, kind=kind, summary=summary)
-
-        async def execute(job: _MetadataJob) -> None:
-            result: _MetadataResult | None = None
-            try:
-                result = await run(job)
-            except asyncio.CancelledError:
-                job.status = job.status.model_copy(update={
-                    "state": MetadataState.CANCELLED, "summary": "Cancelled.", "detail": job.status.summary,
-                })
-            except Exception as xcp:
-                if isinstance(xcp, HTTPException):
-                    detail = str(xcp.detail)
-                elif isinstance(xcp, (OSError, ValueError)):
-                    detail = str(xcp)
-                else:
-                    log.exception("Metadata %s failed for %s", kind, app.name)
-                    detail = type(xcp).__name__
-                job.status = job.status.model_copy(update={
-                    "state": MetadataState.FAILED, "summary": "Metadata job failed.", "detail": detail,
-                })
-            else:
-                job.status = job.status.model_copy(update={
-                    "state": MetadataState.SUCCEEDED,
-                    "summary": "Ready for review." if kind is MetadataKind.DISCOVERY else job.status.summary,
-                })
-
-            result_key = (ref(app), status.job_id)
-            self._metadata_results[result_key] = _MetadataOutcome(job.status, result)
-            asyncio.get_running_loop().call_later(
-                _BULK_METADATA_RESULT_TTL_SECONDS, self._metadata_results.pop, result_key, None
-            )
-
-        self._metadata_jobs[app] = BackgroundJob(status, execute, name=f"metadata-{kind}-{app.name}")
-        return status
-
-    async def start_bulk_metadata_discovery(
-        self,
-        *,
-        app: App,
-        discovery_request: mod_contracts.NodeBulkLauncherMetadataRequest,
-        actor_user_id: int,
-    ) -> MetadataJobStatus:
-        await self._require_bulk_metadata_permission(actor_user_id)
-
-        async def discover(job: _MetadataJob) -> BulkLauncherMetadataDiscovery:
-            async with self.scope_lock(app):
-                manager: Mod_Manager = app.has_mod_manager
-                await manager.reload_mods()
-                targets = self._bulk_launcher_metadata_targets(manager=manager, discovery_request=discovery_request)
-            result = await discover_bulk_launcher_metadata(scope=app.scope, targets=targets)
-            if job.status.state is MetadataState.CANCEL_REQUESTED:
-                raise asyncio.CancelledError
-            return result
-
-        return self._start_metadata_job(app, MetadataKind.DISCOVERY, "Scanning mod metadata.", discover)
-
-    async def start_bulk_metadata_apply(
-        self,
-        *,
-        app: App,
-        apply_request: mod_contracts.NodeBulkLauncherMetadataApplyRequest,
-        actor_user_id: int,
-    ) -> MetadataJobStatus:
-        discovery = await self.bulk_metadata_discovery_result(
-            app=app, job_id=apply_request.discovery_id, actor_user_id=actor_user_id
-        )
-        entries = self._selected_bulk_metadata_entries(discovery=discovery, apply_request=apply_request)
-        type_names = frozenset(apply_request.apply_suggested_type_mod_names)
-
-        async def apply(job: _MetadataJob) -> mod_contracts.NodeBulkLauncherMetadataApplyResult:
-            applied: list[str] = []
-            updated_types: list[str] = []
-            try:
-                async with self.scope_lock(app):
-                    manager: Mod_Manager = app.has_mod_manager
-                    await manager.reload_mods()
-                    for entry in entries:
-                        if job.status.state is MetadataState.CANCEL_REQUESTED:
-                            raise asyncio.CancelledError
-                        update_type = entry.mod_name in type_names
-                        await manager.apply_discovered_launcher_metadata(
-                            entry.mod_name, entry, apply_suggested_mod_type=update_type
-                        )
-                        applied.append(entry.mod_name)
-                        if update_type:
-                            updated_types.append(entry.mod_name)
-                        job.status = job.status.model_copy(
-                            update={"summary": f"Applied metadata to {len(applied)} of {len(entries)} mods."}
-                        )
-            finally:
-                if applied:
-                    self.invalidate_mod_content(app)
-            return mod_contracts.NodeBulkLauncherMetadataApplyResult(
-                discovery=discovery, applied_mod_names=tuple(applied), applied_type_mod_names=tuple(updated_types)
-            )
-
-        return self._start_metadata_job(app, MetadataKind.APPLY, "Applying mod metadata.", apply)
-
-    async def bulk_metadata_discovery_result(
-        self, *, app: App, job_id: str, actor_user_id: int
-    ) -> BulkLauncherMetadataDiscovery:
-        await self._require_bulk_metadata_permission(actor_user_id)
-        outcome = self._metadata_results.get((ref(app), job_id))
-        result = outcome.result if outcome is not None else None
-        if not isinstance(result, BulkLauncherMetadataDiscovery):
-            raise _http_exception(404, "Metadata discovery is unavailable. Run discovery again.")
-        return result
-
-    async def bulk_metadata_apply_result(
-        self, *, app: App, job_id: str, actor_user_id: int
-    ) -> mod_contracts.NodeBulkLauncherMetadataApplyResult:
-        await self._require_bulk_metadata_permission(actor_user_id)
-        outcome = self._metadata_results.get((ref(app), job_id))
-        result = outcome.result if outcome is not None else None
-        if not isinstance(result, mod_contracts.NodeBulkLauncherMetadataApplyResult):
-            raise _http_exception(404, "Metadata apply result is unavailable.")
-        return result
-
-    async def metadata_job(
-        self, *, app: App, actor_user_id: int, job_id: str | None = None,
-    ) -> MetadataJobStatus | None:
-        await self._require_bulk_metadata_permission(actor_user_id)
-        job = self._metadata_jobs.get(app)
-        if job is not None and (job_id is None or job.status.job_id == job_id):
-            return job.status
-        # Another admin can start the next job between completion and the observer's poll.
-        if job_id is not None and (outcome := self._metadata_results.get((ref(app), job_id))) is not None:
-            return outcome.status
-        return None
-
-    async def cancel_metadata_job(self, *, app: App, job_id: str, actor_user_id: int) -> MetadataJobStatus:
-        await self._require_bulk_metadata_permission(actor_user_id)
-        job = self._metadata_jobs.get(app)
-        if job is None or job.status.job_id != job_id:
-            raise _http_exception(404, "Metadata job was not found.")
-        self._request_metadata_stop(job)
-        return job.status
-
-    @staticmethod
-    def _request_metadata_stop(job: _MetadataJob) -> None:
-        if job.status.state is MetadataState.RUNNING:
-            job.status = job.status.model_copy(update={"state": MetadataState.CANCEL_REQUESTED})
-            # Apply finishes the current mod before stopping to avoid partial writes.
-            if job.status.kind is MetadataKind.DISCOVERY:
-                job.interrupt()
-
-    def cancel_pending(self) -> None:
-        for job in self._metadata_jobs.values():
-            self._request_metadata_stop(job)
 
     async def build_mod_list(self, app: App) -> mod_contracts.NodeModList:
         async with self.scope_lock(app):
@@ -912,7 +708,7 @@ class NodeModService:
             _UploadTarget(
                 component=component,
                 existing=existing,
-                state=installation_state(existing) if existing is not None else None,
+                state=existing.installation_state() if existing is not None else None,
                 preview=self._mod_upload_component_preview(component, candidate, existing, component.name in conflicts),
             )
             for component, candidate, existing in candidates
@@ -1430,150 +1226,6 @@ class NodeModService:
             mod=result_mod_entry,
         )
 
-    async def _metadata_target(self, app: App, mod_name: str, actor_user_id: int) -> Mod:
-        await mod_contracts.require_mod_permission(
-            self._require_acl(), actor_user_id,
-            mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
-        )
-        async with self.scope_lock(app):
-            return await _edit_target(app.has_mod_manager, mod_name, None)
-
-    async def find_mod_pages(
-        self,
-        *,
-        app: App[ConfigT],
-        mod_name: str,
-        resolve_request: mod_contracts.NodeModPageResolveRequest,
-        actor_user_id: int,
-    ) -> ModPageDiscovery:
-        mod = await self._metadata_target(app, mod_name, actor_user_id)
-        version = app.cfg.version
-        try:
-            return await discover_mod_pages(
-                scope=app.scope,
-                existing_mod_pages=resolve_request.mod_pages,
-                local_path=mod.storage_path,
-                local_filename=mod.name,
-                friendly_name=mod.friendly,
-                detected_version=mod.version,
-                game_version=None if version is None else version.main,
-                loader=None if version is None else version.loader,
-                providers=resolve_request.providers,
-            )
-        except (OSError, ValueError) as xcp:
-            raise _http_exception(409, str(xcp)) from xcp
-
-    @staticmethod
-    def _bulk_launcher_metadata_targets(
-        *,
-        manager: Mod_Manager,
-        discovery_request: mod_contracts.NodeBulkLauncherMetadataRequest,
-    ) -> tuple[BulkLauncherMetadataTarget, ...]:
-        mods = (
-            tuple(_get_mod_or_404(manager, mod_name) for mod_name in discovery_request.mod_names)
-            if discovery_request.mod_names
-            else tuple(manager.list_mods())
-        )
-        return tuple(
-            BulkLauncherMetadataTarget(
-                mod_name=mod.name,
-                friendly_name=mod.friendly,
-                local_path=mod.storage_path,
-                existing_mod_pages=mod.cfg.mod_pages,
-                existing_platforms=mod.cfg.platforms,
-            )
-            for mod in mods
-            if _needs_launcher_metadata(mod)
-        )
-
-    async def _require_bulk_metadata_permission(self, actor_user_id: int) -> None:
-        await mod_contracts.require_mod_permission(
-            self._require_acl(), actor_user_id,
-            mod_contracts.required_mod_mutation_level(
-                mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES
-            ),
-        )
-
-    @staticmethod
-    def _selected_bulk_metadata_entries(
-        *,
-        discovery: BulkLauncherMetadataDiscovery,
-        apply_request: mod_contracts.NodeBulkLauncherMetadataApplyRequest,
-    ) -> tuple[BulkLauncherMetadataEntry, ...]:
-        type_selection_names = frozenset(
-            apply_request.apply_suggested_type_mod_names
-        )
-        entries_by_name = {entry.mod_name: entry for entry in discovery.entries}
-        selected_entries: list[BulkLauncherMetadataEntry] = []
-        for mod_name in apply_request.mod_names:
-            entry = entries_by_name.get(mod_name)
-            if entry is None or entry.status is not BulkLauncherMetadataStatus.EXACT:
-                raise _http_exception(
-                    409,
-                    "Bulk metadata apply selections must be exact matches from the discovery.",
-                )
-            selected_entries.append(entry)
-        invalid_type_selection_names = tuple(
-            entry.mod_name
-            for entry in selected_entries
-            if entry.mod_name in type_selection_names
-            and (
-                entry.suggested_mod_type is None
-                or entry.suggested_mod_type is ModType.REGULAR
-            )
-        )
-        if invalid_type_selection_names:
-            raise _http_exception(
-                409,
-                "Bulk metadata type selections require non-Regular suggestions: "
-                + ", ".join(invalid_type_selection_names),
-            )
-        return tuple(selected_entries)
-
-    async def resolve_mod_launcher_metadata(
-        self,
-        *,
-        app: App[ConfigT],
-        mod_name: str,
-        resolve_request: mod_contracts.NodeModMetadataResolveRequest,
-        actor_user_id: int,
-    ) -> LauncherMetadataDiscovery:
-        mod = await self._metadata_target(app, mod_name, actor_user_id)
-        version = app.cfg.version
-        try:
-            return await discover_launcher_metadata(
-                scope=app.scope,
-                mod_pages=resolve_request.mod_pages,
-                existing_urls=resolve_request.existing_launcher_urls,
-                local_path=mod.storage_path,
-                local_filename=mod.name,
-                game_version=None if version is None else version.main,
-                loader=None if version is None else version.loader,
-                providers=resolve_request.providers,
-            )
-        except (OSError, ValueError) as xcp:
-            raise _http_exception(409, str(xcp)) from xcp
-
-    async def fetch_mod_launcher_metadata(
-        self,
-        *,
-        app: App,
-        mod_name: str,
-        fetch_request: mod_contracts.NodeModMetadataFetchRequest,
-        actor_user_id: int,
-    ) -> LauncherMetadataResolution:
-        mod = await self._metadata_target(app, mod_name, actor_user_id)
-        try:
-            return await resolve_launcher_metadata_resolution(
-                scope=app.scope,
-                urls=fetch_request.launcher_urls,
-                local_filename=mod.name,
-                local_path=mod.storage_path,
-                providers=fetch_request.providers,
-            )
-        except ValueError as xcp:
-            raise _http_exception(409, str(xcp)) from xcp
-
     async def update_description(
         self, *, app: App, entry: mod_contracts.NodeModEntry, actor_user_id: int, description: str | None,
     ) -> None:
@@ -1611,6 +1263,7 @@ class NodeModService:
         app: App,
         mod_name: str,
         update: mod_contracts.NodeModPropertiesUpdateRequest,
+        platforms: ModPlatformMetadata | None = None,
         actor_user_id: int,
         reviewed: mod_contracts.NodeModEntry | None = None,
     ) -> mod_contracts.NodeModMutationResult:
@@ -1625,18 +1278,6 @@ class NodeModService:
         if update.mod_type is ModType.CLIENT and not app.mod_capabilities.supports_client_only:
             raise _http_exception(409, f"{app.friendly} does not support client-only mods.")
         try:
-            platforms = None
-            if "launcher_urls" in update.model_fields_set:
-                platforms = await resolve_launcher_metadata(
-                    scope=app.scope,
-                    urls=update.launcher_urls,
-                    local_filename=mod.name,
-                    local_path=mod.storage_path,
-                )
-                mod = (
-                    _get_mod_or_404(manager, mod_name) if reviewed is None
-                    else await run_blocking(reviewed_mod, manager, reviewed)
-                )
             updated_mod = await manager.update_properties(
                 mod,
                 mod_type=update.mod_type,

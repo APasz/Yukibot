@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal, Protocol
 
-from modmux.models import Provider
 from nicegui.element import Element
 from nicegui.elements.button import Button
 from nicegui.elements.checkbox import Checkbox
@@ -13,16 +12,11 @@ from nicegui.events import ValueChangeEventArguments
 
 from _security import Power_Level
 from apps._config import (
-    BulkLauncherMetadataDiscovery,
     ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackPolicy,
-    LauncherMetadataDiscovery,
-    LauncherMetadataResolution,
-    LauncherProviderUrls,
     ModDownloadBlockReason,
     ModMetadataOverrides,
-    ModPageDiscovery,
     ModPageLink,
     ModPlacement,
     ModType,
@@ -32,14 +26,12 @@ from apps.minecraft.pack_export import PackFormat, PackPurpose
 from mod_web_auth import ModWebUser
 from mod_web_theme import BadgeTone
 from node_api.mod import (
-    NodeBulkLauncherMetadataApplyResult,
     NodeModEntry,
     NodeModMutationAction,
     NodeModMutationResult,
     NodeModSourceStatus,
     NodeModSummary,
 )
-from node_api.mod import MetadataJobStatus
 from node_auth import NodeApiScope
 
 from .backend import ModWebDashboardBackend
@@ -247,8 +239,6 @@ class ModBrowserServices(ModInteractionServices, ModDownloadServices, Protocol):
         open_client_pack: Callable[[], None] | None = ...,
         open_modlist: Callable[[], None] | None = ...,
         open_client_pack_config: Callable[[], None] | None = ...,
-        find_metadata: Callable[[], None] | None = ...,
-        cancel_metadata: Callable[[], None] | None = ...,
         upload_mod: Callable[[], object] | None = ...,
         show_search: bool = ...,
         search_query: str = ...,
@@ -343,61 +333,16 @@ class ClientPackServices(
     ) -> bool: ...
 
 
-class ModMetadataServices(ModInteractionServices, Protocol):
-    async def _bulk_mod_metadata_apply_result(
-        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
-    ) -> NodeBulkLauncherMetadataApplyResult: ...
-
-    async def _bulk_mod_metadata_discovery_result(
-        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
-    ) -> BulkLauncherMetadataDiscovery: ...
-
-    async def _metadata_job(
-        self, *, model: ModWebPageModel, user: ModWebUser, job_id: str | None = None,
-    ) -> MetadataJobStatus | None: ...
-
-    async def _cancel_metadata_job(
-        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
-    ) -> MetadataJobStatus: ...
-
-    async def _start_bulk_mod_metadata_apply(
-        self,
-        *,
-        model: ModWebPageModel,
-        discovery_id: str,
-        mod_names: tuple[str, ...],
-        apply_suggested_type_mod_names: tuple[str, ...] = ...,
-        user: ModWebUser,
-    ) -> MetadataJobStatus: ...
-
-    async def _start_bulk_mod_metadata_discovery(
-        self,
-        *,
-        model: ModWebPageModel,
-        mod_names: tuple[str, ...] = ...,
-        user: ModWebUser,
-    ) -> MetadataJobStatus: ...
-
-
 class ModPageServices(
     ModBrowserServices,
     ModUploadServices,
     ClientPackServices,
-    ModMetadataServices,
     Protocol,
 ):
     """Dependencies supplied once by the Portal composition root."""
 
 
 class ModInfoServices(ModInteractionServices, Protocol):
-    def _automatic_launcher_urls(
-        self, discovery: LauncherMetadataDiscovery
-    ) -> dict[Provider, str] | None: ...
-
-    def _automatic_mod_pages(
-        self, discovery: ModPageDiscovery
-    ) -> tuple[ModPageLink, ...] | None: ...
-
     def _client_pack_default_selected_after_policy_change(
         self,
         *,
@@ -406,37 +351,9 @@ class ModInfoServices(ModInteractionServices, Protocol):
         current_value: bool,
     ) -> bool: ...
 
-    async def _fetch_mod_launcher_metadata(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        launcher_urls: LauncherProviderUrls,
-        providers: tuple[Provider, ...] | None = ...,
-        user: ModWebUser,
-    ) -> LauncherMetadataResolution: ...
-
-    async def _find_mod_pages(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        mod_pages: tuple[ModPageLink, ...],
-        providers: tuple[Provider, ...] | None = ...,
-        user: ModWebUser,
-    ) -> ModPageDiscovery: ...
-
     def _is_gmod_workshop_client_content_delete(
         self, *, entry: NodeModEntry, action: NodeModMutationAction
     ) -> bool: ...
-
-    def _launcher_providers_missing_mod_pages(
-        self,
-        *,
-        providers: tuple[Provider, ...],
-        launcher_urls: LauncherProviderUrls,
-        mod_pages: tuple[ModPageLink, ...],
-    ) -> frozenset[Provider]: ...
 
     def _mod_action_button_classes(
         self, action: NodeModMutationAction, entry: NodeModEntry
@@ -453,17 +370,6 @@ class ModInfoServices(ModInteractionServices, Protocol):
     def _render_mod_detail_item(
         self, *, ui: ModWebUi, label: str, value: str
     ) -> None: ...
-
-    async def _resolve_mod_launcher_metadata(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        mod_pages: tuple[ModPageLink, ...],
-        existing_launcher_urls: LauncherProviderUrls,
-        providers: tuple[Provider, ...] | None = ...,
-        user: ModWebUser,
-    ) -> LauncherMetadataDiscovery: ...
 
     def _supports_legacy_local_action(
         self, entry: NodeModEntry, action: ModAction
@@ -488,7 +394,6 @@ class ModInfoServices(ModInteractionServices, Protocol):
         metadata_overrides: ModMetadataOverrides,
         mod_pages: tuple[ModPageLink, ...] = ...,
         client_pack: ClientPackConfig | None = ...,
-        launcher_urls: LauncherProviderUrls,
         user: ModWebUser,
     ) -> NodeModMutationResult: ...
 

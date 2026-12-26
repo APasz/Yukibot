@@ -554,7 +554,7 @@ def test_link_install_uses_exact_reviewed_archives_and_is_single_use(lab: Lab) -
 
 def test_expired_preview_never_downloads(lab: Lab) -> None:
     lab.add("root")
-    with patch("node_api.mod_workspace._PREVIEW_LIFETIME", timedelta(seconds=-1)):
+    with patch("node_api.mod_previews._PREVIEW_LIFETIME", timedelta(seconds=-1)):
         preview = lab.preview()
     assert preview.preview_id and lab.apply(preview).status_code == 412
     assert not lab.downloads

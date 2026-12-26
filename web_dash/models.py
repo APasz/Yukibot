@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qsl, unquote
 
 from _json_data import decode_json
@@ -46,7 +46,6 @@ from .runtime_imports import (
     Callable,
     Card,
     Label,
-    Literal,
     Mapping,
     ModPlacement,
     ModWebUser,
@@ -582,7 +581,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         chat_url: str | None,
     ) -> ModWebOverviewPageModel:
         entry = page_data.app_entry
-        app_api_url: str = self._node_app_api_url(node, entry.name)
         return cast(
             ModWebOverviewPageModel,
             self._page_model_with_tabs(

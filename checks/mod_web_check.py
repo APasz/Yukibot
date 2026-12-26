@@ -19,7 +19,6 @@ from urllib.parse import parse_qs, urlsplit
 import aiohttp
 import requests
 from aiohttp.client_reqrep import RequestInfo
-from modmux.models import Provider
 from multidict import CIMultiDict, CIMultiDictProxy
 from nicegui.elements.link import Link
 from nicegui.elements.upload_files import FileUpload, SmallFileUpload
@@ -47,20 +46,9 @@ from apps._config import (
     ClientPackMetadataConfig,
     ClientPackPolicy,
     ClientPackRelease,
-    LauncherMetadataCandidate,
-    LauncherMetadataDiscovery,
-    LauncherMetadataMatchReason,
-    LauncherMetadataProviderCandidates,
-    LauncherMetadataResolution,
-    LauncherProviderUrls,
     ModDownloadBlockReason,
     ModMetadataOverrides,
-    ModPageCandidate,
-    ModPageDiscovery,
     ModPageLink,
-    ModPageMatchConfidence,
-    ModPageMatchReason,
-    ModPageProviderCandidates,
     ModPlacement,
     ModPlatformMetadata,
     ModrinthModMetadata,
@@ -152,7 +140,6 @@ from node_api.node import (
     NodeDiskEntry,
     NodeDiskManagementState,
 )
-from node_api.mod import MetadataJobStatus, MetadataKind, MetadataState
 from node_api.route_contracts import DiscordServiceState
 from node_api.settings import (
     NodeSettingChoice,
@@ -516,191 +503,6 @@ class ModWebTests(unittest.TestCase):
             )
 
         button.props.assert_has_calls([call("loading"), call(remove="loading")])
-
-    def test_metadata_detection_automatically_accepts_one_exact_mod_page(self) -> None:
-        page = ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example")
-        candidate = ModPageCandidate(
-            provider=Provider.MODRINTH,
-            page=page,
-            project_id="example",
-            title="Example",
-            confidence=ModPageMatchConfidence.EXACT,
-            match_reasons=(ModPageMatchReason.FILE_HASH,),
-        )
-        possible_candidate = candidate.model_copy(
-            update={
-                "page": ModPageLink(
-                    name="Modrinth",
-                    url="https://modrinth.com/mod/similar-example",
-                ),
-                "project_id": "similar-example",
-                "confidence": ModPageMatchConfidence.POSSIBLE,
-                "match_reasons": (ModPageMatchReason.NAME,),
-            }
-        )
-        discovery = ModPageDiscovery(
-            providers=(
-                ModPageProviderCandidates(
-                    provider=Provider.MODRINTH,
-                    candidates=(candidate, possible_candidate),
-                ),
-            )
-        )
-
-        self.assertEqual(ModWebService._automatic_mod_pages(discovery), (page,))
-
-    def test_metadata_detection_requires_confirmation_for_possible_mod_page(
-        self,
-    ) -> None:
-        candidate = ModPageCandidate(
-            provider=Provider.MODRINTH,
-            page=ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example"),
-            project_id="example",
-            title="Example",
-            confidence=ModPageMatchConfidence.POSSIBLE,
-            match_reasons=(ModPageMatchReason.NAME,),
-        )
-        discovery = ModPageDiscovery(
-            providers=(
-                ModPageProviderCandidates(
-                    provider=Provider.MODRINTH,
-                    candidates=(candidate,),
-                ),
-            )
-        )
-
-        self.assertIsNone(ModWebService._automatic_mod_pages(discovery))
-
-    def test_metadata_detection_automatically_accepts_one_launcher_file(self) -> None:
-        candidate = LauncherMetadataCandidate(
-            provider=Provider.MODRINTH,
-            project_page_url="https://modrinth.com/mod/example",
-            file_page_url="https://modrinth.com/mod/example/version/1.0.0",
-            version="1.0.0",
-            filename="example.jar",
-            match_reasons=(LauncherMetadataMatchReason.SHA1,),
-        )
-        discovery = LauncherMetadataDiscovery(
-            providers=(
-                LauncherMetadataProviderCandidates(
-                    provider=Provider.MODRINTH,
-                    project_page_url=candidate.project_page_url,
-                    candidates=(candidate,),
-                ),
-            )
-        )
-
-        self.assertEqual(
-            ModWebService._automatic_launcher_urls(discovery),
-            {Provider.MODRINTH: candidate.file_page_url},
-        )
-
-    def test_metadata_detection_accepts_explicit_modrinth_file_when_curseforge_fails(
-        self,
-    ) -> None:
-        candidate = LauncherMetadataCandidate(
-            provider=Provider.MODRINTH,
-            project_page_url="https://modrinth.com/mod/mouse-tweaks",
-            file_page_url="https://modrinth.com/mod/mouse-tweaks/version/7JVXOe3K",
-            version="1.20.1-2.25.1-forge",
-            filename="MouseTweaks-forge-mc1.20.1-2.25.1.jar",
-            match_reasons=(
-                LauncherMetadataMatchReason.EXPLICIT_FILE_PAGE,
-                LauncherMetadataMatchReason.FILENAME,
-            ),
-        )
-        discovery = LauncherMetadataDiscovery(
-            providers=(
-                LauncherMetadataProviderCandidates(
-                    provider=Provider.MODRINTH,
-                    project_page_url=candidate.project_page_url,
-                    candidates=(candidate,),
-                ),
-                LauncherMetadataProviderCandidates(
-                    provider=Provider.CURSEFORGE,
-                    project_page_url=("https://www.curseforge.com/minecraft/mc-mods/mouse-tweaks"),
-                    error="CurseForge unavailable",
-                ),
-            )
-        )
-
-        self.assertEqual(
-            ModWebService._automatic_launcher_urls(discovery),
-            {Provider.MODRINTH: candidate.file_page_url},
-        )
-
-    def test_metadata_detection_requires_confirmation_for_multiple_launcher_files(
-        self,
-    ) -> None:
-        first_candidate = LauncherMetadataCandidate(
-            provider=Provider.MODRINTH,
-            project_page_url="https://modrinth.com/mod/example",
-            file_page_url="https://modrinth.com/mod/example/version/1.0.0",
-            version="1.0.0",
-            filename="example.jar",
-            match_reasons=(LauncherMetadataMatchReason.FILENAME,),
-        )
-        second_candidate = first_candidate.model_copy(
-            update={
-                "file_page_url": "https://modrinth.com/mod/example/version/1.0.1",
-                "version": "1.0.1",
-            }
-        )
-        discovery = LauncherMetadataDiscovery(
-            providers=(
-                LauncherMetadataProviderCandidates(
-                    provider=Provider.MODRINTH,
-                    project_page_url=first_candidate.project_page_url,
-                    candidates=(first_candidate, second_candidate),
-                ),
-            )
-        )
-
-        self.assertIsNone(ModWebService._automatic_launcher_urls(discovery))
-
-    def test_metadata_detection_requires_confirmation_for_filename_only_match(
-        self,
-    ) -> None:
-        candidate = LauncherMetadataCandidate(
-            provider=Provider.MODRINTH,
-            project_page_url="https://modrinth.com/mod/example",
-            file_page_url="https://modrinth.com/mod/example/version/1.0.0",
-            version="1.0.0",
-            filename="example.jar",
-            match_reasons=(LauncherMetadataMatchReason.FILENAME,),
-        )
-        discovery = LauncherMetadataDiscovery(
-            providers=(
-                LauncherMetadataProviderCandidates(
-                    provider=Provider.MODRINTH,
-                    project_page_url=candidate.project_page_url,
-                    candidates=(candidate,),
-                ),
-            )
-        )
-
-        self.assertIsNone(ModWebService._automatic_launcher_urls(discovery))
-
-    def test_metadata_detection_still_discovers_modrinth_when_curseforge_is_present(
-        self,
-    ) -> None:
-        launcher_urls = LauncherProviderUrls(
-            curseforge=("https://www.curseforge.com/minecraft/mc-mods/yungs-better-dungeons/files/12345")
-        )
-        mod_pages = (
-            ModPageLink(
-                name="CurseForge",
-                url=("https://www.curseforge.com/minecraft/mc-mods/yungs-better-dungeons"),
-            ),
-        )
-
-        missing_providers = ModWebService._launcher_providers_missing_mod_pages(
-            providers=(Provider.MODRINTH, Provider.CURSEFORGE),
-            launcher_urls=launcher_urls,
-            mod_pages=mod_pages,
-        )
-
-        self.assertEqual(missing_providers, frozenset({Provider.MODRINTH}))
 
     def test_optional_client_pack_policy_defaults_to_selected_on_transition(
         self,
@@ -9074,7 +8876,6 @@ class ModWebTests(unittest.TestCase):
                     selection_delete_button=None,
                     delete_control=None,
                     result_count_label=None,
-                    metadata_status_button=None,
                 ),
             ),
             patch.object(service, "_render_mod_download_row") as render_standard_row,
@@ -9195,7 +8996,6 @@ class ModWebTests(unittest.TestCase):
                     selection_delete_button=None,
                     delete_control=None,
                     result_count_label=None,
-                    metadata_status_button=None,
                 ),
             ),
             patch.object(service, "_render_mod_download_row"),
@@ -10351,48 +10151,12 @@ class ModWebTests(unittest.TestCase):
         ui = FakeUi()
         rendered_mod_names: list[str] = []
         remote_json = AsyncMock(return_value={"changelog": "Persisted after Save."})
-        metadata_job_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
-        metadata_operation = MetadataJobStatus(
-            job_id=metadata_job_id, kind=MetadataKind.DISCOVERY, summary="Scanning…"
-        )
-        cancelled_metadata_operation = metadata_operation.model_copy(update={"state": MetadataState.CANCELLED})
-        cancellation_requested = asyncio.Event()
-
-        async def wait_for_metadata_cancellation(**_kwargs: object) -> MetadataJobStatus:
-            await cancellation_requested.wait()
-            return cancelled_metadata_operation
-
-        async def cancel_metadata_operation(**_kwargs: object) -> MetadataJobStatus:
-            cancellation_requested.set()
-            return metadata_operation.model_copy(update={"state": MetadataState.CANCEL_REQUESTED})
-        start_bulk_metadata = AsyncMock(return_value=metadata_operation)
-        node_operation = AsyncMock(side_effect=wait_for_metadata_cancellation)
-        cancel_metadata_job = AsyncMock(side_effect=cancel_metadata_operation)
         set_changelog_draft = Mock()
         get_changelog_draft = Mock(side_effect=[None, "Fresh shared draft."])
 
         with (
             patch.object(service, "_user_has_level", return_value=True),
             patch.object(service, "_remote_json_async", new=remote_json),
-            patch.object(
-                service,
-                "_start_bulk_mod_metadata_discovery",
-                new=start_bulk_metadata,
-            ),
-            patch.object(
-                service,
-                "_metadata_job",
-                new=node_operation,
-            ),
-            patch.object(
-                service,
-                "_cancel_metadata_job",
-                new=cancel_metadata_job,
-            ),
-            patch(
-                "web_dash.mod_metadata._BULK_METADATA_OPERATION_POLL_SECONDS",
-                0.0,
-            ),
             patch.object(
                 service._backend,
                 "set_client_pack_changelog_draft",
@@ -10557,7 +10321,7 @@ class ModWebTests(unittest.TestCase):
             self.assertNotIn("Configure <!>", toolbar_text)
             self.assertNotIn("Upload", toolbar_text)
             self.assertNotIn("Find Metadata", toolbar_text)
-            self.assertIn("Metadata: Running", toolbar_text)
+            self.assertNotIn("Metadata: Running", toolbar_text)
             self.assertNotIn("Download All/2", toolbar_text)
             client_pack_toolbar_button = next(
                 button for button in ui.buttons if button.text == "Download Client Pack"
@@ -10575,7 +10339,6 @@ class ModWebTests(unittest.TestCase):
                     "Modlist",
                     "Upload",
                     "Configure <!>",
-                    "Find Metadata",
                     "Delete",
                 ],
             )
@@ -10586,44 +10349,6 @@ class ModWebTests(unittest.TestCase):
             ]
             self.assertTrue(
                 all("mod-toolbar-menu-mobile-only" in (item.class_value or "") for item in mobile_menu_items)
-            )
-            initial_metadata_status = next(
-                button for button in ui.buttons if button.text == "Metadata: Running"
-            )
-            self.assertFalse(initial_metadata_status.visible)
-            find_metadata_item = next(
-                item for item in ui.menu_items if item.text == "Find Metadata"
-            )
-
-            async def click_find_metadata() -> None:
-                assert find_metadata_item.on_click is not None
-                find_metadata_item.on_click()
-                await asyncio.sleep(0)
-                running_status = next(button for button in ui.buttons if button.text == "Metadata: Scanning…")
-                self.assertTrue(running_status.visible)
-                self.assertTrue(running_status.enabled)
-                self.assertIsNotNone(running_status.on_click)
-                assert running_status.on_click is not None
-                running_status.on_click()
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
-
-            asyncio.run(click_find_metadata())
-            metadata_status_button = next(
-                button for button in ui.buttons if button.text == "Metadata: Cancelled"
-            )
-            self.assertIn("mod-toolbar-status-button", metadata_status_button.class_value or "")
-            self.assertTrue(metadata_status_button.visible)
-            self.assertFalse(metadata_status_button.enabled)
-            start_bulk_metadata.assert_awaited_once_with(
-                model=model,
-                user=user,
-            )
-            cancel_metadata_job.assert_awaited_once_with(
-                model=model,
-                job_id=metadata_job_id,
-                user=user,
             )
             self.assertIsNotNone(ui.modlist_format_select)
             assert ui.modlist_format_select is not None
@@ -11629,9 +11354,6 @@ class ModWebTests(unittest.TestCase):
                     metadata_overrides=overrides,
                     mod_pages=mod_pages,
                     client_pack=client_pack,
-                    launcher_urls=LauncherProviderUrls(
-                        modrinth="https://modrinth.com/mod/alpha/version/alpha-2.0.0",
-                    ),
                     user=user,
                 )
             )
@@ -11666,370 +11388,8 @@ class ModWebTests(unittest.TestCase):
                     "default_choice": False,
                     "default_selected": False,
                 },
-                "launcher_urls": {
-                    "modrinth": "https://modrinth.com/mod/alpha/version/alpha-2.0.0",
-                    "curseforge": None,
-                    "curseforge_reference": None,
-                },
             },
         )
-
-    def test_fetch_mod_launcher_metadata_uses_non_mutating_resolver_endpoint(
-        self,
-    ) -> None:
-        service = ModWebService()
-        entry = self._mod_entry(name="alpha.jar")
-        launcher_urls = LauncherProviderUrls(
-            modrinth="https://modrinth.com/mod/alpha/version/alpha-2.0.0"
-        )
-        expected = LauncherMetadataResolution(
-            suggested_mod_type=ModType.CLIENT,
-            suggestion_provider=Provider.MODRINTH,
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(return_value=expected.model_dump(mode="json")),
-            ) as remote_json,
-        ):
-            result = asyncio.run(
-                service._fetch_mod_launcher_metadata(
-                    model=model,
-                    entry=entry,
-                    launcher_urls=launcher_urls,
-                    providers=(Provider.MODRINTH,),
-                    user=user,
-                )
-            )
-
-        self.assertEqual(result, expected)
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path="/apps/minecraft_alpha/mods/alpha.jar/launcher-metadata",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "launcher_urls": launcher_urls.model_dump(mode="json"),
-                "providers": [Provider.MODRINTH.value],
-            },
-        )
-
-    def test_resolve_mod_launcher_metadata_uses_effective_mod_page_values(self) -> None:
-        service = ModWebService()
-        entry = self._mod_entry(name="alpha.jar")
-        mod_pages = (
-            ModPageLink(name="Modrinth", url="https://modrinth.com/mod/alpha"),
-        )
-        existing_urls = LauncherProviderUrls(
-            curseforge="https://www.curseforge.com/minecraft/mc-mods/alpha/files/123"
-        )
-        expected = LauncherMetadataDiscovery()
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(return_value=expected.model_dump(mode="json")),
-            ) as remote_json,
-        ):
-            result = asyncio.run(
-                service._resolve_mod_launcher_metadata(
-                    model=model,
-                    entry=entry,
-                    mod_pages=mod_pages,
-                    existing_launcher_urls=existing_urls,
-                    providers=(Provider.MODRINTH,),
-                    user=user,
-                )
-            )
-
-        self.assertEqual(result, expected)
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path="/apps/minecraft_alpha/mods/alpha.jar/launcher-metadata/resolve",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "mod_pages": [page.model_dump(mode="json") for page in mod_pages],
-                "existing_launcher_urls": existing_urls.model_dump(mode="json"),
-                "providers": [Provider.MODRINTH.value],
-            },
-        )
-
-    def test_find_mod_pages_uses_effective_mod_page_values(self) -> None:
-        service = ModWebService()
-        entry = self._mod_entry(name="alpha.jar")
-        mod_pages = (
-            ModPageLink(name="Modrinth", url="https://modrinth.com/mod/alpha"),
-        )
-        expected = ModPageDiscovery()
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(return_value=expected.model_dump(mode="json")),
-            ) as remote_json,
-        ):
-            result = asyncio.run(
-                service._find_mod_pages(
-                    model=model,
-                    entry=entry,
-                    mod_pages=mod_pages,
-                    providers=(Provider.CURSEFORGE,),
-                    user=user,
-                )
-            )
-
-        self.assertEqual(result, expected)
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path="/apps/minecraft_alpha/mods/alpha.jar/mod-pages/resolve",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "mod_pages": [page.model_dump(mode="json") for page in mod_pages],
-                "providers": [Provider.CURSEFORGE.value],
-            },
-        )
-
-    def test_bulk_metadata_discovery_starts_a_node_job(self) -> None:
-        service = ModWebService()
-        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
-        expected = MetadataJobStatus(job_id=job_id, kind=MetadataKind.DISCOVERY, summary="Queued to scan mod metadata.")
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(return_value=expected.model_dump(mode="json")),
-            ) as remote_json,
-        ):
-            result = asyncio.run(
-                service._start_bulk_mod_metadata_discovery(
-                    model=model,
-                    user=user,
-                )
-            )
-
-        self.assertEqual(result, expected)
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path="/apps/minecraft_alpha/mods/metadata/discover",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"mod_names": []},
-        )
-
-    def test_bulk_metadata_apply_sends_selected_mod_names_and_type_opt_ins(
-        self,
-    ) -> None:
-        service = ModWebService()
-        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b291"
-        discovery_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
-        expected = MetadataJobStatus(job_id=job_id, kind=MetadataKind.APPLY, summary="Queued to apply mod metadata.")
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(return_value=expected.model_dump(mode="json")),
-            ) as remote_json,
-        ):
-            result = asyncio.run(
-                service._start_bulk_mod_metadata_apply(
-                    model=model,
-                    discovery_id=discovery_id,
-                    mod_names=("alpha.jar",),
-                    apply_suggested_type_mod_names=("alpha.jar",),
-                    user=user,
-                )
-            )
-
-        self.assertEqual(result, expected)
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path="/apps/minecraft_alpha/mods/metadata/apply",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "discovery_id": discovery_id,
-                "mod_names": ["alpha.jar"],
-                "apply_suggested_type_mod_names": ["alpha.jar"],
-            },
-        )
-
-    def test_bulk_metadata_cancel_uses_job_endpoint(self) -> None:
-        service = ModWebService()
-        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b292"
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(
-                    return_value=MetadataJobStatus(job_id=job_id, kind=MetadataKind.DISCOVERY, state=MetadataState.CANCEL_REQUESTED, summary="Cancellation requested.").model_dump(mode="json")
-                ),
-            ) as remote_json,
-        ):
-            cancelled = asyncio.run(
-                service._cancel_metadata_job(
-                    model=model,
-                    job_id=job_id,
-                    user=user,
-                )
-            )
-
-        self.assertEqual(cancelled.state, MetadataState.CANCEL_REQUESTED)
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path=f"/apps/minecraft_alpha/mods/metadata/job/{job_id}/cancel",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={},
-        )
-
-    def test_bulk_metadata_job_status_uses_app_scoped_endpoint(self) -> None:
-        service = ModWebService()
-        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b293"
-        expected = MetadataJobStatus(job_id=job_id, kind=MetadataKind.DISCOVERY, summary="Scanning mod metadata.")
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
-        )
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=True,
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-
-        with (
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_json_async",
-                new=AsyncMock(return_value={"job": expected.model_dump(mode="json")}),
-            ) as remote_json,
-        ):
-            for requested_id in (None, job_id):
-                remote_json.reset_mock()
-                job = asyncio.run(service._metadata_job(model=model, user=user, job_id=requested_id))
-                self.assertEqual(job, expected)
-                remote_json.assert_awaited_once_with(
-                    node=node,
-                    app_name="minecraft_alpha",
-                    path="/apps/minecraft_alpha/mods/metadata/job" + (f"?job_id={job_id}" if requested_id else ""),
-                    scopes=(NodeApiScope.MODS_WRITE,),
-                    user=user,
-                )
 
     def test_legacy_saves_remain_searchable_and_read_only(
         self,

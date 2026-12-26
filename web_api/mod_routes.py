@@ -5,6 +5,17 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
+from apps._launcher_models import (
+    LauncherLookup,
+    LauncherPreview,
+    MetadataApply,
+    MetadataCancel,
+    MetadataJobQuery,
+    MetadataJobResponse,
+    MetadataJobStatus,
+    MetadataPath,
+    MetadataScan,
+)
 from apps._mod_models import ModPlacement, ModSourceKind
 from apps._mod_workspace import (
     FactorioModApply,
@@ -98,6 +109,36 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
         return await service().mod_command(
             request, node_name, app_name, FactorioPortalPath.APPLY, ModUploadResult, payload,
         )
+
+    @router.post(f"/{MetadataPath.PREVIEW}", operation_id="workspace_metadata_preview", dependencies=write)
+    async def metadata_preview(
+        request: Request, node_name: str, app_name: str, payload: LauncherLookup,
+    ) -> LauncherPreview:
+        return await service().metadata_command(request, node_name, app_name, MetadataPath.PREVIEW, LauncherPreview, payload)
+
+    @router.post(f"/{MetadataPath.DISCOVER}", operation_id="workspace_metadata_discover", dependencies=write)
+    async def metadata_discover(
+        request: Request, node_name: str, app_name: str, payload: MetadataScan,
+    ) -> MetadataJobStatus:
+        return await service().metadata_command(request, node_name, app_name, MetadataPath.DISCOVER, MetadataJobStatus, payload)
+
+    @router.post(f"/{MetadataPath.APPLY}", operation_id="workspace_metadata_apply", dependencies=write)
+    async def metadata_apply(
+        request: Request, node_name: str, app_name: str, payload: MetadataApply,
+    ) -> MetadataJobStatus:
+        return await service().metadata_command(request, node_name, app_name, MetadataPath.APPLY, MetadataJobStatus, payload)
+
+    @router.post(f"/{MetadataPath.JOB}", operation_id="workspace_metadata_job", dependencies=write)
+    async def metadata_job(
+        request: Request, node_name: str, app_name: str, payload: MetadataJobQuery,
+    ) -> MetadataJobResponse:
+        return await service().metadata_command(request, node_name, app_name, MetadataPath.JOB, MetadataJobResponse, payload)
+
+    @router.post(f"/{MetadataPath.CANCEL}", operation_id="workspace_metadata_cancel", dependencies=write)
+    async def metadata_cancel(
+        request: Request, node_name: str, app_name: str, payload: MetadataCancel,
+    ) -> MetadataJobStatus:
+        return await service().metadata_command(request, node_name, app_name, MetadataPath.CANCEL, MetadataJobStatus, payload)
 
     @router.post("/batch", operation_id="workspace_mod_batch", dependencies=write)
     async def batch(request: Request, node_name: str, app_name: str, payload: ModBatch) -> ModResults:

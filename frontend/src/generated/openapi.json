@@ -4810,6 +4810,311 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/preview": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Metadata Preview",
+        "operationId": "workspace_metadata_preview",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LauncherLookup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LauncherPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/discover": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Metadata Discover",
+        "operationId": "workspace_metadata_discover",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataScan"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataJobStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/apply": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Metadata Apply",
+        "operationId": "workspace_metadata_apply",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataJobStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/job": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Metadata Job",
+        "operationId": "workspace_metadata_job",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataJobQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataJobResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/minecraft/metadata/cancel": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Metadata Cancel",
+        "operationId": "workspace_metadata_cancel",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataCancel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataJobStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/batch": {
       "post": {
         "tags": [
@@ -9094,6 +9399,14 @@
         ],
         "title": "BrowserUtilityLink"
       },
+      "BulkLauncherMetadataStatus": {
+        "type": "string",
+        "enum": [
+          "exact",
+          "unmatched"
+        ],
+        "title": "BulkLauncherMetadataStatus"
+      },
       "CapacityEdit": {
         "properties": {
           "section": {
@@ -10653,6 +10966,7 @@
             "title": "File Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "project_id",
@@ -13511,6 +13825,359 @@
         ],
         "title": "ItemRegistryState"
       },
+      "LauncherLookup": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Id"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/LauncherLookupMode",
+            "default": "detect"
+          },
+          "providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Provider"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providers"
+          },
+          "mod_pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ModPageLink"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mod Pages"
+          },
+          "launcher_urls": {
+            "$ref": "#/components/schemas/LauncherProviderUrls"
+          },
+          "clear": {
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "type": "array",
+            "title": "Clear",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "id"
+        ],
+        "title": "LauncherLookup",
+        "description": "Omitted providers keep their saved data. Only explicit clears remove metadata."
+      },
+      "LauncherLookupMode": {
+        "type": "string",
+        "enum": [
+          "inspect",
+          "pages",
+          "files",
+          "fetch",
+          "detect"
+        ],
+        "title": "LauncherLookupMode"
+      },
+      "LauncherMetadataCandidate": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "project_page_url": {
+            "type": "string",
+            "title": "Project Page Url"
+          },
+          "file_page_url": {
+            "type": "string",
+            "title": "File Page Url"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Version"
+          },
+          "filename": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Filename"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "game_versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Game Versions",
+            "default": []
+          },
+          "loaders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Loaders",
+            "default": []
+          },
+          "release_channel": {
+            "$ref": "#/components/schemas/LauncherMetadataReleaseChannel",
+            "default": "unknown"
+          },
+          "match_reasons": {
+            "items": {
+              "$ref": "#/components/schemas/LauncherMetadataMatchReason"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Match Reasons"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "project_page_url",
+          "file_page_url",
+          "version",
+          "filename",
+          "match_reasons"
+        ],
+        "title": "LauncherMetadataCandidate"
+      },
+      "LauncherMetadataDiscovery": {
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/LauncherMetadataProviderCandidates"
+            },
+            "type": "array",
+            "title": "Providers",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LauncherMetadataDiscovery"
+      },
+      "LauncherMetadataMatchReason": {
+        "type": "string",
+        "enum": [
+          "explicit_file_page",
+          "sha1",
+          "filename_and_size",
+          "filename"
+        ],
+        "title": "LauncherMetadataMatchReason"
+      },
+      "LauncherMetadataProviderCandidates": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "project_page_url": {
+            "type": "string",
+            "title": "Project Page Url"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/LauncherMetadataCandidate"
+            },
+            "type": "array",
+            "title": "Candidates",
+            "default": []
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "project_page_url"
+        ],
+        "title": "LauncherMetadataProviderCandidates"
+      },
+      "LauncherMetadataProviderError": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "message"
+        ],
+        "title": "LauncherMetadataProviderError"
+      },
+      "LauncherMetadataReleaseChannel": {
+        "type": "string",
+        "enum": [
+          "release",
+          "beta",
+          "alpha",
+          "unknown"
+        ],
+        "title": "LauncherMetadataReleaseChannel"
+      },
+      "LauncherPreview": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/LauncherProviderUrls"
+          },
+          "curseforge_api_available": {
+            "type": "boolean",
+            "title": "Curseforge Api Available"
+          },
+          "mod_pages": {
+            "items": {
+              "$ref": "#/components/schemas/ModPageLink"
+            },
+            "type": "array",
+            "title": "Mod Pages"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModPageDiscovery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "files": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LauncherMetadataDiscovery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposed": {
+            "$ref": "#/components/schemas/LauncherProviderUrls"
+          },
+          "clear": {
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "type": "array",
+            "title": "Clear"
+          },
+          "suggested_mod_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggestion_provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Provider"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider_errors": {
+            "items": {
+              "$ref": "#/components/schemas/LauncherMetadataProviderError"
+            },
+            "type": "array",
+            "title": "Provider Errors",
+            "default": []
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current",
+          "curseforge_api_available",
+          "mod_pages",
+          "proposed",
+          "clear"
+        ],
+        "title": "LauncherPreview"
+      },
       "LauncherProviderUrls": {
         "properties": {
           "modrinth": {
@@ -13546,6 +14213,7 @@
             ]
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "LauncherProviderUrls"
       },
@@ -14318,6 +14986,334 @@
         "maxLength": 4096,
         "minLength": 1,
         "pattern": "\\S"
+      },
+      "MetadataApplied": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "title": "Ids"
+          },
+          "type_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "title": "Type Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids",
+          "type_ids"
+        ],
+        "title": "MetadataApplied"
+      },
+      "MetadataApply": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Ids"
+          },
+          "discovery_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Discovery Id"
+          },
+          "type_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "title": "Type Ids",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "ids",
+          "discovery_id"
+        ],
+        "title": "MetadataApply"
+      },
+      "MetadataCancel": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Job Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "MetadataCancel"
+      },
+      "MetadataJobQuery": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MetadataJobQuery"
+      },
+      "MetadataJobResponse": {
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataJobStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "job"
+        ],
+        "title": "MetadataJobResponse"
+      },
+      "MetadataJobStatus": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Job Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MetadataKind"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "staged": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Staged",
+            "default": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/MetadataState",
+            "default": "running"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataReview"
+              },
+              {
+                "$ref": "#/components/schemas/MetadataApplied"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "kind",
+          "total"
+        ],
+        "title": "MetadataJobStatus"
+      },
+      "MetadataKind": {
+        "type": "string",
+        "enum": [
+          "discovery",
+          "apply"
+        ]
+      },
+      "MetadataMatch": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "friendly": {
+            "type": "string",
+            "title": "Friendly"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BulkLauncherMetadataStatus"
+          },
+          "matched_providers": {
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "type": "array",
+            "title": "Matched Providers"
+          },
+          "mod_pages": {
+            "items": {
+              "$ref": "#/components/schemas/ModPageLink"
+            },
+            "type": "array",
+            "title": "Mod Pages"
+          },
+          "launcher_urls": {
+            "$ref": "#/components/schemas/LauncherProviderUrls"
+          },
+          "suggested_mod_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_apply_type": {
+            "type": "boolean",
+            "title": "Can Apply Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "friendly",
+          "status",
+          "matched_providers",
+          "mod_pages",
+          "launcher_urls",
+          "suggested_mod_type",
+          "can_apply_type"
+        ],
+        "title": "MetadataMatch"
+      },
+      "MetadataReview": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataMatch"
+            },
+            "type": "array",
+            "title": "Entries"
+          },
+          "provider_errors": {
+            "items": {
+              "$ref": "#/components/schemas/LauncherMetadataProviderError"
+            },
+            "type": "array",
+            "title": "Provider Errors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries",
+          "provider_errors"
+        ],
+        "title": "MetadataReview"
+      },
+      "MetadataScan": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                "type": "array",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "MetadataScan"
+      },
+      "MetadataState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "cancel_requested",
+          "succeeded",
+          "cancelled",
+          "failed"
+        ],
+        "title": "MetadataState"
       },
       "MigrationPath": {
         "type": "string"
@@ -15181,6 +16177,101 @@
         "type": "object",
         "title": "ModPackSettings"
       },
+      "ModPageCandidate": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "page": {
+            "$ref": "#/components/schemas/ModPageLink"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "game_versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Game Versions",
+            "default": []
+          },
+          "loaders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Loaders",
+            "default": []
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ModPageMatchConfidence"
+          },
+          "match_reasons": {
+            "items": {
+              "$ref": "#/components/schemas/ModPageMatchReason"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Match Reasons"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "page",
+          "project_id",
+          "title",
+          "confidence",
+          "match_reasons"
+        ],
+        "title": "ModPageCandidate"
+      },
+      "ModPageDiscovery": {
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ModPageProviderCandidates"
+            },
+            "type": "array",
+            "title": "Providers",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModPageDiscovery"
+      },
       "ModPageLink": {
         "properties": {
           "name": {
@@ -15201,6 +16292,58 @@
           "url"
         ],
         "title": "ModPageLink"
+      },
+      "ModPageMatchConfidence": {
+        "type": "string",
+        "enum": [
+          "exact",
+          "strong",
+          "possible"
+        ],
+        "title": "ModPageMatchConfidence"
+      },
+      "ModPageMatchReason": {
+        "type": "string",
+        "enum": [
+          "file_hash",
+          "file_fingerprint",
+          "name",
+          "game_version",
+          "loader"
+        ],
+        "title": "ModPageMatchReason"
+      },
+      "ModPageProviderCandidates": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ModPageCandidate"
+            },
+            "type": "array",
+            "title": "Candidates",
+            "default": []
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "title": "ModPageProviderCandidates"
       },
       "ModPanelFeed": {
         "properties": {
@@ -15328,13 +16471,32 @@
               }
             ]
           },
-          "launcher_urls": {
-            "$ref": "#/components/schemas/LauncherProviderUrls"
-          },
           "action": {
             "type": "string",
             "const": "update_properties",
             "title": "Action"
+          },
+          "launcher_urls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LauncherProviderUrls"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "launcher_preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Launcher Preview Id"
           }
         },
         "additionalProperties": false,

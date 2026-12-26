@@ -34,6 +34,7 @@ from archive_safety import ZipArchiveLimits
 from checks.rar_helpers import RAR_FIXTURES, UNRAR_AVAILABLE, stored_rar
 from node_api.mod import NodeModUploadPreview
 from node_api.mod_routes import register_mod_routes
+from node_api.mod_workspace import NodeModWorkspace
 from node_api.mod_service import NodeModService
 from node_api.upload import NodeApiRequestBodyLimitMiddleware
 from web_dash.mod_uploads import mod_upload_error_detail, show_mod_upload_preview
@@ -88,7 +89,7 @@ def _mod_api(service: NodeModService, app_model: App, *, require_access: Callabl
     auth = Mock(node_name="test", require_access=require_access or Mock(), require_actor_level=AsyncMock())
     auth.require_actor.return_value.require_actor_user_id.return_value = 42
     api = FastAPI()
-    register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, mod_service=service, client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())
+    register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, workspace=NodeModWorkspace(service, Mock()), api_prefix="/api/node", traffic_log=Mock())
     return api
 
 
