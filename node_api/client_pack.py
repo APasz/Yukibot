@@ -13,6 +13,7 @@ from time import perf_counter
 from threading import Event
 
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 
 import authority_service
 import config
@@ -562,6 +563,9 @@ class NodeClientPackService:
                     include_automatic=update.include_automatic,
                     mods=snapshots,
                 )
+            except ValidationError as error:
+                message = error.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
+                raise http_exception(400, message) from error
             except ValueError as xcp:
                 raise http_exception(400, str(xcp)) from xcp
             published_at = perf_counter()

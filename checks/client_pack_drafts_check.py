@@ -1,5 +1,6 @@
 """Shared Portal notes and the reviewed node changelog across the publication boundary."""
 
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -12,11 +13,12 @@ from fastapi.testclient import TestClient
 
 from _mod_ops import ClientPackValidationError
 from _security import Power_Level
+from apps._client_pack_changelog import client_pack_changelog
 from apps._config import ClientPackModSnapshot, ClientPackNameChange
 from apps._mod_models import CLIENT_PACK_CHANGELOG_MAX_LENGTH
 from apps._mod_workspace import NodeClientPackPublishRequest
 from checks.home_frontend_check import ENTRY
-from checks.node_api_check import _build_app
+from checks.node_api_check import _app_config, _build_app
 from checks.workspace_shell_check import BASE, NODE, USER
 from node_api.service import NodeApiService
 from node_auth import NodeApiScope
@@ -60,85 +62,94 @@ def test_concurrent_edits_and_delayed_cleanup_are_revision_checked(tmp_path: Pat
         assert first.get("Yuki", "Minecraft") == repeated
 
 
-def test_portal_draft_access_and_preview(tmp_path: Path) -> None:
+type _Portal = tuple[ModWebService, TestClient]
+
+
+@pytest.fixture
+def portal(tmp_path: Path) -> Iterator[_Portal]:
     with closing(ClientPackDraftStore(tmp_path)) as store:
         service = ModWebService(backend=ModWebDashboardBackend(client_pack_drafts=store))
         api = FastAPI()
         api.include_router(create_mod_router(service))
-        with (
-            TestClient(api) as client,
-            patch.object(service, "workspace_access", return_value=(USER, NODE)) as access,
-            patch.object(service, "_user_level", return_value=Power_Level.admin) as level,
-            patch.object(service, "_remote_app_entry_async", return_value=replace(ENTRY, name="example")) as load,
-            patch.object(service, "_remote_json_async") as remote,
-        ):
-            first = client.get(PACK).json()
-            assert first["draft"] == {"revision": None, "changelog": ""}
-            assert first["changelog_limit"] == CLIENT_PACK_CHANGELOG_MAX_LENGTH
-            change = {"revision": None, "changelog": "  Shared notes.  "}
-            assert client.put(DRAFT, json=change, headers={"origin": "https://other.test"}).status_code == 403
-            for invalid in (None, 1, "x" * (CLIENT_PACK_CHANGELOG_MAX_LENGTH + 1)):
-                assert client.put(DRAFT, json=dict(change, changelog=invalid)).status_code == 422
-            response = client.put(DRAFT, json=change)
-            assert response.status_code == 200 and response.json()["changelog"] == "Shared notes."
-            assert access.await_args.kwargs["level"] == Power_Level.admin
-            assert load.await_args.kwargs["properties_only"]
-            assert client.put(DRAFT, json=change).status_code == 409
-            assert client.get(PACK).json()["draft"] == response.json()
-            remote.assert_not_awaited()
-            remote.return_value = {"automation": "unchanged", "changelog": "Notes"}
-            preview = client.post(f"{PACK}/preview", json={"revision": REVISION, "changelog": "Notes"})
-            assert preview.json() == remote.return_value
-            assert remote.await_args.kwargs["scopes"] == (NodeApiScope.MODS_READ,)
-            assert access.await_args.kwargs["level"] == Power_Level.admin
-
-            level.return_value = Power_Level.visitor
-            visitor = client.get(PACK)
-            assert visitor.json()["draft"] is None and "Shared notes" not in visitor.text
-            load.return_value = replace(ENTRY, scope="gmod", name="example")
-            assert client.put(DRAFT, json=response.json()).status_code == 404
+        with TestClient(api) as client:
+            yield service, client
 
 
-def test_publication_keeps_drafts_on_failure_and_clears_only_the_reviewed_draft(tmp_path: Path) -> None:
-    with closing(ClientPackDraftStore(tmp_path)) as store:
-        service = ModWebService(backend=ModWebDashboardBackend(client_pack_drafts=store))
-        api = FastAPI()
-        api.include_router(create_mod_router(service))
-        initial = store.save("erin", "example", ModPackDraft(changelog="Draft.", revision=None))
-        assert initial is not None
-        publish = dict(revision=REVISION, draft_revision=initial.revision, include_automatic=False)
-        with (
-            TestClient(api) as client,
-            patch.object(service, "workspace_access", return_value=(USER, NODE)) as access,
-            patch.object(service, "_remote_json_async") as remote,
-        ):
-            assert client.post(PUBLISH, json=dict(publish, draft_revision=None)).status_code == 409
-            assert client.post(PUBLISH, json=dict(publish, changelog="Override")).status_code == 422
-            remote.assert_not_awaited()
-            remote.side_effect = HTTPException(412, "Review changes.")
-            assert client.post(PUBLISH, json=publish).status_code == 412
-            assert access.await_args.kwargs["level"] == Power_Level.admin
-            assert store.get("erin", "example") == initial
-            assert remote.await_args.kwargs["json_payload"] == dict(
-                revision=REVISION, changelog="Draft.", include_automatic=False,
-            )
+def test_portal_draft_access_and_preview(portal: _Portal) -> None:
+    service, client = portal
+    with (
+        patch.object(service, "workspace_access", return_value=(USER, NODE)) as access,
+        patch.object(service, "_user_level", return_value=Power_Level.admin) as level,
+        patch.object(service, "_remote_app_entry_async", return_value=replace(ENTRY, name="example")) as load,
+        patch.object(service, "_remote_json_async") as remote,
+    ):
+        first = client.get(PACK).json()
+        assert first["draft"] == {"revision": None, "changelog": ""}
+        assert first["changelog_limit"] == CLIENT_PACK_CHANGELOG_MAX_LENGTH
+        change = {"revision": None, "changelog": "  Shared notes.  "}
+        assert client.put(DRAFT, json=change, headers={"origin": "https://other.test"}).status_code == 403
+        for invalid in (None, 1, "x" * (CLIENT_PACK_CHANGELOG_MAX_LENGTH + 1)):
+            assert client.put(DRAFT, json=dict(change, changelog=invalid)).status_code == 422
+        response = client.put(DRAFT, json=change)
+        assert response.status_code == 200 and response.json()["changelog"] == "Shared notes."
+        assert access.await_args is not None and load.await_args is not None
+        assert access.await_args.kwargs["level"] == Power_Level.admin
+        assert load.await_args.kwargs["properties_only"]
+        assert client.put(DRAFT, json=change).status_code == 409
+        assert client.get(PACK).json()["draft"] == response.json()
+        remote.assert_not_awaited()
+        remote.return_value = {"automation": "unchanged", "changelog": "Notes"}
+        preview = client.post(f"{PACK}/preview", json={"revision": REVISION, "changelog": "Notes"})
+        assert preview.json() == remote.return_value
+        assert remote.await_args is not None
+        assert remote.await_args.kwargs["scopes"] == (NodeApiScope.MODS_READ,)
+        assert access.await_args.kwargs["level"] == Power_Level.admin
 
-            def edit_during_publication(**_: object) -> dict[str, str]:
-                store.save("erin", "example", ModPackDraft(changelog="Next release.", revision=initial.revision))
-                return {"published_version": "1", "message": "Published."}
-
-            remote.side_effect = edit_during_publication
-            response = client.post(PUBLISH, json=publish)
-            assert response.status_code == 200 and "kept" in response.json()["message"]
-            newer = store.get("erin", "example")
-            assert newer.changelog == "Next release."
-            remote.side_effect = None
-            remote.return_value = {"published_version": "2", "message": "Published."}
-            assert client.post(PUBLISH, json=dict(publish, draft_revision=newer.revision)).status_code == 200
-            assert store.get("erin", "example").revision is None
+        level.return_value = Power_Level.visitor
+        visitor = client.get(PACK)
+        assert visitor.json()["draft"] is None and "Shared notes" not in visitor.text
+        load.return_value = replace(ENTRY, scope="gmod", name="example")
+        assert client.put(DRAFT, json=response.json()).status_code == 404
 
 
-@pytest.mark.parametrize("manual", ["", "Update.\n\nAdded mods:\n- Alpha\n\nUpdated names lists:\n- Eko"])
+def test_publication_keeps_drafts_on_failure_and_clears_only_the_reviewed_draft(portal: _Portal) -> None:
+    service, client = portal
+    store = service._backend.client_pack_drafts
+    initial = store.save("erin", "example", ModPackDraft(changelog="Draft.", revision=None))
+    assert initial is not None
+    publish = dict(revision=REVISION, draft_revision=initial.revision, include_automatic=False)
+    with (
+        patch.object(service, "workspace_access", return_value=(USER, NODE)) as access,
+        patch.object(service, "_remote_json_async") as remote,
+    ):
+        assert client.post(PUBLISH, json=dict(publish, draft_revision=None)).status_code == 409
+        assert client.post(PUBLISH, json=dict(publish, changelog="Override")).status_code == 422
+        remote.assert_not_awaited()
+        remote.side_effect = HTTPException(412, "Review changes.")
+        assert client.post(PUBLISH, json=publish).status_code == 412
+        assert access.await_args is not None and remote.await_args is not None
+        assert access.await_args.kwargs["level"] == Power_Level.admin
+        assert store.get("erin", "example") == initial
+        assert remote.await_args.kwargs["json_payload"] == dict(
+            revision=REVISION, changelog="Draft.", include_automatic=False,
+        )
+
+        def edit_during_publication(**_: object) -> dict[str, str]:
+            store.save("erin", "example", ModPackDraft(changelog="Next release.", revision=initial.revision))
+            return {"published_version": "1", "message": "Published."}
+
+        remote.side_effect = edit_during_publication
+        response = client.post(PUBLISH, json=publish)
+        assert response.status_code == 200 and "kept" in response.json()["message"]
+        newer = store.get("erin", "example")
+        assert newer.changelog == "Next release."
+        remote.side_effect = None
+        remote.return_value = {"published_version": "2", "message": "Published."}
+        assert client.post(PUBLISH, json=dict(publish, draft_revision=newer.revision)).status_code == 200
+        assert store.get("erin", "example").revision is None
+
+
+@pytest.mark.parametrize("manual", ["", "Update.\n\nAdded mods:\n- Alpha\n\nUpdated name lists:\n- Eko"])
 def test_preview_matches_committed_release_and_merges_existing_sections(manual: str) -> None:
     app = _build_app(Mock())
     app.cfg.client_pack_published_hash = "a" * 64
@@ -152,7 +163,7 @@ def test_preview_matches_committed_release_and_merges_existing_sections(manual: 
     with patch.object(service, "default_mod_snapshots", return_value=current):
         preview = service.preview_changelog(app, NodeClientPackPublishRequest(changelog=manual))
     assert preview.automation == "available"
-    assert "Updated names lists:\n- Eko\n- Rebirth" in preview.changelog
+    assert "Updated name lists:\n- Eko\n- Rebirth" in preview.changelog
     assert "Added mods:\n- Alpha\n- Beta" in preview.changelog
     assert preview.changelog.count("- Alpha") == preview.changelog.count("- Eko") == 1
     assert "Removed mods:\n- Old" in preview.changelog
@@ -181,3 +192,18 @@ def test_preview_reports_snapshot_failure_without_exposing_it_as_release_notes()
         manual = service.preview_changelog(app, NodeClientPackPublishRequest(changelog="Notes.", include_automatic=False))
         assert manual.automation == "disabled" and manual.changelog == "Notes."
         snapshots.assert_called_once()
+
+
+def test_generated_notes_explain_only_distinct_changes_and_recognise_older_headings() -> None:
+    cfg = _app_config()
+    alpha = ClientPackModSnapshot(name="alpha-1.jar", friendly="Alpha", version="1")
+    beta = ClientPackModSnapshot(name="beta.jar", friendly="Beta")
+    current = (alpha.model_copy(update={"name": "alpha-2.jar", "version": "2"}), beta)
+    original = "My notes.\n\nInitial client pack contents:\n- Alpha (2)"
+    assert client_pack_changelog(cfg, current, original, include_automatic=True).changelog == original + "\n- Beta"
+
+    cfg.client_pack_published_mods = (alpha, beta.model_copy(update={"name": "old.jar"}))
+    cfg.client_pack_name_changes = (ClientPackNameChange(group_id="eko", label="Eko", original_revision="a" * 64),)
+    manual = "Updated names lists:\n- Eko"
+    merged = client_pack_changelog(cfg, current, manual, include_automatic=True)
+    assert merged.changelog == manual + "\n\nUpdated mods:\n- Alpha — version 1 to 2\n- Beta — file old.jar to beta.jar"

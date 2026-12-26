@@ -3056,7 +3056,7 @@ class NodeApiTests(unittest.TestCase):
             "Removed mods:\n"
             "- Beta (1.0.0)\n\n"
             "Updated mods:\n"
-            "- Alpha: 1.0.0 -> 2.0.0",
+            "- Alpha — version 1.0.0 to 2.0.0",
         )
 
     def test_client_pack_automated_changelog_treats_disabled_mod_as_removed(
@@ -3130,7 +3130,7 @@ class NodeApiTests(unittest.TestCase):
             "Removed mods:\n"
             "- Beta (1.0.0)\n\n"
             "Updated mods:\n"
-            "- Alpha: 1.0.0 -> 2.0.0; file alpha-1.0.0.jar -> alpha-2.0.0.jar",
+            "- Alpha — version 1.0.0 to 2.0.0",
         )
 
     def test_node_app_entry_round_trips_join_addresses(self) -> None:
@@ -5208,7 +5208,7 @@ class NodeApiTests(unittest.TestCase):
             with patch.object(service._client_packs, "default_mod_snapshots", return_value=(snapshot,)):
                 update = NodeClientPackPublishRequest(changelog="")
                 changelog = service._client_packs.preview_changelog(app, update).changelog
-                self.assertEqual(changelog, f"Updated names lists:\n- {saved.label}")
+                self.assertEqual(changelog, f"Updated name lists:\n- {saved.label}")
                 app.publish_client_pack("b" * 64, changelog=changelog, mods=(snapshot,))
                 self.assertEqual(service._client_packs.preview_changelog(app, update).automation, "unchanged")
             self.assertEqual(app.cfg.client_pack_published_changelog, changelog)
@@ -5240,7 +5240,7 @@ class NodeApiTests(unittest.TestCase):
         with patch.object(service, "default_mod_snapshots", return_value=()):
             self.assertEqual(
                 service.preview_changelog(app, NodeClientPackPublishRequest(changelog="")).changelog,
-                f"Updated names lists:\n- {second.label}\n- {first.label}",
+                f"Updated name lists:\n- {second.label}\n- {first.label}",
             )
         app.record_client_pack_name_change(first.model_copy(update={"revision": "a" * 64}), previous_revision="c" * 64)
         self.assertEqual(tuple(change.group_id for change in app.cfg.client_pack_name_changes), (second.group_id,))
@@ -5284,13 +5284,13 @@ class NodeApiTests(unittest.TestCase):
         with patch.object(service, "default_mod_snapshots", return_value=(snapshot,)):
             self.assertEqual(
                 service.preview_changelog(app, NodeClientPackPublishRequest(changelog="")).changelog,
-                "Initial client pack contents:\n- Alpha (2.0)\n\nUpdated names lists:\n- Eko names",
+                "Initial mods:\n- Alpha (2.0)\n\nUpdated name lists:\n- Eko names",
             )
             app.cfg.client_pack_published_hash = "a" * 64
             app.cfg.client_pack_published_mods = (snapshot.model_copy(update={"version": "1.0"}),)
             self.assertEqual(
                 service.preview_changelog(app, NodeClientPackPublishRequest(changelog="")).changelog,
-                "Updated mods:\n- Alpha: 1.0 -> 2.0\n\nUpdated names lists:\n- Eko names",
+                "Updated mods:\n- Alpha — version 1.0 to 2.0\n\nUpdated name lists:\n- Eko names",
             )
 
     def test_publication_adds_missing_names_entries_without_duplicating_existing_entries(self) -> None:
@@ -5299,8 +5299,8 @@ class NodeApiTests(unittest.TestCase):
             ClientPackNameChange(group_id="rebirth:RandomNamesGroup1", label="Rebirth zombies:", original_revision="b" * 64),
         )
         for notes in (
-            "", "Manual notes.", "Updated names lists:\n- Eko names", "Added mods:\n- Eko names",
-            "Updated names lists:\n- Eko names\n- Rebirth zombies:",
+            "", "Manual notes.", "Updated name lists:\n- Eko names", "Added mods:\n- Eko names",
+            "Updated name lists:\n- Eko names\n- Rebirth zombies:",
         ):
             with self.subTest(notes=notes):
                 app = _build_app(Mock())
@@ -5308,7 +5308,7 @@ class NodeApiTests(unittest.TestCase):
                 app.publish_client_pack("c" * 64, changelog=notes)
                 published = app.cfg.client_pack_published_changelog
                 assert published is not None
-                self.assertIn("Updated names lists:\n", published)
+                self.assertIn("Updated name lists:\n", published)
                 self.assertEqual(published.count("- Rebirth zombies:"), 1)
                 self.assertEqual(published.count("- Eko names"), 2 if notes.startswith("Added mods:") else 1)
                 self.assertEqual(app.cfg.client_pack_name_changes, ())
@@ -5329,7 +5329,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(app.cfg.model_dump(), original_state)
         app.publish_client_pack("c" * 64, changelog="New release.")
         self.assertEqual(app.cfg.client_pack_name_changes, ())
-        self.assertEqual(app.cfg.client_pack_published_changelog, "New release.\n\nUpdated names lists:\n- Eko names")
+        self.assertEqual(app.cfg.client_pack_published_changelog, "New release.\n\nUpdated name lists:\n- Eko names")
 
     def test_matching_content_hash_does_not_clear_pending_names_changes(self) -> None:
         app = _build_app(Mock())
@@ -5453,7 +5453,7 @@ class NodeApiTests(unittest.TestCase):
         perm_check.assert_awaited_once_with(42, Power_Level.admin)
         self.assertEqual(result["published_version"], "2026-07-04")
         self.assertEqual(app.cfg.client_pack_published_hash, "a" * 64)
-        expected = "Initial release.\n\nInitial client pack contents:\n- Alpha (1.0.0)"
+        expected = "Initial release.\n\nInitial mods:\n- Alpha (1.0.0)"
         self.assertEqual(app.cfg.client_pack_published_changelog, expected)
         self.assertEqual(app.cfg.client_pack_releases, (ClientPackRelease(version="2026-07-04", changelog=expected),))
         self.assertEqual(

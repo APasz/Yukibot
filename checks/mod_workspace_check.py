@@ -68,9 +68,7 @@ def local_workspace(tmp_path: Path, *, actor: Callable[[], int] = lambda: 42) ->
         join_host="127.0.0.1",
     )
     manager = Mod_Manager(cfg, mod_cls=_TestMod, db_path=tmp_path / "mods.jsonl")
-    app = _build_app(manager)
-    app.directory = tmp_path
-    app.cfg = cfg
+    app = _build_app(manager, cfg=cfg)
     manager.bind_app(app)
     api, acl = _node_workspace(app, actor=actor)
     return api, manager, acl
@@ -464,13 +462,15 @@ def test_pack_preview_and_publication_share_a_reviewed_revision(workspace: tuple
         assert initial.status_code == 200
         assert initial.json()["automation"] == "available"
         notes = initial.json()["changelog"]
-        assert notes.startswith("Initial client pack contents:") and "alpha.jar" in notes
+        assert notes.startswith("Initial mods:") and "alpha.jar" in notes
         assert client.post(preview, json={**payload, "changelog": notes}).json() == initial.json()
         assert client.post(f"{MODS}/publish", json=payload).status_code == 200
         assert client.post(preview, json=payload).status_code == 412
         payload["revision"] = client.get(f"{MODS}/catalogue").json()["catalogue"]["revision"]
         assert client.post(preview, json=payload).json() == {"automation": "unchanged", "changelog": ""}
-        assert client.post(f"{MODS}/publish", json=payload).status_code == 400
+        rejected = client.post(f"{MODS}/publish", json=payload)
+        assert rejected.status_code == 400
+        assert rejected.json()["detail"] == "Client pack publication requires a changelog."
         (manager.folder / "late.jar").write_bytes(b"late arrival")
         assert client.post(preview, json=payload).status_code == 412
         acl.level_of.return_value = Power_Level.user

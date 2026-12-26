@@ -7,8 +7,9 @@
   import { resource } from '../../resource.svelte';
   import { modsPath, type InstancePath } from '../api';
   import { sameFields, type Catalogue, type Row, type PackConfig } from './catalogue';
+  import PackChangelog from './PackChangelog.svelte';
   import PackPolicy from './PackPolicy.svelte';
-  import { PackDraft } from './packDraft.svelte';
+  import { PackDraft, packDetails } from './packDraft.svelte';
   import { result } from '../requests';
   import type { Run } from './requests';
 
@@ -23,7 +24,7 @@
   const details = resource(
     'client pack',
     () => capabilities.supports_client_pack,
-    async (signal) => result(await api.GET(`${modsPath}/pack`, { params: { path }, signal })),
+    (signal) => packDetails(path, signal),
   );
   const local = reviewed.mods.filter((row) => row.source === 'local' && row.mod_type !== 'builtin');
   const eligible = local.filter((row) => row.client_pack_eligible);
@@ -104,25 +105,32 @@
   );
   const dirty = $derived(changed.size > 0 || metadataChanged || scriptsChanged);
   let configuring = $state(false);
+  let editingNotes = $state(false);
   const filtered = $derived.by(() => {
     const term = filter.trim().toLowerCase();
     return term ? local.filter((row) => row.friendly.toLowerCase().includes(term)) : local;
   });
   function save() {
-    void run(async () => {
-      await draft?.save();
-      return result(
-        await api.PUT(`${modsPath}/pack`, {
-          params: { path },
-          body: {
-            revision,
-            mods: Object.fromEntries(changed),
-            metadata: metadataChanged ? metadata : undefined,
-            kubejs_scripts: scriptsChanged ? scriptSettings : undefined,
-          },
-        }),
-      ).message;
-    });
+    void run(
+      async () => {
+        if (draft && !(await draft.save())) {
+          editingNotes = true;
+          return;
+        }
+        return result(
+          await api.PUT(`${modsPath}/pack`, {
+            params: { path },
+            body: {
+              revision,
+              mods: Object.fromEntries(changed),
+              metadata: metadataChanged ? metadata : undefined,
+              kubejs_scripts: scriptsChanged ? scriptSettings : undefined,
+            },
+          }),
+        ).message;
+      },
+      { pending: () => !!draft?.conflict },
+    );
   }
 </script>
 
@@ -254,7 +262,7 @@
               />
             </div>
           {/each}
-          <button class="primary" disabled={!dirty || draft?.tooLong}
+          <button class="primary" disabled={!dirty || draft?.tooLong || !!draft?.conflict}
             ><Icon name="save" />{draft?.dirty
               ? 'Save configuration and draft'
               : 'Save configuration'}</button
@@ -264,18 +272,16 @@
     </details>
   {/if}
   {#if draft}
-    {@const editor = draft}
-    <details>
-      <summary>Publish saved configuration</summary>
-      <label>Changelog<textarea rows="5" bind:value={editor.text}></textarea></label>
-      <div class="action-group">
-        {#if dirty}<p>Save configuration changes before publishing.</p>{/if}
-        <button
-          disabled={dirty || editor.tooLong || !editor.notes}
-          class="primary"
-          onclick={() => run(() => editor.publish())}>Publish pack</button
-        >
-      </div>
+    <details bind:open={editingNotes}>
+      <summary
+        >Changelog and publication
+        {#if draft.conflict}<span>Review draft</span>
+        {:else if draft.dirty}<span>Unsaved notes</span>
+        {:else if draft.saved.revision}<span>Draft saved</span>{/if}
+      </summary>
+      {#if editingNotes}
+        <PackChangelog {draft} configurationChanged={dirty} {run} />
+      {/if}
     </details>
   {/if}
 {/if}
@@ -314,6 +320,11 @@
   summary {
     font-weight: 650;
   }
+  summary span {
+    margin-inline-start: 0.5rem;
+    color: var(--mod-muted);
+    font-weight: 400;
+  }
   .policy,
   .selection-row {
     border-top: 1px solid var(--mod-border);
@@ -326,6 +337,9 @@
   .action-group {
     border: 0;
     border-top: 1px solid var(--mod-border);
+  }
+  .action-group > a {
+    flex: 1 1 9rem;
   }
   .action-group a.primary {
     background: var(--mod-accent-surface);

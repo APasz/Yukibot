@@ -2,12 +2,30 @@
 
 from collections import Counter
 from collections.abc import Collection
+from enum import StrEnum
 
 from apps._config import App_Config, ClientPackModSnapshot
 from apps._mod_models import ModPackPreview
 
+
+class _Heading(StrEnum):
+    INITIAL = "Initial mods:"
+    CURRENT = "Current mods:"
+    ADDED = "Added mods:"
+    REMOVED = "Removed mods:"
+    UPDATED = "Updated mods:"
+    NAMES = "Updated name lists:"
+
+
+# Drafts from the old editor can include pasted automatic sections.
+_LEGACY_HEADINGS = {
+    "Initial client pack contents:": _Heading.INITIAL,
+    "Current default client pack contents:": _Heading.CURRENT,
+    "Updated names lists:": _Heading.NAMES,
+}
+
 type _Snapshots = tuple[ClientPackModSnapshot, ...]
-type _Sections = dict[str, list[str]]
+type _Sections = dict[_Heading, list[str]]
 
 
 def _label(mod: ClientPackModSnapshot) -> str:
@@ -15,14 +33,20 @@ def _label(mod: ClientPackModSnapshot) -> str:
 
 
 def _update(before: ClientPackModSnapshot, after: ClientPackModSnapshot) -> str:
+    label = after.friendly
+    if before.friendly != after.friendly:
+        label = f"{before.friendly} to {after.friendly}"
     changes: list[str] = []
     if before.version != after.version:
-        changes.append(f"{before.version or 'unknown'} -> {after.version or 'unknown'}")
-    if before.name != after.name:
-        changes.append(f"file {before.name} -> {after.name}")
-    if before.friendly != after.friendly:
-        changes.append(f"name {before.friendly} -> {after.friendly}")
-    return f"{after.friendly}: {'; '.join(changes)}"
+        changes.append(f"version {before.version or 'unknown'} to {after.version or 'unknown'}")
+    # Mod loaders often encode the version in the filename. Describe that change only once.
+    version_only = (
+        before.version is not None and after.version is not None and before.version != after.version
+        and before.name.replace(before.version, after.version) == after.name
+    )
+    if before.name != after.name and not version_only:
+        changes.append(f"file {before.name} to {after.name}")
+    return f"{label} — {', '.join(changes)}" if changes else label
 
 
 def _unique_by_friendly(mods: Collection[ClientPackModSnapshot]) -> dict[str, ClientPackModSnapshot]:
@@ -34,7 +58,7 @@ def _mod_changes(current: _Snapshots, published: _Snapshots, has_published_pack:
     if not published:
         if not current:
             return {}
-        heading = "Current default client pack contents:" if has_published_pack else "Initial client pack contents:"
+        heading = _Heading.CURRENT if has_published_pack else _Heading.INITIAL
         return {heading: [_label(mod) for mod in current]}
 
     added = {mod.name.casefold(): mod for mod in current}
@@ -51,13 +75,13 @@ def _mod_changes(current: _Snapshots, published: _Snapshots, has_published_pack:
             pairs.append((removed.pop(old_names[key].name.casefold()), added.pop(new_names[key].name.casefold())))
 
     sections: _Sections = {}
-    for heading, mods in (("Added mods:", added), ("Removed mods:", removed)):
+    for heading, mods in ((_Heading.ADDED, added), (_Heading.REMOVED, removed)):
         if mods:
             sections[heading] = [_label(mod) for mod in mods.values()]
     updates = [(before, after) for before, after in pairs if before != after]
     if updates:
         updates.sort(key=lambda pair: (pair[1].friendly.casefold(), pair[1].name))
-        sections["Updated mods:"] = [_update(before, after) for before, after in updates]
+        sections[_Heading.UPDATED] = [_update(before, after) for before, after in updates]
     return sections
 
 
@@ -71,7 +95,7 @@ def _merge(notes: str, sections: _Sections) -> str:
         in_section = False
         for index, raw in enumerate(lines):
             line = raw.strip()
-            if line == heading:
+            if line == heading or _LEGACY_HEADINGS.get(line) == heading:
                 in_section = True
                 insert_at = index + 1
             elif in_section and line.startswith("- "):
@@ -100,7 +124,7 @@ def client_pack_changelog(
         current, cfg.client_pack_published_mods, cfg.client_pack_published_hash is not None,
     )
     if cfg.client_pack_name_changes:
-        sections["Updated names lists:"] = list(dict.fromkeys(change.label for change in cfg.client_pack_name_changes))
+        sections[_Heading.NAMES] = list(dict.fromkeys(change.label for change in cfg.client_pack_name_changes))
     if not sections:
         return ModPackPreview(automation="unchanged", changelog=notes)
     return ModPackPreview(automation="available", changelog=_merge(notes, sections))

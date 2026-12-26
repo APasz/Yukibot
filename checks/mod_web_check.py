@@ -9697,20 +9697,6 @@ class ModWebTests(unittest.TestCase):
                 if (
                     args
                     and isinstance(args[0], dict)
-                    and set(args[0].values())
-                    == {
-                        "Required",
-                        "Optional",
-                        "Alternative",
-                    }
-                ):
-                    self.policy_select_labels.append(kwargs.get("label"))
-                    control = FakeInput(value=kwargs.get("value"))
-                    self.policy_selects.append(control)
-                    return control
-                if (
-                    args
-                    and isinstance(args[0], dict)
                     and set(args[0].values()) == {order.label for order in ModWebModSortOrder}
                 ):
                     self.sort_change_handler = cast(

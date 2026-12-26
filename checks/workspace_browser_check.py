@@ -2945,6 +2945,7 @@ def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     from apps._mod_workspace import ModPackEdit
+    from web_api.mod_models import ModPackPublication
 
     page.goto(f"{workspace_preview}/?tab=mods")
     client = page.get_by_role("button", name="Client pack", exact=True)
@@ -2976,7 +2977,7 @@ def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
     policy_select.select_option("required")
     expect(save_changes).to_be_disabled()
     policy_select.select_option("optional")
-    dialog.get_by_text("Publish saved configuration").click()
+    dialog.get_by_text("Changelog and publication").click()
     dialog.get_by_label("Changelog", exact=True).fill("Test changes")
     expect(dialog.get_by_role("button", name="Publish pack")).to_be_disabled()
     with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/mods/pack")) as save:
@@ -2988,6 +2989,75 @@ def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
     expect(dialog).not_to_be_visible()
     page.get_by_label("Search mods").fill("gamma")
     expect(page.locator(".entry")).to_contain_text("Optional")
+
+    client.click()
+    dialog.get_by_text("Changelog and publication", exact=False).click()
+    notes = dialog.get_by_label("Changelog", exact=True)
+    expect(notes).to_have_value("Test changes")
+    expect(dialog.get_by_text("Publication preview")).to_be_visible()
+    expect(dialog.locator(".review pre")).to_contain_text("Test changes")
+    notes.fill("")
+    publish = dialog.get_by_role("button", name="Publish pack")
+    expect(publish).to_be_enabled()
+    with page.expect_request("**/mods/publish") as publication:
+        publish.click()
+    submitted = ModPackPublication.model_validate(publication.value.post_data_json)
+    assert submitted.include_automatic and submitted.draft_revision
+    expect(dialog).not_to_be_visible()
+    details = page.request.get(f"{workspace_preview}/api/workspace/erin/example/mods/pack").json()
+    assert details["draft"] == {"revision": None, "changelog": ""}
+
+
+def test_workspace_mods_pack_shared_notes(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import CLIENT_PACK_CHANGELOG_MAX_LENGTH
+    from web_api.mod_models import ModPackPublication
+
+    base = f"{workspace_preview}/api/workspace/erin/minecraft/mods/pack"
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    page.get_by_role("button", name="Client pack", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Mod packs")
+    dialog.get_by_text("Changelog and publication").click()
+    notes = dialog.get_by_label("Changelog", exact=True)
+    save = dialog.get_by_role("button", name="Save draft")
+    publish = dialog.get_by_role("button", name="Publish pack")
+    notes.fill("First draft.")
+    with page.expect_response("**/pack/draft") as saved:
+        save.click()
+    draft = saved.value.json()
+    expect(save).to_be_disabled()
+    assert page.request.put(f"{base}/draft", data=dict(draft, changelog="Other admin.")).ok
+    notes.fill("Keep this change.")
+    save.click()
+    expect(dialog.get_by_text("Other admin.", exact=True)).to_be_visible()
+    expect(notes).to_have_value("Keep this change.")
+    expect(publish).to_be_disabled()
+    dialog.get_by_role("button", name="Keep my edits").click()
+    expect(notes).to_have_value("Keep this change.")
+
+    page.route("**/pack/preview", lambda route: route.fulfill(json={
+        "automation": "available", "changelog": "x" * (CLIENT_PACK_CHANGELOG_MAX_LENGTH + 1),
+    }))
+    page.set_viewport_size({"width": 320, "height": 720})
+    notes.fill("😀" * CLIENT_PACK_CHANGELOG_MAX_LENGTH)
+    expect(dialog.get_by_text("Shorten your notes", exact=False)).to_be_visible()
+    expect(save).to_be_enabled()
+    expect(publish).to_be_disabled()
+    assert dialog.evaluate("(dialog) => dialog.scrollWidth <= dialog.clientWidth")
+    dialog.get_by_text("Include automatic changes").click()
+    expect(publish).to_be_enabled()
+    notes.fill("Manual release.")
+    page.route("**/mods/publish", lambda route: route.fulfill(status=409, json={"detail": "Preflight failed."}), times=1)
+    publish.click()
+    expect(dialog.get_by_text("Preflight failed.")).to_be_visible()
+    expect(notes).to_have_value("Manual release.")
+    assert page.request.get(base).json()["draft"]["changelog"] == "Manual release."
+    with page.expect_request("**/mods/publish") as publication:
+        publish.click()
+    assert not ModPackPublication.model_validate(publication.value.post_data_json).include_automatic
+    expect(dialog).not_to_be_visible()
+    assert page.request.get(base).json()["draft"]["revision"] is None
 
 
 def test_workspace_mods_long_dialog_title(workspace_preview: str, page: Page) -> None:

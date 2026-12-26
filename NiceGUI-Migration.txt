@@ -16,7 +16,7 @@ E. [x] Minecraft KubeJS recipe editor and item browser.
 F. [x] Factorio mod installation from links and ZIP files, dependency checks, versions and updates.
 G. [x] Minecraft mod page search and individual and bulk launcher metadata updates.
 H. [x] GMod Workshop collections, automatic updates and client content.
-I. [ ] Saved client pack changelog drafts and automatic merging.
+I. [x] Saved client pack changelog drafts and automatic merging.
 
 3. Move to Svelte or remove
 A. [ ] Root-only Fake Chat.

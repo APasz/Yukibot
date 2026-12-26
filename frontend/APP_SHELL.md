@@ -260,6 +260,10 @@ The first local scan assigns IDs to existing JSONL records. An external rename p
 
 ### Client pack changelogs
 
+Open **Client pack → Changelog and publication**. **Save draft** shares the manual notes with other admins. **Save configuration and draft** saves edited notes first, so the draft survives a failed configuration update. If another admin has saved changes, review their text and choose **Load shared draft** or **Keep my edits** before trying again.
+
+The preview shows the release notes for the saved configuration. **Include automatic changes** adds concise entries for mods and name lists. A release can contain just these entries. If the preview exceeds the limit, shorten the notes or turn off automatic changes for this publication. **Publish pack** saves your edits first. Failed publications retain the shared draft.
+
 Admins share one manual draft per node and instance. Portal stores it under the existing session cache in `client_pack_drafts`. Draft edits do not change the pack or its catalogue revision.
 
 - `GET /pack` returns the draft to admins only. A null draft revision means no saved notes. Saving an empty draft creates a revision.
