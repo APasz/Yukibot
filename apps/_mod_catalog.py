@@ -9,11 +9,9 @@ filesystem paths or placement-marker filenames.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -32,89 +30,9 @@ from apps._mod_models import (
     ModAction as ModAction,
     ModReference as ModReference,
     ModSourceKind as ModSourceKind,
+    ModSourceStatus as ModSourceStatus,
 )
 from apps._mod import Mod, Mod_Manager
-
-log = logging.getLogger(__name__)
-
-
-class ModSourceRefreshPolicy(StrEnum):
-    """How an inventory source handles a known external refresh failure."""
-
-    FAIL_FAST = "fail_fast"
-    RETAIN_LAST_GOOD = "retain_last_good"
-
-
-class ModSourceRefreshError(RuntimeError):
-    """An expected, user-safe failure while refreshing an external source.
-
-    Sources only use this for anticipated external failures such as a timeout,
-    unavailable endpoint, or malformed provider response.  Programming and
-    local filesystem failures deliberately retain their original exception
-    types and remain visible to callers.
-    """
-
-
-@dataclass(frozen=True, slots=True)
-class ModSourceStatus:
-    """Source-neutral health information for an aggregated mod inventory."""
-
-    source: ModSourceKind
-    label: str
-    healthy: bool = True
-    warning: str | None = None
-    using_cached_entries: bool = False
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.source, ModSourceKind):
-            raise TypeError("Mod source status source must be a ModSourceKind.")
-        if not isinstance(self.label, str) or not self.label.strip():
-            raise ValueError("Mod source status label must be non-empty text.")
-        if not isinstance(self.healthy, bool):
-            raise TypeError("Mod source status healthy must be a bool.")
-        if self.warning is not None and (not isinstance(self.warning, str) or not self.warning.strip()):
-            raise ValueError("Mod source status warning must be non-empty text when set.")
-        if not isinstance(self.using_cached_entries, bool):
-            raise TypeError("Mod source status cached-entry flag must be a bool.")
-        if self.healthy and self.warning is not None:
-            raise ValueError("Healthy mod sources cannot carry a warning.")
-        if self.healthy and self.using_cached_entries:
-            raise ValueError("Healthy mod sources cannot report cached fallback entries.")
-        if not self.healthy and self.warning is None:
-            raise ValueError("Unhealthy mod sources require a warning.")
-
-    @classmethod
-    def ready(
-        cls,
-        source: ModSourceKind,
-        *,
-        label: str | None = None,
-    ) -> ModSourceStatus:
-        """Build a healthy status for one configured source."""
-
-        return cls(
-            source=source,
-            label=source.label if label is None else label,
-        )
-
-    @classmethod
-    def unavailable(
-        cls,
-        source: ModSourceKind,
-        *,
-        warning: str,
-        label: str | None = None,
-        using_cached_entries: bool = False,
-    ) -> ModSourceStatus:
-        """Build a warning status without naming a provider-specific error type."""
-
-        return cls(
-            source=source,
-            label=source.label if label is None else label,
-            healthy=False,
-            warning=warning,
-            using_cached_entries=using_cached_entries,
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,9 +163,6 @@ class ModInventorySource(Protocol):
     def label(self) -> str: ...
 
     @property
-    def refresh_policy(self) -> ModSourceRefreshPolicy: ...
-
-    @property
     def status(self) -> ModSourceStatus: ...
 
     async def refresh(self) -> None: ...
@@ -260,7 +175,6 @@ class LocalModSource:
 
     kind = ModSourceKind.LOCAL
     label = ModSourceKind.LOCAL.label
-    refresh_policy = ModSourceRefreshPolicy.FAIL_FAST
 
     def __init__(self, manager: Mod_Manager) -> None:
         self._manager = manager
@@ -308,25 +222,14 @@ class ModCatalog:
         return tuple(self._source_statuses[source.kind] for source in self._sources)
 
     async def refresh(self) -> None:
-        results = await asyncio.gather(*(source.refresh() for source in self._sources), return_exceptions=True)
-        fatal_errors: list[BaseException] = []
-        for source, result in zip(self._sources, results, strict=True):
-            if isinstance(result, asyncio.CancelledError):
-                raise result
+        if len(self._sources) == 1:
+            await self._refresh(self._sources[0])
+            return
+        # Wait for all providers before releasing the workspace lock, even when one fails.
+        results = await asyncio.gather(*(self._refresh(source) for source in self._sources), return_exceptions=True)
+        for result in results:
             if isinstance(result, BaseException):
-                if (
-                    isinstance(result, ModSourceRefreshError)
-                    and self._refresh_policy_for_source(source) is ModSourceRefreshPolicy.RETAIN_LAST_GOOD
-                ):
-                    self._record_expected_refresh_failure(source=source, error=result)
-                    continue
-                fatal_errors.append(result)
-                continue
-            entries = await self._snapshot(source)
-            self._source_snapshots[source.kind] = entries
-            self._source_statuses[source.kind] = self._status_for_source(source)
-        if fatal_errors:
-            raise fatal_errors[0]
+                raise result
 
     def source(self, kind: ModSourceKind) -> ModInventorySource:
         """Return one configured source by its stable kind."""
@@ -338,19 +241,6 @@ class ModCatalog:
                 return source
         raise LookupError(f"Mod catalog has no {kind.label} source.")
 
-    def invalidate_source(self, kind: ModSourceKind, *, discard_snapshot: bool = False) -> None:
-        """Invalidate one source cache and optionally discard its old entry snapshot."""
-
-        if not isinstance(discard_snapshot, bool):
-            raise TypeError("Mod catalog source snapshot discard flag must be a bool.")
-        source = self.source(kind)
-        self._invalidate_source(source)
-        if discard_snapshot:
-            # Keep an explicit empty snapshot so ``list_entries`` does not
-            # fall back to the source's old in-memory entries before it can
-            # resolve the newly configured source.
-            self._source_snapshots[kind] = ()
-
     async def refresh_source(self, kind: ModSourceKind, *, invalidate: bool = False) -> None:
         """Refresh one source without touching unrelated inventory providers.
 
@@ -361,34 +251,33 @@ class ModCatalog:
         source = self.source(kind)
         if invalidate:
             self._invalidate_source(source)
-        try:
-            await source.refresh()
-        except asyncio.CancelledError:
-            raise
-        except ModSourceRefreshError as xcp:
-            if self._refresh_policy_for_source(source) is not ModSourceRefreshPolicy.RETAIN_LAST_GOOD:
-                raise
-            self._record_expected_refresh_failure(source=source, error=xcp)
-            return
-        entries = await self._snapshot(source)
+        await self._refresh(source)
+
+    async def _refresh(self, source: ModInventorySource) -> None:
+        await source.refresh()
+        await self.capture_source(source)
+
+    async def capture_source(self, source: ModInventorySource) -> None:
+        """Snapshot current entries and status without contacting the provider."""
+        if self.source(source.kind) is not source:
+            raise ValueError("Cannot capture an unregistered mod source.")
+        if isinstance(source, LocalModSource):
+            entries = await run_blocking(self._entries_for_source, source)
+        else:
+            entries = self._entries_for_source(source)
+        status = self._status_for_source(source)
         self._source_snapshots[source.kind] = entries
-        self._source_statuses[source.kind] = self._status_for_source(source)
+        self._source_statuses[source.kind] = status
 
     def list_entries(self) -> tuple[ModInventoryEntry, ...]:
         """Return entries in configured-source order and source-owned entry order."""
+        if len(self._sources) == 1:
+            return self._snapshot(self._sources[0])
+        return tuple(entry for source in self._sources for entry in self._snapshot(source))
 
-        entries: list[ModInventoryEntry] = []
-        references: set[ModReference] = set()
-        for source in self._sources:
-            source_entries = self._source_snapshots.get(source.kind)
-            if source_entries is None:
-                source_entries = self._entries_for_source(source)
-            for entry in source_entries:
-                if entry.reference in references:
-                    raise ValueError("Mod catalog contains duplicate source references.")
-                references.add(entry.reference)
-                entries.append(entry)
-        return tuple(entries)
+    def _snapshot(self, source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:
+        entries = self._source_snapshots.get(source.kind)
+        return entries if entries is not None else self._entries_for_source(source)
 
     def get(self, reference: ModReference | str) -> ModInventoryEntry:
         if isinstance(reference, str):
@@ -403,28 +292,11 @@ class ModCatalog:
         raise LookupError(f"No such managed mod: {resolved_reference.id}")
 
     @staticmethod
-    def _label_for_source(source: ModInventorySource) -> str:
-        raw_label = getattr(source, "label", source.kind.label)
-        if not isinstance(raw_label, str) or not raw_label.strip():
-            raise ValueError("Mod catalog source labels must be non-empty text.")
-        return raw_label
-
-    @staticmethod
-    def _refresh_policy_for_source(source: ModInventorySource) -> ModSourceRefreshPolicy:
-        raw_policy = getattr(source, "refresh_policy", ModSourceRefreshPolicy.FAIL_FAST)
-        if not isinstance(raw_policy, ModSourceRefreshPolicy):
-            raise TypeError("Mod catalog source refresh policies must be ModSourceRefreshPolicy values.")
-        return raw_policy
-
-    def _status_for_source(self, source: ModInventorySource) -> ModSourceStatus:
-        raw_status = getattr(source, "status", None)
-        if raw_status is None:
-            return ModSourceStatus.ready(source.kind, label=self._label_for_source(source))
-        if not isinstance(raw_status, ModSourceStatus):
-            raise TypeError("Mod catalog source status must be a ModSourceStatus value.")
-        if raw_status.source is not source.kind:
+    def _status_for_source(source: ModInventorySource) -> ModSourceStatus:
+        status = source.status
+        if status.source is not source.kind:
             raise ValueError("Mod catalog source status belongs to a different source kind.")
-        return raw_status
+        return status
 
     @staticmethod
     def _invalidate_source(source: ModInventorySource) -> None:
@@ -435,40 +307,23 @@ class ModCatalog:
             raise TypeError("Mod catalog source invalidator must be callable.")
         source_invalidator()
 
-    async def _snapshot(self, source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:
-        if isinstance(source, LocalModSource):
-            return await run_blocking(self._entries_for_source, source)
-        return self._entries_for_source(source)
-
-    @staticmethod
-    def _entries_for_source(source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:
+    def _entries_for_source(self, source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:
         source_entries = source.list_entries()
         if not isinstance(source_entries, tuple):
             raise TypeError("Mod catalog sources must return entries as a tuple.")
+        if source_entries is self._source_snapshots.get(source.kind):
+            return source_entries
+        # Source kinds are unique, so references can only collide within one snapshot.
+        references: set[ModReference] = set()
         for entry in source_entries:
             if not isinstance(entry, ModInventoryEntry):
                 raise TypeError("Mod catalog sources must return ModInventoryEntry values.")
             if entry.reference.source is not source.kind:
                 raise ValueError("Mod catalog source returned an entry for a different source kind.")
+            if entry.reference in references:
+                raise ValueError("Mod catalog contains duplicate source references.")
+            references.add(entry.reference)
         return source_entries
-
-    def _record_expected_refresh_failure(
-        self,
-        *,
-        source: ModInventorySource,
-        error: ModSourceRefreshError,
-    ) -> None:
-        has_snapshot = bool(self._source_snapshots.get(source.kind, ()))
-        warning = str(error).strip() or f"{self._label_for_source(source)} unavailable."
-        if has_snapshot:
-            warning = f"{warning.rstrip('.;')}; showing cached data."
-        self._source_statuses[source.kind] = ModSourceStatus.unavailable(
-            source.kind,
-            label=self._label_for_source(source),
-            warning=warning,
-            using_cached_entries=has_snapshot,
-        )
-        log.warning("Mod inventory source refresh failed: source=%s warning=%s", source.kind.value, warning)
 
 
 __all__ = (
@@ -479,8 +334,6 @@ __all__ = (
     "ModInventoryEntry",
     "ModInventorySource",
     "ModReference",
-    "ModSourceRefreshError",
-    "ModSourceRefreshPolicy",
     "ModSourceKind",
     "ModSourceStatus",
 )

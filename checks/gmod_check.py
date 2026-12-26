@@ -20,6 +20,7 @@ from _manager import AppInstallInput, AppSteamInstallRecipe, App_Manager
 from apps._app import AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig
 from apps._mod_catalog import ModSourceKind
+from apps._setting_metadata import SettingsConflictError
 from apps._settings import Settings_Manager
 from apps._updater import SteamCmd_Update_Manager
 from apps._update_models import AppUpdateOperationKind
@@ -137,6 +138,8 @@ class GmodSettingsTests(unittest.TestCase):
             self.assertTrue(item_ids.allows_blank_input)
             item_ids.update("123456789")
             settings.save()
+            manifest = gmod_workshop_manifest_path(directory)
+            self.assertIn('resource.AddWorkshop("123456789")', manifest.read_text())
             manager = Settings_Manager(
                 App_Config(name="gmod_alpha", instance_key="alpha", directory=directory, apps_dir=directory, scope="gmod"),
                 settings,
@@ -147,6 +150,7 @@ class GmodSettingsTests(unittest.TestCase):
 
             self.assertEqual(settings.client_content_workshop_ids, ())
             self.assertEqual(Gmod_Settings(gmod_settings_path(directory)).client_content_workshop_ids, ())
+            self.assertNotIn("resource.AddWorkshop", manifest.read_text())
 
     def test_default_launch_settings_are_persisted_with_sensible_values(self) -> None:
         with TemporaryDirectory() as temporary_directory:
@@ -601,12 +605,9 @@ class GmodIntegrationTests(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
             app = self._app(directory)
-            with patch.object(app.workshop_source, "invalidate", wraps=app.workshop_source.invalidate) as invalidate:
-                app.update_workshop_collection("123456789")
-                app.update_workshop_auto_update(False)
-                manifest_path = app.update_client_content_workshop_ids(
-                    (" 234567890 ", "345678901", "234567890")
-                )
+            app.update_workshop_collection("123456789")
+            app.update_workshop_auto_update(False)
+            manifest_path = app.update_client_content_workshop_ids((" 234567890 ", "345678901", "234567890"))
 
             persisted = cast(
                 dict[str, object],
@@ -631,7 +632,6 @@ class GmodIntegrationTests(unittest.TestCase):
         self.assertEqual(updated["client_content_workshop_ids"], ["345678901"])
         self.assertNotIn('resource.AddWorkshop("234567890")', updated_manifest)
         self.assertIn('resource.AddWorkshop("345678901")', updated_manifest)
-        self.assertEqual(invalidate.call_count, 2)
 
     def test_collection_item_client_requirement_updates_only_the_explicit_client_manifest(self) -> None:
         with TemporaryDirectory() as temporary_directory:
@@ -703,7 +703,7 @@ class GmodIntegrationTests(unittest.TestCase):
                     "https://steamcommunity.com/sharedfiles/filedetails/?id=456789012&id=567890123"
                 )
 
-            manifest_path = app.remove_client_content_workshop_item("234567890")
+            manifest_path = app.remove_client_content_workshop_items(("234567890",))
             persisted = cast(
                 dict[str, object],
                 json.loads(gmod_settings_path(directory).read_text(encoding="utf-8")),
@@ -720,7 +720,7 @@ class GmodIntegrationTests(unittest.TestCase):
             app.add_client_content_workshop_item("234567890")
 
             with self.assertRaisesRegex(ValueError, "is not configured"):
-                app.remove_client_content_workshop_item("345678901")
+                app.remove_client_content_workshop_items(("345678901",))
 
     def test_client_content_rejects_the_configured_collection_id_before_persisting(self) -> None:
         with TemporaryDirectory() as temporary_directory:
@@ -755,11 +755,17 @@ class GmodIntegrationTests(unittest.TestCase):
             manifest_path = app.update_client_content_workshop_ids(("200",))
             previous_manifest = manifest_path.read_text(encoding="utf-8")
 
-            with (
-                patch.object(app, "_sync_workshop_manifest", side_effect=OSError("manifest is read-only")),
-                self.assertRaisesRegex(OSError, "manifest is read-only"),
-            ):
+            replace_file = Path.replace
+
+            def fail_manifest(source: Path, target: Path) -> Path:
+                if target == manifest_path:
+                    raise OSError("manifest is read-only")
+                return replace_file(source, target)
+
+            with patch.object(Path, "replace", fail_manifest), self.assertRaisesRegex(OSError, "manifest is read-only"):
                 app.update_client_content_workshop_ids(("300",))
+
+            self.assertEqual(app.workshop_source.source_state.client_content_ids, ("200",))
 
             persisted = cast(
                 dict[str, object],
@@ -1262,8 +1268,11 @@ class GmodIntegrationTests(unittest.TestCase):
 
             with (
                 patch.object(app.has_mod_catalog, "refresh_source", new=AsyncMock()) as refresh_source,
-                patch.object(app, "_sync_workshop_manifest", side_effect=OSError("read-only")),
+                patch.object(app, "sync_workshop_manifest", side_effect=OSError("read-only")) as sync_manifest,
             ):
+                with app.reserve_save_settings(), self.assertRaises(SettingsConflictError):
+                    asyncio.run(app.start())
+                sync_manifest.assert_not_called()
                 with self.assertRaisesRegex(OSError, "read-only"):
                     asyncio.run(app.start())
 

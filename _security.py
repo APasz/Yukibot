@@ -35,6 +35,7 @@ LOG_ACCESS = Power_Level.sudo
 MAP_READ_ACCESS = Power_Level.visitor
 MAP_WRITE_ACCESS = Power_Level.user
 RECIPE_WRITE_ACCESS = Power_Level.sudo
+WORKSHOP_WRITE_ACCESS = Power_Level.sudo
 
 
 class Access_Control:

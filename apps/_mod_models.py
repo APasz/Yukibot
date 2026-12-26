@@ -19,6 +19,7 @@ from apps._property_models import (
     normalise_optional_friendly_name,
     normalise_optional_text,
 )
+from apps._workshop_models import STEAM_WORKSHOP_HOST, STEAM_WORKSHOP_PATH, WorkshopState
 
 CLIENT_PACK_CHANGELOG_MAX_LENGTH = 4000
 CLIENT_PACK_METADATA_NAME_MAX_LENGTH = 100
@@ -217,7 +218,7 @@ class KnownModPageProvider(enum.StrEnum):
             case KnownModPageProvider.MOD_IO:
                 return ("mod.io",)
             case KnownModPageProvider.STEAM_WORKSHOP:
-                return ("steamcommunity.com",)
+                return (STEAM_WORKSHOP_HOST,)
             case KnownModPageProvider.TRANSPORT_FEVER_NET:
                 return ("transportfever.net",)
             case KnownModPageProvider.THUNDERSTORE:
@@ -281,9 +282,8 @@ def _normalise_mod_page_query(parsed_url: SplitResult) -> str:
         return ""
 
     normalised_hostname = hostname.casefold()
-    if normalised_hostname == "steamcommunity.com" or normalised_hostname.endswith(".steamcommunity.com"):
-        path_segments = tuple(segment for segment in path.split("/") if segment)
-        if path_segments == ("sharedfiles", "filedetails"):
+    if normalised_hostname == STEAM_WORKSHOP_HOST or normalised_hostname.endswith(f".{STEAM_WORKSHOP_HOST}"):
+        if path.rstrip("/") == STEAM_WORKSHOP_PATH:
             return urlencode(tuple(("id", value) for name, value in query_values if name.casefold() == "id"))
 
     ignored_query_names: frozenset[str] = frozenset()
@@ -692,6 +692,42 @@ class ModSourceKind(enum.StrEnum):
                 return "Steam Workshop"
             case ModSourceKind.SCS_SERVER_PACKAGES:
                 return "Server packages"
+
+
+class ModSourceStatus(BaseModel):
+    """Health and optional source-specific state for one catalogue snapshot."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    source: ModSourceKind
+    label: str = Field(min_length=1)
+    healthy: StrictBool = True
+    warning: str | None = Field(default=None, min_length=1)
+    using_cached_entries: StrictBool = False
+    workshop: WorkshopState | None = None
+
+    @model_validator(mode="after")
+    def consistent_status(self) -> ModSourceStatus:
+        if self.healthy != (self.warning is None):
+            raise ValueError("Only unavailable mod sources require a warning.")
+        if self.healthy and self.using_cached_entries:
+            raise ValueError("Healthy mod sources cannot report cached fallback entries.")
+        if self.workshop is not None and self.source is not ModSourceKind.STEAM_WORKSHOP:
+            raise ValueError("Workshop state belongs to the Steam Workshop source.")
+        return self
+
+    @classmethod
+    def ready(cls, source: ModSourceKind, *, label: str | None = None) -> ModSourceStatus:
+        return cls(source=source, label=source.label if label is None else label)
+
+    @classmethod
+    def unavailable(
+        cls, source: ModSourceKind, *, warning: str, label: str | None = None, using_cached_entries: bool = False,
+    ) -> ModSourceStatus:
+        return cls(
+            source=source, label=source.label if label is None else label, healthy=False,
+            warning=warning, using_cached_entries=using_cached_entries,
+        )
 
 
 class ModAction(enum.StrEnum):

@@ -58,11 +58,6 @@ class ModInfoDialog:
         available_actions = self.services._available_mod_actions(
             user=self.page.user, entry=self.entry
         )
-        can_update_client_required = self.services._user_can_mutate_mod(
-            user=self.page.user,
-            entry=self.entry,
-            action=NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-        )
         can_edit_properties: bool = (
             self.services._supports_legacy_local_action(
                 self.entry, ModAction.UPDATE_PROPERTIES
@@ -84,14 +79,7 @@ class ModInfoDialog:
         self.mod_page_rows: list[_ModPageEditorRow] = []
         self.mod_pages_container: Column | None = None
         self.delete_confirm_button: Button | None = None
-        delete_description = (
-            f"{self.entry.friendly} will be removed from Workshop client content."
-            if self.services._is_gmod_workshop_client_content_delete(
-                entry=self.entry,
-                action=NodeModMutationAction.DELETE,
-            )
-            else f"{self.entry.friendly} will be removed from the server."
-        )
+        delete_description = f"{self.entry.friendly} will be removed from the server."
         with self.page.ui.dialog() as self.delete_confirm_dialog:
             with self.page.ui.card().classes("mod-card mod-dialog-card"):
                 with self.page.ui.column().classes("w-full gap-4 p-5"):
@@ -162,11 +150,11 @@ class ModInfoDialog:
                         client_requirement = self.services._mod_client_requirement(
                             self.entry
                         )
-                        if client_requirement is not None or can_update_client_required:
+                        if client_requirement is not None:
                             self.services._render_mod_detail_item(
                                 ui=self.page.ui,
                                 label="Client content",
-                                value=client_requirement or "Optional",
+                                value=client_requirement,
                             )
                         if self.supports_client_pack:
                             self.services._render_mod_detail_item(
@@ -197,34 +185,6 @@ class ModInfoDialog:
                             self.page.ui.label("Description").classes("mod-stat-label")
                             self.page.ui.label(self.entry.description).classes(
                                 "mod-stat-value break-words"
-                            )
-                    if can_update_client_required:
-                        with self.page.ui.column().classes(
-                            "mod-detail-item gap-2 mod-mod-details-client-content"
-                        ):
-                            self.page.ui.label("Client content").classes(
-                                "mod-stat-label"
-                            )
-                            self.page.ui.label(
-                                (
-                                    "Players must download this Workshop item before joining."
-                                    if self.entry.client_required
-                                    else "Players do not need to download this Workshop item before joining."
-                                )
-                            ).classes("mod-subtitle text-xs")
-                            self.page.ui.button(
-                                self.services._mod_action_label(
-                                    NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-                                    self.entry,
-                                ),
-                                on_click=self._create_mod_action_handler(
-                                    NodeModMutationAction.UPDATE_CLIENT_REQUIRED
-                                ),
-                            ).classes(
-                                self.services._mod_action_button_classes(
-                                    NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-                                    self.entry,
-                                )
                             )
                     notes = self.entry.notes
                     if can_edit_notes or notes is not None:

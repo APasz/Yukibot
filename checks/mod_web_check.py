@@ -58,6 +58,7 @@ from apps._console import ConsoleResponseSource
 from apps._mod_catalog import (
     ModAction,
     ModSourceKind,
+    ModSourceStatus,
 )
 from apps._steam import steam_update_preset_for_scope
 from apps.minecraft.pack_export import PackFormat, PackPurpose
@@ -127,12 +128,10 @@ from node_api.files import (
     NodeSaveRootEntry,
 )
 from node_api.mod import (
-    NodeGmodWorkshopSourceState,
     NodeModEntry,
     NodeModList,
     NodeModMutationAction,
     NodeModMutationResult,
-    NodeModSourceStatus,
     NodeModSummary,
     NodeModUploadBatchResult,
 )
@@ -1377,28 +1376,6 @@ class ModWebTests(unittest.TestCase):
         summary = next(child for child in shell if "mod-mod-details-summary" in child.classes)
         labels = [child.text for child in summary.descendants() if isinstance(child, Label)]
         self.assertTrue({"Source", "Placement", "Type", "Version", "Size", "Origin", "Added"}.issubset(labels))
-
-    def test_render_mod_info_dialog_offers_the_collection_client_requirement_toggle(self) -> None:
-        button_labels: list[str] = []
-        labels = self._render_mod_info_dialog_labels(
-            self._mod_entry(
-                name="200",
-                friendly="Collection addon",
-                downloadable=False,
-                placement=ModPlacement.SERVER_ENABLED,
-                source=ModSourceKind.STEAM_WORKSHOP,
-                source_key="200",
-                available_actions=(ModAction.UPDATE_CLIENT_REQUIRED,),
-                artifact_available=False,
-                client_required=True,
-                client_pack_eligible=False,
-            ),
-            button_labels=button_labels,
-            user_has_level=True,
-        )
-
-        self.assertIn("Client content", labels)
-        self.assertIn("Mark client optional", button_labels)
 
     @staticmethod
     def _save_list(*, app_name: str = "minecraft_alpha") -> NodeSaveList:
@@ -8751,7 +8728,7 @@ class ModWebTests(unittest.TestCase):
             download_enabled_url="/mods/download?enabled_only=true",
             mod_download_urls={},
         )
-        source_status = NodeModSourceStatus(
+        source_status = ModSourceStatus(
             source=ModSourceKind.SCS_SERVER_PACKAGES,
             label=ModSourceKind.SCS_SERVER_PACKAGES.label,
         )
@@ -8833,7 +8810,7 @@ class ModWebTests(unittest.TestCase):
                 app_name="factorio_alpha",
                 mods=mods,
                 source_statuses=(
-                    NodeModSourceStatus(
+                    ModSourceStatus(
                         source=ModSourceKind.STEAM_WORKSHOP,
                         label="Steam Workshop",
                         healthy=False,
@@ -9102,279 +9079,6 @@ class ModWebTests(unittest.TestCase):
                     )
                 )
         remote_mutation.assert_not_awaited()
-
-    def test_gmod_workshop_source_panel_links_configured_collection(self) -> None:
-        service = ModWebService()
-        collection_id = "3803451508"
-        collection_title = "Example collection"
-        source_status = NodeModSourceStatus(
-            source=ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            gmod_workshop_state=NodeGmodWorkshopSourceState(
-                collection_id=collection_id,
-                collection_title=collection_title,
-                auto_update=True,
-                server_mounted_count=3,
-                client_content_ids=("200", "300"),
-                client_required_count=2,
-            ),
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(mods=SimpleNamespace(mods=()))),
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        ui = MagicMock()
-
-        with patch.object(service, "_user_has_level", return_value=False):
-            service._render_gmod_workshop_source_panel(
-                ui=cast(ModWebUi, ui),
-                model=model,
-                user=user,
-                source_status=source_status,
-            )
-
-        ui.link.assert_called_once_with(
-            f"Collection: {collection_title} ({collection_id})",
-            f"https://steamcommunity.com/sharedfiles/filedetails/?id={collection_id}",
-            new_tab=True,
-        )
-        ui.link.return_value.classes.assert_called_once_with("mod-subtitle text-sm underline")
-        ui.link.return_value.props.assert_called_once_with('rel="noopener noreferrer"')
-        self.assertIn(call("Steam Workshop"), ui.label.call_args_list)
-        self.assertNotIn(call("Healthy"), ui.label.call_args_list)
-        self.assertNotIn(call(collection_title), ui.label.call_args_list)
-
-    def test_gmod_workshop_source_panel_omits_irrelevant_empty_collection_controls(self) -> None:
-        service = ModWebService()
-        source_status = NodeModSourceStatus(
-            source=ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            gmod_workshop_state=NodeGmodWorkshopSourceState(
-                collection_id=None,
-                collection_title=None,
-                auto_update=True,
-                server_mounted_count=0,
-                client_content_ids=(),
-                client_required_count=0,
-            ),
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(mods=SimpleNamespace(mods=()))),
-        )
-        ui = MagicMock()
-
-        with patch.object(service, "_user_has_level", return_value=False):
-            service._render_gmod_workshop_source_panel(
-                ui=cast(ModWebUi, ui),
-                model=model,
-                user=ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None),
-                source_status=source_status,
-            )
-
-        ui.link.assert_not_called()
-        ui.switch.assert_not_called()
-        self.assertIn(call("Collection: Disabled"), ui.label.call_args_list)
-        self.assertIn(call("No Workshop content configured."), ui.label.call_args_list)
-
-    def test_gmod_workshop_source_panel_renders_a_single_item_add_input(self) -> None:
-        service = ModWebService()
-        source_status = NodeModSourceStatus(
-            source=ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            gmod_workshop_state=NodeGmodWorkshopSourceState(
-                collection_id="100",
-                collection_title=None,
-                auto_update=False,
-                server_mounted_count=0,
-                client_content_ids=("200", "300"),
-                client_required_count=2,
-            ),
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(mods=SimpleNamespace(mods=()))),
-        )
-        ui = MagicMock()
-
-        with patch.object(service, "_user_has_level", return_value=False):
-            service._render_gmod_workshop_source_panel(
-                ui=cast(ModWebUi, ui),
-                model=model,
-                user=ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None),
-                source_status=source_status,
-            )
-
-        self.assertIs(ui.switch.call_args.kwargs["value"], False)
-        self.assertEqual(
-            [call.args[0] for call in ui.input.call_args_list],
-            ["Collection ID", "Workshop ID or URL"],
-        )
-        self.assertEqual(
-            ui.input.call_args_list[1].kwargs["placeholder"],
-            "123456789 or https://steamcommunity.com/sharedfiles/filedetails/?id=123456789",
-        )
-        self.assertEqual(
-            [call.args[0] for call in ui.input.return_value.classes.call_args_list],
-            ["w-full mod-config-input", "w-full mod-config-input"],
-        )
-
-    def test_gmod_workshop_source_panel_saves_collection_auto_update(self) -> None:
-        service = ModWebService()
-        source_status = NodeModSourceStatus(
-            source=ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            gmod_workshop_state=NodeGmodWorkshopSourceState(
-                collection_id="3803451508",
-                collection_title=None,
-                auto_update=False,
-                server_mounted_count=0,
-                client_content_ids=("200",),
-                client_required_count=1,
-            ),
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(mods=SimpleNamespace(mods=()))),
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        ui = MagicMock()
-        update_auto_update = AsyncMock()
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_update_gmod_workshop_auto_update", new=update_auto_update),
-            patch.object(service, "_guarded_reload") as guarded_reload,
-        ):
-            service._render_gmod_workshop_source_panel(
-                ui=cast(ModWebUi, ui),
-                model=model,
-                user=user,
-                source_status=source_status,
-            )
-            self.assertIs(ui.switch.call_args.kwargs["value"], False)
-            on_change = ui.switch.call_args.kwargs["on_change"]
-            asyncio.run(on_change(SimpleNamespace(value=False)))
-
-        update_auto_update.assert_awaited_once_with(
-            model=model,
-            enabled=False,
-            user=user,
-        )
-        self.assertEqual(
-            [call.args[0] for call in ui.row.return_value.classes.call_args_list[:2]],
-            [
-                "items-center gap-3 flex-wrap",
-                "items-center gap-2 flex-wrap",
-            ],
-        )
-        ui.notify.assert_called_with("Auto-update saved; applies on next start.", type="positive")
-        guarded_reload.assert_called_once_with(ui=ui)
-
-    def test_gmod_workshop_source_panel_hides_counts_while_unhealthy(self) -> None:
-        service = ModWebService()
-        warning = "Steam Workshop metadata is unavailable for 1 configured item."
-        source_status = NodeModSourceStatus(
-            source=ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            healthy=False,
-            warning=warning,
-            using_cached_entries=False,
-            gmod_workshop_state=NodeGmodWorkshopSourceState(
-                collection_id="3803451508",
-                collection_title=None,
-                auto_update=True,
-                server_mounted_count=3,
-                client_content_ids=("200", "300"),
-                client_required_count=2,
-            ),
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(mods=SimpleNamespace(mods=()))),
-        )
-        ui = MagicMock()
-
-        with patch.object(service, "_user_has_level", return_value=False):
-            service._render_gmod_workshop_source_panel(
-                ui=cast(ModWebUi, ui),
-                model=model,
-                user=ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None),
-                source_status=source_status,
-            )
-
-        self.assertIn(call(warning), ui.label.call_args_list)
-        self.assertNotIn(call("3 mounted"), ui.label.call_args_list)
-        self.assertNotIn(call("2 client entries"), ui.label.call_args_list)
-
-    def test_gmod_workshop_source_controls_require_sudo(self) -> None:
-        service = ModWebService()
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="gmod_alpha")),
-        )
-        user = ModWebUser(discord_id=42, username="user", global_name=None, avatar_hash=None)
-        refresh = AsyncMock()
-        update_collection = AsyncMock()
-        update_auto_update = AsyncMock()
-        update_client_content = AsyncMock()
-        add_client_content = AsyncMock()
-
-        with (
-            patch.object(service, "_user_has_level", return_value=False),
-            patch.object(service, "_remote_mod_source_refresh_async", new=refresh),
-            patch.object(service, "_remote_gmod_workshop_collection_update_async", new=update_collection),
-            patch.object(service, "_remote_gmod_workshop_auto_update_async", new=update_auto_update),
-            patch.object(service, "_remote_gmod_workshop_client_content_update_async", new=update_client_content),
-            patch.object(service, "_remote_gmod_workshop_client_content_add_async", new=add_client_content),
-        ):
-            with self.assertRaisesRegex(PermissionError, "Sudo"):
-                asyncio.run(
-                    service._refresh_mod_source(
-                        model=model,
-                        source=ModSourceKind.STEAM_WORKSHOP,
-                        user=user,
-                    )
-                )
-            with self.assertRaisesRegex(PermissionError, "Sudo"):
-                asyncio.run(
-                    service._update_gmod_workshop_collection(
-                        model=model,
-                        collection_id="100",
-                        user=user,
-                    )
-                )
-            with self.assertRaisesRegex(PermissionError, "Sudo"):
-                asyncio.run(
-                    service._update_gmod_workshop_auto_update(
-                        model=model,
-                        enabled=False,
-                        user=user,
-                    )
-                )
-            with self.assertRaisesRegex(PermissionError, "Sudo"):
-                asyncio.run(
-                    service._update_gmod_workshop_client_content(
-                        model=model,
-                        item_ids=("200",),
-                        user=user,
-                    )
-                )
-            with self.assertRaisesRegex(PermissionError, "Sudo"):
-                asyncio.run(
-                    service._add_gmod_workshop_client_content(
-                        model=model,
-                        item_reference="https://steamcommunity.com/sharedfiles/filedetails/?id=200",
-                        user=user,
-                    )
-                )
-
-        refresh.assert_not_awaited()
-        update_collection.assert_not_awaited()
-        update_auto_update.assert_not_awaited()
-        update_client_content.assert_not_awaited()
-        add_client_content.assert_not_awaited()
 
     def test_sort_mod_entries_preserves_source_and_supports_explicit_orders(self) -> None:
         service = ModWebService()
@@ -10979,163 +10683,6 @@ class ModWebTests(unittest.TestCase):
             actions = service._available_mod_actions(user=user, entry=entry)
 
         self.assertEqual(actions, (NodeModMutationAction.DELETE,))
-
-    def test_client_only_gmod_workshop_row_uses_the_standard_delete_action(self) -> None:
-        service = ModWebService()
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-        entry = self._mod_entry(
-            name="200",
-            friendly="Workshop addon",
-            enabled=False,
-            mod_type=ModType.CLIENT,
-            downloadable=False,
-            placement=ModPlacement.CLIENT_ONLY,
-            source=ModSourceKind.STEAM_WORKSHOP,
-            source_key="200",
-            available_actions=(ModAction.DELETE,),
-            artifact_available=False,
-            client_required=True,
-            client_pack_eligible=False,
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="gmod_alpha")),
-        )
-        expected_result = NodeModMutationResult(
-            app_name="gmod_alpha",
-            app_friendly="Garry's Mod Alpha",
-            node="yuki",
-            mod_name="200",
-            action=NodeModMutationAction.DELETE,
-            message="Removed Workshop client content 200.",
-            mod=None,
-        )
-        delete_client_content = AsyncMock(return_value=expected_result)
-        local_mutation = AsyncMock()
-        node = Mock()
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_gmod_workshop_client_content_delete_async",
-                new=delete_client_content,
-            ),
-            patch.object(service, "_remote_mod_mutation_async", new=local_mutation),
-        ):
-            actions = service._available_mod_actions(user=user, entry=entry)
-            result = asyncio.run(
-                service._mutate_mod(
-                    model=model,
-                    entry=entry,
-                    action=NodeModMutationAction.DELETE,
-                    user=user,
-                )
-            )
-
-        self.assertEqual(actions, (NodeModMutationAction.DELETE,))
-        self.assertIs(result, expected_result)
-        delete_client_content.assert_awaited_once_with(node, "gmod_alpha", "200", user)
-        local_mutation.assert_not_awaited()
-
-    def test_collection_gmod_workshop_row_toggles_its_client_requirement_from_details(self) -> None:
-        service = ModWebService()
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-        entry = self._mod_entry(
-            name="200",
-            friendly="Collection addon",
-            downloadable=False,
-            placement=ModPlacement.SERVER_ENABLED,
-            source=ModSourceKind.STEAM_WORKSHOP,
-            source_key="200",
-            available_actions=(ModAction.UPDATE_CLIENT_REQUIRED,),
-            artifact_available=False,
-            client_required=True,
-            client_pack_eligible=False,
-        )
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="gmod_alpha")),
-        )
-        expected_result = NodeModMutationResult(
-            app_name="gmod_alpha",
-            app_friendly="Garry's Mod Alpha",
-            node="yuki",
-            mod_name="200",
-            action=NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-            message="Workshop item 200 is now optional for clients.",
-            mod=None,
-        )
-        update_client_requirement = AsyncMock(return_value=expected_result)
-        local_mutation = AsyncMock()
-        node = Mock()
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_gmod_workshop_item_client_required_update_async",
-                new=update_client_requirement,
-            ),
-            patch.object(service, "_remote_mod_mutation_async", new=local_mutation),
-        ):
-            result = asyncio.run(
-                service._mutate_mod(
-                    model=model,
-                    entry=entry,
-                    action=NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-                    user=user,
-                )
-            )
-
-        self.assertIs(result, expected_result)
-        self.assertEqual(
-            ModWebService._mod_action_label(NodeModMutationAction.UPDATE_CLIENT_REQUIRED, entry),
-            "Mark client optional",
-        )
-        self.assertEqual(
-            ModWebService._mod_action_label(
-                NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-                replace(entry, client_required=False),
-            ),
-            "Require on client",
-        )
-        update_client_requirement.assert_awaited_once_with(node, "gmod_alpha", "200", False, user)
-        local_mutation.assert_not_awaited()
-
-    def test_add_gmod_workshop_client_content_sends_one_item_reference(self) -> None:
-        service = ModWebService()
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-        model = cast(
-            ModWebPageModel,
-            cast(object, SimpleNamespace(node_name="yuki", app_name="gmod_alpha")),
-        )
-        node = Mock()
-        expected_result = self._mod_list(app_name="gmod_alpha")
-        add_client_content = AsyncMock(return_value=expected_result)
-        item_reference = "https://steamcommunity.com/sharedfiles/filedetails/?id=200"
-
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_remote_node_link", return_value=node),
-            patch.object(
-                service,
-                "_remote_gmod_workshop_client_content_add_async",
-                new=add_client_content,
-            ),
-        ):
-            result = asyncio.run(
-                service._add_gmod_workshop_client_content(
-                    model=model,
-                    item_reference=item_reference,
-                    user=user,
-                )
-            )
-
-        self.assertIs(result, expected_result)
-        add_client_content.assert_awaited_once_with(node, "gmod_alpha", item_reference, user)
 
     def test_mutate_mod_allows_admin_enable_for_regular_mod(self) -> None:
         service = ModWebService()

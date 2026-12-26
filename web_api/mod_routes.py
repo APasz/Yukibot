@@ -39,6 +39,8 @@ from apps._mod_workspace import (
     NodeModUploadPreview,
     NodeModUploadSelection,
     UploadId,
+    WorkshopEdit,
+    WorkshopSaved,
 )
 
 from .browser import (
@@ -147,6 +149,14 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
     @router.put("/edit", operation_id="workspace_edit_mod", dependencies=write)
     async def edit(request: Request, node_name: str, app_name: str, payload: ModEdit) -> ModOutcome:
         return await service().mod_command(request, node_name, app_name, "edit", ModOutcome, payload, method="PUT")
+
+    @router.put("/workshop", operation_id="workspace_edit_workshop", dependencies=write)
+    async def workshop(request: Request, node_name: str, app_name: str, payload: WorkshopEdit) -> WorkshopSaved:
+        from _security import WORKSHOP_WRITE_ACCESS
+
+        return await service().mod_command(
+            request, node_name, app_name, "workshop", WorkshopSaved, payload, method="PUT", level=WORKSHOP_WRITE_ACCESS,
+        )
 
     @router.put("/pack", operation_id="workspace_save_client_pack", dependencies=write)
     async def configure_pack(request: Request, node_name: str, app_name: str, payload: ModPackEdit) -> ModPackSaved:

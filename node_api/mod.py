@@ -12,13 +12,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from fastapi import HTTPException, UploadFile
-from pydantic import BaseModel, Field, model_validator
-from pydantic.config import ConfigDict
+from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 from _errors import require_type
+from _file import FileStamp
 from _security import Access_Control, Power_Level
 from node_auth import NodeApiScope
 from apps._config import (
@@ -43,9 +43,10 @@ from apps._mod_workspace import (
     NodeModUploadPreview as NodeModUploadPreview,
     NodeModUploadSelection as NodeModUploadSelection,
 )
-from apps._node_api import optional_string, required_bool, required_int, required_string, string_tuple
+from apps._node_api import optional_string, required_bool, required_int, required_string
 from apps._mod_catalog import (
     ModAction,
+    ModInventoryEntry,
     ModReference,
     ModSourceKind,
     ModSourceStatus,
@@ -54,8 +55,7 @@ from apps.minecraft.pack_export import PackFormat, PackPurpose
 from .app_state import NodeAppRuntimeSummary
 from .transport import mapping_object, optional_record, parse_records
 
-if TYPE_CHECKING:
-    from apps.gmod.workshop import GmodWorkshopSourceState
+_SOURCE_STATUSES = TypeAdapter(tuple[ModSourceStatus, ...])
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,150 +124,6 @@ class NodeModSummary:
             "server_loadable_count": self.server_loadable_count,
             "client_only_count": self.client_only_count,
             "client_pack_eligible_count": self.client_pack_eligible_count,
-        }
-
-
-def _nonempty_text(value: object) -> bool:
-    return isinstance(value, str) and bool(value)
-
-
-def _validate_workshop_count(value: object, label: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"Node GMod Workshop {label} must be an integer.")
-    if value < 0:
-        raise ValueError(f"Node GMod Workshop {label} cannot be negative.")
-
-
-@dataclass(frozen=True, slots=True)
-class NodeGmodWorkshopSourceState:
-    """Typed GMod Workshop state rendered alongside generic source health."""
-
-    collection_id: str | None
-    collection_title: str | None
-    auto_update: bool
-    server_mounted_count: int
-    client_content_ids: tuple[str, ...]
-    client_required_count: int
-
-    def __post_init__(self) -> None:
-        if self.collection_id is not None and not _nonempty_text(self.collection_id):
-            raise ValueError("Node GMod Workshop collection ID must be non-empty text when set.")
-        if self.collection_title is not None and not _nonempty_text(self.collection_title):
-            raise ValueError("Node GMod Workshop collection title must be non-empty text when set.")
-        if self.collection_id is None and self.collection_title is not None:
-            raise ValueError("Node GMod Workshop collection title requires a collection ID.")
-        require_type(self.auto_update, bool, "Node GMod Workshop auto-update state must be a bool.")
-        _validate_workshop_count(self.server_mounted_count, "server-mounted count")
-        _validate_workshop_count(self.client_required_count, "client-required count")
-        require_type(self.client_content_ids, tuple, "Node GMod Workshop client content IDs must be a tuple.")
-        if not all(map(_nonempty_text, self.client_content_ids)):
-            raise ValueError("Node GMod Workshop client content IDs must be non-empty text.")
-        if len(set(self.client_content_ids)) != len(self.client_content_ids):
-            raise ValueError("Node GMod Workshop client content IDs must be unique.")
-        if self.collection_id is not None and self.collection_id in self.client_content_ids:
-            raise ValueError("Node GMod Workshop client content cannot include its configured collection ID.")
-
-    @classmethod
-    def from_source_state(cls, state: GmodWorkshopSourceState) -> NodeGmodWorkshopSourceState:
-        """Build the API contract from GMod's typed source state."""
-
-        return cls(
-            collection_id=state.collection_id,
-            collection_title=state.collection_title,
-            auto_update=state.auto_update,
-            server_mounted_count=state.server_mounted_count,
-            client_content_ids=state.client_content_ids,
-            client_required_count=state.client_required_count,
-        )
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeGmodWorkshopSourceState:
-        return cls(
-            collection_id=optional_string(payload, "collection_id"),
-            collection_title=optional_string(payload, "collection_title"),
-            auto_update=required_bool(payload, "auto_update"),
-            server_mounted_count=required_int(payload, "server_mounted_count"),
-            client_content_ids=string_tuple(payload, "client_content_ids"),
-            client_required_count=required_int(payload, "client_required_count"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "collection_id": self.collection_id,
-            "collection_title": self.collection_title,
-            "auto_update": self.auto_update,
-            "server_mounted_count": self.server_mounted_count,
-            "client_content_ids": list(self.client_content_ids),
-            "client_required_count": self.client_required_count,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeModSourceStatus(ModSourceStatus):
-    """Generic source health plus an optional typed source-specific state."""
-
-    gmod_workshop_state: NodeGmodWorkshopSourceState | None = None
-
-    def __post_init__(self) -> None:
-        ModSourceStatus.__post_init__(self)
-        if self.gmod_workshop_state is not None:
-            require_type(
-                self.gmod_workshop_state,
-                NodeGmodWorkshopSourceState,
-                "Node GMod Workshop source state must be a NodeGmodWorkshopSourceState.",
-            )
-            if self.source is not ModSourceKind.STEAM_WORKSHOP:
-                raise ValueError("Node GMod Workshop source state belongs to a different source.")
-
-    @classmethod
-    def from_source_status(
-        cls,
-        status: ModSourceStatus,
-        *,
-        gmod_workshop_state: NodeGmodWorkshopSourceState | None = None,
-    ) -> NodeModSourceStatus:
-        return cls(
-            source=status.source,
-            label=status.label,
-            healthy=status.healthy,
-            warning=status.warning,
-            using_cached_entries=status.using_cached_entries,
-            gmod_workshop_state=gmod_workshop_state,
-        )
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeModSourceStatus:
-        raw_source = required_string(payload, "source")
-        try:
-            source = ModSourceKind(raw_source)
-        except ValueError as xcp:
-            raise ValueError("Node mod source status source is invalid.") from xcp
-        return cls(
-            source=source,
-            label=required_string(payload, "label"),
-            healthy=required_bool(payload, "healthy"),
-            warning=optional_string(payload, "warning"),
-            using_cached_entries=(
-                required_bool(payload, "using_cached_entries")
-                if "using_cached_entries" in payload
-                else False
-            ),
-            gmod_workshop_state=optional_record(
-                NodeGmodWorkshopSourceState, payload.get("gmod_workshop_state"),
-                error="Node GMod Workshop source state is invalid.",
-            ),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "source": self.source.value,
-            "label": self.label,
-            "healthy": self.healthy,
-            "warning": self.warning,
-            "using_cached_entries": self.using_cached_entries,
-            "gmod_workshop_state": (
-                None if self.gmod_workshop_state is None else self.gmod_workshop_state.to_mapping()
-            ),
         }
 
 
@@ -556,7 +412,7 @@ class NodeModEntry:
 
 
 class NodeModMutationAction(StrEnum):
-    """Mod-row mutations, dispatched through local or source-specific routes."""
+    """Actions supported by the local mod manager."""
 
     ENABLE = ModAction.ENABLE.value
     DISABLE = ModAction.DISABLE.value
@@ -564,7 +420,6 @@ class NodeModMutationAction(StrEnum):
     TOGGLE_DOWNLOAD_BLOCK = ModAction.TOGGLE_DOWNLOAD_BLOCK.value
     UPDATE_PROPERTIES = ModAction.UPDATE_PROPERTIES.value
     UPDATE_NOTES = ModAction.UPDATE_NOTES.value
-    UPDATE_CLIENT_REQUIRED = ModAction.UPDATE_CLIENT_REQUIRED.value
     DELETE = ModAction.DELETE.value
 
 
@@ -579,7 +434,6 @@ def required_mod_mutation_level(
         NodeModMutationAction.TOGGLE_COREMOD,
         NodeModMutationAction.TOGGLE_DOWNLOAD_BLOCK,
         NodeModMutationAction.UPDATE_PROPERTIES,
-        NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
         NodeModMutationAction.DELETE,
     }:
         return Power_Level.sudo
@@ -590,46 +444,6 @@ def required_mod_mutation_level(
 
 class NodeModMutationRequest(BaseModel):
     action: NodeModMutationAction
-
-
-class NodeGmodWorkshopCollectionUpdateRequest(BaseModel):
-    """A source-level GMod Workshop collection mutation, not a mod-row action."""
-
-    collection_id: str
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
-
-
-class NodeGmodWorkshopAutoUpdateRequest(BaseModel):
-    """A source-level next-start auto-update mutation."""
-
-    enabled: bool
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class NodeGmodWorkshopClientContentUpdateRequest(BaseModel):
-    """The full explicit resource.AddWorkshop ID set after an edit."""
-
-    item_ids: tuple[str, ...]
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
-
-
-class NodeGmodWorkshopClientContentAddRequest(BaseModel):
-    """One numeric Workshop ID or official Steam Workshop item URL to add."""
-
-    item_reference: str
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
-
-
-class NodeGmodWorkshopClientRequirementUpdateRequest(BaseModel):
-    """Set whether one collection-mounted Workshop item is required on clients."""
-
-    client_required: bool
-
-    model_config = ConfigDict(extra="forbid")
 
 
 class NodeClientPackModConfigUpdate(BaseModel):
@@ -769,9 +583,11 @@ class TimedModInventory:
     captured_at_seconds: float
     summary: NodeModSummary
     mods: tuple[NodeModEntry, ...]
-    source_statuses: tuple[NodeModSourceStatus, ...] = ()
+    source_statuses: tuple[ModSourceStatus, ...] = ()
     revision: str = ""
     local_stamp: tuple[str, ...] = ()
+    remote_entries: tuple[ModInventoryEntry, ...] | None = field(default=None, repr=False, compare=False)
+    description_stamp: FileStamp | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -782,7 +598,7 @@ class NodeModList:
     summary: NodeModSummary
     mods: tuple[NodeModEntry, ...]
     app_stats: NodeAppRuntimeSummary | None = None
-    source_statuses: tuple[NodeModSourceStatus, ...] = ()
+    source_statuses: tuple[ModSourceStatus, ...] = ()
     upload_limits: NodeModUploadLimits | None = None
 
     @classmethod
@@ -797,10 +613,7 @@ class NodeModList:
         )
         if len({mod.id for mod in mods}) != len(mods):
             raise ValueError("Node mod list contains duplicate source-qualified mod IDs.")
-        source_statuses = parse_records(
-            NodeModSourceStatus, payload.get("source_statuses", ()), error="Node mod list source statuses are invalid.",
-            item_error="Node mod list contains an invalid source status.",
-        )
+        source_statuses = _SOURCE_STATUSES.validate_python(payload.get("source_statuses", ()))
         if len({status.source for status in source_statuses}) != len(source_statuses):
             raise ValueError("Node mod list source statuses must be unique by source.")
         return cls(
@@ -824,7 +637,7 @@ class NodeModList:
             "summary": self.summary.to_mapping(),
             "mods": [mod.to_mapping() for mod in self.mods],
             "app_stats": self.app_stats.to_mapping() if self.app_stats is not None else None,
-            "source_statuses": [status.to_mapping() for status in self.source_statuses],
+            "source_statuses": _SOURCE_STATUSES.dump_python(self.source_statuses, mode="json"),
             "upload_limits": self.upload_limits.model_dump() if self.upload_limits is not None else None,
         }
 

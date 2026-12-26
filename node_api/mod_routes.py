@@ -44,9 +44,12 @@ from apps._mod_workspace import (
     ModPackSaved,
     ModPublished,
     ModPublishRequest,
+    ModRefreshed,
     ModResults,
     ModSelection,
     ModUploadResult,
+    WorkshopEdit,
+    WorkshopSaved,
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from node_auth import NodeApiScope
@@ -56,11 +59,6 @@ from .mod import (
     NodeClientPackConfigUpdateRequest,
     NodeClientPackPublishRequest,
     NodeDownloadRequest,
-    NodeGmodWorkshopAutoUpdateRequest,
-    NodeGmodWorkshopClientContentAddRequest,
-    NodeGmodWorkshopClientContentUpdateRequest,
-    NodeGmodWorkshopClientRequirementUpdateRequest,
-    NodeGmodWorkshopCollectionUpdateRequest,
     NodeModMutationRequest,
     NodeModNotesUpdateRequest,
     NodeModPropertiesUpdateRequest,
@@ -182,229 +180,21 @@ def register_mod_routes(
             build=lambda: workspace.archive(workspace_app(app_name), actor, payload),
         )
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/sources/{{source}}/refresh")
-    async def _refresh_mod_source(
-        app_name: str,
-        source: ModSourceKind,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API mod source refresh request: node=%s app=%s source=%s",
-            auth.node_name,
-            app_name,
-            source.value,
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
+    @nicegui_app.post(f"{mods_path}/sources/{{source}}/refresh")
+    async def _refresh_mod_source(app_name: str, source: ModSourceKind, request: Request) -> ModRefreshed:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         async with mod_service.scope_lock(app):
-            result = await mod_service.refresh_inventory_source(app=app, source=source, actor_user_id=actor_user_id)
+            await mod_service.refresh_inventory_source(app=app, source=source, actor_user_id=actor)
         audit_log(
-            "mod.source_refreshed",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            mod_name=source.value,
-            required_level=Power_Level.sudo.name,
+            "mod.source_refreshed", actor_user_id=actor, node_name=auth.node_name,
+            app_name=app_name, mod_name=source.value, required_level=Power_Level.sudo.name,
         )
-        return result.to_mapping()
+        return ModRefreshed(app_name=app.name)
 
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/sources/steam_workshop/collection")
-    async def _update_gmod_workshop_collection(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.update_gmod_workshop_collection(
-                app=app,
-                update=NodeGmodWorkshopCollectionUpdateRequest.model_validate(payload),
-                actor_user_id=actor_user_id,
-            )
-        audit_log(
-            "gmod.workshop_collection_updated",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            required_level=Power_Level.sudo.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/sources/steam_workshop/auto-update")
-    async def _update_gmod_workshop_auto_update(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.update_gmod_workshop_auto_update(
-                app=app,
-                update=NodeGmodWorkshopAutoUpdateRequest.model_validate(payload),
-                actor_user_id=actor_user_id,
-            )
-        audit_log(
-            "gmod.workshop_auto_update_updated",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            required_level=Power_Level.sudo.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/sources/steam_workshop/client-content")
-    async def _update_gmod_workshop_client_content(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.update_gmod_workshop_client_content(
-                app=app,
-                update=NodeGmodWorkshopClientContentUpdateRequest.model_validate(payload),
-                actor_user_id=actor_user_id,
-            )
-        audit_log(
-            "gmod.workshop_client_content_updated",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            required_level=Power_Level.sudo.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/sources/steam_workshop/client-content/items")
-    async def _add_gmod_workshop_client_content(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        add = NodeGmodWorkshopClientContentAddRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.add_gmod_workshop_client_content(
-                app=app,
-                add=add,
-                actor_user_id=actor_user_id,
-            )
-        audit_log(
-            "gmod.workshop_client_content_added",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            mod_name=add.item_reference,
-            required_level=Power_Level.sudo.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.delete(
-        f"{api_prefix}/apps/{{app_name}}/mods/sources/steam_workshop/client-content/items/{{item_id}}"
-    )
-    async def _remove_gmod_workshop_client_content(
-        app_name: str,
-        item_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.remove_gmod_workshop_client_content(
-                app=app,
-                item_id=item_id,
-                actor_user_id=actor_user_id,
-            )
-        audit_log(
-            "gmod.workshop_client_content_removed",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            mod_name=result.mod_name,
-            required_level=Power_Level.sudo.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.put(
-        f"{api_prefix}/apps/{{app_name}}/mods/sources/steam_workshop/client-content/items/{{item_id}}/required"
-    )
-    async def _update_gmod_workshop_item_client_required(
-        app_name: str,
-        item_id: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        update = NodeGmodWorkshopClientRequirementUpdateRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        async with mod_service.scope_lock(app):
-            result = await mod_service.update_gmod_workshop_item_client_required(
-                app=app,
-                item_id=item_id,
-                update=update,
-                actor_user_id=actor_user_id,
-            )
-        audit_log(
-            "gmod.workshop_client_requirement_updated",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app_name,
-            mod_name=result.mod_name,
-            required_level=Power_Level.sudo.name,
-        )
-        return result.to_mapping()
+    @nicegui_app.put(f"{mods_path}/workshop")
+    async def _workshop(app_name: str, request: Request, payload: WorkshopEdit) -> WorkshopSaved:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.workshop(app, actor, payload)
 
     async def download(
         request: Request, access_token: str | None, app_name: str, selection: NodeDownloadRequest,

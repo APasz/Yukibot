@@ -33,7 +33,6 @@ from .nicegui_protocols import (
     AsyncRefresh,
     ModWebUi,
     ModWebValueContainer,
-    _value_as_object,
     _value_as_text,
 )
 from .runtime_imports import (
@@ -61,7 +60,6 @@ from .runtime_imports import (
     NodeConsoleActionList,
     NodeModEntry,
     NodeModMutationAction,
-    NodeModSourceStatus,
     NodeModSummary,
     NodeSaveList,
     NodeSettingList,
@@ -77,7 +75,6 @@ from .runtime_imports import (
     parse_qsl,
     replace,
     required_app_mutation_level,
-    urlencode,
     urlsplit,
 )
 from .service_base import ModWebServiceSupport
@@ -1842,217 +1839,6 @@ class ModWebAppPageMixin(
         return (
             app_scope is not None and app_scope.casefold() == "minecraft" and any(script.included for script in scripts)
         )
-
-
-    def _render_gmod_workshop_source_panel(
-        self,
-        *,
-        ui: ModWebUi,
-        model: ModWebPageModel,
-        user: ModWebUser,
-        source_status: NodeModSourceStatus,
-    ) -> None:
-        """Render GMod's source-owned Workshop controls above its mod rows."""
-
-        workshop_state = source_status.gmod_workshop_state
-        if source_status.source is not ModSourceKind.STEAM_WORKSHOP or workshop_state is None:
-            return
-        collection_id = workshop_state.collection_id
-        collection_title = workshop_state.collection_title
-        collection_is_configured = collection_id is not None
-        collection_label = (
-            "Collection: Disabled"
-            if collection_id is None
-            else (
-                f"Collection: {collection_id}"
-                if collection_title is None
-                else f"Collection: {collection_title} ({collection_id})"
-            )
-        )
-        server_mounted_count = workshop_state.server_mounted_count
-        auto_update_enabled = workshop_state.auto_update
-        client_required_count = workshop_state.client_required_count
-        can_manage = self._user_has_level(user, Power_Level.sudo)
-
-        async def apply_refresh() -> None:
-            try:
-                await self._refresh_mod_source(
-                    model=model,
-                    source=ModSourceKind.STEAM_WORKSHOP,
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"Steam Workshop refresh failed: {xcp}", type="negative")
-                return
-            ui.notify("Steam Workshop refreshed.", type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def save_collection(collection_value: str) -> None:
-            try:
-                await self._update_gmod_workshop_collection(
-                    model=model,
-                    collection_id=collection_value,
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"Workshop collection update failed: {xcp}", type="negative")
-                return
-            ui.notify("Collection saved; applies on next start.", type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def add_client_content(item_reference: str) -> bool:
-            try:
-                await self._add_gmod_workshop_client_content(
-                    model=model,
-                    item_reference=item_reference,
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"Workshop item add failed: {xcp}", type="negative")
-                return False
-            ui.notify("Workshop item added as client content; manifest regenerated.", type="positive")
-            self._guarded_reload(ui=ui)
-            return True
-
-        with ui.card().classes("mod-setting-card w-full"):
-            with ui.column().classes("w-full flex-wrap gap-3").style(
-                "flex-direction: row; align-items: center; justify-content: space-between;"
-            ):
-                with ui.row().classes("items-center gap-3 flex-wrap"):
-                    ui.label("Steam Workshop").classes("text-lg font-black mod-title-small")
-                    if not source_status.healthy:
-                        ui.label("Warning").classes("mod-pill blocked")
-                    if collection_is_configured:
-                        collection_link = ui.link(
-                            collection_label,
-                            "https://steamcommunity.com/sharedfiles/filedetails/"
-                            f"?{urlencode({'id': collection_id})}",
-                            new_tab=True,
-                        )
-                        collection_link.classes("mod-subtitle text-sm underline")
-                        collection_link.props('rel="noopener noreferrer"')
-                    else:
-                        ui.label(collection_label).classes("mod-subtitle text-sm")
-                    if source_status.healthy:
-                        if server_mounted_count:
-                            ui.label(f"{server_mounted_count} mounted").classes("mod-pill")
-                        if client_required_count:
-                            ui.label(f"{client_required_count} client entries").classes("mod-pill")
-                        if not server_mounted_count and not client_required_count:
-                            ui.label("No Workshop content configured.").classes("mod-subtitle text-sm")
-
-                if source_status.gmod_workshop_state is not None:
-                    with ui.row().classes("items-center gap-2 flex-wrap"):
-                        if collection_is_configured:
-
-                            async def update_auto_update(event: object) -> None:
-                                enabled = _value_as_object(event)
-                                if not isinstance(enabled, bool):
-                                    raise TypeError("Workshop auto-update control returned an invalid value.")
-                                try:
-                                    await self._update_gmod_workshop_auto_update(
-                                        model=model,
-                                        enabled=enabled,
-                                        user=user,
-                                    )
-                                except Exception as xcp:
-                                    ui.notify(f"Workshop auto-update update failed: {xcp}", type="negative")
-                                    return
-                                ui.notify("Auto-update saved; applies on next start.", type="positive")
-                                self._guarded_reload(ui=ui)
-
-                            auto_update_control = ui.switch(
-                                "Auto-update Workshop collection",
-                                value=auto_update_enabled,
-                                on_change=update_auto_update,
-                            ).classes("mod-app-details-toggle")
-                            if not can_manage:
-                                auto_update_control.disable()
-
-                        with ui.dialog() as collection_dialog:
-                            with ui.card().classes("mod-card mod-dialog-card"):
-                                with ui.column().classes("w-full gap-4 p-5"):
-                                    ui.label("Edit Workshop Collection").classes(
-                                        "text-xl font-black mod-title-small"
-                                    )
-                                    ui.label("Leave blank to disable the collection.").classes(
-                                        "mod-subtitle text-sm"
-                                    )
-                                    collection_input = ui.input(
-                                        "Collection ID",
-                                        value="" if collection_id is None else collection_id,
-                                    ).classes("w-full mod-config-input")
-
-                                    async def submit_collection() -> None:
-                                        await save_collection(_value_as_text(collection_input))
-
-                                    with ui.row().classes("w-full justify-end gap-2"):
-                                        ui.button("Cancel", on_click=collection_dialog.close).classes(
-                                            "mod-list-button secondary"
-                                        )
-                                        collection_save_button = ui.button(
-                                            "Save collection",
-                                            on_click=submit_collection,
-                                        ).classes("mod-list-button")
-                                        if not can_manage:
-                                            collection_save_button.disable()
-                        collection_button = ui.button(
-                            "Edit collection" if collection_is_configured else "Set collection",
-                            on_click=collection_dialog.open,
-                        ).classes("mod-list-button secondary")
-                        if not can_manage:
-                            collection_button.disable()
-
-                        with ui.dialog() as add_client_content_dialog:
-                            with ui.card().classes("mod-card mod-dialog-card"):
-                                with ui.column().classes("w-full gap-4 p-5"):
-                                    ui.label("Add Workshop Item").classes(
-                                        "text-xl font-black mod-title-small"
-                                    )
-                                    ui.label(
-                                        "Adds client-required content without changing the collection."
-                                    ).classes("mod-subtitle text-sm")
-                                    add_input = ui.input(
-                                        "Workshop ID or URL",
-                                        placeholder=(
-                                            "123456789 or https://steamcommunity.com/sharedfiles/filedetails/?id=123456789"
-                                        ),
-                                    ).classes("w-full mod-config-input")
-
-                                    async def submit_client_content_item() -> None:
-                                        item_reference = _value_as_text(add_input)
-                                        if not item_reference.strip():
-                                            ui.notify("Enter a Workshop ID or URL.", type="warning")
-                                            return
-                                        if await add_client_content(item_reference):
-                                            add_client_content_dialog.close()
-
-                                    with ui.row().classes("w-full justify-end gap-2"):
-                                        ui.button("Cancel", on_click=add_client_content_dialog.close).classes(
-                                            "mod-list-button secondary"
-                                        )
-                                        add_button = ui.button(
-                                            "Add item",
-                                            on_click=submit_client_content_item,
-                                        ).classes("mod-list-button")
-                                        if not can_manage:
-                                            add_button.disable()
-                        add_client_content_button = ui.button(
-                            "Add Workshop item",
-                            on_click=add_client_content_dialog.open,
-                        ).classes("mod-list-button secondary")
-                        if not can_manage:
-                            add_client_content_button.disable()
-
-                        refresh_button = ui.button("Refresh", on_click=apply_refresh).classes("mod-list-button")
-                        if not can_manage:
-                            refresh_button.disable()
-                if source_status.warning is not None:
-                    ui.label(source_status.warning).classes("w-full mod-subtitle text-sm")
-                if not can_manage:
-                    ui.label("Sudo access is required to manage Workshop content.").classes(
-                        "w-full mod-subtitle text-sm"
-                    )
 
     @staticmethod
     def _restore_virtual_mod_scroll_position(

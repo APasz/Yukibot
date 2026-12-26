@@ -258,6 +258,23 @@ The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/
 
 The first local scan assigns IDs to existing JSONL records. An external rename preserves an installation only when a stored game ID matches exactly one old and one new entry in that scan. Operator names, descriptions, classification and links are shared within the game on one node. Stop every instance using the mod before changing its type or download block. Notes, placement and client-pack choices stay with each installation.
 
+### Garry's Mod Workshop API
+
+Use the existing Mods catalogue and event stream. The Steam Workshop source includes `workshop` even before a collection is configured. Show its `collection_id`, optional `collection_title`, `auto_update`, `server_mounted_count` and ordered `client_content_ids`. Treat IDs as strings. The client count is the length of that list. A mounted item can also be required for clients.
+
+Gate source edits on `can_manage_workshop` (sudo). Send the current `revision` and exactly one change to `PUT /workshop`.
+
+| Field | Effect |
+| --- | --- |
+| `collection_id` | Select a collection by ID or Steam link. Send `null` to disable it. |
+| `auto_update` | Set the boolean launch flag for the next server start. |
+| `item_reference` | Add one client download by ID or Steam link. |
+| `client_content_ids` | Replace the ordered list with unique item IDs. An empty list clears it. |
+
+Use `PUT /edit` with `update_client_required` for mounted rows. Use `POST /batch` with `delete` for client-only rows. A batch removes the selected client entries in one save. These operations update the local download manifest without changing the Steam collection. The collection root cannot be a client download.
+
+On success, show the returned message and use the next catalogue snapshot. HTTP 412 means the reviewed catalogue changed. Reload before retrying. Writes work offline. Keep explicit client IDs editable during an outage, show the source warning, and only display cached membership for the selected collection. Manual refresh uses `POST /sources/steam_workshop/refresh` and leaves the manifest untouched.
+
 ### Minecraft launcher metadata
 
 Open **Properties → Launcher metadata** on an editable local mod. Both tabs share the same draft and Save button. **Detect** fills gaps. **Find pages** and **Match files** let you review projects and releases separately. **Set file** accepts a release URL or CurseForge IDs. Preview manual entries before saving. **Clear** removes a provider's file metadata on save. **Reset files** drops the pending file changes and keeps the editable page links.

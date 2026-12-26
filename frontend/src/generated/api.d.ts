@@ -1698,6 +1698,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/workshop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Workshop */
+        put: operations["workspace_edit_workshop"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/publish": {
         parameters: {
             query?: never;
@@ -2928,18 +2945,6 @@ export interface components {
             ram_points_total: number;
             /** Ram Points Reserved */
             ram_points_reserved: number;
-        };
-        /** CatalogueSource */
-        CatalogueSource: {
-            source: components["schemas"]["ModSourceKind"];
-            /** Label */
-            label: string;
-            /** Healthy */
-            healthy: boolean;
-            /** Warning */
-            warning: string | null;
-            /** Using Cached Entries */
-            using_cached_entries: boolean;
         };
         /** ChatAsset */
         ChatAsset: {
@@ -4994,7 +4999,7 @@ export interface components {
             /** Revision */
             revision: string;
             /** Sources */
-            sources: components["schemas"]["CatalogueSource"][];
+            sources: components["schemas"]["ModSourceStatus"][];
             /** Mods */
             mods: components["schemas"]["ModRow"][];
             capabilities: components["schemas"]["AppModCapabilities"];
@@ -5003,6 +5008,11 @@ export interface components {
             inspect_uploads: boolean;
             /** Can Refresh */
             can_refresh: boolean;
+            /**
+             * Can Manage Workshop
+             * @default false
+             */
+            can_manage_workshop: boolean;
             /** Can Use Mod Portal */
             can_use_mod_portal: boolean;
             pack_settings: components["schemas"]["ModPackSettings"] | null;
@@ -5338,6 +5348,28 @@ export interface components {
          * @enum {string}
          */
         ModSourceKind: "local" | "steam_workshop" | "scs_server_packages";
+        /**
+         * ModSourceStatus
+         * @description Health and optional source-specific state for one catalogue snapshot.
+         */
+        ModSourceStatus: {
+            source: components["schemas"]["ModSourceKind"];
+            /** Label */
+            label: string;
+            /**
+             * Healthy
+             * @default true
+             */
+            healthy: boolean;
+            /** Warning */
+            warning?: string | null;
+            /**
+             * Using Cached Entries
+             * @default false
+             */
+            using_cached_entries: boolean;
+            workshop?: components["schemas"]["WorkshopState"] | null;
+        };
         /**
          * ModType
          * @enum {string}
@@ -8440,6 +8472,55 @@ export interface components {
          * @enum {string}
          */
         VersionOperator: "<" | "<=" | "=" | ">=" | ">";
+        /** WorkshopAdd */
+        WorkshopAdd: {
+            /** Revision */
+            revision: string;
+            /** Item Reference */
+            item_reference: string;
+        };
+        /** WorkshopAutoUpdate */
+        WorkshopAutoUpdate: {
+            /** Revision */
+            revision: string;
+            /** Auto Update */
+            auto_update: boolean;
+        };
+        /** WorkshopClientContent */
+        WorkshopClientContent: {
+            /** Revision */
+            revision: string;
+            /** Client Content Ids */
+            client_content_ids: string[];
+        };
+        /** WorkshopCollection */
+        WorkshopCollection: {
+            /** Revision */
+            revision: string;
+            /** Collection Id */
+            collection_id: string | null;
+        };
+        /** WorkshopSaved */
+        WorkshopSaved: {
+            /** Message */
+            message: string;
+        };
+        /**
+         * WorkshopState
+         * @description Persisted client delivery and the resolved membership of this collection only.
+         */
+        WorkshopState: {
+            /** Collection Id */
+            collection_id: string | null;
+            /** Collection Title */
+            collection_title: string | null;
+            /** Auto Update */
+            auto_update: boolean;
+            /** Server Mounted Count */
+            server_mounted_count: number;
+            /** Client Content Ids */
+            client_content_ids: string[];
+        };
         /** @enum {string} */
         WorkspaceAction: "start" | "stop" | "kill";
         /** WorkspaceActivity */
@@ -11957,6 +12038,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModOutcome"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_edit_workshop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkshopCollection"] | components["schemas"]["WorkshopAutoUpdate"] | components["schemas"]["WorkshopAdd"] | components["schemas"]["WorkshopClientContent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkshopSaved"];
                 };
             };
             /** @description Validation Error */

@@ -24,10 +24,11 @@ from fastapi import HTTPException, UploadFile
 import apps._node_api as app_node_api
 import config
 from . import mod as mod_contracts
+from _audit import audit_log
 from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
-from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, require_free_disk_space
+from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, optional_file_stamp, require_free_disk_space
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
-from _security import Access_Control, Power_Level
+from _security import Access_Control, Power_Level, WORKSHOP_WRITE_ACCESS
 from _utils import Utilities
 from apps._app import App
 from apps._config import (
@@ -40,6 +41,7 @@ from apps._mod import Mod, Mod_Manager, ModUploadRollbackError, RunningModClassi
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
 from apps._mod_metadata import ModIdentity, ModIdentityKind, ScopeModMetadataStore
 from apps._mod_models import ModReference
+from apps._setting_metadata import SettingsConflictError
 from apps.factorio import Mod_Factorio
 from apps.factorio.mod_portal import UploadedRelease
 from apps.sevendays import Mod_7D2D
@@ -48,6 +50,7 @@ from apps.gmod import Gmod
 from .app_state import NodeAppRuntimeSummary
 from .client_pack import NodeClientPackService
 from .mod_files import artifact_state, reviewed_mod
+from .mod_previews import STALE_CATALOGUE
 from .upload import persist_upload_to_temp, validated_upload_filename
 
 _MOD_INVENTORY_CACHE_TTL_SECONDS = 5.0
@@ -201,7 +204,6 @@ class NodeModService:
         self._inventory_cache: dict[str, mod_contracts.TimedModInventory] = {}
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._inventory_cache_locks: dict[str, asyncio.Lock] = {}
-        self._gmod_workshop_mutation_locks: dict[str, asyncio.Lock] = {}
         self._staged_mod_uploads: dict[str, _StagedBundle | FactorioUpload] = {}
         self._active_downloads: set[Path] = set()
         self._mod_upload_locks: dict[str, asyncio.Lock] = {}
@@ -222,143 +224,54 @@ class NodeModService:
         self._invalidate_client_pack_content(app)
 
     async def refresh_inventory_source(
-        self,
-        *,
-        app: App,
-        source: ModSourceKind,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModList:
-        """Refresh one source and return its updated aggregate Mods view."""
-
+        self, *, app: App, source: ModSourceKind, actor_user_id: int,
+    ) -> None:
+        """Refresh only the selected source and leave the new inventory ready for the feed."""
         await mod_contracts.require_mod_permission(self._require_acl(), actor_user_id, Power_Level.sudo)
         try:
             app.has_mod_catalog.source(source)
-        except LookupError as xcp:
-            raise _http_exception(404, str(xcp)) from xcp
-        self._invalidate_mod_inventory(app.name)
-        return await self._refresh_source_inventory(app=app, source=source)
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from error
+        key = app.name.casefold()
+        async with self._lock_for_app(locks=self._inventory_cache_locks, app_key=key):
+            self._invalidate_mod_inventory(app.name)
+            self._inventory_cache[key] = await self._refresh_inventory(app, source=source)
 
-    async def update_gmod_workshop_collection(
-        self,
-        *,
-        app: App,
-        update: mod_contracts.NodeGmodWorkshopCollectionUpdateRequest,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModList:
-        """Persist a GMod collection source setting, then refresh only that source."""
+    def require_workshop(self, app: App, actor: int) -> Gmod:
+        if self.actor_level(actor) < WORKSHOP_WRITE_ACCESS:
+            raise HTTPException(403, "Sudo access is required to manage the Workshop.")
+        if not isinstance(app, Gmod):
+            raise HTTPException(404, "This instance does not support the GMod Workshop.")
+        return app
 
-        return await self._mutate_gmod_workshop_source(
-            app=app,
-            actor_user_id=actor_user_id,
-            mutation=lambda gmod: gmod.update_workshop_collection(update.collection_id or None),
-            refresh_workshop_source=True,
-        )
+    async def write_workshop(
+        self, app: App, actor: int, event: str, apply: Callable[[Gmod], Path | None], *, items: tuple[str, ...] = (),
+    ) -> None:
+        """Commit a reviewed Workshop change while the workspace holds the scope lock."""
+        game = self.require_workshop(app, actor)
 
-    async def update_gmod_workshop_auto_update(
-        self,
-        *,
-        app: App,
-        update: mod_contracts.NodeGmodWorkshopAutoUpdateRequest,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModList:
-        """Persist auto-update state and rebuild its view without a Steam refresh."""
+        def commit() -> None:
+            with game.reserve_save_settings():
+                source = game.workshop_source
+                if source.status.workshop != source.source_state:
+                    raise HTTPException(412, STALE_CATALOGUE)
+                apply(game)
+            audit_log(
+                event, actor_user_id=actor, node_name=self._node_name(), app_name=app.name,
+                required_level=WORKSHOP_WRITE_ACCESS.name, item_ids=items,
+            )
 
-        return await self._mutate_gmod_workshop_source(
-            app=app,
-            actor_user_id=actor_user_id,
-            mutation=lambda gmod: gmod.update_workshop_auto_update(update.enabled),
-            refresh_workshop_source=False,
-        )
-
-    async def update_gmod_workshop_client_content(
-        self,
-        *,
-        app: App,
-        update: mod_contracts.NodeGmodWorkshopClientContentUpdateRequest,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModList:
-        """Persist explicit client content, synchronise Lua, and refresh the source."""
-
-        return await self._mutate_gmod_workshop_source(
-            app=app,
-            actor_user_id=actor_user_id,
-            mutation=lambda gmod: gmod.update_client_content_workshop_ids(update.item_ids),
-            refresh_workshop_source=True,
-        )
-
-    async def add_gmod_workshop_client_content(
-        self,
-        *,
-        app: App,
-        add: mod_contracts.NodeGmodWorkshopClientContentAddRequest,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModList:
-        """Add one explicit Workshop client-content item and refresh its source."""
-
-        return await self._mutate_gmod_workshop_source(
-            app=app,
-            actor_user_id=actor_user_id,
-            mutation=lambda gmod: gmod.add_client_content_workshop_item(add.item_reference),
-            refresh_workshop_source=True,
-        )
-
-    async def remove_gmod_workshop_client_content(
-        self,
-        *,
-        app: App,
-        item_id: str,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModMutationResult:
-        """Remove one explicit Workshop client-content item through its mod-row action."""
-
-        await self._mutate_gmod_workshop_source(
-            app=app,
-            actor_user_id=actor_user_id,
-            mutation=lambda gmod: gmod.remove_client_content_workshop_item(item_id),
-            refresh_workshop_source=True,
-        )
-        normalised_item_id = item_id.strip()
-        return mod_contracts.NodeModMutationResult(
-            app_name=app.name,
-            app_friendly=app.friendly,
-            node=self._node_name(),
-            mod_name=normalised_item_id,
-            action=mod_contracts.NodeModMutationAction.DELETE,
-            message=f"Removed Workshop client content {normalised_item_id}.",
-            mod=None,
-        )
-
-    async def update_gmod_workshop_item_client_required(
-        self,
-        *,
-        app: App,
-        item_id: str,
-        update: mod_contracts.NodeGmodWorkshopClientRequirementUpdateRequest,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeModMutationResult:
-        """Set the client-download requirement for one collection-mounted item."""
-
-        await self._mutate_gmod_workshop_source(
-            app=app,
-            actor_user_id=actor_user_id,
-            mutation=lambda gmod: gmod.update_workshop_item_client_required(item_id, update.client_required),
-            refresh_workshop_source=True,
-        )
-        normalised_item_id = item_id.strip()
-        message = (
-            f"Workshop item {normalised_item_id} now requires client content."
-            if update.client_required
-            else f"Workshop item {normalised_item_id} is now optional for clients."
-        )
-        return mod_contracts.NodeModMutationResult(
-            app_name=app.name,
-            app_friendly=app.friendly,
-            node=self._node_name(),
-            mod_name=normalised_item_id,
-            action=mod_contracts.NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-            message=message,
-            mod=None,
-        )
+        try:
+            await run_blocking_owned(commit)
+        except SettingsConflictError as error:
+            raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except OSError as error:
+            log.exception("Could not save Workshop settings for %s", app.name)
+            raise HTTPException(500, "Could not save Workshop settings and client content.") from error
+        finally:
+            self._invalidate_mod_inventory(app.name)
 
     async def build_mod_list(self, app: App) -> mod_contracts.NodeModList:
         async with self.scope_lock(app):
@@ -410,64 +323,6 @@ class NodeModService:
             locks[app_key] = lock
         return lock
 
-    async def _refresh_source_inventory(
-        self,
-        *,
-        app: App,
-        source: ModSourceKind,
-    ) -> mod_contracts.NodeModList:
-        """Refresh and cache one source without reloading unrelated sources."""
-
-        app_key = app.name.casefold()
-        lock = self._lock_for_app(locks=self._inventory_cache_locks, app_key=app_key)
-        async with lock:
-            try:
-                inventory = await self._refresh_inventory(app, source=source)
-            except LookupError as xcp:
-                raise _http_exception(404, str(xcp)) from xcp
-            self._inventory_cache[app_key] = inventory
-        app_stats = await self._build_runtime_summary(app)
-        return self._mod_list_from_inventory(app=app, inventory=inventory, app_stats=app_stats)
-
-    async def _rebuild_inventory_without_source_refresh(
-        self,
-        *,
-        app: App,
-    ) -> mod_contracts.NodeModList:
-        """Rebuild the aggregate view from retained source snapshots only."""
-
-        app_key = app.name.casefold()
-        lock = self._lock_for_app(locks=self._inventory_cache_locks, app_key=app_key)
-        async with lock:
-            inventory = await run_blocking(self._inventory_from_catalog, app=app, catalog=app.has_mod_catalog)
-            self._inventory_cache[app_key] = inventory
-        app_stats = await self._build_runtime_summary(app)
-        return self._mod_list_from_inventory(app=app, inventory=inventory, app_stats=app_stats)
-
-    async def _mutate_gmod_workshop_source(
-        self,
-        *,
-        app: App,
-        actor_user_id: int,
-        mutation: Callable[[Gmod], object],
-        refresh_workshop_source: bool,
-    ) -> mod_contracts.NodeModList:
-        """Apply one sudo-only GMod source mutation and update its inventory."""
-
-        await mod_contracts.require_mod_permission(self._require_acl(), actor_user_id, Power_Level.sudo)
-        gmod = self._require_gmod_workshop_app(app)
-        app_key = app.name.casefold()
-        mutation_lock = self._lock_for_app(locks=self._gmod_workshop_mutation_locks, app_key=app_key)
-        async with mutation_lock:
-            self._invalidate_mod_inventory(app.name)
-            try:
-                mutation(gmod)
-            except (TypeError, ValueError) as xcp:
-                raise _http_exception(400, str(xcp)) from xcp
-            if refresh_workshop_source:
-                return await self._refresh_source_inventory(app=app, source=ModSourceKind.STEAM_WORKSHOP)
-            return await self._rebuild_inventory_without_source_refresh(app=app)
-
     @staticmethod
     async def local_inventory_unchanged(app: App, inventory: mod_contracts.TimedModInventory) -> bool:
         """Prove a local snapshot is current without unpacking mods or calling providers."""
@@ -475,30 +330,44 @@ class NodeModService:
 
     async def inventory(self, app: App, *, fresh: bool = False) -> mod_contracts.TimedModInventory:
         app_key = app.name.casefold()
-        now = time.monotonic()
-        cached = self._inventory_cache.get(app_key)
-        if not fresh and cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
-            return cached
         lock = self._lock_for_app(locks=self._inventory_cache_locks, app_key=app_key)
         async with lock:
-            now = time.monotonic()
             cached = self._inventory_cache.get(app_key)
-            if not fresh and cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
+            if isinstance(app, Gmod) and (fresh or cached is not None):
+                source = app.workshop_source
+                if cached and (
+                    source.status.workshop != source.source_state
+                    or not any(source.status is status for status in cached.source_statuses)
+                ):
+                    # Settings can reload independently of workspace writes.
+                    self.invalidate_inventory(app.name)
+                    cached = None
+                if fresh:
+                    # Review the observed membership without contacting Steam or extending its TTL.
+                    source.reconcile()
+                    await app.has_mod_catalog.capture_source(source)
+                    reviewed = await run_blocking(
+                        self._inventory_from_catalog, app=app, catalog=app.has_mod_catalog, previous=cached,
+                    )
+                    if cached and reviewed.revision != cached.revision:
+                        self.invalidate_inventory(app.name)
+                    return reviewed
+            if not fresh and cached and time.monotonic() - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
                 return cached
             # A review bypasses the TTL, but an unchanged filesystem stamp still
             # proves the local snapshot current. Remote sources have no such stamp.
             if cached is not None and await self.local_inventory_unchanged(app, cached):
                 inventory = replace(cached, captured_at_seconds=time.monotonic())
             else:
-                inventory = await self._refresh_inventory(app)
+                inventory = await self._refresh_inventory(app, previous=cached)
             self._inventory_cache[app_key] = inventory
             return inventory
 
     async def _refresh_inventory(
-        self, app: App, *, source: ModSourceKind | None = None,
+        self, app: App, *, source: ModSourceKind | None = None, previous: mod_contracts.TimedModInventory | None = None,
     ) -> mod_contracts.TimedModInventory:
         catalog = app.has_mod_catalog
-        before = await run_blocking(_mod_directory_times, app)
+        before = await run_blocking(_mod_directory_times, app) if app.mods is not None else ()
         try:
             if source is None:
                 await catalog.refresh()
@@ -506,7 +375,7 @@ class NodeModService:
                 await catalog.refresh_source(source, invalidate=True)
         except RunningModClassificationError as error:
             raise _http_exception(409, str(error)) from error
-        inventory = await run_blocking(self._inventory_from_catalog, app=app, catalog=catalog)
+        inventory = await run_blocking(self._inventory_from_catalog, app=app, catalog=catalog, previous=previous)
         if inventory.local_stamp and before != await run_blocking(_mod_directory_times, app):
             return replace(inventory, local_stamp=())
         return inventory
@@ -516,33 +385,28 @@ class NodeModService:
         *,
         app: App,
         catalog: ModCatalog,
+        previous: mod_contracts.TimedModInventory | None = None,
     ) -> mod_contracts.TimedModInventory:
         """Materialise a node inventory from an already refreshed catalog."""
 
         entries = catalog.list_entries()
-        gmod_workshop_state = (
-            mod_contracts.NodeGmodWorkshopSourceState.from_source_state(app.workshop_source.source_state)
-            if isinstance(app, Gmod)
-            else None
-        )
+        statuses = catalog.source_statuses
+        remote_entries = entries if app.mods is None else None
+        description_stamp = optional_file_stamp(_description_store(app).path) if remote_entries else None
+        # Remote providers retain their immutable tuple until its contents change.
+        # Shared descriptions can change independently, including on another instance.
+        if (
+            previous is not None and remote_entries is not None and previous.remote_entries is remote_entries
+            and previous.source_statuses == statuses and previous.description_stamp == description_stamp
+        ):
+            return replace(previous, captured_at_seconds=time.monotonic())
         mods = tuple(self._inventory_entry_to_node_entry(entry) for entry in _annotated_entries(app, entries))
-        statuses = tuple(
-            mod_contracts.NodeModSourceStatus.from_source_status(
-                status,
-                gmod_workshop_state=(
-                    gmod_workshop_state
-                    if status.source is ModSourceKind.STEAM_WORKSHOP
-                    else None
-                ),
-            )
-            for status in catalog.source_statuses
-        )
         digest = hashlib.sha256()
         for mod in mods:
             digest.update(json.dumps(mod.to_mapping(), sort_keys=True).encode())
             digest.update(mod.artifact_revision.encode())
         for status in statuses:
-            digest.update(json.dumps(status.to_mapping(), sort_keys=True).encode())
+            digest.update(status.model_dump_json().encode())
         pack_stamp = NodeClientPackService.source_stamp(app) if isinstance(app.mods, Mod_Manager) else ()
         for stamp in pack_stamp:
             digest.update(stamp.encode())
@@ -572,13 +436,9 @@ class NodeModService:
             source_statuses=statuses,
             revision=digest.hexdigest(),
             local_stamp=_local_stamp(app, mods, pack_stamp=pack_stamp),
+            remote_entries=remote_entries,
+            description_stamp=description_stamp,
         )
-
-    @staticmethod
-    def _require_gmod_workshop_app(app: App) -> Gmod:
-        if not isinstance(app, Gmod):
-            raise _http_exception(404, f"{app.friendly} does not expose a GMod Workshop source.")
-        return app
 
     async def upload_mod_file(
         self,
@@ -1125,15 +985,6 @@ class NodeModService:
         action: mod_contracts.NodeModMutationAction,
         actor_user_id: int,
     ) -> mod_contracts.NodeModMutationResult:
-        if action is mod_contracts.NodeModMutationAction.UPDATE_CLIENT_REQUIRED:
-            await mod_contracts.require_mod_permission(
-                self._require_acl(), actor_user_id,
-                mod_contracts.required_mod_mutation_level(action),
-            )
-            raise _http_exception(
-                400,
-                "Client requirement changes are only available through the GMod Workshop source.",
-            )
         try:
             manager: Mod_Manager = app.has_mod_manager
             await manager.reload_mods()

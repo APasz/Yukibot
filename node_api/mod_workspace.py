@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, supp
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import assert_never
 from weakref import ref
 
 from fastapi import HTTPException
@@ -19,7 +20,7 @@ from fastapi.responses import FileResponse
 from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
 from _audit import audit_log
 from _file import InsufficientDiskSpaceError
-from _security import Power_Level
+from _security import Power_Level, WORKSHOP_WRITE_ACCESS
 from apps._app import App
 from apps._launcher_models import LauncherLookup, LauncherLookupMode
 from apps._mod_models import (
@@ -32,7 +33,6 @@ from apps._mod_models import (
     mod_pages_in_display_order,
 )
 from apps._mod_workspace import (
-    CatalogueSource,
     FactorioModAction,
     FactorioModApply,
     FactorioModLink,
@@ -61,11 +61,18 @@ from apps._mod_workspace import (
     ModRow,
     ModSelection,
     ModUploadResult,
+    WorkshopAdd,
+    WorkshopAutoUpdate,
+    WorkshopClientContent,
+    WorkshopCollection,
+    WorkshopEdit,
+    WorkshopSaved,
     factorio_link_id,
 )
 from apps.factorio import Mod_Factorio, factorio_mod_page, mod_portal
 from apps.factorio.mod_portal import ModPortal, ModState, PortalError, Resolution, UploadedRelease
 from apps.factorio.portal_http import MAX_CONCURRENT_LOOKUPS
+from apps.gmod import Gmod
 from apps.minecraft.pack_export import PackPurpose
 
 from .client_pack import NodeClientPackService
@@ -73,7 +80,6 @@ from .mod import (
     NodeClientPackConfigUpdateRequest,
     NodeClientPackModConfigUpdate,
     NodeDownloadRequest,
-    NodeGmodWorkshopClientRequirementUpdateRequest,
     NodeModEntry,
     NodeModMutationAction,
     TimedModInventory,
@@ -91,7 +97,6 @@ _WORKSPACE_ACTIONS = _FILE_ACTIONS | {
     ModAction.DOWNLOAD,
     ModAction.UPDATE_PROPERTIES,
     ModAction.UPDATE_NOTES,
-    ModAction.UPDATE_CLIENT_REQUIRED,
 }
 _MAX_PREVIEWS = 32
 
@@ -122,6 +127,10 @@ def _can_use_mod_portal(app: App, level: Power_Level) -> bool:
     return app.mod_capabilities.supports_mod_updates and app.mods is not None and level >= Power_Level.user
 
 
+def _can_manage_workshop(app: App, level: Power_Level) -> bool:
+    return isinstance(app, Gmod) and level >= WORKSHOP_WRITE_ACCESS
+
+
 def _actions(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -> dict[ModAction, str | None]:
     """Use the same policy for rendering and preflight. Missing actions are forbidden."""
     actions: dict[ModAction, str | None] = {}
@@ -130,17 +139,20 @@ def _actions(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -
         NodeModMutationAction.UPDATE_PROPERTIES
     ):
         actions[ModAction.UPDATE_DESCRIPTION] = None
-    capabilities = app.mod_capabilities
-    if local and entry.placement is ModPlacement.SERVER_ENABLED and _can_use_mod_portal(app, level):
+    if not local:
+        if entry.source is ModSourceKind.STEAM_WORKSHOP and _can_manage_workshop(app, level):
+            for action in entry.available_actions:
+                if action in {ModAction.UPDATE_CLIENT_REQUIRED, ModAction.DELETE}:
+                    actions[action] = None
+        return actions
+    if entry.placement is ModPlacement.SERVER_ENABLED and _can_use_mod_portal(app, level):
         actions[ModAction.CHECK_UPDATE] = None
     for action in entry.available_actions:
         if action not in _WORKSPACE_ACTIONS:
             continue
         if action is ModAction.DOWNLOAD:
-            if local and capabilities.supports_raw_download and entry.downloadable:
+            if app.mod_capabilities.supports_raw_download and entry.downloadable:
                 actions[action] = None if entry.artifact_available else "File unavailable."
-            continue
-        if not local and entry.source is not ModSourceKind.STEAM_WORKSHOP:
             continue
         if entry.mod_type is ModType.BUILTIN and action is not ModAction.UPDATE_NOTES:
             continue
@@ -148,7 +160,7 @@ def _actions(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -
         if level < required:
             continue
         reason = None
-        if local and action in _FILE_ACTIONS:
+        if action in _FILE_ACTIONS:
             if running:
                 reason = "Stop the server before changing mod files."
             elif not entry.artifact_available:
@@ -248,9 +260,8 @@ class NodeModWorkspace:
             can_publish = app.mod_capabilities.supports_client_pack and level >= Power_Level.admin
             catalogue = ModCatalogue(
                 revision=revision,
-                sources=tuple(
-                    CatalogueSource.model_validate(status, from_attributes=True) for status in inventory.source_statuses
-                ),
+                sources=inventory.source_statuses,
+                can_manage_workshop=_can_manage_workshop(app, level),
                 mods=tuple(_row(app, entry, level, running) for entry in inventory.mods),
                 capabilities=app.mod_capabilities,
                 upload_limits=self.service.upload_limits() if can_upload else None,
@@ -380,6 +391,36 @@ class NodeModWorkspace:
                 request=NodeDownloadRequest(selected_only=True, mod_names=tuple(e.name for e in entries)),
             )
 
+    async def workshop(self, app: App, actor: int, edit: WorkshopEdit) -> WorkshopSaved:
+        async with self.service.scope_lock(app):
+            self.service.require_workshop(app, actor)
+            await self._review(app, actor, edit.revision)
+            if isinstance(edit, WorkshopCollection):
+                await self.service.write_workshop(
+                    app, actor, "gmod.workshop_collection_updated",
+                    lambda game: game.update_workshop_collection(edit.collection_id),
+                )
+                return WorkshopSaved(message="Collection saved for the next server start.")
+            if isinstance(edit, WorkshopAutoUpdate):
+                await self.service.write_workshop(
+                    app, actor, "gmod.workshop_auto_update_updated",
+                    lambda game: game.update_workshop_auto_update(edit.auto_update),
+                )
+                return WorkshopSaved(message="Workshop auto-update saved for the next server start.")
+            if isinstance(edit, WorkshopAdd):
+                await self.service.write_workshop(
+                    app, actor, "gmod.workshop_client_content_added",
+                    lambda game: game.add_client_content_workshop_item(edit.item_reference), items=(edit.item_reference,),
+                )
+            elif isinstance(edit, WorkshopClientContent):
+                await self.service.write_workshop(
+                    app, actor, "gmod.workshop_client_content_updated",
+                    lambda game: game.update_client_content_workshop_ids(edit.client_content_ids),
+                )
+            else:
+                assert_never(edit)
+            return WorkshopSaved(message="Workshop client content saved and download manifest updated.")
+
     async def edit(self, app: App, actor: int, edit: ModEdit) -> ModOutcome:
         change = edit.change
         metadata = self.metadata
@@ -409,13 +450,15 @@ class NodeModWorkspace:
                 )
                 return ModOutcome(id=edit.id, success=True, message=f"Updated description for {entry.friendly}.")
             if isinstance(change, ModClientRequirement):
-                result = await self.service.update_gmod_workshop_item_client_required(
-                    app=app,
-                    actor_user_id=actor,
-                    item_id=entry.reference.source_key,
-                    update=NodeGmodWorkshopClientRequirementUpdateRequest(client_required=change.client_required),
+                item_id = entry.reference.source_key
+                await self.service.write_workshop(
+                    app, actor, "gmod.workshop_client_requirement_updated",
+                    lambda game: game.update_workshop_item_client_required(item_id, change.client_required),
+                    items=(item_id,),
                 )
-            elif isinstance(change, ModNotesEdit):
+                requirement = "required" if change.client_required else "optional"
+                return ModOutcome(id=edit.id, success=True, message=f"{entry.friendly} is now {requirement} for clients.")
+            if isinstance(change, ModNotesEdit):
                 result = await self.service.update_mod_notes(
                     app=app,
                     actor_user_id=actor,
@@ -588,11 +631,7 @@ class NodeModWorkspace:
         async with self.service.scope_lock(app):
             entries = await self._select(app, actor, batch.revision, batch.ids, batch.action)
             if batch.action is not ModAction.CHECK_UPDATE:
-                if batch.action in _FILE_ACTIONS:
-                    self._validate_file_changes(app, entries, batch.action)
-                return await self._run_batch(
-                    app, entries, batch.action, lambda entry: self._apply(app, actor, entry, batch.action),
-                )
+                return await self._change_files(app, actor, entries, batch.action)
             with _portal_errors():
                 state = await self._portal_state(app, actor)
 
@@ -622,6 +661,32 @@ class NodeModWorkspace:
                 return ModOutcome(id=entry.id, success=True, message=message, available_version=available, update=plan)
 
             return await self._run_batch(app, entries, batch.action, check)
+
+    async def _change_files(
+        self, app: App, actor: int, entries: tuple[NodeModEntry, ...], action: ModAction,
+    ) -> ModResults:
+        self._validate_file_changes(app, entries, action)
+        local = tuple(entry for entry in entries if entry.source is ModSourceKind.LOCAL)
+        results: dict[str, ModOutcome] = {}
+        if len(local) != len(entries):
+            workshop = tuple(entry for entry in entries if entry.source is ModSourceKind.STEAM_WORKSHOP)
+            if action is not ModAction.DELETE or len(workshop) + len(local) != len(entries):
+                raise HTTPException(403, "Unsupported mod source action.")
+            ids = tuple(entry.reference.source_key for entry in workshop)
+            await self.service.write_workshop(
+                app, actor, "gmod.workshop_client_content_removed",
+                lambda game: game.remove_client_content_workshop_items(ids), items=ids,
+            )
+            for entry in workshop:
+                results[entry.id] = ModOutcome(
+                    id=entry.id, success=True, message=f"Removed {entry.friendly} from client content.",
+                )
+        if local:
+            batch = await self._run_batch(app, local, action, lambda entry: self._apply(app, actor, entry, action))
+            if not results:
+                return batch
+            results.update((result.id, result) for result in batch.results)
+        return ModResults(results=tuple(results[entry.id] for entry in entries))
 
     async def _run_batch(
         self, app: App, entries: tuple[NodeModEntry, ...], action: ModAction,
@@ -705,19 +770,12 @@ class NodeModWorkspace:
             raise HTTPException(403, "Permission changed.")
         if reason := actions[action]:
             raise HTTPException(409, reason)
-        if entry.source is ModSourceKind.STEAM_WORKSHOP:
-            result = await self.service.remove_gmod_workshop_client_content(
-                app=app,
-                actor_user_id=actor,
-                item_id=entry.reference.source_key,
-            )
-        else:
-            mod = await run_blocking(reviewed_mod, app.has_mod_manager, entry)
-            result = await self.service.mutate_local(
-                app=app,
-                mod=mod,
-                actor_user_id=actor,
-                action=NodeModMutationAction(action),
-                persist=False,
-            )
+        mod = await run_blocking(reviewed_mod, app.has_mod_manager, entry)
+        result = await self.service.mutate_local(
+            app=app,
+            mod=mod,
+            actor_user_id=actor,
+            action=NodeModMutationAction(action),
+            persist=False,
+        )
         return ModOutcome(id=entry.id, success=True, message=result.message)

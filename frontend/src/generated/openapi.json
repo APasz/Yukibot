@@ -5237,6 +5237,81 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/workshop": {
+      "put": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Workshop",
+        "operationId": "workspace_edit_workshop",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkshopCollection"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorkshopAutoUpdate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorkshopAdd"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorkshopClientContent"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkshopSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/publish": {
       "post": {
         "tags": [
@@ -9441,45 +9516,6 @@
           "ram_points_reserved"
         ],
         "title": "CapacityEdit"
-      },
-      "CatalogueSource": {
-        "properties": {
-          "source": {
-            "$ref": "#/components/schemas/ModSourceKind"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "healthy": {
-            "type": "boolean",
-            "title": "Healthy"
-          },
-          "warning": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Warning"
-          },
-          "using_cached_entries": {
-            "type": "boolean",
-            "title": "Using Cached Entries"
-          }
-        },
-        "type": "object",
-        "required": [
-          "source",
-          "label",
-          "healthy",
-          "warning",
-          "using_cached_entries"
-        ],
-        "title": "CatalogueSource"
       },
       "ChatAsset": {
         "properties": {
@@ -15713,7 +15749,7 @@
           },
           "sources": {
             "items": {
-              "$ref": "#/components/schemas/CatalogueSource"
+              "$ref": "#/components/schemas/ModSourceStatus"
             },
             "type": "array",
             "title": "Sources"
@@ -15745,6 +15781,11 @@
           "can_refresh": {
             "type": "boolean",
             "title": "Can Refresh"
+          },
+          "can_manage_workshop": {
+            "type": "boolean",
+            "title": "Can Manage Workshop",
+            "default": false
           },
           "can_use_mod_portal": {
             "type": "boolean",
@@ -16799,6 +16840,58 @@
         ],
         "title": "ModSourceKind",
         "description": "A backend that supplies managed mods for an app."
+      },
+      "ModSourceStatus": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ModSourceKind"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          },
+          "healthy": {
+            "type": "boolean",
+            "title": "Healthy",
+            "default": true
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "using_cached_entries": {
+            "type": "boolean",
+            "title": "Using Cached Entries",
+            "default": false
+          },
+          "workshop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkshopState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "label"
+        ],
+        "title": "ModSourceStatus",
+        "description": "Health and optional source-specific state for one catalogue snapshot."
       },
       "ModType": {
         "type": "string",
@@ -25934,6 +26027,165 @@
           ">"
         ],
         "title": "VersionOperator"
+      },
+      "WorkshopAdd": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "item_reference": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Item Reference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "item_reference"
+        ],
+        "title": "WorkshopAdd"
+      },
+      "WorkshopAutoUpdate": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "auto_update": {
+            "type": "boolean",
+            "title": "Auto Update"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "auto_update"
+        ],
+        "title": "WorkshopAutoUpdate"
+      },
+      "WorkshopClientContent": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "client_content_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Client Content Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "client_content_ids"
+        ],
+        "title": "WorkshopClientContent"
+      },
+      "WorkshopCollection": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "collection_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "collection_id"
+        ],
+        "title": "WorkshopCollection"
+      },
+      "WorkshopSaved": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "WorkshopSaved"
+      },
+      "WorkshopState": {
+        "properties": {
+          "collection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Id"
+          },
+          "collection_title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Title"
+          },
+          "auto_update": {
+            "type": "boolean",
+            "title": "Auto Update"
+          },
+          "server_mounted_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Server Mounted Count"
+          },
+          "client_content_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Client Content Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "collection_id",
+          "collection_title",
+          "auto_update",
+          "server_mounted_count",
+          "client_content_ids"
+        ],
+        "title": "WorkshopState",
+        "description": "Persisted client delivery and the resolved membership of this collection only."
       },
       "WorkspaceAction": {
         "type": "string",

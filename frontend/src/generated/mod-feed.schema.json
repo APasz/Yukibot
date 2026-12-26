@@ -55,45 +55,6 @@
       "title": "AppModCapabilities",
       "type": "object"
     },
-    "CatalogueSource": {
-      "properties": {
-        "source": {
-          "$ref": "#/$defs/ModSourceKind"
-        },
-        "label": {
-          "title": "Label",
-          "type": "string"
-        },
-        "healthy": {
-          "title": "Healthy",
-          "type": "boolean"
-        },
-        "warning": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Warning"
-        },
-        "using_cached_entries": {
-          "title": "Using Cached Entries",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "source",
-        "label",
-        "healthy",
-        "warning",
-        "using_cached_entries"
-      ],
-      "title": "CatalogueSource",
-      "type": "object"
-    },
     "ClientPackConfig": {
       "additionalProperties": false,
       "properties": {
@@ -225,7 +186,7 @@
         },
         "sources": {
           "items": {
-            "$ref": "#/$defs/CatalogueSource"
+            "$ref": "#/$defs/ModSourceStatus"
           },
           "title": "Sources",
           "type": "array"
@@ -256,6 +217,11 @@
         },
         "can_refresh": {
           "title": "Can Refresh",
+          "type": "boolean"
+        },
+        "can_manage_workshop": {
+          "default": false,
+          "title": "Can Manage Workshop",
           "type": "boolean"
         },
         "can_use_mod_portal": {
@@ -686,6 +652,60 @@
       "title": "ModSourceKind",
       "type": "string"
     },
+    "ModSourceStatus": {
+      "additionalProperties": false,
+      "description": "Health and optional source-specific state for one catalogue snapshot.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ModSourceKind"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "healthy": {
+          "default": true,
+          "title": "Healthy",
+          "type": "boolean"
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Warning"
+        },
+        "using_cached_entries": {
+          "default": false,
+          "title": "Using Cached Entries",
+          "type": "boolean"
+        },
+        "workshop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkshopState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "source",
+        "label"
+      ],
+      "title": "ModSourceStatus",
+      "type": "object"
+    },
     "ModType": {
       "enum": [
         "regular",
@@ -738,6 +758,60 @@
       ],
       "title": "Provider",
       "type": "string"
+    },
+    "WorkshopState": {
+      "additionalProperties": false,
+      "description": "Persisted client delivery and the resolved membership of this collection only.",
+      "properties": {
+        "collection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Collection Id"
+        },
+        "collection_title": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Collection Title"
+        },
+        "auto_update": {
+          "title": "Auto Update",
+          "type": "boolean"
+        },
+        "server_mounted_count": {
+          "minimum": 0,
+          "title": "Server Mounted Count",
+          "type": "integer"
+        },
+        "client_content_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Client Content Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "collection_id",
+        "collection_title",
+        "auto_update",
+        "server_mounted_count",
+        "client_content_ids"
+      ],
+      "title": "WorkshopState",
+      "type": "object"
     }
   },
   "properties": {

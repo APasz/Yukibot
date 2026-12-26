@@ -724,64 +724,6 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[NodeModList]]: ...
 
     @overload
-    def __getattr__(
-        self, name: Literal["_remote_mod_source_refresh_async"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_gmod_workshop_collection_update_async"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_gmod_workshop_auto_update_async"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_gmod_workshop_client_content_update_async"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_gmod_workshop_client_content_add_async"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_gmod_workshop_client_content_delete_async"]
-    ) -> Callable[..., Awaitable[NodeModMutationResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_gmod_workshop_item_client_required_update_async"]
-    ) -> Callable[..., Awaitable[NodeModMutationResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_refresh_mod_source"]) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_update_gmod_workshop_collection"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_update_gmod_workshop_auto_update"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_update_gmod_workshop_client_content"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_add_gmod_workshop_client_content"]
-    ) -> Callable[..., Awaitable[NodeModList]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_remote_mod_uploads_async"]) -> Callable[..., Awaitable[NodeModUploadBatchResult]]: ...
 
     @overload

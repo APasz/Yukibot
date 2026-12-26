@@ -850,25 +850,7 @@ class ModBrowser:
                         "Upload both `server_packages.sii` and `server_packages.dat` in the Saves tab."
                     ).classes("mod-subtitle text-sm")
                 for source_status in self.page.model.mods.source_statuses:
-                    if (
-                        source_status.source is ModSourceKind.STEAM_WORKSHOP
-                        and source_status.gmod_workshop_state is not None
-                    ):
-                        self.services._render_gmod_workshop_source_panel(
-                            ui=self.page.ui,
-                            model=self.page.model,
-                            user=self.page.user,
-                            source_status=source_status,
-                        )
-                for source_status in self.page.model.mods.source_statuses:
-                    if (
-                        source_status.healthy
-                        or source_status.warning is None
-                        or (
-                            source_status.source is ModSourceKind.STEAM_WORKSHOP
-                            and source_status.gmod_workshop_state is not None
-                        )
-                    ):
+                    if source_status.healthy or source_status.warning is None:
                         continue
                     with self.page.ui.card().classes("mod-setting-card locked w-full"):
                         warning = source_status.warning

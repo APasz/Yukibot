@@ -81,6 +81,7 @@ from apps._platform import LINUX_X86_64
 from apps._name_files import load_name_groups
 from apps._names import NameGroup, NodeNameGroupUpdate
 from checks.storage_helpers import manager_for, name_group
+from apps._workshop_models import WorkshopState
 from apps._mod_catalog import (
     LocalModSource,
     ModAction,
@@ -118,8 +119,6 @@ from apps.factorio import (
 from apps.factorio.node_api import (
     FACTORIO_MOD_SETTINGS_ACCESS_LEVEL,
 )
-from apps.gmod import Gmod
-from apps.gmod.workshop import GmodWorkshopSource
 from apps.minecraft import (
     Minecraft,
     Minecraft_Setting_Group,
@@ -193,17 +192,11 @@ from node_api.mod import (
     NodeClientPackModConfigUpdate,
     NodeClientPackPublishRequest,
     NodeDownloadRequest,
-    NodeGmodWorkshopAutoUpdateRequest,
-    NodeGmodWorkshopClientContentAddRequest,
-    NodeGmodWorkshopClientContentUpdateRequest,
-    NodeGmodWorkshopClientRequirementUpdateRequest,
-    NodeGmodWorkshopSourceState,
     NodeModEntry,
     NodeModList,
     NodeModMutationAction,
     NodeModMutationResult,
     NodeModPropertiesUpdateRequest,
-    NodeModSourceStatus,
     NodeModSummary,
     NodeModUploadBatchResult,
     NodeModUploadResult,
@@ -409,13 +402,6 @@ def _parse_servers_dat(content: bytes) -> tuple[_ServersDatEntry, ...]:
 class _DummyReceiver:
     async def send(self, payload: object) -> None:
         del payload
-
-
-@dataclass(slots=True)
-class _NodeGmodWorkshopSettings:
-    workshop_collection_id: str | None
-    client_content_workshop_ids: tuple[str, ...]
-    workshop_auto_update: bool
 
 
 class _DummySettingsApp(App_Settings):
@@ -1574,18 +1560,8 @@ class NodeApiTests(unittest.TestCase):
         hints = get_type_hints(route)
         self.assertIs(hints["request"], Request)
         self.assertIn("/api/node/apps/{app_name}/mods/sources/{source}/refresh", handlers)
-        self.assertIn("/api/node/apps/{app_name}/mods/sources/steam_workshop/collection", handlers)
-        self.assertIn("/api/node/apps/{app_name}/mods/sources/steam_workshop/auto-update", handlers)
-        self.assertIn("/api/node/apps/{app_name}/mods/sources/steam_workshop/client-content", handlers)
-        self.assertIn("/api/node/apps/{app_name}/mods/sources/steam_workshop/client-content/items", handlers)
-        self.assertIn(
-            "/api/node/apps/{app_name}/mods/sources/steam_workshop/client-content/items/{item_id}",
-            handlers,
-        )
-        self.assertIn(
-            "/api/node/apps/{app_name}/mods/sources/steam_workshop/client-content/items/{item_id}/required",
-            handlers,
-        )
+        self.assertIn("/api/node/apps/{app_name}/mods/workshop", handlers)
+        self.assertFalse(any("/mods/sources/steam_workshop/" in path for path in handlers))
         self.assertIn("/api/node/ping", handlers)
         self.assertIn("/api/node/bandwidth/sessions", handlers)
         self.assertIn("/api/node/presence/stream", handlers)
@@ -4151,10 +4127,6 @@ class NodeApiTests(unittest.TestCase):
             Power_Level.sudo,
         )
         self.assertEqual(required_mod_mutation_level(NodeModMutationAction.DELETE), Power_Level.sudo)
-        self.assertEqual(
-            required_mod_mutation_level(NodeModMutationAction.UPDATE_CLIENT_REQUIRED),
-            Power_Level.sudo,
-        )
 
     def test_mod_entry_includes_explicit_client_path(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -4191,13 +4163,12 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(restored.artifact_available)
 
     def test_mod_list_keeps_duplicate_local_and_workshop_names_distinct(self) -> None:
-        workshop_state = NodeGmodWorkshopSourceState(
+        workshop_state = WorkshopState(
             collection_id="100",
             collection_title="Example collection",
             auto_update=False,
             server_mounted_count=1,
             client_content_ids=("200",),
-            client_required_count=1,
         )
         local = NodeModEntry(
             name="shared-addon",
@@ -4249,14 +4220,14 @@ class NodeApiTests(unittest.TestCase):
             ),
             mods=(local, workshop),
             source_statuses=(
-                NodeModSourceStatus(source=ModSourceKind.LOCAL, label="Local"),
-                NodeModSourceStatus(
+                ModSourceStatus(source=ModSourceKind.LOCAL, label="Local"),
+                ModSourceStatus(
                     source=ModSourceKind.STEAM_WORKSHOP,
                     label="Steam Workshop",
                     healthy=False,
                     warning="Steam Workshop unavailable; showing cached data.",
                     using_cached_entries=True,
-                    gmod_workshop_state=workshop_state,
+                    workshop=workshop_state,
                 ),
             ),
         )
@@ -4271,27 +4242,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(restored.mods[1].artifact_available)
         self.assertFalse(restored.mods[1].supports_action(ModAction.DELETE))
         self.assertTrue(restored.source_statuses[1].using_cached_entries)
-        self.assertEqual(restored.source_statuses[1].gmod_workshop_state, workshop_state)
-
-    def test_gmod_workshop_source_state_api_round_trip(self) -> None:
-        state = NodeGmodWorkshopSourceState(
-            collection_id="100",
-            collection_title="Example collection",
-            auto_update=False,
-            server_mounted_count=3,
-            client_content_ids=("200", "300"),
-            client_required_count=3,
-        )
-        status = NodeModSourceStatus(
-            source=ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            gmod_workshop_state=state,
-        )
-
-        restored = NodeModSourceStatus.from_mapping(status.to_mapping())
-
-        self.assertEqual(restored, status)
-        self.assertEqual(restored.gmod_workshop_state, state)
+        self.assertEqual(restored.source_statuses[1].workshop, workshop_state)
 
     def test_app_can_register_a_catalog_source_without_a_local_mod_manager(self) -> None:
         app = object.__new__(_DummyApp)
@@ -4518,31 +4469,6 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(getattr(raised.exception, "status_code"), 409)
-
-    def test_mutate_mod_rejects_client_requirement_outside_the_gmod_workshop_source(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            mod = _TestMod(Mod_Config(name="example.jar", directory=Path(temp_dir)))
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.return_value = mod
-            app = _build_app(manager)
-            service = NodeApiService()
-            perm_check = _allow_permissions(service)
-
-            with self.assertRaises(HTTPException) as raised:
-                asyncio.run(
-                    service.mutate_mod(
-                        app=app,
-                        mod_name=mod.name,
-                        action=NodeModMutationAction.UPDATE_CLIENT_REQUIRED,
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertEqual(raised.exception.status_code, 400)
-        self.assertIn("GMod Workshop source", raised.exception.detail)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        manager.reload_mods.assert_not_awaited()
 
     def test_mutate_mod_enable_blocks_when_target_app_is_running(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -7054,313 +6980,6 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(model.app_stats.relay_support.value, "bidirectional")
         self.assertEqual(model.app_stats.storage_percent, 42)
         self.assertEqual(model.app_stats.footprint_bytes, 8)
-
-    def test_gmod_workshop_mutation_invalidates_inventory_before_manifest_failure(self) -> None:
-        app = _build_app(Mock())
-        app.name = "gmod_alpha"
-        perm_check = AsyncMock()
-        acl = Mock(spec=Access_Control, perm_check=perm_check)
-        invalidate_inventory = Mock()
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=lambda: acl,
-            build_runtime_summary=AsyncMock(),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=invalidate_inventory,
-        )
-        gmod = Mock()
-        refresh_source = AsyncMock()
-        observed_invalidation_counts: list[int] = []
-
-        def update_client_content(_item_ids: tuple[str, ...]) -> None:
-            observed_invalidation_counts.append(invalidate_inventory.call_count)
-            raise OSError("manifest is read-only")
-
-        gmod.update_client_content_workshop_ids.side_effect = update_client_content
-        request = NodeGmodWorkshopClientContentUpdateRequest(item_ids=("200",))
-
-        with (
-            patch.object(NodeModService, "_require_gmod_workshop_app", return_value=gmod),
-            patch.object(service, "_refresh_source_inventory", new=refresh_source),
-            self.assertRaisesRegex(OSError, "manifest is read-only"),
-        ):
-            asyncio.run(
-                service.update_gmod_workshop_client_content(
-                    app=app,
-                    update=request,
-                    actor_user_id=42,
-                )
-            )
-
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        invalidate_inventory.assert_called_once_with("gmod_alpha")
-        self.assertEqual(observed_invalidation_counts, [1])
-        refresh_source.assert_not_awaited()
-
-    def test_successful_gmod_workshop_client_content_mutation_refreshes_only_workshop_source(self) -> None:
-        app = _build_app(Mock())
-        app.name = "gmod_alpha"
-        perm_check = AsyncMock()
-        acl = Mock(spec=Access_Control, perm_check=perm_check)
-        invalidate_inventory = Mock()
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=lambda: acl,
-            build_runtime_summary=AsyncMock(),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=invalidate_inventory,
-        )
-        gmod = Mock()
-        refreshed = Mock()
-        refresh_source = AsyncMock(return_value=refreshed)
-        request = NodeGmodWorkshopClientContentUpdateRequest(item_ids=("200",))
-
-        with (
-            patch.object(NodeModService, "_require_gmod_workshop_app", return_value=gmod),
-            patch.object(service, "_refresh_source_inventory", new=refresh_source),
-        ):
-            result = asyncio.run(
-                service.update_gmod_workshop_client_content(
-                    app=app,
-                    update=request,
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertIs(result, refreshed)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        gmod.update_client_content_workshop_ids.assert_called_once_with(("200",))
-        invalidate_inventory.assert_called_once_with("gmod_alpha")
-        refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
-
-    def test_gmod_workshop_client_content_add_refreshes_only_workshop_source(self) -> None:
-        app = _build_app(Mock())
-        app.name = "gmod_alpha"
-        perm_check = AsyncMock()
-        acl = Mock(spec=Access_Control, perm_check=perm_check)
-        invalidate_inventory = Mock()
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=lambda: acl,
-            build_runtime_summary=AsyncMock(),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=invalidate_inventory,
-        )
-        gmod = Mock()
-        refreshed = Mock()
-        refresh_source = AsyncMock(return_value=refreshed)
-        request = NodeGmodWorkshopClientContentAddRequest(
-            item_reference="https://steamcommunity.com/sharedfiles/filedetails/?id=200"
-        )
-
-        with (
-            patch.object(NodeModService, "_require_gmod_workshop_app", return_value=gmod),
-            patch.object(service, "_refresh_source_inventory", new=refresh_source),
-        ):
-            result = asyncio.run(
-                service.add_gmod_workshop_client_content(
-                    app=app,
-                    add=request,
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertIs(result, refreshed)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        gmod.add_client_content_workshop_item.assert_called_once_with(request.item_reference)
-        invalidate_inventory.assert_called_once_with("gmod_alpha")
-        refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
-
-    def test_gmod_workshop_client_content_remove_returns_a_delete_mutation(self) -> None:
-        app = _build_app(Mock())
-        app.name = "gmod_alpha"
-        perm_check = AsyncMock()
-        acl = Mock(spec=Access_Control, perm_check=perm_check)
-        invalidate_inventory = Mock()
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=lambda: acl,
-            build_runtime_summary=AsyncMock(),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=invalidate_inventory,
-        )
-        gmod = Mock()
-        refresh_source = AsyncMock(return_value=Mock())
-
-        with (
-            patch.object(NodeModService, "_require_gmod_workshop_app", return_value=gmod),
-            patch.object(service, "_refresh_source_inventory", new=refresh_source),
-        ):
-            result = asyncio.run(
-                service.remove_gmod_workshop_client_content(
-                    app=app,
-                    item_id=" 200 ",
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertEqual(result.app_name, "gmod_alpha")
-        self.assertEqual(result.mod_name, "200")
-        self.assertIs(result.action, NodeModMutationAction.DELETE)
-        self.assertEqual(result.message, "Removed Workshop client content 200.")
-        self.assertIsNone(result.mod)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        gmod.remove_client_content_workshop_item.assert_called_once_with(" 200 ")
-        invalidate_inventory.assert_called_once_with("gmod_alpha")
-        refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
-
-    def test_gmod_workshop_client_requirement_update_returns_a_source_mutation(self) -> None:
-        app = _build_app(Mock())
-        app.name = "gmod_alpha"
-        perm_check = AsyncMock()
-        acl = Mock(spec=Access_Control, perm_check=perm_check)
-        invalidate_inventory = Mock()
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=lambda: acl,
-            build_runtime_summary=AsyncMock(),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=invalidate_inventory,
-        )
-        gmod = Mock()
-        refresh_source = AsyncMock(return_value=Mock())
-        request = NodeGmodWorkshopClientRequirementUpdateRequest(client_required=False)
-
-        with (
-            patch.object(NodeModService, "_require_gmod_workshop_app", return_value=gmod),
-            patch.object(service, "_refresh_source_inventory", new=refresh_source),
-        ):
-            result = asyncio.run(
-                service.update_gmod_workshop_item_client_required(
-                    app=app,
-                    item_id=" 200 ",
-                    update=request,
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertEqual(result.app_name, "gmod_alpha")
-        self.assertEqual(result.mod_name, "200")
-        self.assertIs(result.action, NodeModMutationAction.UPDATE_CLIENT_REQUIRED)
-        self.assertEqual(result.message, "Workshop item 200 is now optional for clients.")
-        self.assertIsNone(result.mod)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        gmod.update_workshop_item_client_required.assert_called_once_with(" 200 ", False)
-        invalidate_inventory.assert_called_once_with("gmod_alpha")
-        refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
-
-    def test_gmod_workshop_auto_update_rebuilds_state_without_refreshing_steam(self) -> None:
-        settings = _NodeGmodWorkshopSettings(
-            workshop_collection_id=None,
-            client_content_workshop_ids=(),
-            workshop_auto_update=True,
-        )
-        workshop = GmodWorkshopSource(settings=lambda: settings)
-        workshop._status = ModSourceStatus.unavailable(
-            ModSourceKind.STEAM_WORKSHOP,
-            label="Steam Workshop",
-            warning="Steam Workshop unavailable.",
-        )
-        gmod = object.__new__(Gmod)
-        gmod.name = "gmod_alpha"
-        gmod.friendly = "GMod Alpha"
-        gmod.mod_catalog = ModCatalog((workshop,))
-        gmod._workshop_source = workshop
-        perm_check = AsyncMock()
-        acl = Mock(spec=Access_Control, perm_check=perm_check)
-        invalidate_inventory = Mock()
-        runtime_summary = NodeAppRuntimeSummary(
-            running=False,
-            enabled=True,
-            version=None,
-            player_count=None,
-            player_capacity=None,
-            relay_support=ChatRelaySupport.NONE,
-            storage_percent=None,
-            storage_free_bytes=None,
-            storage_total_bytes=None,
-        )
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=lambda: acl,
-            build_runtime_summary=AsyncMock(return_value=runtime_summary),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=invalidate_inventory,
-        )
-
-        def update_auto_update(enabled: bool) -> None:
-            settings.workshop_auto_update = enabled
-
-        with (
-            patch.object(gmod, "update_workshop_auto_update", side_effect=update_auto_update) as update,
-            patch.object(workshop, "refresh", new=AsyncMock()) as refresh,
-        ):
-            result = asyncio.run(
-                service.update_gmod_workshop_auto_update(
-                    app=gmod,
-                    update=NodeGmodWorkshopAutoUpdateRequest(enabled=False),
-                    actor_user_id=42,
-                )
-            )
-
-        state = result.source_statuses[0].gmod_workshop_state
-        self.assertIsNotNone(state)
-        assert state is not None
-        self.assertFalse(state.auto_update)
-        self.assertFalse(result.source_statuses[0].healthy)
-        self.assertEqual(result.source_statuses[0].warning, "Steam Workshop unavailable.")
-        self.assertFalse(result.source_statuses[0].using_cached_entries)
-        cached_state = service._inventory_cache["gmod_alpha"].source_statuses[0].gmod_workshop_state
-        self.assertIsNotNone(cached_state)
-        assert cached_state is not None
-        self.assertFalse(cached_state.auto_update)
-        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        invalidate_inventory.assert_called_once_with("gmod_alpha")
-        update.assert_called_once_with(False)
-        refresh.assert_not_awaited()
-
-    def test_gmod_workshop_source_refresh_does_not_rewrite_the_client_manifest(self) -> None:
-        settings = _NodeGmodWorkshopSettings(
-            workshop_collection_id=None,
-            client_content_workshop_ids=(),
-            workshop_auto_update=True,
-        )
-        workshop = GmodWorkshopSource(settings=lambda: settings)
-        gmod = object.__new__(Gmod)
-        gmod.name = "gmod_alpha"
-        gmod.friendly = "GMod Alpha"
-        gmod.mod_catalog = ModCatalog((workshop,))
-        gmod._workshop_source = workshop
-        service = NodeModService(
-            node_name=lambda: "yuki",
-            require_acl=Mock(),
-            build_runtime_summary=AsyncMock(
-                return_value=NodeAppRuntimeSummary(
-                    running=False,
-                    enabled=True,
-                    version=None,
-                    player_count=None,
-                    player_capacity=None,
-                    relay_support=ChatRelaySupport.NONE,
-                    storage_percent=None,
-                    storage_free_bytes=None,
-                    storage_total_bytes=None,
-                )
-            ),
-            invalidate_client_pack_content=Mock(),
-            invalidate_mod_inventory=Mock(),
-        )
-
-        with patch.object(gmod, "sync_workshop_manifest") as sync_workshop_manifest:
-            result = asyncio.run(
-                service._refresh_source_inventory(
-                    app=gmod,
-                    source=ModSourceKind.STEAM_WORKSHOP,
-                )
-            )
-
-        self.assertEqual(result.mods, ())
-        sync_workshop_manifest.assert_not_called()
 
     def test_unknown_mod_source_refresh_does_not_invalidate_inventory(self) -> None:
         app = _build_app(Mock())

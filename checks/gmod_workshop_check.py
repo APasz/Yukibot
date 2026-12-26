@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 from collections.abc import Callable, Mapping
@@ -8,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
+from unittest.mock import patch
 
 import aiohttp
 
@@ -23,8 +25,6 @@ from apps._mod_catalog import (
     ModInventoryEntry,
     ModReference,
     ModSourceKind,
-    ModSourceRefreshError,
-    ModSourceRefreshPolicy,
     ModSourceStatus,
 )
 from apps.gmod.workshop import GmodWorkshopSource
@@ -135,7 +135,6 @@ class _FakeSessionFactory:
 class _StaticLocalSource:
     kind = ModSourceKind.LOCAL
     label = ModSourceKind.LOCAL.label
-    refresh_policy = ModSourceRefreshPolicy.FAIL_FAST
 
     def __init__(self, entries: tuple[ModInventoryEntry, ...]) -> None:
         self._entries = entries
@@ -327,7 +326,6 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.collection_title, "My server collection")
         self.assertEqual(state.server_mounted_count, 2)
         self.assertEqual(state.client_content_ids, ("200", "300"))
-        self.assertEqual(state.client_required_count, 2)
         self.assertFalse(state.auto_update)
         self.assertNotIn("100", tuple(entry.name for entry in source.list_entries()))
 
@@ -386,6 +384,29 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(entries[0].client_required)
         self.assertEqual(source.server_mounted_item_ids(), ("600",))
 
+    async def test_late_steam_reply_cannot_publish_a_previous_collection(self) -> None:
+        settings = _MutableWorkshopSettings("100", ("400",))
+
+        def responder(url: str, _data: Mapping[str, str]) -> object:
+            if url == _COLLECTION_ENDPOINT:
+                return _collection_payload("100", ("200",))
+            settings.workshop_collection_id = "500"
+            return _details_payload(_detail("100", title="Old collection"), _detail("200", title="Old addon"))
+
+        source = GmodWorkshopSource(
+            settings=lambda: settings,
+            session_factory=_FakeSessionFactory(_SteamTransport(responder)),
+        )
+        await source.refresh()
+
+        state = source.status.workshop
+        assert state is not None
+        self.assertEqual(state.collection_id, "500")
+        self.assertIsNone(state.collection_title)
+        self.assertEqual(state.server_mounted_count, 0)
+        self.assertEqual(source.server_mounted_item_ids(), ())
+        self.assertEqual([entry.name for entry in source.list_entries()], ["400"])
+
     async def test_no_configured_workshop_content_does_not_call_steam(self) -> None:
         transport = _SteamTransport(lambda _url, _data: AssertionError("Steam should not be called"))
         factory = _FakeSessionFactory(transport)
@@ -420,6 +441,106 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([request.data["itemcount"] for request in transport.requests], ["100", "1"])
         self.assertEqual(len(source.list_entries()), len(item_ids))
+
+    async def test_late_batch_failure_keeps_completed_batches_and_retries(self) -> None:
+        ids = tuple(str(index) for index in range(1, 102))
+        offline = True
+
+        def responder(_url: str, data: Mapping[str, str]) -> object:
+            if data["publishedfileids[0]"] == "101" and offline:
+                raise TimeoutError()
+            return _details_payload(*(
+                _detail(value, title=f"Title {value}") for key, value in data.items() if key.startswith("publishedfileids")
+            ))
+
+        clock = _MonotonicClock()
+        source = GmodWorkshopSource(
+            settings=lambda: _WorkshopSettings(None, ids),
+            session_factory=_FakeSessionFactory(_SteamTransport(responder)),
+            monotonic=clock,
+        )
+        await source.refresh()
+        self.assertEqual(source.list_entries()[99].friendly, "Title 100")
+        self.assertEqual(source.list_entries()[100].friendly, "Workshop item 101")
+        self.assertFalse(source.status.healthy)
+        self.assertFalse(source.status.using_cached_entries)
+        clock.seconds += 31
+        offline = False
+        await source.refresh()
+        self.assertEqual(source.list_entries()[100].friendly, "Title 101")
+        self.assertTrue(source.status.healthy)
+
+    async def test_unavailable_collection_does_not_block_explicit_item_details(self) -> None:
+        def responder(url: str, _data: Mapping[str, str]) -> object:
+            if url == _COLLECTION_ENDPOINT:
+                return {"response": {"collectiondetails": [{"publishedfileid": "100", "result": 9}]}}
+            return _details_payload(_detail("400", title="Explicit addon"))
+
+        source = GmodWorkshopSource(
+            settings=lambda: _WorkshopSettings("100", ("400",)),
+            session_factory=_FakeSessionFactory(_SteamTransport(responder)),
+        )
+        await source.refresh()
+        self.assertEqual(source.list_entries()[0].friendly, "Explicit addon")
+        self.assertFalse(source.status.using_cached_entries)
+        self.assertEqual(source.status.warning, "Steam Workshop collection is unavailable.")
+
+    async def test_refresh_deadline_covers_all_requests_and_preserves_explicit_items(self) -> None:
+        async def stall(*, content_type: str | None = None) -> None:
+            await asyncio.Event().wait()
+
+        transport = _SteamTransport(lambda _url, _data: {})
+        source = GmodWorkshopSource(
+            settings=lambda: _WorkshopSettings(None, ("200",)),
+            session_factory=_FakeSessionFactory(transport),
+        )
+        with (
+            patch("apps.gmod.workshop._STEAM_WORKSHOP_REFRESH_TIMEOUT_SECONDS", 0.01),
+            patch.object(_FakeResponse, "json", side_effect=stall),
+        ):
+            await asyncio.wait_for(source.refresh(), timeout=1)
+        self.assertEqual(source.list_entries()[0].name, "200")
+        self.assertFalse(source.status.healthy)
+        self.assertFalse(source.status.using_cached_entries)
+
+    async def test_one_invalid_detail_cannot_discard_a_sibling_or_move_its_timestamp(self) -> None:
+        def responder(_url: str, _data: Mapping[str, str]) -> object:
+            return _details_payload(
+                {"publishedfileid": "200", "result": True, "title": "Bad result"},
+                {"publishedfileid": "300", "result": 1, "title": "Good result"},
+            )
+
+        source = GmodWorkshopSource(
+            settings=lambda: _WorkshopSettings(None, ("200", "300")),
+            session_factory=_FakeSessionFactory(_SteamTransport(responder)),
+        )
+        await source.refresh()
+        before = source.list_entries()
+        self.assertEqual([item.friendly for item in before], ["Workshop item 200", "Good result"])
+        self.assertFalse(source.status.healthy)
+        source.invalidate()
+        await source.refresh()
+        self.assertIs(source.list_entries(), before)
+
+    async def test_incomplete_collection_response_does_not_drop_mounted_roles(self) -> None:
+        children = ("200", "300")
+
+        def responder(url: str, _data: Mapping[str, str]) -> object:
+            if url == _COLLECTION_ENDPOINT:
+                return _collection_payload("100", children)
+            return _details_payload(_detail("200", title="Shared addon"), _detail("300", title="Addon"))
+
+        source = GmodWorkshopSource(
+            settings=lambda: _WorkshopSettings("100", ("200",)),
+            session_factory=_FakeSessionFactory(_SteamTransport(responder)),
+        )
+        await source.refresh()
+        children = ("malformed", "300")
+        source.invalidate()
+        await source.refresh()
+        self.assertEqual(source.server_mounted_item_ids(), ("200", "300"))
+        self.assertTrue(source.status.using_cached_entries)
+        self.assertNotIn(ModAction.DELETE, source.list_entries()[0].available_actions)
 
     async def test_private_metadata_uses_a_placeholder_without_losing_source_identity(self) -> None:
         def responder(url: str, _data: Mapping[str, str]) -> object:
@@ -460,16 +581,27 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(url, _DETAILS_ENDPOINT)
             return {"response": {"publishedfiledetails": "malformed"}}
 
+        await self._assert_unavailable_workshop(_SteamTransport(responder))
+
+    async def test_invalid_json_does_not_break_the_local_inventory(self) -> None:
+        transport = _SteamTransport(lambda _url, _data: {})
+        transport.json_error = json.JSONDecodeError("Invalid JSON", "{", 1)
+        await self._assert_unavailable_workshop(transport)
+
+    async def _assert_unavailable_workshop(self, transport: _SteamTransport) -> None:
         local = self._local_entry(name="local.jar", friendly="Local mod")
         workshop = GmodWorkshopSource(
             settings=lambda: _WorkshopSettings(None, ("200",)),
-            session_factory=_FakeSessionFactory(_SteamTransport(responder)),
+            session_factory=_FakeSessionFactory(transport),
         )
         catalog = ModCatalog((_StaticLocalSource((local,)), workshop))
 
         await catalog.refresh()
 
-        self.assertEqual(catalog.list_entries(), (local,))
+        retained_local, explicit = catalog.list_entries()
+        self.assertEqual(retained_local, local)
+        self.assertEqual(explicit.name, "200")
+        self.assertEqual(explicit.available_actions, frozenset({ModAction.DELETE}))
         workshop_status = catalog.source_statuses[1]
         self.assertFalse(workshop_status.healthy)
         self.assertFalse(workshop_status.using_cached_entries)
@@ -497,24 +629,6 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(workshop_status.healthy)
         self.assertFalse(workshop_status.using_cached_entries)
         self.assertIn("Steam Workshop metadata is unavailable", workshop_status.warning or "")
-
-    async def test_invalid_json_does_not_break_the_local_inventory(self) -> None:
-        local = self._local_entry(name="local.jar", friendly="Local mod")
-        transport = _SteamTransport(lambda _url, _data: {})
-        transport.json_error = json.JSONDecodeError("Invalid JSON", "{", 1)
-        workshop = GmodWorkshopSource(
-            settings=lambda: _WorkshopSettings(None, ("200",)),
-            session_factory=_FakeSessionFactory(transport),
-        )
-        catalog = ModCatalog((_StaticLocalSource((local,)), workshop))
-
-        await catalog.refresh()
-
-        self.assertEqual(catalog.list_entries(), (local,))
-        workshop_status = catalog.source_statuses[1]
-        self.assertFalse(workshop_status.healthy)
-        self.assertFalse(workshop_status.using_cached_entries)
-        self.assertIn("Steam Workshop unavailable", workshop_status.warning or "")
 
     async def test_unavailable_collection_has_a_specific_source_warning(self) -> None:
         def responder(url: str, _data: Mapping[str, str]) -> object:
@@ -567,7 +681,7 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         workshop_status = catalog.source_statuses[1]
         self.assertFalse(workshop_status.healthy)
         self.assertTrue(workshop_status.using_cached_entries)
-        self.assertEqual(workshop_status.warning, "Steam Workshop unavailable; showing cached data.")
+        self.assertEqual(workshop_status.warning, "Steam Workshop unavailable.")
 
     async def test_successful_workshop_refresh_uses_a_source_ttl(self) -> None:
         def responder(url: str, _data: Mapping[str, str]) -> object:
@@ -605,14 +719,14 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
 
         await source.refresh()
         expected_entries = source.list_entries()
-        expected_status = source.status
+        expected_health = source.status.model_dump(exclude={"workshop"})
         settings.workshop_auto_update = False
         clock.seconds = 1.0
         await source.refresh()
 
         self.assertEqual([request.url for request in transport.requests], [_DETAILS_ENDPOINT])
         self.assertEqual(source.list_entries(), expected_entries)
-        self.assertEqual(source.status, expected_status)
+        self.assertEqual(source.status.model_dump(exclude={"workshop"}), expected_health)
         self.assertFalse(source.source_state.auto_update)
         clock.seconds = 600.0
         await source.refresh()
@@ -630,16 +744,16 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
             monotonic=clock,
         )
 
-        with self.assertRaises(ModSourceRefreshError):
-            await source.refresh()
-        expected_status = source.status
+        await source.refresh()
+        self.assertFalse(source.status.healthy)
+        expected_health = source.status.model_dump(exclude={"workshop"})
         settings.workshop_auto_update = False
         clock.seconds = 29.0
-        with self.assertRaises(ModSourceRefreshError):
-            await source.refresh()
+        await source.refresh()
+        self.assertFalse(source.status.healthy)
 
         self.assertEqual([request.url for request in transport.requests], [_DETAILS_ENDPOINT])
-        self.assertEqual(source.status, expected_status)
+        self.assertEqual(source.status.model_dump(exclude={"workshop"}), expected_health)
         self.assertFalse(source.status.healthy)
         self.assertFalse(source.source_state.auto_update)
 
@@ -672,18 +786,18 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
             monotonic=clock,
         )
 
-        with self.assertRaises(ModSourceRefreshError):
-            await source.refresh()
+        await source.refresh()
+        self.assertFalse(source.status.healthy)
         clock.seconds = 29.0
-        with self.assertRaises(ModSourceRefreshError):
-            await source.refresh()
+        await source.refresh()
+        self.assertFalse(source.status.healthy)
         source.invalidate()
-        with self.assertRaises(ModSourceRefreshError):
-            await source.refresh()
+        await source.refresh()
+        self.assertFalse(source.status.healthy)
 
         self.assertEqual([request.url for request in transport.requests], [_DETAILS_ENDPOINT, _DETAILS_ENDPOINT])
 
-    async def test_settings_change_bypasses_the_workshop_ttl(self) -> None:
+    async def test_client_edits_reuse_existing_rows_and_fetch_only_added_ids(self) -> None:
         def responder(url: str, data: Mapping[str, str]) -> object:
             self.assertEqual(url, _DETAILS_ENDPOINT)
             item_id = data["publishedfileids[0]"]
@@ -699,9 +813,16 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         await source.refresh()
-        settings.client_content_workshop_ids = ("300",)
+        existing, = source.list_entries()
+        settings.client_content_workshop_ids = ("300", "200")
         await source.refresh()
 
+        added, retained = source.list_entries()
+        self.assertIs(retained, existing)
+        self.assertEqual(added.name, "300")
+        settings.client_content_workshop_ids = ("300",)
+        await source.refresh()
+        self.assertIs(source.list_entries()[0], added)
         self.assertEqual(
             [request.data["publishedfileids[0]"] for request in transport.requests],
             ["200", "300"],
@@ -735,6 +856,7 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entries_by_id["200"].version, "Steam revision 10")
         self.assertEqual(entries_by_id["300"].friendly, "Fresh addon v2")
         self.assertFalse(source.status.healthy)
+        self.assertTrue(source.status.using_cached_entries)
         self.assertIn("metadata is unavailable", source.status.warning or "")
 
     async def test_manual_refresh_failure_keeps_rows_and_sets_a_source_warning(self) -> None:
@@ -758,7 +880,7 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         source_status = catalog.source_statuses[1]
         self.assertFalse(source_status.healthy)
         self.assertTrue(source_status.using_cached_entries)
-        self.assertIn("showing cached data", source_status.warning or "")
+        self.assertEqual(source_status.warning, "Steam Workshop unavailable.")
 
     async def test_failed_configuration_change_does_not_show_previous_workshop_rows(self) -> None:
         def responder(url: str, _data: Mapping[str, str]) -> object:
@@ -774,12 +896,11 @@ class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):
         catalog = ModCatalog((workshop,))
         await catalog.refresh()
         settings.client_content_workshop_ids = ("300",)
-        catalog.invalidate_source(ModSourceKind.STEAM_WORKSHOP, discard_snapshot=True)
         transport.failure = aiohttp.ClientConnectionError("offline")
 
         await catalog.refresh_source(ModSourceKind.STEAM_WORKSHOP, invalidate=True)
 
-        self.assertEqual(catalog.list_entries(), ())
+        self.assertEqual(tuple(entry.name for entry in catalog.list_entries()), ("300",))
         source_status = catalog.source_statuses[0]
         self.assertFalse(source_status.healthy)
         self.assertFalse(source_status.using_cached_entries)

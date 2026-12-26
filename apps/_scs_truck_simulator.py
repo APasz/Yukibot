@@ -36,7 +36,6 @@ from apps._mod_catalog import (
     ModInventoryEntry,
     ModReference,
     ModSourceKind,
-    ModSourceRefreshPolicy,
     ModSourceStatus,
 )
 from apps._save_models import SaveFormat, SavePolicy, SaveKind
@@ -58,6 +57,7 @@ from apps._settings import (
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._tailer import Tailer
 from apps._updater import SteamCmd_Update_Manager
+from apps._workshop_models import workshop_url
 from config import Activity_Manager
 from relay_notices import (
     PlayerSessionAction,
@@ -988,7 +988,6 @@ class ScsServerPackageModSource:
 
     kind = ModSourceKind.SCS_SERVER_PACKAGES
     label = ModSourceKind.SCS_SERVER_PACKAGES.label
-    refresh_policy = ModSourceRefreshPolicy.FAIL_FAST
 
     def __init__(self, directory: Path, *, profile: ScsTruckSimulatorProfile) -> None:
         self._directory = directory
@@ -1104,14 +1103,7 @@ class ScsServerPackageModSource:
                     client_required=not optional,
                     title_truncated=not full_name,
                     description=description,
-                    mod_pages=(
-                        ModPageLink(
-                            name="Workshop",
-                            url=f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}",
-                        ),
-                    )
-                    if workshop
-                    else (),
+                    mod_pages=(ModPageLink(name="Workshop", url=workshop_url(str(mod_id))),) if workshop else (),
                     client_pack=ClientPackConfig(included_in_client=False),
                 )
             )

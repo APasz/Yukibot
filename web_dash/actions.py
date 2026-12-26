@@ -36,7 +36,6 @@ from .runtime_imports import (
     NodeDiskSettingsMutationResult,
     NodeFontSourceSettingsMutationResult,
     NodeModEntry,
-    NodeModList,
     NodeModMutationAction,
     NodeModMutationResult,
     NodeRestartScheduleState,
@@ -183,35 +182,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         if not cls._supports_legacy_local_action(entry, action):
             raise PermissionError(f"This mod does not support {action.value.replace('_', ' ')}.")
 
-    @staticmethod
-    def _is_gmod_workshop_client_content_delete(
-        *,
-        entry: NodeModEntry,
-        action: NodeModMutationAction,
-    ) -> bool:
-        """Return whether a source-owned Workshop client row may use Delete."""
-
-        return (
-            action is NodeModMutationAction.DELETE
-            and entry.source is ModSourceKind.STEAM_WORKSHOP
-            and entry.placement is ModPlacement.CLIENT_ONLY
-            and entry.client_required
-            and entry.supports_action(ModAction.DELETE)
-        )
-
-    @staticmethod
-    def _is_gmod_workshop_client_requirement_update(
-        *,
-        entry: NodeModEntry,
-        action: NodeModMutationAction,
-    ) -> bool:
-        return (
-            action is NodeModMutationAction.UPDATE_CLIENT_REQUIRED
-            and entry.source is ModSourceKind.STEAM_WORKSHOP
-            and entry.server_loadable
-            and entry.supports_action(ModAction.UPDATE_CLIENT_REQUIRED)
-        )
-
     def _user_can_mutate_mod(
         self,
         *,
@@ -219,10 +189,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         entry: NodeModEntry,
         action: NodeModMutationAction,
     ) -> bool:
-        if self._is_gmod_workshop_client_content_delete(entry=entry, action=action):
-            return self._user_has_level(user, Power_Level.sudo)
-        if self._is_gmod_workshop_client_requirement_update(entry=entry, action=action):
-            return self._user_has_level(user, Power_Level.sudo)
         if not self._supports_legacy_local_action(entry, ModAction(action.value)):
             return False
         if self._is_builtin_mod(entry):
@@ -539,27 +505,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         if (mod_name is None) is (entry is None):
             raise ValueError("Mod mutation requires exactly one mod identity.")
         resolved_entry = entry if entry is not None else self._resolve_mod_entry(model=model, mod_name=mod_name or "")
-        if self._is_gmod_workshop_client_content_delete(entry=resolved_entry, action=action):
-            if not self._user_has_level(user, Power_Level.sudo):
-                raise PermissionError("Sudo access is required to manage Workshop client content.")
-            result = await self._remote_gmod_workshop_client_content_delete_async(
-                self._remote_node_link(model.node_name),
-                model.app_name,
-                resolved_entry.reference.source_key,
-                user,
-            )
-            return result
-        if self._is_gmod_workshop_client_requirement_update(entry=resolved_entry, action=action):
-            if not self._user_has_level(user, Power_Level.sudo):
-                raise PermissionError("Sudo access is required to manage Workshop client content.")
-            result = await self._remote_gmod_workshop_item_client_required_update_async(
-                self._remote_node_link(model.node_name),
-                model.app_name,
-                resolved_entry.reference.source_key,
-                not resolved_entry.client_required,
-                user,
-            )
-            return result
         self._require_local_entry_action(entry=resolved_entry, action=ModAction(action.value))
         if self._is_builtin_mod(resolved_entry):
             raise PermissionError("Built-in mods cannot be changed from mod web.")
@@ -569,86 +514,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         node = self._remote_node_link(model.node_name)
         result = await self._remote_mod_mutation_async(node, model.app_name, resolved_entry.name, action, user)
         return result
-
-    async def _refresh_mod_source(
-        self,
-        *,
-        model: ModWebPageModel,
-        source: ModSourceKind,
-        user: ModWebUser,
-    ) -> NodeModList:
-        if not self._user_has_level(user, Power_Level.sudo):
-            raise PermissionError("Sudo access is required to refresh a mod source.")
-        return await self._remote_mod_source_refresh_async(
-            self._remote_node_link(model.node_name),
-            model.app_name,
-            source,
-            user,
-        )
-
-    async def _update_gmod_workshop_collection(
-        self,
-        *,
-        model: ModWebPageModel,
-        collection_id: str,
-        user: ModWebUser,
-    ) -> NodeModList:
-        if not self._user_has_level(user, Power_Level.sudo):
-            raise PermissionError("Sudo access is required to change the Workshop collection.")
-        return await self._remote_gmod_workshop_collection_update_async(
-            self._remote_node_link(model.node_name),
-            model.app_name,
-            collection_id,
-            user,
-        )
-
-    async def _update_gmod_workshop_auto_update(
-        self,
-        *,
-        model: ModWebPageModel,
-        enabled: bool,
-        user: ModWebUser,
-    ) -> NodeModList:
-        if not self._user_has_level(user, Power_Level.sudo):
-            raise PermissionError("Sudo access is required to change Workshop auto-update.")
-        return await self._remote_gmod_workshop_auto_update_async(
-            self._remote_node_link(model.node_name),
-            model.app_name,
-            enabled,
-            user,
-        )
-
-    async def _update_gmod_workshop_client_content(
-        self,
-        *,
-        model: ModWebPageModel,
-        item_ids: tuple[str, ...],
-        user: ModWebUser,
-    ) -> NodeModList:
-        if not self._user_has_level(user, Power_Level.sudo):
-            raise PermissionError("Sudo access is required to manage Workshop client content.")
-        return await self._remote_gmod_workshop_client_content_update_async(
-            self._remote_node_link(model.node_name),
-            model.app_name,
-            item_ids,
-            user,
-        )
-
-    async def _add_gmod_workshop_client_content(
-        self,
-        *,
-        model: ModWebPageModel,
-        item_reference: str,
-        user: ModWebUser,
-    ) -> NodeModList:
-        if not self._user_has_level(user, Power_Level.sudo):
-            raise PermissionError("Sudo access is required to manage Workshop client content.")
-        return await self._remote_gmod_workshop_client_content_add_async(
-            self._remote_node_link(model.node_name),
-            model.app_name,
-            item_reference,
-            user,
-        )
 
     async def _remote_mod_mutation_async(
         self,
@@ -744,8 +609,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 return "Save Properties"
             case NodeModMutationAction.UPDATE_NOTES:
                 return "Save Notes"
-            case NodeModMutationAction.UPDATE_CLIENT_REQUIRED:
-                return "Mark client optional" if entry.client_required else "Require on client"
             case NodeModMutationAction.DELETE:
                 return "Delete"
             case _:
@@ -770,8 +633,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 return "mod-list-button"
             case NodeModMutationAction.UPDATE_NOTES:
                 return "mod-list-button"
-            case NodeModMutationAction.UPDATE_CLIENT_REQUIRED:
-                return "mod-list-button secondary"
             case NodeModMutationAction.DELETE:
                 return "mod-list-button danger"
             case _:

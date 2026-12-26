@@ -14,16 +14,16 @@ import tempfile
 from collections.abc import Sequence
 from enum import Enum, auto
 from pathlib import Path
-from typing import IO, Final, cast
-from urllib.parse import parse_qs, urlsplit
+from typing import IO, Final, Literal, cast
 
 import hikari
 
 import config
 from _async_utils import run_blocking
 from _errors import require_type
+from _file import atomic_write_files
 from _json_data import decode_json
-from _security import Power_Level
+from _security import Power_Level, WORKSHOP_WRITE_ACCESS
 from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdatePreset
@@ -44,6 +44,7 @@ from apps._settings import (
 )
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._updater import SteamCmd_Update_Manager
+from apps._workshop_models import validate_client_ids, workshop_id, workshop_ids, workshop_reference
 from config import Activity_Manager
 from .workshop import GmodWorkshopSource
 
@@ -81,18 +82,7 @@ _GMOD_PORT_ARGUMENT: Final[str] = "-port"
 _GMOD_X64_BINARY_RELATIVE_PATH: Final[Path] = Path("bin") / "linux64" / "srcds"
 _GMOD_X64_PROCESS_NAME: Final[str] = _GMOD_X64_BINARY_RELATIVE_PATH.name
 _GMOD_LAUNCH_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-_GMOD_WORKSHOP_ITEM_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[1-9][0-9]{0,19}$")
 _GMOD_WORKSHOP_ITEM_ID_LIST_SEPARATOR_RE: Final[re.Pattern[str]] = re.compile(r"[\s,]+")
-_GMOD_MAX_WORKSHOP_ITEM_ID: Final[int] = (1 << 64) - 1
-_GMOD_STEAM_WORKSHOP_URL_SCHEME: Final[str] = "https"
-_GMOD_STEAM_WORKSHOP_URL_HOSTS: Final[frozenset[str]] = frozenset(
-    {"steamcommunity.com", "www.steamcommunity.com"}
-)
-_GMOD_STEAM_WORKSHOP_DETAILS_PATH: Final[str] = "/sharedfiles/filedetails"
-_GMOD_WORKSHOP_COLLECTION_ID_LABEL: Final[str] = "Workshop collection ID"
-_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL: Final[str] = "client content Workshop ID"
-_GMOD_CLIENT_CONTENT_WORKSHOP_REFERENCE_LABEL: Final[str] = "client content Workshop item"
-_GMOD_CLIENT_CONTENT_WORKSHOP_LIST_LABEL: Final[str] = "client content Workshop IDs"
 _GMOD_STEAM_ACCOUNT_COMMAND_RE: Final[re.Pattern[str]] = re.compile(
     r"\bsv_setsteamaccount(?:\s|$)",
     re.IGNORECASE,
@@ -235,103 +225,6 @@ def _normalise_gmod_launch_name(raw_value: object, *, label: str) -> str:
     return value
 
 
-def _normalise_gmod_workshop_item_id(raw_value: object, *, label: str) -> str:
-    """Validate one opaque Steam Workshop identifier without treating it as Lua."""
-
-    if not isinstance(raw_value, str):
-        raise TypeError(f"Garry's Mod {label} must be text.")
-    value = raw_value.strip()
-    if _GMOD_WORKSHOP_ITEM_ID_RE.fullmatch(value) is None or int(value) > _GMOD_MAX_WORKSHOP_ITEM_ID:
-        raise ValueError(f"Garry's Mod {label} must be a non-zero decimal Steam Workshop ID.")
-    return value
-
-
-def _normalise_gmod_workshop_item_reference(raw_value: object, *, label: str) -> str:
-    """Normalise one numeric Workshop ID or canonical Steam Workshop item URL."""
-
-    if not isinstance(raw_value, str):
-        raise TypeError(f"Garry's Mod {label} must be text.")
-    value = raw_value.strip()
-    if _GMOD_WORKSHOP_ITEM_ID_RE.fullmatch(value) is not None:
-        return _normalise_gmod_workshop_item_id(value, label=label)
-
-    try:
-        parsed = urlsplit(value)
-        port = parsed.port
-    except ValueError as xcp:
-        raise ValueError(
-            f"Garry's Mod {label} must be a Steam Workshop ID or official Steam Workshop URL."
-        ) from xcp
-    host = parsed.hostname
-    if (
-        parsed.scheme.casefold() != _GMOD_STEAM_WORKSHOP_URL_SCHEME
-        or host is None
-        or host.casefold() not in _GMOD_STEAM_WORKSHOP_URL_HOSTS
-        or parsed.username is not None
-        or parsed.password is not None
-        or port not in {None, 443}
-        or parsed.path.rstrip("/") != _GMOD_STEAM_WORKSHOP_DETAILS_PATH
-    ):
-        raise ValueError(
-            f"Garry's Mod {label} must be a Steam Workshop ID or official Steam Workshop URL."
-        )
-    item_id_values = parse_qs(parsed.query, keep_blank_values=True).get("id")
-    if item_id_values is None or len(item_id_values) != 1:
-        raise ValueError(
-            f"Garry's Mod {label} URL must include exactly one Workshop item ID."
-        )
-    return _normalise_gmod_workshop_item_id(item_id_values[0], label=label)
-
-
-def _normalise_gmod_workshop_item_ids(
-    raw_values: Sequence[object],
-    *,
-    item_label: str,
-    list_label: str,
-    deduplicate: bool = False,
-) -> tuple[str, ...]:
-    """Validate one ordered Workshop ID list, optionally preserving first occurrences."""
-
-    if isinstance(raw_values, (str, bytes)):
-        raise TypeError(f"Garry's Mod {list_label} must be a list.")
-    item_ids = tuple(
-        _normalise_gmod_workshop_item_id(raw_value, label=item_label) for raw_value in raw_values
-    )
-    if len(set(item_ids)) != len(item_ids):
-        if deduplicate:
-            return tuple(dict.fromkeys(item_ids))
-        raise ValueError(f"Garry's Mod {list_label} must not contain duplicates.")
-    return item_ids
-
-
-def _normalise_gmod_client_content_workshop_ids(
-    raw_values: Sequence[object],
-    *,
-    collection_id: str | None,
-    deduplicate: bool = False,
-) -> tuple[str, ...]:
-    """Validate explicit client content against the configured collection."""
-
-    item_ids = _normalise_gmod_workshop_item_ids(
-        raw_values,
-        item_label=_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL,
-        list_label=_GMOD_CLIENT_CONTENT_WORKSHOP_LIST_LABEL,
-        deduplicate=deduplicate,
-    )
-    if collection_id is None:
-        return item_ids
-    normalised_collection_id = _normalise_gmod_workshop_item_id(
-        collection_id,
-        label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL,
-    )
-    if normalised_collection_id in item_ids:
-        raise ValueError(
-            f"Garry's Mod {_GMOD_CLIENT_CONTENT_WORKSHOP_LIST_LABEL} must not include the configured Workshop "
-            "collection ID."
-        )
-    return item_ids
-
-
 def gmod_start_command(
     *,
     port: int | None,
@@ -352,11 +245,7 @@ def gmod_start_command(
     resolved_map = _normalise_gmod_launch_name(startup_map, label="startup map")
     token = normalise_steam_game_server_login_token(game_server_login_token)
     require_type(workshop_auto_update, bool, "Garry's Mod Workshop auto-update setting must be a bool.")
-    collection_id = (
-        None
-        if workshop_collection_id is None
-        else _normalise_gmod_workshop_item_id(workshop_collection_id, label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL)
-    )
+    collection_id = None if workshop_collection_id is None else workshop_id(workshop_collection_id)
     command = [
         _GMOD_X64_LAUNCH_COMMAND,
         _GMOD_NO_RESTART_ARGUMENT,
@@ -433,22 +322,8 @@ def render_gmod_workshop_manifest(
 ) -> str:
     """Render the server-only Lua manifest for explicit client Workshop content."""
 
-    normalised_ids = _normalise_gmod_workshop_item_ids(
-        workshop_item_ids,
-        item_label=_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL,
-        list_label=_GMOD_CLIENT_CONTENT_WORKSHOP_LIST_LABEL,
-    )
-    normalised_collection_id = (
-        None
-        if collection_id is None
-        else _normalise_gmod_workshop_item_id(
-            collection_id,
-            label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL,
-        )
-    )
-    manifest_item_ids = tuple(
-        item_id for item_id in normalised_ids if item_id != normalised_collection_id
-    )
+    root = workshop_id(collection_id) if collection_id is not None else None
+    manifest_item_ids = (item for item in workshop_ids(workshop_item_ids) if item != root)
     lines = [
         "-- Generated by Yukibot. Configure Workshop client content in Yukibot; do not edit this file.",
         "if not SERVER then return end",
@@ -458,6 +333,19 @@ def render_gmod_workshop_manifest(
     return "\n".join(lines) + "\n"
 
 
+def _manifest_changes(
+    path: Path, item_ids: tuple[str, ...], collection_id: str | None,
+) -> dict[Path, bytes]:
+    """Stage only changed Lua, using the same bytes during startup and settings saves."""
+    content = render_gmod_workshop_manifest(item_ids, collection_id=collection_id).encode(config.STR_ENCODE)
+    try:
+        if path.read_bytes() == content:
+            return {}
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    return {path: content}
+
+
 def sync_gmod_workshop_manifest(
     directory: Path,
     workshop_item_ids: tuple[str, ...],
@@ -465,16 +353,9 @@ def sync_gmod_workshop_manifest(
     collection_id: str | None = None,
 ) -> Path:
     """Synchronise Yukibot's owned Workshop download manifest for one instance."""
-
     manifest_path = gmod_workshop_manifest_path(directory)
-    content = render_gmod_workshop_manifest(workshop_item_ids, collection_id=collection_id)
-    try:
-        previous_content = manifest_path.read_text(config.STR_ENCODE)
-    except FileNotFoundError:
-        previous_content = None
-    if previous_content != content:
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(content, config.STR_ENCODE)
+    if changes := _manifest_changes(manifest_path, workshop_item_ids, collection_id):
+        atomic_write_files(changes)
     return manifest_path
 
 
@@ -655,12 +536,6 @@ def _gmod_version_needs_manifest_refresh(version: AppVersion | None) -> bool:
     return version is None or version.main is None or version.main == _GMOD_LEGACY_PLACEHOLDER_VERSION
 
 
-def _optional_workshop_collection_id(value: object) -> str | None:
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return None
-    return _normalise_gmod_workshop_item_id(value, label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL)
-
-
 class _GmodWorkshopCollectionSettingSpec(StringSettingSpec):
     """Persist one optional, validated Workshop collection identifier."""
 
@@ -668,16 +543,14 @@ class _GmodWorkshopCollectionSettingSpec(StringSettingSpec):
         super().__init__(allow_blank=True)
 
     def parse(self, raw_value: str) -> str:
-        return _optional_workshop_collection_id(raw_value) or ""
+        return workshop_id(raw_value) if raw_value.strip() else ""
 
 
 class _GmodWorkshopItemListSettingSpec(SettingSpec[tuple[str, ...]]):
     """Parse a user-editable list of Workshop IDs into safe Lua data values."""
 
-    def __init__(self, *, item_label: str, list_label: str) -> None:
+    def __init__(self) -> None:
         super().__init__(tuple, allow_blank=True)
-        self._item_label = item_label
-        self._list_label = list_label
 
     def blank_value(self) -> tuple[str, ...]:
         return ()
@@ -686,23 +559,14 @@ class _GmodWorkshopItemListSettingSpec(SettingSpec[tuple[str, ...]]):
         value = raw_value.strip()
         if not value:
             return self.blank_value()
-        return _normalise_gmod_workshop_item_ids(
-            _GMOD_WORKSHOP_ITEM_ID_LIST_SEPARATOR_RE.split(value),
-            item_label=self._item_label,
-            list_label=self._list_label,
-        )
+        return workshop_ids(_GMOD_WORKSHOP_ITEM_ID_LIST_SEPARATOR_RE.split(value))
 
     def serialise_value(self, value: object) -> str:
         if isinstance(value, hikari.UndefinedType):
             return ""
         if not isinstance(value, (list, tuple)):
-            raise TypeError(f"Garry's Mod {self._list_label} must be a list or tuple.")
-        item_ids = _normalise_gmod_workshop_item_ids(
-            cast(Sequence[object], value),
-            item_label=self._item_label,
-            list_label=self._list_label,
-        )
-        return ", ".join(item_ids)
+            raise TypeError("Workshop IDs must be a list or tuple.")
+        return ", ".join(workshop_ids(value))
 
     def display_value(self, value: tuple[str, ...] | hikari.UndefinedType) -> str:
         serialised_value = self.serialise_value(value)
@@ -755,7 +619,7 @@ class Gmod_Settings(App_Settings):
                     "workshop_collection_id",
                     (),
                     default="",
-                    power_level=Power_Level.sudo,
+                    power_level=WORKSHOP_WRITE_ACCESS,
                     show_in_settings=False,
                     desc="Public or unlisted Workshop collection to mount on the next start; leave blank to disable.",
                 ),
@@ -765,20 +629,17 @@ class Gmod_Settings(App_Settings):
                     "workshop_auto_update",
                     (),
                     default=GMOD_DEFAULT_WORKSHOP_AUTO_UPDATE,
-                    power_level=Power_Level.sudo,
+                    power_level=WORKSHOP_WRITE_ACCESS,
                     show_in_settings=False,
                     desc="Update the configured Workshop collection when the server next starts.",
                 ),
                 Setting[tuple[str, ...]](
-                    _GmodWorkshopItemListSettingSpec(
-                        item_label=_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL,
-                        list_label=_GMOD_CLIENT_CONTENT_WORKSHOP_LIST_LABEL,
-                    ),
+                    _GmodWorkshopItemListSettingSpec(),
                     "Client Content Workshop IDs",
                     "client_content_workshop_ids",
                     (),
                     default=(),
-                    power_level=Power_Level.sudo,
+                    power_level=WORKSHOP_WRITE_ACCESS,
                     show_in_settings=False,
                     desc=(
                         "Comma- or whitespace-separated Workshop item IDs to require clients to download on the "
@@ -788,7 +649,8 @@ class Gmod_Settings(App_Settings):
             ],
         )
 
-        game = pointer.parent.parent / "garrysmod"
+        self._directory = pointer.parent.parent
+        game = self._directory / "garrysmod"
         self.register_reference_source("maps", lambda: reference_ids(
             path.stem for path in (game / "maps").glob("*.bsp", case_sensitive=False)
             if path.is_file(follow_symlinks=False) and _GMOD_LAUNCH_NAME_RE.fullmatch(path.stem)
@@ -803,14 +665,22 @@ class Gmod_Settings(App_Settings):
         for setting in self.options:
             setting.get(payload)
 
-    def save(self) -> dict[str, object]:
+    def save(self, *, sync_manifest: bool = False) -> dict[str, object]:
+        collection_id = self.workshop_collection_id
+        client_ids = self.client_content_workshop_ids
+        validate_client_ids(collection_id, client_ids)
         payload = _load_gmod_settings_payload(self.pointer)
+        previous_ids = payload.get("client_content_workshop_ids", [])
         # This was a private implementation detail of the former default-opt-out
         # delivery model. A normal settings save is enough to discard stale data.
         payload.pop("client_content_workshop_excluded_ids", None)
         for setting in self.options:
             setting.set(payload)
-        self._write_settings_files({self.pointer: (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE)})
+        files = {self.pointer: (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE)}
+        if sync_manifest or previous_ids != list(client_ids):
+            manifest = gmod_workshop_manifest_path(self._directory)
+            files.update(_manifest_changes(manifest, client_ids, collection_id))
+        self._write_settings_files(files)
         return payload
 
     @property
@@ -1048,172 +918,64 @@ class Gmod(App[App_Config]):
         return self._workshop_source
 
     def update_workshop_collection(self, collection_id: str | None) -> None:
-        """Persist one validated collection ID and invalidate its source snapshot."""
-
-        normalised_collection_id = _optional_workshop_collection_id(collection_id)
-        settings = self._require_settings()
-        _normalise_gmod_client_content_workshop_ids(
-            settings.client_content_workshop_ids,
-            collection_id=normalised_collection_id,
-        )
-        self._persist_workshop_settings(
-            settings=settings,
-            values=(
-                ("workshop_collection_id", "" if normalised_collection_id is None else normalised_collection_id),
-            ),
-        )
-        self.has_mod_catalog.invalidate_source(
-            self._workshop_source.kind,
-            discard_snapshot=True,
-        )
+        """Select a collection for the next launch without changing client downloads."""
+        root = "" if collection_id is None else workshop_id(collection_id)
+        self._save_workshop_setting("workshop_collection_id", root)
 
     def update_workshop_auto_update(self, enabled: bool) -> None:
-        """Persist the next-start collection auto-update setting.
-
-        Auto-update affects GMod's next launch, not the Workshop inventory
-        resolved from Steam. Keep the current source metadata and catalog
-        snapshot intact so this local setting can be changed offline.
-        """
-
         require_type(enabled, bool, "Workshop auto-update enabled state must be a bool.")
-        self._persist_workshop_setting(
-            settings=self._require_settings(),
-            key="workshop_auto_update",
-            value="true" if enabled else "false",
-        )
+        self._save_workshop_setting("workshop_auto_update", "true" if enabled else "false")
 
     def add_client_content_workshop_item(self, item_reference: str) -> Path:
-        """Add one explicit client-content Workshop item and regenerate its manifest."""
+        item_id = workshop_reference(item_reference)
+        ids = self._require_settings().client_content_workshop_ids
+        if item_id in ids:
+            raise ValueError(f"Workshop item is already configured: {item_id}.")
+        return self.update_client_content_workshop_ids((*ids, item_id))
 
-        item_id = _normalise_gmod_workshop_item_reference(
-            item_reference,
-            label=_GMOD_CLIENT_CONTENT_WORKSHOP_REFERENCE_LABEL,
-        )
-        settings = self._require_settings()
-        item_ids = settings.client_content_workshop_ids
-        if item_id in item_ids:
-            raise ValueError(f"Garry's Mod client content Workshop item is already configured: {item_id}.")
-        return self._update_client_content_workshop_configuration(
-            item_ids=(*item_ids, item_id),
-        )
-
-    def remove_client_content_workshop_item(self, item_id: str) -> Path:
-        """Remove one explicit client-content Workshop item and regenerate its manifest."""
-
-        normalised_item_id = _normalise_gmod_workshop_item_id(
-            item_id,
-            label=_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL,
-        )
-        settings = self._require_settings()
-        item_ids = settings.client_content_workshop_ids
-        if normalised_item_id not in item_ids:
-            raise ValueError(
-                f"Garry's Mod client content Workshop item is not configured: {normalised_item_id}."
-            )
-        return self.update_client_content_workshop_ids(
-            tuple(configured_item_id for configured_item_id in item_ids if configured_item_id != normalised_item_id)
-        )
-
-    def update_client_content_workshop_ids(self, item_ids: Sequence[str]) -> Path:
-        """Persist explicit resource.AddWorkshop IDs and synchronise their manifest."""
-
-        return self._update_client_content_workshop_configuration(item_ids=item_ids)
+    def remove_client_content_workshop_items(self, item_ids: Sequence[str]) -> Path:
+        """Apply a reviewed deletion in one settings and manifest transaction."""
+        removed = set(workshop_ids(item_ids))
+        ids = self._require_settings().client_content_workshop_ids
+        if not removed or not removed.issubset(ids):
+            raise ValueError("A selected Workshop item is not configured for client download.")
+        return self.update_client_content_workshop_ids(tuple(item for item in ids if item not in removed))
 
     def update_workshop_item_client_required(self, item_id: str, client_required: bool) -> Path:
-        """Persist whether one collection-mounted item requires a client download."""
-
-        require_type(client_required, bool, "Garry's Mod Workshop client-required state must be a bool.")
-        normalised_item_id = _normalise_gmod_workshop_item_id(
-            item_id,
-            label=_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL,
-        )
-        if not self._workshop_source.is_server_mounted_item(normalised_item_id):
-            raise ValueError(
-                f"Garry's Mod Workshop item is not mounted through the configured collection: {normalised_item_id}."
-            )
-        settings = self._require_settings()
-        item_ids = settings.client_content_workshop_ids
+        """A mounted item can be required or optional, never removed from the collection."""
+        require_type(client_required, bool, "Workshop client-required state must be a bool.")
+        item_id = workshop_id(item_id)
+        if not self._workshop_source.is_server_mounted_item(item_id):
+            raise ValueError(f"Workshop item is not mounted through the configured collection: {item_id}.")
+        ids = self._require_settings().client_content_workshop_ids
+        if (item_id in ids) == client_required:
+            return gmod_workshop_manifest_path(self.directory)
         if client_required:
-            updated_item_ids = (
-                item_ids
-                if normalised_item_id in item_ids
-                else (*item_ids, normalised_item_id)
-            )
-        else:
-            updated_item_ids = tuple(
-                configured_item_id for configured_item_id in item_ids if configured_item_id != normalised_item_id
-            )
-        return self._update_client_content_workshop_configuration(item_ids=updated_item_ids)
+            return self.add_client_content_workshop_item(item_id)
+        return self.remove_client_content_workshop_items((item_id,))
 
-    def _update_client_content_workshop_configuration(
+    def update_client_content_workshop_ids(self, item_ids: Sequence[str]) -> Path:
+        ids = workshop_ids(item_ids, deduplicate=True)
+        self._save_workshop_setting("client_content_workshop_ids", ", ".join(ids))
+        return gmod_workshop_manifest_path(self.directory)
+
+    def _save_workshop_setting(
         self,
-        *,
-        item_ids: Sequence[str],
-    ) -> Path:
-        """Persist explicit client-delivery IDs and synchronise their owned Lua manifest."""
-
-        settings = self._require_settings()
-        deduplicated_item_ids = _normalise_gmod_client_content_workshop_ids(
-            item_ids,
-            collection_id=settings.workshop_collection_id,
-            deduplicate=True,
-        )
-        previous_item_ids = settings.client_content_workshop_ids
-        previous_manifest_content = self._read_workshop_manifest_content()
-        self._persist_workshop_settings(
-            settings=settings,
-            values=(
-                ("client_content_workshop_ids", ", ".join(deduplicated_item_ids)),
-            ),
-        )
-        try:
-            manifest_path = self._sync_workshop_manifest()
-        except Exception:
-            self._restore_client_content_workshop_configuration_after_manifest_failure(
-                settings=settings,
-                previous_item_ids=previous_item_ids,
-                previous_manifest_content=previous_manifest_content,
-            )
-            raise
-        self.has_mod_catalog.invalidate_source(
-            self._workshop_source.kind,
-            discard_snapshot=True,
-        )
-        return manifest_path
-
-    @staticmethod
-    def _persist_workshop_setting(
-        *,
-        settings: Gmod_Settings,
-        key: str,
+        key: Literal["workshop_collection_id", "workshop_auto_update", "client_content_workshop_ids"],
         value: str,
     ) -> None:
-        Gmod._persist_workshop_settings(settings=settings, values=((key, value),))
-
-    @staticmethod
-    def _persist_workshop_settings(
-        *,
-        settings: Gmod_Settings,
-        values: tuple[tuple[str, str], ...],
-    ) -> None:
-        """Persist related Workshop settings together, restoring memory on failure."""
-
-        if not values:
-            raise ValueError("Garry's Mod Workshop settings update cannot be empty.")
-        if len({key for key, _ in values}) != len(values):
-            raise ValueError("Garry's Mod Workshop settings update cannot repeat a setting.")
-        previous_values: list[tuple[Setting[object], str]] = []
+        """The settings writer rolls back files together. Restore the in-memory value too."""
+        settings = self._require_settings()
+        setting = settings.get_setting(key)
+        if setting is None:
+            raise RuntimeError(f"Garry's Mod Workshop setting {key!r} is unavailable.")
+        settings.check_files_current()
+        previous = setting.value
+        setting.update(value)
         try:
-            for key, value in values:
-                setting = settings.get_setting(key)
-                if setting is None:
-                    raise RuntimeError(f"Garry's Mod Workshop setting {key!r} is unavailable.")
-                previous_values.append((setting, setting.serialise_value()))
-                setting.update(value)
-            settings.save()
-        except Exception:
-            for setting, previous_value in previous_values:
-                setting.update(previous_value)
+            settings.save(sync_manifest=key == "client_content_workshop_ids")
+        except BaseException:
+            setting.value = previous
             raise
 
     def _launch_command(self, token: str) -> list[str]:
@@ -1229,11 +991,6 @@ class Gmod(App[App_Config]):
         )
 
     def sync_workshop_manifest(self) -> Path:
-        """Synchronise the current explicit client-download manifest through GMod's public API."""
-
-        return self._sync_workshop_manifest()
-
-    def _sync_workshop_manifest(self) -> Path:
         """Synchronise client downloads from explicit resource.AddWorkshop IDs only."""
 
         settings = self._require_settings()
@@ -1242,42 +999,6 @@ class Gmod(App[App_Config]):
             settings.client_content_workshop_ids,
             collection_id=settings.workshop_collection_id,
         )
-
-    def _read_workshop_manifest_content(self) -> str | None:
-        """Read the previous owned manifest so a failed mutation can restore it."""
-
-        try:
-            return gmod_workshop_manifest_path(self.directory).read_text(config.STR_ENCODE)
-        except FileNotFoundError:
-            return None
-
-    def _restore_client_content_workshop_configuration_after_manifest_failure(
-        self,
-        *,
-        settings: Gmod_Settings,
-        previous_item_ids: tuple[str, ...],
-        previous_manifest_content: str | None,
-    ) -> None:
-        """Restore this mutation's persisted and generated state after a manifest failure."""
-
-        try:
-            self._persist_workshop_settings(
-                settings=settings,
-                values=(
-                    ("client_content_workshop_ids", ", ".join(previous_item_ids)),
-                ),
-            )
-        except Exception:
-            log.exception("Could not restore GMod client content settings after manifest regeneration failed.")
-        try:
-            manifest_path = gmod_workshop_manifest_path(self.directory)
-            if previous_manifest_content is None:
-                manifest_path.unlink(missing_ok=True)
-            else:
-                manifest_path.parent.mkdir(parents=True, exist_ok=True)
-                manifest_path.write_text(previous_manifest_content, config.STR_ENCODE)
-        except Exception:
-            log.exception("Could not restore the GMod Workshop manifest after regeneration failed.")
 
     def _clear_launch_token(self) -> None:
         """Remove the raw token from transient command state after a launch attempt."""
@@ -1436,9 +1157,10 @@ class Gmod(App[App_Config]):
 
         self._reset_startup_status_probe()
         try:
-            self._sync_workshop_manifest()
-            self._launch_token = token
-            self.cmd_start = self._launch_command(token)
+            with self.reserve_save_settings():
+                self.sync_workshop_manifest()
+                self._launch_token = token
+                self.cmd_start = self._launch_command(token)
         except Exception:
             self._clear_launch_token()
             raise

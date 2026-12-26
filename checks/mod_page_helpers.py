@@ -18,11 +18,11 @@ from apps._config import (
     ModType,
     is_client_pack_candidate,
 )
-from apps._mod_catalog import ModAction, ModSourceKind
+from apps._mod_catalog import ModAction, ModSourceKind, ModSourceStatus
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppMutationAction, NodeAppMutationResult, NodeAppRuntimeSummary, NodeAppTransitionState
 from apps._config_models import ConfigCatalogue
-from node_api.mod import NodeModEntry, NodeModList, NodeModSourceStatus, NodeModSummary
+from node_api.mod import NodeModEntry, NodeModList, NodeModSummary
 from web_dash.mod_page_context import ModPageContext
 from web_dash.nicegui_protocols import ModWebUi
 from web_dash.types import ModWebBasePageModel, ModWebPageModel
@@ -144,7 +144,7 @@ def mod_list(
     *,
     app_name: str = "minecraft_alpha",
     mods: tuple[NodeModEntry, ...] = (),
-    source_statuses: tuple[NodeModSourceStatus, ...] = (),
+    source_statuses: tuple[ModSourceStatus, ...] = (),
 ) -> NodeModList:
     return NodeModList(
         app_name=app_name,

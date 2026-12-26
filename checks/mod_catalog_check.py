@@ -19,7 +19,6 @@ from apps._mod_catalog import (
     ModInventoryEntry,
     ModReference,
     ModSourceKind,
-    ModSourceRefreshPolicy,
     ModSourceStatus,
 )
 
@@ -32,7 +31,6 @@ class _FileMod(Mod):
 class _LocalTestSource:
     kind = ModSourceKind.LOCAL
     label = ModSourceKind.LOCAL.label
-    refresh_policy = ModSourceRefreshPolicy.FAIL_FAST
 
     @property
     def status(self) -> ModSourceStatus:
@@ -117,6 +115,17 @@ class ModCatalogTests(unittest.IsolatedAsyncioTestCase):
         entries = ModCatalog((_StaticSource((first, second)),)).list_entries()
 
         self.assertEqual(tuple(entry.name for entry in entries), ("zeta.jar", "alpha.jar"))
+
+    async def test_duplicate_references_cannot_replace_a_valid_snapshot(self) -> None:
+        entry = ModInventoryEntry.from_local_mod(_FileMod(Mod_Config(name="alpha.jar", directory=self.mods_dir)))
+        source = _StaticSource((entry,))
+        catalogue = ModCatalog((source,))
+        await catalogue.refresh()
+        original = catalogue.list_entries()
+        source._entries = (entry, entry)
+        with self.assertRaisesRegex(ValueError, "duplicate source references"):
+            await catalogue.refresh()
+        self.assertIs(catalogue.list_entries(), original)
 
     def test_local_optional_client_mod_does_not_advertise_an_invalid_block_toggle(self) -> None:
         mod = _FileMod(

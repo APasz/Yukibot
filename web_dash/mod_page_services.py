@@ -29,7 +29,6 @@ from node_api.mod import (
     NodeModEntry,
     NodeModMutationAction,
     NodeModMutationResult,
-    NodeModSourceStatus,
     NodeModSummary,
 )
 from node_auth import NodeApiScope
@@ -191,15 +190,6 @@ class ModBrowserServices(ModInteractionServices, ModDownloadServices, Protocol):
         secondary_description: str | None = ...,
     ) -> tuple[Label | None, Label | None]: ...
 
-    def _render_gmod_workshop_source_panel(
-        self,
-        *,
-        ui: ModWebUi,
-        model: ModWebPageModel,
-        user: ModWebUser,
-        source_status: NodeModSourceStatus,
-    ) -> None: ...
-
     def _render_mod_download_row(
         self,
         *,
@@ -351,10 +341,6 @@ class ModInfoServices(ModInteractionServices, Protocol):
         current_value: bool,
     ) -> bool: ...
 
-    def _is_gmod_workshop_client_content_delete(
-        self, *, entry: NodeModEntry, action: NodeModMutationAction
-    ) -> bool: ...
-
     def _mod_action_button_classes(
         self, action: NodeModMutationAction, entry: NodeModEntry
     ) -> str: ...
@@ -396,7 +382,3 @@ class ModInfoServices(ModInteractionServices, Protocol):
         client_pack: ClientPackConfig | None = ...,
         user: ModWebUser,
     ) -> NodeModMutationResult: ...
-
-    def _user_can_mutate_mod(
-        self, *, user: ModWebUser, entry: NodeModEntry, action: NodeModMutationAction
-    ) -> bool: ...

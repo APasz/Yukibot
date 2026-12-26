@@ -33,10 +33,12 @@ from ._mod_models import (
     ModPlacement,
     ModReference,
     ModSourceKind,
+    ModSourceStatus,
     ModType,
     factorio_mod_url,
     normalise_client_pack_changelog,
 )
+from ._workshop_models import WorkshopIds, WorkshopReference
 
 
 class NodeModPropertiesUpdateRequest(BaseModel):
@@ -385,6 +387,29 @@ class ModEdit(ModRequest):
     change: ModNotesEdit | ModPropertiesEdit | ModDescriptionEdit | ModClientRequirement = Field(discriminator="action")
 
 
+class WorkshopCollection(ModRequest):
+    collection_id: WorkshopReference | None
+
+
+class WorkshopAutoUpdate(ModRequest):
+    auto_update: StrictBool
+
+
+class WorkshopAdd(ModRequest):
+    item_reference: WorkshopReference
+
+
+class WorkshopClientContent(ModRequest):
+    client_content_ids: WorkshopIds
+
+
+type WorkshopEdit = WorkshopCollection | WorkshopAutoUpdate | WorkshopAdd | WorkshopClientContent
+
+
+class WorkshopSaved(BaseModel):
+    message: str
+
+
 class ModRow(BaseModel):
     """Public catalogue fields. Node paths and launcher file credentials stay on the node."""
 
@@ -413,22 +438,15 @@ class ModRow(BaseModel):
     disabled: dict[ModAction, str]
 
 
-class CatalogueSource(BaseModel):
-    source: ModSourceKind
-    label: str
-    healthy: bool
-    warning: str | None
-    using_cached_entries: bool
-
-
 class ModCatalogue(BaseModel):
     revision: str
-    sources: tuple[CatalogueSource, ...]
+    sources: tuple[ModSourceStatus, ...]
     mods: tuple[ModRow, ...]
     capabilities: AppModCapabilities
     upload_limits: NodeModUploadLimits | None
     inspect_uploads: bool
     can_refresh: bool
+    can_manage_workshop: bool = False
     can_use_mod_portal: bool
     pack_settings: ModPackSettings | None
     can_publish_pack: bool

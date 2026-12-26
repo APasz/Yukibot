@@ -182,7 +182,6 @@ from node_api.files import (
 from node_api.mod import (
     NodeModEntry,
     NodeModList,
-    NodeModSourceStatus,
     NodeModMutationAction,
     NodeModMutationResult,
     NodeModSummary,
@@ -322,7 +321,6 @@ __all__: tuple[str, ...] = (
     "NodeFactorioModSettings",
     "NodeModEntry",
     "NodeModList",
-    "NodeModSourceStatus",
     "NodeModMutationAction",
     "NodeModMutationResult",
     "NodeModSummary",
