@@ -10,6 +10,7 @@
     placements,
     policies,
     playerPolicy,
+    selectableRow,
     types,
     type Item,
     type Row,
@@ -81,9 +82,9 @@
 >
   <div class="heading line" aria-hidden="true">
     {#if exported}<span>Order</span>{/if}
-    <span class="heading-title">{exported ? 'Package' : 'Mod'}</span>
+    <span class="heading-title">{workshopOnly ? 'Item' : exported ? 'Package' : 'Mod'}</span>
     {#if showPlayer}<span>{pack ? 'Client pack' : 'Players'}</span>{/if}
-    {#if !exported}<span class="number">Version</span>{/if}
+    {#if !exported}<span class="number">{workshopOnly ? 'Workshop ID' : 'Version'}</span>{/if}
     {#if !exported && !workshopOnly}<span class="number">Size</span>{/if}
   </div>
   {#each items as item, index (item.row.id)}
@@ -101,7 +102,10 @@
       .join(' · ')}
     {@const file = workshop?.id ?? row.name}
     {#snippet metadata()}
-      {#if row.version || check?.availableVersion}
+      {#if workshopOnly}
+        {#if title !== file && !title.endsWith(' ' + file)}{file} ·
+        {/if}
+      {:else if row.version || check?.availableVersion}
         {@render version(row, check)}{fields ? ' · ' : ''}
       {/if}
       {fields}
@@ -112,6 +116,7 @@
           <input
             type="checkbox"
             aria-label={'Select ' + title}
+            disabled={!selectableRow(row)}
             checked={selection.has(row.id)}
             onchange={(event) =>
               event.currentTarget.checked ? selection?.add(row.id) : selection?.delete(row.id)}
@@ -154,7 +159,9 @@
             {#if showPlayer}<span class="column" class:optional={requirement === 'optional'}
                 >{player || '—'}</span
               >{/if}
-            {#if !exported}<span class="column number version">{@render version(row, check)}</span
+            {#if workshopOnly}<span class="column number">{file}</span>
+            {:else if !exported}<span class="column number version"
+                >{@render version(row, check)}</span
               >{/if}
             {#if !exported && !workshopOnly}<span class="column number"
                 >{bytes(row.size_bytes)}</span
@@ -208,6 +215,7 @@
             {#if showType}
               <span>{types[row.mod_type]}</span>
             {/if}
+            {#if workshopOnly && row.version}<span>{row.version}</span>{/if}
             {#each pages as page}
               <a href={page.url} target="_blank" rel="noopener noreferrer"
                 >{page.name}<Icon name="external" /></a
@@ -247,7 +255,8 @@
               {#if offered(row, 'update_client_required')}
                 <button
                   disabled={disabled || !!row.disabled.update_client_required}
-                  onclick={() => act('requirement', row)}>Player requirement</button
+                  onclick={() => act('requirement', row)}
+                  ><Icon name="monitor" />Player requirement</button
                 >
               {/if}
               {#each toggles as action}
@@ -265,8 +274,12 @@
                 <button
                   class="small danger"
                   disabled={disabled || !!row.disabled.delete}
-                  aria-label={'Delete ' + title}
-                  title="Delete"
+                  aria-label={row.source === 'steam_workshop'
+                    ? 'Remove ' + title + ' from client downloads'
+                    : 'Delete ' + title}
+                  title={row.source === 'steam_workshop'
+                    ? 'Remove from client downloads'
+                    : 'Delete'}
                   onclick={() => act('delete', row)}><Icon name="trash" /></button
                 >
               {/if}
@@ -299,7 +312,8 @@
     --columns: minmax(0, 1fr) 106px var(--numeric) var(--target);
   }
   .workshop {
-    --columns: minmax(0, 1fr) 98px 92px var(--target);
+    --columns: minmax(0, 1fr) 98px 21ch var(--target);
+    font-variant-numeric: tabular-nums;
   }
   .exported {
     --columns: 48px minmax(0, 1fr) 95px var(--target);

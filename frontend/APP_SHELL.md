@@ -258,7 +258,13 @@ The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/
 
 The first local scan assigns IDs to existing JSONL records. An external rename preserves an installation only when a stored game ID matches exactly one old and one new entry in that scan. Operator names, descriptions, classification and links are shared within the game on one node. Stop every instance using the mod before changing its type or download block. Notes, placement and client-pack choices stay with each installation.
 
-### Garry's Mod Workshop API
+### Garry's Mod Workshop
+
+In **Mods**, the Workshop header links to the collection and counts mounted items and required downloads separately. Sudo users can **Set collection** by ID or Steam link and toggle **Auto-update on start**. Both settings apply on the next server start. **Edit collection → Clear → Disable collection** keeps the client download list intact.
+
+Use **Add item** to require a download by ID or link. **Client IDs** edits the full ordered list, including required collection items. Paste IDs separated by commas, spaces or line breaks and review the counts before saving. Expand a mounted item to change its **Player requirement**. **Select page** and **Remove** apply only to client-only items. During a Steam outage, the warning stays visible and saved IDs remain editable.
+
+#### API
 
 Use the existing Mods catalogue and event stream. The Steam Workshop source includes `workshop` even before a collection is configured. Show its `collection_id`, optional `collection_title`, `auto_update`, `server_mounted_count` and ordered `client_content_ids`. Treat IDs as strings. The client count is the length of that list. A mounted item can also be required for clients.
 

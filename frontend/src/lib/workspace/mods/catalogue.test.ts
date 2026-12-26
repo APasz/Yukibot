@@ -4,7 +4,9 @@ import {
   indexCatalogue,
   orderedMods,
   visibleMods,
+  selectableRow,
   selectionAllowed,
+  workshopUrl,
   policy,
   setPolicy,
   properties,
@@ -66,6 +68,25 @@ it('keeps export positions stable when searching duplicate truncated titles by W
     pages: [{ name: 'Project' }],
   });
   expect(visibleMods(items, '', 'all', 'manual')).toHaveLength(0);
+});
+
+it('keeps Workshop IDs searchable and reserves removal for permitted client downloads', () => {
+  const id = '18446744073709551615';
+  const page = { name: 'Workshop', url: workshopUrl(id) };
+  const item = mod({
+    name: id,
+    source: 'steam_workshop',
+    mod_pages: [page],
+    actions: ['update_client_required'],
+  });
+  const client = mod({ ...item, placement: 'client_only', actions: ['delete'] });
+  const rows = indexCatalogue([item]);
+  expect(visibleMods(rows, id, 'server_enabled', 'all')).toMatchObject([
+    { row: item, workshop: { id, page }, pages: [] },
+  ]);
+  expect(selectableRow(item)).toBe(false);
+  expect(selectableRow(client)).toBe(true);
+  expect(selectableRow({ ...client, actions: [] })).toBe(false);
 });
 
 it('sorts known sizes first while preserving the original source order', () => {

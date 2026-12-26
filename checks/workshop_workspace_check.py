@@ -1,6 +1,7 @@
 """GMod Workshop configuration across the Mods feed, browser proxy and real settings files."""
 
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -27,14 +28,20 @@ MODS = "/api/node/apps/gmod_alpha/mods"
 WORKSHOP = f"{MODS}/workshop"
 REFRESH = f"{MODS}/sources/steam_workshop/refresh"
 LINK = "https://steamcommunity.com/sharedfiles/filedetails/?id="
+OFFLINE_COLLECTION = "18446744073709551615"
+_TITLES = {"100": "Sandbox essentials", "200": "Wire tools", "300": "Precision builder"}
 
 
 def _respond(url: str, data: Mapping[str, str]) -> object:
     if url == steam._COLLECTION_ENDPOINT:
-        return steam._collection_payload(data["publishedfileids[0]"], ("200", "300"))
+        collection = data["publishedfileids[0]"]
+        if collection == OFFLINE_COLLECTION:
+            raise TimeoutError()
+        return steam._collection_payload(collection, ("200", "300"))
     assert url == steam._DETAILS_ENDPOINT
     return steam._details_payload(*(
-        steam._detail(item, title=f"Title {item}") for key, item in data.items() if key.startswith("publishedfileids")
+        steam._detail(item, title=_TITLES.get(item, f"Addon {item}"))
+        for key, item in data.items() if key.startswith("publishedfileids")
     ))
 
 
@@ -64,15 +71,18 @@ class Workshop:
         ))
 
 
-@pytest.fixture
-def workshop(tmp_path: Path) -> Iterator[Workshop]:
-    game = gmod_check.GmodIntegrationTests._app(tmp_path)
+@contextmanager
+def workshop_api(directory: Path) -> Iterator[tuple[FastAPI, Gmod, Mock, steam._SteamTransport]]:
+    game = gmod_check.GmodIntegrationTests._app(directory)
     api, acl = _node_workspace(game)
     transport = steam._SteamTransport(_respond)
-    with (
-        patch.object(game.workshop_source, "_session_factory", steam._FakeSessionFactory(transport)),
-        TestClient(api) as client,
-    ):
+    with patch.object(game.workshop_source, "_session_factory", steam._FakeSessionFactory(transport)):
+        yield api, game, acl, transport
+
+
+@pytest.fixture
+def workshop(tmp_path: Path) -> Iterator[Workshop]:
+    with workshop_api(tmp_path) as (api, game, acl, transport), TestClient(api) as client:
         yield Workshop(game, client, acl, transport)
 
 
@@ -85,7 +95,7 @@ def test_collection_and_auto_update_are_reviewed_without_steam_on_save(workshop:
     assert w.save(empty.revision, collection_id=None).status_code == 412
     mounted = w.catalogue()
     state = mounted.sources[0].workshop
-    assert state and state.collection_id == "100" and state.collection_title == "Title 100"
+    assert state and state.collection_id == "100" and state.collection_title == "Sandbox essentials"
     assert state.server_mounted_count == 2 and state.auto_update
     assert [row.name for row in mounted.mods] == ["200", "300"]
     assert len(w.transport.requests) == 2
@@ -230,7 +240,8 @@ def test_reject_conflicts_and_malformed_workshop_requests(workshop: Workshop) ->
     for payload in (
         {}, dict(auto_update=1), dict(auto_update="false"), dict(auto_update=True, collection_id="200"),
         dict(collection_id="400"), dict(collection_id=""), dict(item_reference="400"), dict(item_reference="100"),
-        dict(item_reference="https://example.com/?id=100"), dict(client_content_ids=["001"]),
+        dict(item_reference="https://example.com/?id=100"), dict(item_reference=LINK + "200\n300"),
+        dict(collection_id=LINK + "200\t300"), dict(client_content_ids=["001"]),
         dict(client_content_ids=["100"]), dict(client_content_ids=["200", " 200 "]),
         dict(client_content_ids=["18446744073709551616"]), dict(client_content_ids=[200]),
     ):

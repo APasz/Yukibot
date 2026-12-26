@@ -2301,6 +2301,267 @@ def _mod_feed(body: bytes) -> tuple[ModPanelFeed, ModCatalogue]:
     return feed, feed.catalogue
 
 
+def _mod_action(page: Page, label: str) -> None:
+    bar = page.locator(".mods .bar")
+    button = bar.get_by_role("button", name=label, exact=True)
+    if not button.is_visible():
+        bar.get_by_role("button", name="More mod actions").click()
+    button.click()
+
+
+def test_workspace_mods_workshop_single_reference(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=gmod&tab=mods")
+    collection = page.get_by_role("region", name="Workshop collection")
+    dialog = page.get_by_role("dialog")
+    expect(collection).to_be_visible()
+    _mod_action(page, "Client IDs")
+    draft = dialog.get_by_label("Client Workshop IDs")
+    draft.fill("200\n300")
+    draft.select_text()
+    page.keyboard.press("Control+c")
+    page.keyboard.press("Escape")
+    for action, label in (("Add item", "Workshop"), ("Set collection", "Collection")):
+        if action == "Add item":
+            _mod_action(page, action)
+        else:
+            collection.get_by_role("button", name=action).click()
+        field = dialog.get_by_label(f"{label} ID or URL")
+        field.focus()
+        page.keyboard.press("Control+v")
+        assert field.input_value() == ""
+        expect(dialog.get_by_role("alert")).to_have_text("Paste one Workshop ID or URL at a time.")
+        expect(dialog.locator("button[type=submit]")).to_be_disabled()
+        field.fill("200")
+        expect(dialog.get_by_role("alert")).to_have_count(0)
+        expect(dialog.locator("button[type=submit]")).to_be_enabled()
+        page.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("width", [390, 768, 1280])
+def test_workspace_mods_workshop(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 844})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(f"{workspace_preview}/?app_name=gmod&tab=mods")
+    mods = page.get_by_role("tabpanel", name="Mods")
+    collection = mods.get_by_role("region", name="Workshop collection")
+    dialog = page.get_by_role("dialog")
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    expect(collection).to_contain_text("No collection configured")
+    _assert_connected(mods.locator(".bar"), collection, mods.locator(".toolbar"), mods.locator(".listing"), stacked=True)
+    collection.get_by_role("button", name="Set collection").click()
+    field = dialog.get_by_label("Collection ID or URL")
+    field.fill("https://example.com/bad")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_have_text("Enter a Steam Workshop ID or official Steam Workshop URL.")
+    field.fill("https://steamcommunity.com/sharedfiles/filedetails/?id=100")
+    expect(dialog.get_by_role("alert")).to_have_count(0)
+    save.click()
+    expect(collection.get_by_role("link", name=re.compile("Sandbox essentials"))).to_have_attribute(
+        "href", "https://steamcommunity.com/sharedfiles/filedetails/?id=100"
+    )
+    switch = collection.get_by_role("switch", name="Auto-update on start")
+    expect(switch).to_be_checked()
+    switch.click()
+    expect(switch).not_to_be_checked()
+    page.reload()
+    expect(switch).not_to_be_checked()
+    switch.click()
+    expect(switch).to_be_checked()
+    expect(mods.locator(".bar")).to_contain_text("2 mounted")
+    row = mods.locator(".entry").filter(has_text="Wire tools")
+    row.get_by_role("button", expanded=False).click()
+    row.get_by_role("button", name="Player requirement").click()
+    dialog.get_by_text("Required for players").click()
+    expect(dialog.get_by_role("checkbox")).to_be_checked()
+    save.click()
+    expect(mods.locator(".bar")).to_contain_text("1 required")
+
+    _mod_action(page, "Add item")
+    dialog.get_by_label("Workshop ID or URL").fill("18446744073709551615")
+    dialog.get_by_role("button", name="Add item").click()
+    expect(mods.locator(".bar")).to_contain_text("2 required")
+    expect(mods.locator(".entry")).to_have_count(3)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if width >= 768:
+        identifier = mods.get_by_text("18446744073709551615", exact=True)
+        assert identifier.evaluate("""el => {
+            const text = document.createRange();
+            text.selectNodeContents(el);
+            return text.getClientRects().length === 1;
+        }""")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-workshop-{width}.png", animations="disabled", full_page=True)
+    search = mods.get_by_label("Search mods")
+    search.fill("300")
+    expect(mods.locator(".entry")).to_contain_text("Precision builder")
+    search.clear()
+    _mod_action(page, "Client IDs")
+    ids = dialog.get_by_label("Client Workshop IDs")
+    expect(ids).to_have_value("200\n18446744073709551615")
+    expect(save).to_be_disabled()
+    if width == 390:
+        page.set_viewport_size({"width": width, "height": 400})
+    ids.fill("100 200")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("configured Workshop collection ID")
+    expect(dialog.get_by_role("alert")).to_be_in_viewport(ratio=1, timeout=1000)
+    ids.fill("200 400, 400")
+    expect(save).to_be_disabled()
+    ids.fill("200 400, 0")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_have_text("Enter a non-zero decimal Steam Workshop ID.")
+    expect(dialog.get_by_role("alert")).to_be_in_viewport(ratio=1)
+    if width == 390:
+        page.set_viewport_size({"width": width, "height": 844})
+    ids.fill("400, 200\n500")
+    expect(dialog.get_by_role("status")).to_contain_text("2 added")
+    assert dialog.locator(".dialog-body").evaluate("body => body.scrollWidth <= body.clientWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-workshop-editor-{width}.png", animations="disabled")
+    save.click()
+    expect(mods.locator(".bar")).to_contain_text("3 required")
+    filters = mods.get_by_label("Filter mods")
+    filters.select_option("server_enabled")
+    expect(mods.locator(".entry")).to_have_count(2)
+    expect(row).to_be_visible()
+    filters.select_option("client_only")
+    expect(mods.locator(".entry")).to_have_count(2)
+    expect(row).to_have_count(0)
+    filters.select_option("all")
+    _mod_action(page, "Select")
+    mods.get_by_role("button", name="Select page").click()
+    expect(mods.get_by_role("checkbox", name="Select Wire tools")).to_be_disabled()
+    expect(mods.locator(".bar")).to_contain_text("2 selected")
+    _mod_action(page, "Remove")
+    expect(dialog).to_contain_text("client downloads")
+    dialog.get_by_role("button", name="Remove").click()
+    expect(mods.locator(".entry")).to_have_count(2)
+    collection.get_by_role("button", name="Edit collection").click()
+    dialog.get_by_role("button", name="Clear").click()
+    dialog.get_by_role("button", name="Disable collection").click()
+    expect(collection).to_contain_text("No collection configured")
+    expect(mods.locator(".entry")).to_have_count(1)
+    expect(row).to_contain_text("Client only")
+    _mod_action(page, "Client IDs")
+    ids.clear()
+    dialog.get_by_role("button", name="Clear list").click()
+    expect(mods.get_by_text("No Workshop items configured.")).to_be_visible()
+    assert not errors
+
+
+def _change_workshop(page: Page, workspace_preview: str, **change: object) -> None:
+    """Act as a second operator, using the server's latest revision."""
+    base = f"{workspace_preview}/api/workspace/erin/gmod/mods"
+    _, catalogue = _mod_feed(page.request.get(f"{base}/catalogue").body())
+    response = page.request.put(f"{base}/workshop", data=dict(revision=catalogue.revision, **change))
+    assert response.ok, response.text()
+
+
+def test_workspace_mods_workshop_live_selection(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _change_workshop(page, workspace_preview, client_content_ids=["200", "400"])
+    try:
+        page.goto(f"{workspace_preview}/?app_name=gmod&tab=mods")
+        mods = page.get_by_role("tabpanel", name="Mods")
+        bar = mods.locator(".bar")
+        expect(bar).to_contain_text("2 required")
+        _mod_action(page, "Select")
+        _mod_action(page, "Select page")
+        expect(bar).to_contain_text("2 selected")
+        _change_workshop(page, workspace_preview, collection_id="100")
+        mods.get_by_role("button", name="Refresh mods").click()
+        expect(bar).to_contain_text("1 selected")
+        mounted = mods.get_by_role("checkbox", name="Select Wire tools")
+        expect(mounted).to_be_disabled()
+        expect(mounted).not_to_be_checked()
+        _mod_action(page, "Remove")
+        dialog = page.get_by_role("dialog")
+        expect(dialog).not_to_contain_text("Wire tools")
+        expect(dialog).to_contain_text("Addon 400")
+        dialog.get_by_role("button", name="Remove").click()
+        expect(bar).to_contain_text("1 required")
+        expect(bar.get_by_role("button", name="Select", exact=True)).to_have_count(0)
+    finally:
+        _change_workshop(page, workspace_preview, collection_id=None)
+        _change_workshop(page, workspace_preview, client_content_ids=[])
+
+
+def test_workspace_mods_workshop_offline(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.workshop_workspace_check import OFFLINE_COLLECTION
+
+    def read_only(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.can_manage_workshop = catalogue.can_refresh = False
+        for item in catalogue.mods:
+            item.actions = ()
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    page.set_viewport_size({"width": 320, "height": 720})
+    page.goto(f"{workspace_preview}/?app_name=gmod&tab=mods")
+    mods = page.get_by_role("tabpanel", name="Mods")
+    collection = mods.get_by_role("region", name="Workshop collection")
+    dialog = page.get_by_role("dialog")
+    collection.get_by_role("button", name="Set collection").click()
+    dialog.get_by_label("Collection ID or URL").fill("100")
+    dialog.get_by_role("button", name="Save").click()
+    expect(mods.locator(".entry")).to_have_count(2)
+    _mod_action(page, "Client IDs")
+    draft = dialog.get_by_label("Client Workshop IDs")
+    draft.fill("200 300")
+    _change_workshop(page, workspace_preview, collection_id=OFFLINE_COLLECTION)
+    expect(dialog.get_by_role("alert")).to_contain_text("catalogue changed", timeout=12000)
+    expect(draft).to_have_value("200 300")
+    expect(dialog.get_by_role("button", name="Save")).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(mods.locator(".entry")).to_have_count(0)
+    expect(mods.get_by_text("Steam Workshop collection is unavailable.")).to_be_visible()
+    _mod_action(page, "Add item")
+    field = dialog.get_by_label("Workshop ID or URL")
+    add = dialog.get_by_role("button", name="Add item")
+    field.fill("bad")
+    add.click()
+    expect(dialog.get_by_role("alert")).to_have_text("Enter a Steam Workshop ID or official Steam Workshop URL.")
+    field.fill("https://steamcommunity.com/sharedfiles/filedetails/?id=400")
+    add.click()
+    row = mods.locator(".entry")
+    expect(row).to_contain_text("Workshop item 400")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path="/tmp/yukibot-workshop-offline.png", animations="disabled", full_page=True)
+    with page.expect_response("**/mods/sources/steam_workshop/refresh") as refresh:
+        mods.get_by_role("button", name="Refresh mods").click()
+    assert refresh.value.ok
+    page.route("**/mods/catalogue", read_only)
+    page.reload()
+    expect(row).to_contain_text("Workshop item 400")
+    expect(collection).to_contain_text("Auto-update on start")
+    expect(collection.locator("button")).to_have_count(0)
+    expect(mods.locator(".bar")).not_to_contain_text("Add item")
+    row.get_by_role("button", expanded=False).click()
+    remove = row.get_by_role("button", name="Remove Workshop item 400 from client downloads")
+    expect(remove).to_have_count(0)
+    page.unroute("**/mods/catalogue")
+    page.reload()
+    row.get_by_role("button", expanded=False).click()
+    remove.click()
+    dialog.get_by_role("button", name="Remove").click()
+    expect(row).to_have_count(0)
+    collection.get_by_role("button", name="Edit collection").click()
+    dialog.get_by_role("button", name="Clear").click()
+    dialog.get_by_role("button", name="Disable collection").click()
+    expect(mods.get_by_text("No Workshop items configured.")).to_be_visible()
+    expect(mods.locator(".notice.warning")).to_have_count(0)
+
+
 def test_workspace_mods_overflow(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -2886,11 +3147,7 @@ def test_workspace_mods_launcher_rejected_preview(workspace_preview: str, page: 
 def _open_metadata(page: Page) -> Locator:
     from playwright.sync_api import expect
 
-    bar = page.locator(".mods .bar")
-    button = bar.get_by_role("button", name="Launcher metadata")
-    if not button.is_visible():
-        bar.get_by_role("button", name="More mod actions").click()
-    button.click()
+    _mod_action(page, "Launcher metadata")
     dialog = page.get_by_role("dialog", name="Launcher metadata")
     expect(dialog).to_be_visible()
     return dialog
@@ -6265,7 +6522,9 @@ def _serve_preview(port: int) -> None:
     from checks.computercraft_check import minecraft_fixture
     from checks.factorio_mod_portal_check import Lab
     from checks.launcher_workspace_check import file_candidate, matches, modrinth, project
+    from checks.mod_workspace_check import export_workspace, install_export, local_workspace
     from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
+    from checks.workshop_workspace_check import workshop_api
     from checks.workspace_shell_check import workspace_map_app
     from mod_web_auth import ModWebUser
     from node_api.app_state import (
@@ -6293,13 +6552,13 @@ def _serve_preview(port: int) -> None:
     from web_api.browser import BrowserIdentity, BrowserUtilityLink
     from web_api.chat_models import ChatConfiguration, ChatSnapshot
     from web_api.home_models import HomeAvailability
-    from checks.mod_workspace_check import export_workspace, install_export, local_workspace
     from web_api.mod_routes import create_mod_router
     from web_api.name_routes import create_name_router
     from web_api.properties_routes import create_properties_router
     from web_api.workspace_routes import create_workspace_router
     from web_api.workspace_shell import ConsoleConnection
     from web_dash.constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
+    from web_dash.node_transport import NodeHttpError
     from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
     from web_dash.service import ModWebService
     from web_dash.types import ModWebConsoleStdoutUpdate, ModWebNodeLink
@@ -6646,9 +6905,10 @@ def _serve_preview(port: int) -> None:
             api = mod_apis.get(path.split("/")[2], local_api)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
                 response = await client.request(str(_kwargs.get("method", "GET")), "/api/node" + path, json=json_payload)
-                response.raise_for_status()
                 data = decode_json(response.content)
                 assert isinstance(data, dict)
+                if response.is_error:
+                    raise NodeHttpError(url=path, status_code=response.status_code, detail=str(data["detail"]))
                 return dict(data)
         if path.endswith("/settings"):
             if json_payload is None:
@@ -6854,6 +7114,7 @@ def _serve_preview(port: int) -> None:
         portal.add("CircuitTools", "1.2.1")
         mod_apis = {"ets": export_api, "space_age": portal.api}
         with (
+            workshop_api(root / "gmod") as (gmod_api, *_),
             portal.simulate_portal(),
             patch.object(launcher, "_curseforge_api_key", return_value=None),
             patch.object(launcher, "_modrinth_exact_project_candidate", return_value=project(ModPageMatchConfidence.EXACT)),
@@ -6861,6 +7122,7 @@ def _serve_preview(port: int) -> None:
             patch.object(launcher, "_resolve_modrinth", return_value=(modrinth("alpha"), ModType.CLIENT)),
             patch("node_api.launcher_metadata.discover_bulk_launcher_metadata", new=matches),
         ):
+            mod_apis["gmod"] = gmod_api
             uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
 
 

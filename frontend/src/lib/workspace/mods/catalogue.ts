@@ -78,13 +78,21 @@ export function setPolicy(value: PackPolicy): PackConfig {
   };
 }
 
-function workshopPage(pages: Row['mod_pages']) {
-  for (const page of pages) {
+const steamHost = 'steamcommunity.com';
+const workshopPath = '/sharedfiles/filedetails';
+
+export function workshopUrl(id: string) {
+  return `https://${steamHost}${workshopPath}/?id=${encodeURIComponent(id)}`;
+}
+
+function workshopPage(row: Row) {
+  if (row.source === 'local') return;
+  // GMod already supplies the ID as the row name. Exported packages need URL parsing.
+  for (const page of row.mod_pages) {
+    if (row.source === 'steam_workshop' && page.url === workshopUrl(row.name))
+      return { id: row.name, page };
     const url = new URL(page.url);
-    if (
-      url.hostname === 'steamcommunity.com' &&
-      url.pathname.replace(/\/$/, '') === '/sharedfiles/filedetails'
-    ) {
+    if (url.hostname === steamHost && url.pathname.replace(/\/$/, '') === workshopPath) {
       const id = url.searchParams.get('id');
       if (id) return { id, page };
     }
@@ -99,7 +107,7 @@ export function indexCatalogue(rows: readonly Row[]) {
   let position = 0;
   return rows.map((row) => {
     const exported = row.source === 'scs_server_packages';
-    const workshop = row.source === 'local' ? undefined : workshopPage(row.mod_pages);
+    const workshop = workshopPage(row);
     const title = modTitle(row);
     const pages = workshop ? row.mod_pages.filter((page) => page !== workshop.page) : row.mod_pages;
     const search = [
@@ -108,7 +116,7 @@ export function indexCatalogue(rows: readonly Row[]) {
       row.version,
       row.notes,
       row.description,
-      workshop?.id,
+      workshop?.id !== row.name ? workshop?.id : undefined,
       ...row.mod_pages.map((page) => page.name),
     ]
       .join(' ')
@@ -178,6 +186,11 @@ export function orderedMods(rows: readonly Item[], order: Order) {
 
 export function selectionAllowed(rows: readonly Row[], action: Operation) {
   return rows.length > 0 && rows.every((row) => row.actions.includes(action));
+}
+
+/** Mounted Workshop items can change requirement individually, never via bulk removal. */
+export function selectableRow(row: Row) {
+  return row.source !== 'steam_workshop' || row.actions.includes('delete');
 }
 
 export function summary(rows: readonly Row[]) {

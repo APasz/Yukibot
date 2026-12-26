@@ -118,6 +118,10 @@
       <textarea rows="5" bind:value={notes} placeholder="Add a note…"></textarea>
     </label>
   {:else if mode === 'requirement'}
+    <p>
+      The server mounts this item through its collection. Choose whether players must also download
+      it when they join.
+    </p>
     <label class="selection-row">
       <input type="checkbox" bind:checked={required} />
       <SelectionLabel text="Required for players" />

@@ -14,13 +14,17 @@
   import { checkPosition, checkSequence, updateChecks, type UpdateChecks } from './factorio';
   import OverflowActions, { type ToolbarAction } from '../OverflowActions.svelte';
   import FactorioDrawer from './FactorioDrawer.svelte';
-  import { download, type Run } from './requests';
+  import { download, saveWorkshop, type Run } from './requests';
+  import WorkshopBar from './WorkshopBar.svelte';
+  import WorkshopEditor from './WorkshopEditor.svelte';
+  import type { WorkshopMode, WorkshopState, WorkshopEdit } from './workshop';
   import {
     indexCatalogue,
     modTitle,
     orderedMods,
     visibleMods,
     selectionAllowed,
+    selectableRow,
     summary,
     operations,
     orders,
@@ -64,6 +68,7 @@
   } = $props();
 
   type Panel =
+    | { kind: 'workshop'; mode: WorkshopMode; state: WorkshopState }
     | { kind: 'portal'; row?: Row; review: boolean }
     | { kind: 'metadata'; ids?: string[] }
     | { kind: 'editor'; mode: Editor; row: Row; draft: LauncherDraft }
@@ -110,7 +115,10 @@
   const rows = $derived(catalogue?.mods ?? []);
   const sources = $derived(catalogue?.sources ?? []);
   const exported = $derived(sources.length === 1 && sources[0]?.source === 'scs_server_packages');
-  const workshopOnly = $derived(sources.length === 1 && sources[0]?.source === 'steam_workshop');
+  const workshopSource = $derived(sources.find(({ source }) => source === 'steam_workshop'));
+  const workshopOnly = $derived(sources.length === 1 && !!workshopSource);
+  const workshop = $derived(workshopSource?.workshop);
+  const manageWorkshop = $derived(!!workshop && !!catalogue?.can_manage_workshop);
   const hasPack = $derived(!!catalogue?.capabilities.supports_client_pack);
   const items = $derived(indexCatalogue(rows));
   const counts = $derived(summary(rows));
@@ -131,8 +139,11 @@
   const last = $derived(Math.max(0, Math.ceil(visible.length / limit) - 1));
   const start = $derived(Math.min(last, page) * limit);
   const current = $derived(visible.slice(start, start + limit));
+  const selectable = $derived(
+    workshopSource ? current.filter(({ row }) => selectableRow(row)) : current,
+  );
   const selectedPage = $derived(
-    current.length > 0 && current.every(({ row }) => selected.has(row.id)),
+    selectable.length > 0 && selectable.every(({ row }) => selected.has(row.id)),
   );
   const picks = $derived(selected.size ? rows.filter((row) => selected.has(row.id)) : []);
   const multi = $derived(
@@ -140,7 +151,9 @@
       rows.some((row) => offered(row, action)),
     ),
   );
-  const checkable = $derived(rows.filter((row) => row.actions.includes('check_update')));
+  const checkable = $derived(
+    catalogue?.can_use_mod_portal ? rows.filter((row) => row.actions.includes('check_update')) : [],
+  );
 
   const hasMetadata = $derived(
     !!catalogue?.capabilities.launcher_metadata_providers.length && rows.some(editableMetadata),
@@ -164,12 +177,12 @@
         {
           label: selectedPage ? 'Clear page' : 'Select page',
           placement: 'priority',
-          disabled: !current.length || busy,
+          disabled: !selectable.length || busy,
           run: togglePage,
         },
         ...metadata,
         ...multi.map((action): ToolbarAction => ({
-          label: operations[action],
+          label: workshopOnly && action === 'delete' ? 'Remove' : operations[action],
           tone: action === 'delete' ? 'danger' : undefined,
           disabled: blocked || !selectionAllowed(picks, action),
           run: () => perform(action, picks),
@@ -178,10 +191,7 @@
           label: 'Cancel',
           placement: 'priority',
           disabled: busy,
-          run: () => {
-            selecting = false;
-            selected.clear();
-          },
+          run: cancelSelection,
         },
       ];
     }
@@ -201,6 +211,24 @@
       run: () => show({ kind: 'list' }),
     });
     actions.push(...metadata);
+    if (manageWorkshop) {
+      actions.push(
+        {
+          label: 'Client IDs',
+          icon: 'monitor',
+          disabled: blocked,
+          run: () => editWorkshop('clients'),
+        },
+        {
+          label: 'Add item',
+          icon: 'plus',
+          placement: 'priority',
+          tone: 'primary',
+          disabled: blocked,
+          run: () => editWorkshop('add'),
+        },
+      );
+    }
     if (checkable.length)
       actions.push({
         label: 'Check updates',
@@ -254,9 +282,12 @@
     if (value.catalogue) {
       catalogue = value.catalogue;
       if (panel?.kind === 'metadata' && !hasMetadata) close();
+      if (panel?.kind === 'workshop' && !manageWorkshop) close();
+      if (selecting && !multi.length) cancelSelection();
       if (checks && checks.revision !== catalogue.revision) setChecks();
       if (selected.size) {
-        const ids = new Set(value.catalogue.mods.map((row) => row.id));
+        const ids = new Set<string>();
+        for (const row of rows) if (selectableRow(row)) ids.add(row.id);
         for (const id of selected) if (!ids.has(id)) selected.delete(id);
       }
     }
@@ -293,7 +324,7 @@
       error = '';
       panel = undefined;
       stopReason = message;
-      selected.clear();
+      cancelSelection();
       outcomes = [];
     },
   });
@@ -347,12 +378,30 @@
     }
   };
 
+  function cancelSelection() {
+    selecting = false;
+    selected.clear();
+  }
+
   function togglePage() {
     const adding = !selectedPage;
-    for (const { row } of current) {
+    for (const { row } of selectable) {
       if (adding) selected.add(row.id);
       else selected.delete(row.id);
     }
+  }
+
+  function editWorkshop(mode: WorkshopMode) {
+    if (workshop && manageWorkshop) show({ kind: 'workshop', mode, state: workshop });
+  }
+
+  function saveWorkshopEdit(edit: WorkshopEdit) {
+    if (manageWorkshop) void run(() => saveWorkshop(path, edit));
+  }
+
+  function toggleAutoUpdate() {
+    if (catalogue && workshop?.collection_id)
+      saveWorkshopEdit({ revision: catalogue.revision, auto_update: !workshop.auto_update });
   }
 
   async function changePage(index: number) {
@@ -429,7 +478,8 @@
           }),
         );
       }
-      return 'Mod catalogue refreshed.';
+      if (!workshop) return 'Mod catalogue refreshed.';
+      if (!stopReason) center.notify({ message: 'Workshop refresh finished.' });
     });
   }
 </script>
@@ -459,6 +509,12 @@
         {#if progress || (busy && !panel)}{@render activity()}{/if}
         {#if selecting}
           <strong><Icon name="checklist" />{picks.length} selected</strong>
+        {:else if workshopOnly && workshop}
+          <strong><Icon name="package" />{workshopSource?.label}</strong>
+          <span class="counts">
+            {workshop.server_mounted_count} mounted
+            <span class="client">{workshop.client_content_ids.length} required</span>
+          </span>
         {:else if exported}
           <strong><Icon name="package" />{rows.length} packages</strong>
           {#if steam}<span>{steam} Workshop</span>{/if}
@@ -477,10 +533,20 @@
       </div>
       <OverflowActions actions={toolbar} label="More mod actions" {active} />
     </div>
+    {#if workshop}
+      <WorkshopBar
+        {workshop}
+        editable={manageWorkshop}
+        disabled={blocked || selecting}
+        edit={() => editWorkshop('collection')}
+        toggle={toggleAutoUpdate}
+      />
+    {/if}
     {#each sources as source}
       {#if source.warning || !source.healthy || source.using_cached_entries}
         <div role="status" class="notice warning">
-          {source.label} · {source.warning || 'Source unavailable.'}
+          {#if !source.workshop}{source.label} ·
+          {/if}{source.warning || 'Source unavailable.'}
           {source.using_cached_entries ? 'Showing cached entries.' : ''}
         </div>
       {/if}
@@ -507,7 +573,11 @@
         ><Icon name="search" /><input
           type="search"
           aria-label="Search mods"
-          placeholder={exported ? 'Package or Workshop ID' : 'Search mods or files'}
+          placeholder={workshopOnly
+            ? 'Search items or IDs'
+            : exported
+              ? 'Package or Workshop ID'
+              : 'Search mods or files'}
           bind:value={search}
           oninput={() => (page = 0)}
         /></label
@@ -519,10 +589,15 @@
         </select>
       {/if}
       <select aria-label="Filter mods" bind:value={filter} onchange={() => (page = 0)}>
-        <option value="all">{exported ? 'All packages' : 'All mods'}</option>
+        <option value="all"
+          >{workshopOnly ? 'All items' : exported ? 'All packages' : 'All mods'}</option
+        >
         {#if checks?.needsReview}<option value="review">Needs review ({checks.needsReview})</option
           >{/if}
-        {#if !exported}
+        {#if workshopOnly}
+          <option value="server_enabled">Mounted</option>
+          <option value="client_only">Client only</option>
+        {:else if !exported}
           {#each Object.entries(placements) as [key, label]}
             {#if key !== 'client_only' || counts.client_only || catalogue.capabilities.supports_client_only}<option
                 value={key}>{label}</option
@@ -616,6 +691,10 @@
                 page = 0;
               }}>Clear filters</button
             >
+          {:else if workshopOnly}
+            {workshop?.collection_id
+              ? 'No Workshop items to display.'
+              : 'No Workshop items configured.'}
           {:else}No mods in this catalogue.{/if}
         </div>
       {/if}
@@ -623,7 +702,19 @@
   {/if}
 </div>
 
-{#if panel?.kind === 'portal'}
+{#if panel?.kind === 'workshop'}
+  <WorkshopEditor
+    mode={panel.mode}
+    workshop={panel.state}
+    revision={panel.catalogue.revision}
+    {busy}
+    {blocked}
+    bind:error
+    stale={!!stale}
+    onclose={close}
+    save={saveWorkshopEdit}
+  />
+{:else if panel?.kind === 'portal'}
   <FactorioDrawer
     {path}
     {runtime}
@@ -650,13 +741,19 @@
   />
 {:else if panel && panel.kind !== 'metadata'}
   {@const review = panel}
+  {@const removal =
+    review.kind === 'confirm' &&
+    review.action === 'delete' &&
+    review.rows.every((row) => row.source === 'steam_workshop')}
   <Dialog
     reserveNotifications={review.kind === 'editor' || review.kind === 'confirm'}
     titlePrefix={review.kind === 'editor' ? modTitle(review.row) : undefined}
     title={review.kind === 'editor'
       ? titles[review.mode]
       : review.kind === 'confirm'
-        ? operations[review.action] + ' mods'
+        ? removal
+          ? 'Remove client content'
+          : operations[review.action] + ' mods'
         : titles[review.kind]}
     {busy}
     layout={review.kind === 'upload' ? 'drawer' : 'modal'}
@@ -696,8 +793,13 @@
       {:else if review.kind === 'confirm'}
         <div class="confirm">
           <p>
-            {operations[review.action]}
-            {review.rows.length === 1 ? 'this mod' : `these ${review.rows.length} mods`}?
+            {#if removal}
+              Remove {review.rows.length === 1 ? 'this item' : `these ${review.rows.length} items`} from
+              client downloads? The Steam collection stays unchanged.
+            {:else}
+              {operations[review.action]}
+              {review.rows.length === 1 ? 'this mod' : `these ${review.rows.length} mods`}?
+            {/if}
           </p>
           {#each review.rows as row}<div>
               {row.friendly}{row.name !== row.friendly ? ' · ' + row.name : ''}
@@ -720,7 +822,7 @@
               class:danger={review.action === 'delete'}
               disabled={blocked || stale}
               onclick={() => batch(review.action, review.rows, review.catalogue.revision)}
-              >{operations[review.action]}</button
+              >{removal ? 'Remove' : operations[review.action]}</button
             >
           {:else}
             <button
@@ -744,9 +846,12 @@
     container: mods / inline-size;
     --below-tabs: calc(var(--pinned) + 52px);
   }
-  .bar + .toolbar,
+  .toolbar,
   .listing {
     border-top: 0;
+  }
+  .mods > :is(.notice, .results) + .toolbar {
+    border-top: 1px solid var(--mod-border);
   }
   .mods > :is(.notice, .results),
   .mods > :is(.notice, .results) + .toolbar {
@@ -822,7 +927,12 @@
     color: var(--mod-text);
     font-size: 0.875rem;
   }
-  .summary > span::before {
+  .summary .counts {
+    display: inline-flex;
+    gap: 8px;
+  }
+  .summary > span:not(.counts)::before,
+  .counts > span::before {
     content: '·';
     margin-right: 7px;
     color: var(--mod-muted);

@@ -32,6 +32,9 @@ def workshop_reference(value: object) -> str:
     if _ID.fullmatch(value):
         return workshop_id(value)
     error = "Enter a Steam Workshop ID or official Steam Workshop URL."
+    # urlsplit strips tabs and line breaks, potentially joining two IDs into a third.
+    if any(char in value for char in "\t\r\n"):
+        raise ValueError(error)
     try:
         parsed = urlsplit(value)
         port = parsed.port

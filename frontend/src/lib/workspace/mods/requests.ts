@@ -2,11 +2,29 @@ import { api, ApiError } from '../../api';
 import { modsPath, type InstancePath } from '../api';
 import { multipartUpload, previewGone, result } from '../requests';
 import type { Schema } from './catalogue';
+import type { WorkshopEdit } from './workshop';
 
 export type Run = (
   request: () => Promise<string | void>,
   options?: { pending?: () => boolean; refresh?: boolean },
 ) => Promise<void>;
+
+export async function saveWorkshop(path: InstancePath, body: WorkshopEdit) {
+  try {
+    return result(await api.PUT(`${modsPath}/workshop`, { params: { path }, body })).message;
+  } catch (cause) {
+    // The API validates a union. Only show the error for the submitted field.
+    if (cause instanceof ApiError && cause.status === 422) {
+      const issue = cause.issues.find(
+        ({ path, type }) =>
+          type !== 'extra_forbidden' &&
+          path.some((key) => key !== 'revision' && Object.hasOwn(body, key)),
+      );
+      if (issue) throw new ApiError(cause.status, issue.message);
+    }
+    throw cause;
+  }
+}
 
 export async function uploadMods(
   path: InstancePath,

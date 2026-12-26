@@ -13,7 +13,11 @@ export function readSignal(lifetime?: AbortSignal, timeoutMs = 30_000): AbortSig
   return lifetime ? AbortSignal.any([lifetime, deadline]) : deadline;
 }
 
-export type ValidationIssue = { path: readonly (string | number)[]; message: string };
+export type ValidationIssue = {
+  path: readonly (string | number)[];
+  message: string;
+  type?: string;
+};
 
 type ErrorMessages = Readonly<Partial<Record<number, string>>>;
 const httpMessages: ErrorMessages = {
@@ -84,7 +88,8 @@ export function validatedData<T>(
           issue.loc.every((part) => typeof part === 'string' || typeof part === 'number')
             ? issue.loc
             : [];
-        return [{ path, message: issue.msg.replace(/^Value error, /, '') }];
+        const type = 'type' in issue && typeof issue.type === 'string' ? issue.type : undefined;
+        return [{ path, message: issue.msg.replace(/^Value error, /, ''), type }];
       });
       if (issues.length)
         throw new ApiError(status, issues.map(({ message }) => message).join(' '), issues);
