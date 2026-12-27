@@ -141,7 +141,6 @@
   identity={config?.identity ?? null}
   pageTitle="Monitoring"
   currentPage={location.pathname}
-  connectHeader
 >
   <div class="monitor">
     {#if config && snapshot && clock}
@@ -158,12 +157,7 @@
               {presentation.label}
             </span>
             {#if status === 'online'}<HomePing url={config.probe_url} settings={config} />{/if}
-            <TooltipControl
-              class="start-status"
-              tone={starts.tone}
-              tooltip={starts.text}
-              aboveOnTouch={config.identity.tooltip_above_on_touch_device}
-            >
+            <TooltipControl class="start-status" tone={starts.tone} tooltip={starts.text}>
               <Icon name={starts.icon} />
             </TooltipControl>
           </div>
@@ -189,6 +183,7 @@
         />{/if}
       {#each tabs as tab (tab.id)}
         <div
+          class="node-panel"
           hidden={active !== tab.id}
           role={tabs.length > 1 ? 'tabpanel' : undefined}
           id={'monitor-' + tab.id + '-panel'}

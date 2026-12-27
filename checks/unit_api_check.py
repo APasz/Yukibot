@@ -430,6 +430,35 @@ def test_unit_dialog_preserves_keyboard_focus_during_copy_and_unpin(calculator: 
 
 
 @browser_check
+def test_unit_save_error_toast_keeps_reload_available_after_dismissal(calculator: SettingsFixture) -> None:
+    with guest_page(calculator, 320, True) as page:
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        amount = dialog.get_by_label("Amount", exact=True)
+        amount.fill("2 + 3")
+        pin = dialog.get_by_role("button", name="Pin Foot", exact=True)
+        page.route("**/api/user-settings", lambda route: route.fulfill(status=500), times=1)
+        pin.click()
+        toast = dialog.get_by_role("article", name="Unit converter")
+        expect(toast).to_contain_text("HTTP 500")
+        expect(dialog.locator(".dialog-body")).not_to_contain_text("HTTP 500")
+        expect(pin).to_be_disabled()
+        reload = toast.get_by_role("button", name="Reload preferences")
+        expect(reload).to_be_in_viewport(ratio=1)
+        page.route(f"**{_CONFIG}", lambda route: route.fulfill(status=503), times=2)
+        reload.click()
+        expect(toast).to_contain_text("HTTP 503")
+        toast.get_by_role("button", name="Dismiss notification").click()
+        expect(toast).to_have_count(0)
+        dialog.get_by_role("button", name="Reload preferences").click()
+        expect(toast).to_contain_text("HTTP 503")
+        reload.click()
+        expect(pin).to_be_enabled()
+        expect(amount).to_have_value("2 + 3")
+        expect(dialog.get_by_role("button", name="Reload preferences")).to_have_count(0)
+
+
+@browser_check
 def test_unit_conflict_reloads_preferences_without_losing_expression(calculator: SettingsFixture) -> None:
     _, store, *_ = calculator
     with guest_page(calculator, 760, False) as page:
@@ -446,12 +475,14 @@ def test_unit_conflict_reloads_preferences_without_losing_expression(calculator:
         store.set(user_id=42, settings=newer)
         pin = dialog.get_by_role("button", name="Pin Kilometre", exact=True)
         pin.click()
-        reload = dialog.get_by_role("button", name="Reload preferences")
+        toast = dialog.get_by_role("article", name="Unit converter")
+        reload = toast.get_by_role("button", name="Reload preferences")
         expect(reload).to_be_visible()
         expect(pin).to_be_disabled()
         expect(dialog.locator(".row.pinned")).to_have_count(0)
         reload.click()
         expect(dialog.locator(".subtotal .value")).to_have_text("5 mi")
+        expect(toast).to_have_count(0)
         expect(amount).to_have_value("2 + 3")
         expect(dialog.locator(".results .row").first).to_contain_text("Foot")
         assert store.get(user_id=42) == newer

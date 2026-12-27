@@ -18,9 +18,8 @@
     <caption class="sr-only">Browser to endpoint HTTP measurements</caption>
     <thead
       ><tr
-        ><th>Destination</th><th>Median</th><th><abbr title="95th percentile">p95</abbr></th><th
-          >Peak</th
-        ><th>Variation</th><th>Failed</th><th>Browser delays</th></tr
+        ><th>Destination</th><th>Median</th><th><abbr data-tooltip="95th percentile">p95</abbr></th
+        ><th>Peak</th><th>Variation</th><th>Failed</th><th>Browser delays</th></tr
       ></thead
     >
     <tbody

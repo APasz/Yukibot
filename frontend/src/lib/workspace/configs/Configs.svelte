@@ -1,4 +1,6 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { api, ApiError, errorMessage } from '../../api';
@@ -43,6 +45,7 @@
 
   type Step = 'files' | 'edit' | 'review' | 'binary';
   type DialogKind = 'create' | FileAction;
+  const createForm = $props.id();
   const center = untrack(() => notificationsFor(userId));
   const preferences = untrack(() => editorPreferences(userId));
   const drafts = new SvelteMap<string, Draft>();
@@ -314,7 +317,7 @@
     <button onclick={reader.retry}>Retry file</button>
   {/if}
   {#if binary.retry}<button onclick={binary.retry}>Retry mod settings</button>{/if}
-  {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+  {#if error}<ErrorToast title="Configs" message={error} />{/if}
   {#if settingsWarning}<div class="notice warning" role="alert">
       {settingsWarning}
     </div>{/if}
@@ -449,17 +452,26 @@
 </div>
 
 {#if dialog === 'create'}
-  <Dialog title="New file" onclose={() => (dialog = undefined)}>
-    <form onsubmit={add}>
-      <label
-        >Folder<select bind:value={createRoot}
+  <Dialog title="New file" flush onclose={() => (dialog = undefined)}>
+    <form
+      class="field-grid validated-fields"
+      id={createForm}
+      onsubmit={add}
+      data-dialog-draft={!!filename}
+    >
+      <label class="field-cell"
+        ><span class="field-label">Folder</span><select bind:value={createRoot}
           >{#each writable as item (item.id)}<option value={item.id}>{item.label}</option
             >{/each}</select
         ></label
       >
-      <label
-        >{destination?.mode === 'tree' ? 'Relative path' : 'Filename'}<input
+      <label class="field-cell"
+        ><span class="field-label"
+          >{destination?.mode === 'tree' ? 'Relative path' : 'Filename'}</span
+        ><input
           bind:value={filename}
+          aria-invalid={!!pathError}
+          aria-describedby={pathError ? createForm + '-error' : undefined}
           required
           spellcheck="false"
           autocomplete="off"
@@ -468,10 +480,19 @@
             : undefined}
         /></label
       >
-      {#if pathError}<div class="notice error" role="alert">{pathError}</div>{/if}
-      <p class="muted">The file will be created when you save the draft.</p>
-      <button class="primary" disabled={!filename || !!pathError || blocked}>Start draft</button>
+      {#if pathError}<FieldError id={createForm + '-error'} message={pathError} />{/if}
+      <div class="field-cell">
+        <p class="notice">The file will be created when you save the draft.</p>
+      </div>
     </form>
+    {#snippet footerActions()}
+      <button
+        type="submit"
+        class="primary"
+        form={createForm}
+        disabled={!filename || !!pathError || blocked}>Start draft</button
+      >
+    {/snippet}
   </Dialog>
 {:else if dialog && current}
   {@const deleting = dialog === 'delete'}
@@ -486,19 +507,17 @@
       <strong>{current.file.path}</strong>?
     </p>
     {#if deleting && current.pending}<p>The unsaved draft will also be removed.</p>{/if}
-    {#snippet footer()}
-      <div class="action-group">
-        <button disabled={writing} onclick={() => (dialog = undefined)}>Cancel</button>
-        <button
-          class="danger"
-          disabled={deleting ? cannotChange : reload ? !canReload : writing}
-          onclick={() => {
-            if (deleting) void mutate('delete');
-            else if (reload) void reloadFile();
-            else discard();
-          }}>{deleting ? 'Delete' : reload ? 'Discard & reload' : 'Discard'}</button
-        >
-      </div>
+    {#snippet footerActions()}
+      <button disabled={writing} onclick={() => (dialog = undefined)}>Cancel</button>
+      <button
+        class="danger"
+        disabled={deleting ? cannotChange : reload ? !canReload : writing}
+        onclick={() => {
+          if (deleting) void mutate('delete');
+          else if (reload) void reloadFile();
+          else discard();
+        }}>{deleting ? 'Delete' : reload ? 'Discard & reload' : 'Discard'}</button
+      >
     {/snippet}
   </Dialog>
 {/if}
@@ -579,8 +598,7 @@
     padding: 12px;
   }
   form {
-    display: grid;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
   }
   @container (max-width:440px) {
     .steps button {

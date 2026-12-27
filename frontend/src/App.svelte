@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { redirectToSignIn } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
@@ -509,7 +510,7 @@
 />
 
 <AppShell identity={configuration?.identity ?? null} liveTransfers={!preview} pageTitle="Network">
-  <div class="network-page">
+  <div class="network-page page-stack">
     <div class="panel page-toolbar network-toolbar">
       <p class="muted">Track connection delays alongside game and server activity.</p>
       <div class="session-status">
@@ -529,7 +530,7 @@
         </div>{/if}
     </div>
 
-    {#if pageError}<div class="notice error" role="alert">{pageError}</div>{/if}
+    {#if pageError}<ErrorToast title="Network" message={pageError} />{/if}
 
     {#if loading}<div class="panel" role="status">Loading diagnostics…</div>
     {:else if configuration}
@@ -857,7 +858,7 @@
             {#if bandwidthProgress && bandwidthTarget && activeTab === 'speed'}
               <BandwidthActivity target={bandwidthTarget} progress={bandwidthProgress} />
             {/if}
-            {#if bandwidthError}<p class="caption bad" role="alert">{bandwidthError}</p>{/if}
+            {#if bandwidthError}<ErrorToast title="Speed test" message={bandwidthError} />{/if}
             {#if bandwidthResult}
               <BandwidthResults test={bandwidthResult} />
               <div class="actions action-group">
@@ -973,14 +974,16 @@
 
 <style>
   .network-page {
-    --panel-padding: 12px;
-    display: grid;
-    gap: var(--layout-gap);
-    min-width: 0;
-    padding-bottom: 12px;
+    gap: 0;
+  }
+  .interpretation {
+    margin-block-start: var(--layout-gap);
   }
   .network-toolbar {
     align-items: stretch;
+  }
+  .network-toolbar:has(+ :global(.tabs)) {
+    border-bottom: 0;
   }
   .session-status {
     display: flex;
@@ -1005,12 +1008,6 @@
   }
   .status-dot.recording {
     background: var(--mod-accent);
-  }
-  .flush-panel {
-    padding: 0;
-  }
-  .flush-panel > .panel-heading {
-    margin: 0;
   }
   .panel-body,
   .panel-note {

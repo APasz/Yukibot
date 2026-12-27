@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import config
 import identity
 from _security import Power_Level
+from checks.browser_layout import assert_connected, error_toast
 from checks.name_cache_check import isolated_name_cache
 from mod_web_auth import ModWebUser
 from discord_time import RoundingUnit, TimestampStyle
@@ -373,6 +374,17 @@ def test_timezone_suggestions_reuse_the_supported_catalogue(
 
 def check_regional_controls(page: Page, width: int) -> None:
     from playwright.sync_api import Route, expect
+
+    grid = page.locator(".regional-grid")
+    if width > 600:
+        assert_connected(
+            grid.get_by_label("Country", exact=True),
+            grid.locator(".timezone-control"),
+            grid.get_by_label("Time format", exact=True),
+            divider=1,
+        )
+    else:
+        assert_connected(*grid.locator(".field-cell").all(), stacked=True, divider=1)
 
     for label in ("Country", "Time format"):
         assert page.get_by_label(label, exact=True).locator("option").first.evaluate("""element => {
@@ -984,7 +996,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             )
             expect(about_link).to_be_attached()
             expect(about_link).to_have_text("")
-            expect(about_link).to_have_attribute("title", "About")
+            expect(about_link).to_have_attribute("data-tooltip", "About")
             page.get_by_role("button", name="Reset pinned actions", exact=True).click()
             expect(pin_display).to_have_attribute("aria-pressed", "false")
             page.get_by_role("button", name="Save changes", exact=True).click()
@@ -998,24 +1010,24 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("Australia/Melbourne")
             page.get_by_label("Timezone", exact=True).fill("Not/A/Timezone")
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("timezone")
+            expect(error_toast(page)).to_contain_text("timezone")
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("Not/A/Timezone")
             page.get_by_role("button", name="Discard changes", exact=True).click()
             page.get_by_label("Country", exact=True).select_option("JP")
             page.route("**/api/user-settings", lambda route: route.fulfill(status=503), times=1)
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("503")
+            expect(error_toast(page)).to_contain_text("503")
             expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
             store.set(
                 user_id=42,
                 settings=store.get(user_id=42).model_copy(update={"country": config.Country.FRANCE}),
             )
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
+            expect(error_toast(page)).to_contain_text("changed elsewhere")
             expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
             page.get_by_role("button", name="Reset appearance", exact=True).click()
             expect(page_size).to_have_value("32")
-            expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
+            expect(error_toast(page)).to_contain_text("changed elsewhere")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             page.get_by_label("Accent colour", exact=True).fill("#22C55E")
             page.get_by_label("Accent colour", exact=True).fill("invalid")
@@ -1027,11 +1039,11 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_label("Country", exact=True).select_option("JP")
             page.route("**/api/user-settings", lambda route: route.fulfill(status=401), times=1)
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("Your draft is kept")
+            expect(error_toast(page)).to_contain_text("Your draft is kept")
             expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
             page.get_by_role("button", name="Reset regional", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("Your draft is kept")
-            expect(page.get_by_role("link", name="Sign in ↗")).to_have_attribute("target", "_blank")
+            expect(error_toast(page)).to_contain_text("Your draft is kept")
+            expect(page.get_by_role("link", name="Sign in", exact=True)).to_have_attribute("target", "_blank")
             page.get_by_role("button", name="Discard changes", exact=True).click()
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 Path(directory).mkdir(parents=True, exist_ok=True)

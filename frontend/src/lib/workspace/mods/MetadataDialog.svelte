@@ -206,15 +206,7 @@
 
 <svelte:document onvisibilitychange={() => (visible = !document.hidden)} />
 
-<Dialog
-  title="Launcher metadata"
-  {busy}
-  {onclose}
-  expandable
-  flush
-  closeOnBackdrop
-  reserveNotifications
->
+<Dialog title="Launcher metadata" {busy} {onclose} expandable flush reserveNotifications>
   {#if readFailed}
     <p>Status unavailable. Recheck the job before starting another scan.</p>
     {#if statusNotice.fallback}<button onclick={statusNotice.fallback}>Retry job status</button
@@ -287,24 +279,22 @@
     {/key}
   {/if}
 
-  {#snippet footer()}
+  {#snippet footerActions()}
     {#if !reviewing}
-      <div class="action-group">
-        <button disabled={busy} onclick={onclose}>Close</button>
-        {#if job && running}
-          {@const current = job}
-          <button
-            class="danger"
-            disabled={busy || readFailed || current.state !== 'running'}
-            onclick={() => cancel(current.job_id)}
-            >Cancel {current.kind === 'apply' ? 'update' : 'scan'}</button
-          >
-        {:else}
-          <button class="primary" disabled={blocked || busy || job === undefined} onclick={discover}
-            ><Icon name="search" />{scanLabel}</button
-          >
-        {/if}
-      </div>
+      <button disabled={busy} onclick={onclose}>Close</button>
+      {#if job && running}
+        {@const current = job}
+        <button
+          class="danger"
+          disabled={busy || readFailed || current.state !== 'running'}
+          onclick={() => cancel(current.job_id)}
+          >Cancel {current.kind === 'apply' ? 'update' : 'scan'}</button
+        >
+      {:else}
+        <button class="primary" disabled={blocked || busy || job === undefined} onclick={discover}
+          ><Icon name="search" />{scanLabel}</button
+        >
+      {/if}
     {/if}
   {/snippet}
 </Dialog>
@@ -340,10 +330,5 @@
     gap: 8px;
     align-items: center;
     color: var(--mod-text);
-  }
-  .action-group {
-    flex-wrap: nowrap;
-    flex-shrink: 0;
-    border-width: 1px 0 0;
   }
 </style>

@@ -82,19 +82,12 @@
   }}
 />
 
-<Dialog
-  title="Notification history"
-  layout="drawer"
-  closeOnBackdrop
-  onclose={() => center.closeHistory()}
->
+<Dialog title="Notification history" layout="drawer" onclose={() => center.closeHistory()}>
   {#snippet headerActions()}
     {#if $center.has_archived || $center.storage_error || hasActive}
       <details class="history-options" bind:this={options}>
-        <summary data-menu-side="south" aria-label="History options" title="History options"
-          ><Icon name="more" /></summary
-        >
-        <div class="options-list">
+        <summary data-menu-side="south" aria-label="History options"><Icon name="more" /></summary>
+        <div class="options-list action-menu">
           {#if $center.has_archived || $center.storage_error}<button
               type="button"
               onclick={() => bulkAction('clear')}>Clear past notifications</button
@@ -150,7 +143,8 @@
     align-items: center;
     justify-content: center;
     width: 44px;
-    height: 44px;
+    height: 100%;
+    min-height: 44px;
     padding: 0;
     color: var(--mod-muted);
     cursor: pointer;
@@ -166,20 +160,6 @@
     top: 100%;
     width: max-content;
     max-width: 240px;
-    padding: 4px;
-    background: var(--mod-card-2);
-    border: 1px solid var(--mod-border-hot);
-    box-shadow: 0 8px 24px #0006;
-  }
-  .options-list button {
-    display: block;
-    width: 100%;
-    min-height: 44px;
-    padding: 8px 12px;
-    border: 0;
-    background: transparent;
-    text-align: start;
-    font-size: 0.75rem;
   }
   .history-list {
     outline: none;

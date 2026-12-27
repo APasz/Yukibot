@@ -1,6 +1,8 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { api, type ValidationIssue } from '../api';
   import { resource } from '../resource.svelte';
+  import { tooltipText } from '../tooltips';
   import {
     metrics,
     path,
@@ -137,7 +139,7 @@
       >
     </div>
   </div>
-  {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+  {#if error}<ErrorToast title="Monitoring" message={error} />{/if}
   {#if draft && saved}
     {@const edit = draft}
     <fieldset disabled={!online || saving || editor.loading}>
@@ -209,7 +211,7 @@
             <SelectionLabel text="Enable app installs" />
           </label>
           {#if scopes.error}<div class="field-error" id="scope-error" role="alert">
-              {scopes.error}
+              {tooltipText(scopes.error)}
             </div>{/if}
           <div class="field-grid">
             {#each Object.entries(choices) as [scope, label]}

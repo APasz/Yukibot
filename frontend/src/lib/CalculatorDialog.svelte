@@ -36,6 +36,8 @@
   import Dialog from './Dialog.svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import { errorMessage, sessionExpired } from './api';
+  import ErrorToast from './notifications/ErrorToast.svelte';
+  import type { Retry } from './notifications/retry.svelte';
   import { signInHref } from './signin';
 
   let {
@@ -56,18 +58,11 @@
     onclose: () => void;
     busy?: boolean;
     failure?: unknown;
-    retry: () => void;
+    retry: Retry;
     retryLabel?: string;
     status?: Snippet;
     children: Snippet;
   } = $props();
-
-  let retryButton = $state<HTMLButtonElement>();
-  $effect(() => {
-    if (!retryButton || busy) return;
-    if (document.activeElement === document.body) retryButton.focus();
-    retryButton.closest('.notice')?.scrollIntoView({ block: 'nearest' });
-  });
 </script>
 
 <Dialog
@@ -75,8 +70,8 @@
   {busy}
   expandable
   flush
+  reserveNotifications
   outsideScrollbar
-  closeOnBackdrop
   {onclose}
   --dialog-title-basis={status ? '0px' : undefined}
 >
@@ -89,17 +84,20 @@
       <Icon name="undo" /><span class="reset-label">Reset</span>
     </button>
   {/snippet}
-  {#if failure}
-    <div class="notice error" role="alert">
-      <span>{errorMessage(failure)}</span>
-      {#if sessionExpired(failure)}
-        <a href={signInHref(location.pathname + location.search)} target="_blank" rel="noopener"
-          >Sign in</a
-        >
-      {/if}
-      <button bind:this={retryButton} disabled={busy} onclick={retry}>{retryLabel}</button>
-    </div>
-  {/if}
+  {#snippet footerActions()}
+    {#if failure}
+      <ErrorToast
+        {title}
+        message={errorMessage(failure)}
+        {retry}
+        {retryLabel}
+        {busy}
+        signIn={sessionExpired(failure)
+          ? signInHref(location.pathname + location.search)
+          : undefined}
+      />
+    {/if}
+  {/snippet}
   {@render children()}
 </Dialog>
 
@@ -114,16 +112,6 @@
   .utility-icon :global(svg) {
     width: 20px;
     height: 20px;
-  }
-  .notice {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    align-items: center;
-    padding: 12px;
-  }
-  .notice span {
-    flex: 1 1 14rem;
   }
   @media (max-width: 405px) {
     .reset-label,

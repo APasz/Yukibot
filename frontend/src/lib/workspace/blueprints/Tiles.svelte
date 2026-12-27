@@ -66,7 +66,7 @@
 
 <style>
   section {
-    scroll-margin-top: var(--library-top);
+    scroll-margin-top: var(--panel-scroll-margin);
     border: 1px solid var(--mod-border);
     container: collection / inline-size;
     min-width: 0;
@@ -87,7 +87,7 @@
     text-align: left;
     padding: 0;
     white-space: normal;
-    scroll-margin-top: var(--library-top);
+    scroll-margin-top: var(--panel-scroll-margin);
   }
   .tile:last-child:nth-child(odd) {
     grid-column: 1 / -1;

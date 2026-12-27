@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from checks.browser_layout import error_toast
 from checks.app_installer_frontend_check import RECIPE, STATUS
 from apps._install_types import AppInstallProfile
 from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults
@@ -255,7 +256,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             page.get_by_role("button", name="Back", exact=True).click()
             page.get_by_label("Server listing").select_option("public")
             page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("Factorio username is required")
+            expect(error_toast(page, "App Installer")).to_contain_text("Factorio username is required")
             page.get_by_label("Factorio username", exact=True).fill("factory")
             page.get_by_label("Factorio token", exact=True).fill("secret-token")
             page.get_by_label("Authentication", exact=True).select_option("factorio_password")
@@ -297,12 +298,12 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             expect(page.get_by_label("Factorio username", exact=True)).to_have_count(0)
             expect(page.get_by_label("Factorio token", exact=True)).to_have_count(0)
             page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("Choose a Factorio instance")
+            expect(error_toast(page, "App Installer")).to_contain_text("Choose a Factorio instance")
             source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
             expect(page.get_by_label("Authentication", exact=True)).to_have_value("factorio_token")
             page.get_by_label("Authentication", exact=True).select_option("factorio_password")
             expect(page.get_by_text("Node: Nova · Username: factory", exact=True)).to_be_visible()
-            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(error_toast(page, "App Installer")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             page.screenshot(path=str(screenshot_directory / f"factorio-copy-{width}.png"), full_page=True)
             page.get_by_role("button", name="Next", exact=True).click()
@@ -323,13 +324,13 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             deferred_sources[0].fulfill(status=401, json={"detail": "Stale authentication error"})
             page.get_by_role("button", name="Next", exact=True).click()
             expect(source_select).to_be_enabled()
-            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(error_toast(page, "App Installer")).to_have_count(0)
             defer_sources = False
             sources_failed = True
             page.get_by_role("button", name="Refresh instances", exact=True).click()
             toast = page.get_by_role("region", name="Notifications").get_by_role("article", name="Authentication sources unavailable")
             expect(toast).to_be_visible()
-            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(error_toast(page, "App Installer")).to_have_count(0)
             sources_failed = False
             next_step = page.get_by_role("button", name="Next", exact=True)
             next_step.evaluate("element => element.scrollIntoView({block: 'center'})")
@@ -339,7 +340,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             expect(source_select).to_be_visible()
             source_available = False
             page.get_by_role("button", name="Refresh instances", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("no longer available")
+            expect(error_toast(page, "App Installer")).to_contain_text("no longer available")
             expect(source_select).to_have_value("")
             source_available = True
             page.get_by_role("button", name="Refresh instances", exact=True).click()
@@ -348,7 +349,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             page.get_by_role("button", name="Next", exact=True).click()
             page.get_by_role("button", name="Review install", exact=True).click()
             page.get_by_role("button", name="Install", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("Source server settings read access denied")
+            expect(error_toast(page, "App Installer")).to_contain_text("Source server settings read access denied")
             page.get_by_role("button", name="Back", exact=True).click()
             page.get_by_role("button", name="Back", exact=True).click()
             page.get_by_label("Authentication source", exact=True).select_option("manual")
@@ -457,7 +458,7 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             expect(page.get_by_label("Release branch")).to_have_value("public")
             page.get_by_role("button", name="Next", exact=True).click()
             page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("GSLT is required")
+            expect(error_toast(page, "App Installer")).to_contain_text("GSLT is required")
             page.get_by_label("GSLT", exact=True).fill("write-only-secret")
             _check_secret_visibility(page, "GSLT", "write-only-secret")
             page.get_by_role("button", name="Next", exact=True).click()
@@ -542,7 +543,9 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             status_failure = False
             toast.get_by_role("button", name="Retry", exact=True).click()
             expect(toast).to_have_count(0)
-            page.get_by_role("button", name="Cancel install").click()
+            # The button changes immediately, before the node acknowledges cancellation.
+            with page.expect_response("**/jobs/job-1/cancel"):
+                page.get_by_role("button", name="Cancel install").click()
             expect(
                 page.get_by_role("button", name="Cancellation requested…")
             ).to_be_disabled()
@@ -971,7 +974,7 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
                     assert parse_qs(urlsplit(page.url).query)['next_path'] == [return_path]
                     assert availability_reads == 0
                     return
-                error_notice = page.get_by_role('alert') if outcome == 403 else page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+                error_notice = error_toast(page)
                 expect(error_notice).to_contain_text(f"Monitor error {outcome}")
                 if outcome == 502:
                     page.clock.run_for(2999)

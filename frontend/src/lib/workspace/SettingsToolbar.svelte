@@ -63,7 +63,7 @@
     background: var(--mod-card);
   }
   .toolbar :global(:is(select, input, button)) {
-    scroll-margin-block: calc(var(--pinned) + 64px) 100px;
+    scroll-margin-block: var(--panel-scroll-margin) 100px;
     width: 0;
     min-width: 0;
     background: var(--mod-card);

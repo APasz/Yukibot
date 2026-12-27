@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { onDestroy } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api, errorMessage, readSignal, validatedData } from '../api';
@@ -65,9 +66,11 @@
       </button>
     </div>
     {#if receipt && receipt.input === body}
-      <div class="notice" class:error={receipt.failed} role={receipt.failed ? 'alert' : 'status'}>
-        {receipt.message}
-      </div>
+      {#if receipt.failed}
+        <ErrorToast title="Backup quote" message={receipt.message} />
+      {:else}
+        <div class="notice" role="status">{receipt.message}</div>
+      {/if}
     {/if}
   </section>
 {/if}

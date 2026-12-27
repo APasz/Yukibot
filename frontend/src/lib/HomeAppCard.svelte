@@ -17,10 +17,9 @@
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import { capabilityGroups, shortcutHref, type HomeApp, type HomeCapability } from './home';
-  import { tabIcons } from './workspace/model';
+  import { sectionInfo } from './workspace/model';
 
-  let { app, stale, aboveOnTouch }: { app: HomeApp; stale: boolean; aboveOnTouch: boolean } =
-    $props();
+  let { app, stale }: { app: HomeApp; stale: boolean } = $props();
   const groups = $derived(capabilityGroups(app.capabilities));
   const status = $derived(stale ? `Last known · ${app.state_label}` : app.state_label);
 
@@ -37,14 +36,15 @@
   {#if items.length}
     <nav class={`home-${kind}`} aria-label={`${app.title} ${kind}`}>
       {#each items as capability (capability.id)}
+        {@const section = sectionInfo[capability.id]}
         <a
           href={capability.href}
           onclick={(event) => navigate(event, capability)}
-          title={capability.popout_href
-            ? `Shift-click opens the ${capability.label.toLowerCase()} popout.`
-            : undefined}
+          data-tooltip={capability.popout_href
+            ? section.tooltip + '\nShift-click to open only this panel.'
+            : section.tooltip}
         >
-          <Icon name={tabIcons[capability.id]} />{capability.label}
+          <Icon name={section.icon} />{capability.label}
         </a>
       {/each}
     </nav>
@@ -70,12 +70,11 @@
         href={app.href}
         label={`${app.title} · ${status}`}
         tooltip={status}
-        {aboveOnTouch}
       >
         <Icon name={stateIcons[app.state]} />
       </TooltipControl>
       <div class="home-app-heading">
-        <h3><a href={app.href} title={app.scope_label ?? undefined}>{app.title}</a></h3>
+        <h3><a href={app.href} data-tooltip={app.scope_label ?? undefined}>{app.title}</a></h3>
         <div class="home-app-meta">
           {#if app.player_label != null}
             {@const playerLabel = `${stale ? 'Last-known players' : 'Players'}: ${app.player_label}`}
@@ -84,7 +83,6 @@
               href={app.href}
               label={`${app.title} · ${playerLabel}`}
               tooltip={app.players.join(', ') || playerLabel}
-              {aboveOnTouch}
             >
               <Icon name="players" />{app.player_label}
             </TooltipControl>

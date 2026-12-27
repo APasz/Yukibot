@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
+  import { installTooltips } from './tooltips';
   import { SvelteMap } from 'svelte/reactivity';
   import type { Deployment, Identity } from './types';
   import type { SettingsSaved } from './user-settings';
@@ -8,7 +9,11 @@
   import TooltipControl from './TooltipControl.svelte';
   import NotificationHost from './notifications/NotificationHost.svelte';
   import { watchTransfers } from './transfers';
-  import { notificationsFor, provideNotificationBar } from './notifications/runtime';
+  import {
+    notificationsFor,
+    provideNotificationBar,
+    provideNotificationCenter,
+  } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
 
   type Utility = Identity['utilities'][number];
@@ -23,8 +28,6 @@
   let shortcuts = $state<HTMLDivElement>();
   let utilities = $state<HTMLDetailsElement>();
   let activeDialog = $state.raw<Utility>();
-  let buildInfo = $state<HTMLDivElement>();
-  let buildInfoVisible = $state(false);
   let notificationBottomInset = $state(0);
   const actionBars = new SvelteMap<HTMLDialogElement | null, HTMLElement>();
   provideNotificationBar((bar) => {
@@ -35,7 +38,6 @@
     };
   });
   const shellId = $props.id();
-  const buildTooltipId = `${shellId}-build`;
   const pageTitleId = `${shellId}-page-title`;
   let {
     identity,
@@ -44,7 +46,6 @@
     currentPage = '/mod-web/network',
     signInHref,
     showHeader = true,
-    connectHeader = false,
     pageTitle,
     notificationCenter,
     notificationContent,
@@ -58,7 +59,6 @@
     currentPage?: string;
     signInHref?: string;
     showHeader?: boolean;
-    connectHeader?: boolean;
     pageTitle?: string;
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
@@ -70,6 +70,7 @@
   let avatarUri = $derived(identity?.avatar_uri);
   const accountId = $derived(identity?.user_id ?? null);
   const center = $derived(notificationCenter ?? notificationsFor(accountId));
+  provideNotificationCenter(() => center);
   $effect(() => {
     if (liveTransfers && accountId && center.ownerId === accountId) return watchTransfers(center);
   });
@@ -182,28 +183,14 @@
     history.replaceState(history.state, '', url);
   });
 
-  function showBuildInfo(): void {
-    buildInfoVisible = true;
-  }
-
-  function hideBuildInfo(): void {
-    buildInfoVisible = false;
-  }
-
-  function leaveBuildInfo(event: PointerEvent): void {
-    if (event.pointerType !== 'touch' && !buildInfo?.contains(document.activeElement))
-      hideBuildInfo();
-  }
-
-  function blurBuildInfo(): void {
-    if (!buildInfo?.matches(':hover')) hideBuildInfo();
-  }
+  onMount(() =>
+    installTooltips(`${shellId}-tooltip`, () => identity?.tooltip_above_on_touch_device ?? true),
+  );
 </script>
 
 <svelte:window
   onkeydown={(event) => {
     if (event.key !== 'Escape') return;
-    hideBuildInfo();
     if (utilities?.open) {
       closeMenu();
       utilities.querySelector('summary')?.focus();
@@ -212,7 +199,6 @@
   onpointerdown={(event) => {
     const path = event.composedPath();
     if (!utilities || !path.includes(utilities)) closeMenu();
-    if (!buildInfo || !path.includes(buildInfo)) hideBuildInfo();
   }}
 />
 
@@ -227,7 +213,7 @@
     rel={utility.new_tab ? 'noopener' : undefined}
     aria-current={utility.href === currentPage ? 'page' : undefined}
     aria-label={iconOnly ? utility.label : undefined}
-    title={iconOnly ? utility.label : utility.new_tab ? 'Opens in a new tab' : undefined}
+    data-tooltip={iconOnly ? utility.label : utility.new_tab ? 'Opens in a new tab' : undefined}
   >
     {#if utility.icon}<Icon name={utility.icon} />{/if}
     {#if !iconOnly}{utility.label}{/if}
@@ -238,7 +224,6 @@
 <div
   class="app-shell"
   class:header-only={!children}
-  class:connected={showHeader && connectHeader}
   style:padding-bottom={notificationBar ? undefined : `${notificationBottomInset}px`}
   style:--notification-clearance={notificationBar && notificationBottomInset
     ? `calc(${notificationBottomInset}px + var(--notification-inset))`
@@ -267,7 +252,6 @@
             tooltip={alias && alias !== discord
               ? `Discord · ${discord}\nAlias · ${alias}`
               : discord}
-            aboveOnTouch={identity.tooltip_above_on_touch_device}
           >
             {#if avatarUri}
               <img
@@ -291,7 +275,6 @@
         <button
           class="icon-button header-control"
           aria-label="Notification history"
-          title="Notification history"
           onclick={() => center.openHistory()}><Icon name="history" /></button
         >
         {#if identity?.pinned_utilities?.length}
@@ -306,8 +289,7 @@
             <summary
               class="icon-button header-control"
               data-menu-side="south"
-              aria-label="Utilities"
-              title="Utilities"><Icon name="menu" /></summary
+              aria-label="Utilities"><Icon name="menu" /></summary
             >
             <div class="utility-menu-items">
               <span class="eyebrow">Utilities</span>
@@ -332,31 +314,20 @@
   {#if deployment}
     {@const shortRevision = deployment.revision.slice(0, 7)}
     <footer class="build-footer" aria-label="Deployment">
-      <div
-        class="build-info"
-        bind:this={buildInfo}
-        role="group"
-        aria-label="Build information"
-        onpointerenter={showBuildInfo}
-        onpointerleave={leaveBuildInfo}
-      >
-        <button
-          class="build-chip"
-          type="button"
-          aria-label={`Build ${shortRevision}`}
-          aria-describedby={buildTooltipId}
-          onfocus={showBuildInfo}
-          onblur={blurBuildInfo}
-          onclick={showBuildInfo}><code>{shortRevision}</code></button
-        >
-        <div class="build-tooltip" id={buildTooltipId} role="tooltip" hidden={!buildInfoVisible}>
-          <code>{deployment.revision}</code>
-          {#if deployment.version}<span>{deployment.version}</span>{/if}
-          {#if deployedAt}<span
-              >Deployed <time datetime={deployment.deployed_at ?? undefined}>{deployedAt}</time
-              ></span
-            >{/if}
-        </div>
+      <div class="build-info" role="group" aria-label="Build information">
+        <TooltipControl class="build-chip" label={`Build ${shortRevision}`}>
+          <code>{shortRevision}</code>
+          {#snippet tooltip()}
+            <span class="build-details">
+              <code>{deployment.revision}</code>
+              {#if deployment.version}<span>{deployment.version}</span>{/if}
+              {#if deployedAt}<span
+                  >Deployed <time datetime={deployment.deployed_at ?? undefined}>{deployedAt}</time
+                  ></span
+                >{/if}
+            </span>
+          {/snippet}
+        </TooltipControl>
       </div>
     </footer>
   {/if}
@@ -379,12 +350,6 @@
   />{/key}
 
 <style>
-  .connected > .site-header {
-    border-bottom: 0;
-  }
-  .connected > main {
-    padding-block-start: 0;
-  }
   .app-shell {
     display: flex;
     flex-direction: column;
@@ -403,7 +368,10 @@
   .build-info {
     max-width: 100%;
   }
-  .build-chip {
+  .build-info :global(.tooltip) {
+    pointer-events: auto;
+  }
+  .build-info :global(.build-chip) {
     min-height: 26px;
     padding: 2px 8px;
     border-color: var(--mod-border);
@@ -412,31 +380,13 @@
     font-size: 0.7rem;
     font-weight: 400;
   }
-  .build-tooltip {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    right: 0;
-    z-index: 10;
+  .build-details {
     display: grid;
-    gap: 6px;
-    width: max-content;
-    max-width: min(420px, 100%);
-    padding: 12px;
-    border: 1px solid var(--mod-border-hot);
-    background: var(--mod-card);
+    gap: 4px;
     color: var(--mod-muted);
-    font-size: 0.75rem;
   }
-  .build-tooltip code {
+  .build-details code {
     color: var(--mod-text);
-  }
-  .build-tooltip::after {
-    content: '';
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    height: 8px;
   }
   .sign-in-link {
     display: inline-flex;

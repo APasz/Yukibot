@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import ErrorToast from './lib/notifications/ErrorToast.svelte';
+  import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import AliasField from './lib/AliasField.svelte';
   import AppShell from './lib/AppShell.svelte';
@@ -27,11 +28,12 @@
   let loading = $state(!preview);
   let saving = $state(false);
   let redirecting = false;
-  let notice = $state<AliasNotice | null>(preview?.notice ?? null);
+  let notice = $state<AliasNotice | null>(
+    preview?.draft.syncPending ? null : (preview?.notice ?? null),
+  );
   let manualId = $state('');
   let manualName = $state('');
   let manualPanel = $state<HTMLDetailsElement>();
-  let noticeElement = $state<HTMLDivElement>();
   let saveBarHeight = $state(0);
   let actionBar = $state<HTMLElement>();
   let syncUserId: string | null = null;
@@ -109,7 +111,6 @@
       return;
     }
     notice = { tone: 'error', text: errorMessage(error) };
-    void tick().then(() => noticeElement?.focus());
   }
 
   function updateUserUrl(userId: string): void {
@@ -234,9 +235,6 @@
 
   onMount(() => {
     if (preview?.notification) notifications.notify(preview.notification);
-    if (preview?.draft.syncPending && preview.notice) {
-      notice = null;
-    }
     if (!preview) void initialize();
   });
 
@@ -376,7 +374,7 @@
   pageTitle="Identity & Aliases"
   liveTransfers={!preview}
 >
-  <div class="aliases-page">
+  <div class="aliases-page page-stack">
     {#if configuration?.can_manage_users && draft}
       <section class="panel alias-management" aria-label="User management">
         <label class="field-cell alias-user-select"
@@ -444,19 +442,13 @@
       </section>
     {/if}
 
-    {#snippet draftNotice()}
-      {#if notice}
-        <div
-          class={`notice alias-feedback save-bar-feedback ${notice.tone}`}
-          bind:this={noticeElement}
-          tabindex="-1"
-          role={notice.tone === 'error' ? 'alert' : 'status'}
-        >
-          <Icon name="alert" /><span>{notice.text}</span>
-        </div>
-      {/if}
-    {/snippet}
-    {#if !configuration || !draft}{@render draftNotice()}{/if}
+    {#if notice}
+      <ErrorToast
+        title="Identity &amp; Aliases"
+        message={notice.text}
+        tone={notice.tone === 'warning' ? 'warning' : 'negative'}
+      />
+    {/if}
     {#if loading && !draft}<div class="panel alias-loading" role="status">
         Loading profile…
       </div>{/if}
@@ -473,7 +465,7 @@
       >
         <fieldset disabled={saving || loading}>
           <div class="alias-layout">
-            <section class="panel panel-stack alias-section" aria-label="Names">
+            <section class="panel panel-stack flush-panel alias-section" aria-label="Names">
               <div class="panel-heading"><h2>Names</h2></div>
               <div class="field-grid alias-name-fields">
                 <AliasField
@@ -523,7 +515,7 @@
               </div>
             </section>
             <section
-              class="panel panel-stack alias-section alias-apps"
+              class="panel panel-stack flush-panel alias-section alias-apps"
               aria-labelledby="apps-heading"
             >
               <div class="panel-heading"><h2 id="apps-heading">App aliases</h2></div>
@@ -542,7 +534,10 @@
               </div>
               {#if !configuration.scopes.length}<p class="alias-empty">No apps available.</p>{/if}
             </section>
-            <section class="panel panel-stack alias-section" aria-labelledby="accounts-heading">
+            <section
+              class="panel panel-stack flush-panel alias-section"
+              aria-labelledby="accounts-heading"
+            >
               <div class="panel-heading"><h2 id="accounts-heading">Linked accounts</h2></div>
               <div class="field-grid">
                 {#each linkedAccounts as account}<AliasField
@@ -578,14 +573,13 @@
                         : 'All changes saved'}</span
             >
           </div>
-          {@render draftNotice()}
           <div class="alias-save-actions save-bar-actions action-group">
             <button
               type="button"
               disabled={saving || loading || (!dirty && !draft.conflicted)}
               onclick={discard}
               ><Icon name={draft.conflicted ? 'folder' : 'undo'} />{draft.conflicted
-                ? 'Load saved profile'
+                ? 'Reload profile'
                 : 'Discard changes'}</button
             >
             <button
@@ -602,13 +596,6 @@
 </AppShell>
 
 <style>
-  .aliases-page {
-    --panel-padding: 12px;
-    display: grid;
-    gap: var(--layout-gap);
-    min-width: 0;
-    padding-bottom: 12px;
-  }
   .alias-management {
     display: flex;
     align-items: stretch;
@@ -688,13 +675,6 @@
     align-items: start;
     gap: var(--layout-gap);
   }
-  .alias-section {
-    gap: 0;
-    padding: 0;
-  }
-  .alias-section .panel-heading {
-    margin: 0;
-  }
   .alias-apps {
     grid-column: 2;
     grid-row: span 2;
@@ -752,22 +732,6 @@
   .alias-save-status {
     font-size: 0.75rem;
     color: var(--mod-muted);
-  }
-  .alias-feedback {
-    display: flex;
-    align-items: start;
-    gap: 8px;
-    min-width: 0;
-  }
-  .alias-feedback :global(.icon) {
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    margin-top: 2px;
-  }
-  .save-bar .alias-feedback {
-    max-height: min(10rem, 25dvh);
-    overflow-y: auto;
   }
   .alias-status-dot {
     width: 6px;

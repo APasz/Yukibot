@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { dismissOnBackdrop } from './dialog';
   import Icon from './Icon.svelte';
 
   let { title, tools, children }: { title: string; tools?: Snippet; children: Snippet } = $props();
@@ -37,9 +38,6 @@
           aria-label={expanded
             ? `Close expanded ${title.toLowerCase()}`
             : `Expand ${title.toLowerCase()}`}
-          title={expanded
-            ? `Close expanded ${title.toLowerCase()}`
-            : `Expand ${title.toLowerCase()}`}
           onclick={() => (expanded ? dialog.close() : expand())}
         >
           <Icon name={expanded ? 'close' : 'expand'} />
@@ -49,4 +47,10 @@
     {@render children()}
   </div>
 </section>
-<dialog class="panel expanded-panel" bind:this={dialog} onclose={close} aria-label={title}></dialog>
+<dialog
+  class="panel expanded-panel"
+  bind:this={dialog}
+  {@attach dismissOnBackdrop}
+  onclose={close}
+  aria-label={title}
+></dialog>

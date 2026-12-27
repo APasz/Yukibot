@@ -788,7 +788,7 @@ class CMD_TimeFormat(
                 return
             defaults = profile.timestamp
         try:
-            style = TimestampStyle(self.output) if self.output is not None else defaults.style
+            style = TimestampStyle(self.output) if self.output is not None else defaults.default_style
             rounding = RoundingUnit(self.rounding) if self.rounding is not None else defaults.rounding_unit
             target = calculate_time(
                 self.time, mode="auto", timezone_name=self.zone if self.zone is not None else defaults.timezone_name,

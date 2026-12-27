@@ -110,13 +110,13 @@
         {#if !matches(id, branch.label)}<small class="branch-id">{id}</small>{/if}
         <span class="metadata">
           {#if branch.password_required}
-            <span title={branch.password_saved ? 'Saved password' : 'Password required'}
+            <span data-tooltip={branch.password_saved ? 'Saved password' : 'Password required'}
               ><Icon name="lock" /><span class="optional"
                 >{branch.password_saved ? 'Saved password' : 'Password'}</span
               ></span
             >
           {:else if branch.confirm_downgrade}
-            <span class="warning" title="Possible downgrade"
+            <span class="warning" data-tooltip="Possible downgrade"
               ><Icon name="alert" /><span class="optional">Downgrade</span></span
             >
           {:else if available != null && available === installed && matches(id, info.installed_branch_id)}

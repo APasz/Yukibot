@@ -63,7 +63,7 @@
 
 {#if preview}
   {@const staged = preview}
-  <p>
+  <p data-dialog-draft="true">
     Review components before {new Date(staged.expires_at).toLocaleTimeString()}. New mods and
     version changes are preselected. Installing replaces the selected existing mods.
   </p>
@@ -102,7 +102,9 @@
   </div>
 {:else if catalogue.upload_limits}
   {@const limits = catalogue.upload_limits}
-  <label>Mod files<input type="file" multiple bind:files /></label>
+  <label data-dialog-draft={!!files?.length}
+    >Mod files<input type="file" multiple bind:files /></label
+  >
   {#if catalogue.capabilities.supports_client_only}
     <label
       >Install for

@@ -75,6 +75,8 @@ Commands guard duplicate invocations, pause expiry while running, and expose err
 
 `retryNotices(() => center, 'page-name')` owns persistent, dismissible Retry toasts and their command registrations for a Svelte page. Call `show(key, message, retry)` on failure and `clear(key)` only after recovery or a change of context. Repeated failures update the same entry, including after dismissal, so background polling does not replay a dismissed error even when its history is cleared. Clearing it permits a fresh notice and command for the next failure; earlier history cannot invoke the later recovery action. Page destruction dismisses its notices and unregisters its actions. Retry callbacks can handle errors themselves; recovery controls dismiss explicitly rather than assuming a resolved promise succeeded.
 
+Inside AppShell, mount [ErrorToast](./ErrorToast.svelte) while a request error applies. Removing it dismisses the toast. Supply a retry callback to keep recovery available after dismissal. Long errors open under **Details**. Use [FieldError](../FieldError.svelte) with `aria-invalid` and `aria-describedby` for input errors. Reserve inline notices for unavailable content or decisions that need context.
+
 ## Recovery
 
 Use `provideRecovery(() => identity?.user_id ?? null)` once during page setup. Descendants call `useRecovery()` to join the same notification. It lists affected views, keeps diagnostics under **Details** and clears when the last failure resolves. Repeated connection attempts respect dismissal. A newly failed load can reopen the notification because it needs manual intervention.

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { tooltipText } from '../tooltips';
 
   type Attributes = {
     id: string;
@@ -35,6 +36,6 @@
     'aria-describedby': error ? id + '-error' : undefined,
   })}
   {#if error}
-    <span class="field-error" role="alert" id={id + '-error'}>{error}</span>
+    <span class="field-error" role="alert" id={id + '-error'}>{tooltipText(error)}</span>
   {/if}
 </div>

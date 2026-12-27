@@ -8,20 +8,20 @@ export type Section = Schemas['WorkspaceSection'];
 export type WorkspaceSnapshot = Schemas['WorkspaceSnapshot'];
 export type Action = Schemas['WorkspaceAction'];
 
-export const tabIcons = {
-  mods: 'package',
-  map: 'map',
-  sandbox: 'gamepad',
-  recipes: 'crafting',
-  names: 'tag',
-  settings: 'settings',
-  generation: 'globe',
-  saves: 'save',
-  blueprints: 'layout',
-  configs: 'document',
-  console: 'terminal',
-  chat: 'chat',
-} as const satisfies Record<Section, IconName>;
+export const sectionInfo = {
+  mods: { icon: 'package', tooltip: 'View installed mods.' },
+  map: { icon: 'map', tooltip: 'View the world map and markers.' },
+  sandbox: { icon: 'gamepad', tooltip: 'Compare sandbox settings with the game defaults.' },
+  recipes: { icon: 'crafting', tooltip: 'View crafting recipes and ingredients.' },
+  names: { icon: 'tag', tooltip: 'View the name lists for this game.' },
+  settings: { icon: 'settings', tooltip: 'View game settings and saved values.' },
+  generation: { icon: 'globe', tooltip: 'View settings for new worlds.' },
+  saves: { icon: 'save', tooltip: 'View saved worlds and backups.' },
+  blueprints: { icon: 'layout', tooltip: 'Browse shared blueprints.' },
+  configs: { icon: 'document', tooltip: 'Browse configuration files.' },
+  console: { icon: 'terminal', tooltip: 'View live server output.' },
+  chat: { icon: 'chat', tooltip: 'View messages from linked chats.' },
+} as const satisfies Record<Section, { icon: IconName; tooltip: string }>;
 
 const activityIcons: Readonly<Record<string, IconName>> = {
   players: 'players',

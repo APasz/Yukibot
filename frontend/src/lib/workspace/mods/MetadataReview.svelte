@@ -86,7 +86,10 @@
     </select>
   </div>
   {#if exact.length}
-    <div class="bar selection">
+    <div
+      class="bar selection"
+      data-dialog-draft={!expired && (excluded.size > 0 || changes.size > 0)}
+    >
       <label>
         <input
           type="checkbox"

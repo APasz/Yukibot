@@ -19,7 +19,7 @@
   import InstanceInfo from './lib/workspace/InstanceInfo.svelte';
   import Hero from './lib/workspace/Hero.svelte';
   import {
-    tabIcons,
+    sectionInfo,
     type Action,
     type Configuration,
     type Section,
@@ -70,7 +70,8 @@
     console: consolePanel,
     chat: chatPanel,
   };
-  const tabs = $derived(initial.tabs.map((tab) => ({ ...tab, icon: tabIcons[tab.id] })));
+  const tabs = $derived(initial.tabs.map((tab) => ({ ...tab, ...sectionInfo[tab.id] })));
+  let tabsHeight = $state(0);
   const hasSettings = $derived(tabs.some((tab) => tab.id === 'settings'));
   const userId = $derived(initial.identity.user_id);
   let requested = $state(readTab());
@@ -151,6 +152,31 @@
   let confirmKill = $state(false);
   let pending = $state<Exclude<Action, 'kill'>>();
   let killing = $state(false);
+  const powerBusy = 'Wait for the current action to finish.';
+  const powerUnavailable = $derived(
+    unavailable ? 'Node unavailable.' : killing ? powerBusy : undefined,
+  );
+  const powerBlock = $derived.by(() => {
+    const control = runtime.start_stop;
+    if (!control) return;
+    if (powerUnavailable) return powerUnavailable;
+    if (update.busy) return 'Wait for the game update to finish.';
+    if (update.recovery && control.action === 'start') return recoveryMessage;
+    if (pending) return powerBusy;
+    if (!control.disabled && control.action) return;
+    if (runtime.enabled === null) return 'App status unavailable.';
+    if (!runtime.enabled) return 'This app is disabled.';
+    if (control.label === runtime.status) return powerBusy;
+    return update.recovery ? recoveryMessage : 'Check app requirements and node capacity.';
+  });
+  const killBlock = $derived(
+    powerUnavailable ??
+      (runtime.kill?.disabled
+        ? runtime.running === null
+          ? 'App status unavailable.'
+          : 'No running process.'
+        : undefined),
+  );
   const notifications = $derived(notificationsFor(userId));
   $effect(() => {
     if (unavailable || !runtime.kill || runtime.kill.disabled) confirmKill = false;
@@ -342,6 +368,7 @@
 <div
   class="app-workspace"
   class:library={initial.mode === 'library'}
+  style:--tabs-height={`${tabsHeight}px`}
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
   <Hero {config} {runtime} {nodeDown} />
@@ -359,13 +386,8 @@
         <button
           class="power"
           class:stop={control.tone === 'danger'}
-          disabled={update.busy ||
-            (update.recovery && control.action === 'start') ||
-            unavailable ||
-            !!pending ||
-            killing ||
-            control.disabled ||
-            !control.action}
+          disabled={powerBlock !== undefined}
+          data-tooltip={powerBlock}
           onclick={() => run(control.action)}
         >
           <Icon name={control.tone === 'danger' ? 'stop' : 'power'} />
@@ -380,7 +402,8 @@
       {#if runtime.kill}
         <button
           class="kill danger"
-          disabled={unavailable || killing || runtime.kill.disabled}
+          disabled={killBlock !== undefined}
+          data-tooltip={killBlock ?? 'Stop immediately. Unsaved changes can be lost.'}
           onclick={() => (confirmKill = true)}
         >
           <Icon name="disabled" />{killing ? 'Killing…' : runtime.kill.label}
@@ -402,7 +425,7 @@
   {/if}
 
   {#if active}
-    <div class="sections" class:integrated={active === 'recipes'}>
+    <div class="sections" bind:offsetHeight={tabsHeight}>
       <Tabs {tabs} {active} onselect={selectTab} id="app" label="App sections" />
     </div>
     {#each tabs as tab (tab.id)}
@@ -459,7 +482,7 @@
   {#if confirmKill && runtime.kill}
     <Dialog title="Kill {config.title}?" onclose={() => (confirmKill = false)}>
       <p>This skips a normal shutdown. Unsaved progress could be lost.</p>
-      <div class="confirm">
+      {#snippet footerActions()}
         <button onclick={() => (confirmKill = false)}>Cancel</button>
         <button
           class="danger"
@@ -468,7 +491,7 @@
             void run('kill');
           }}>Kill server</button
         >
-      </div>
+      {/snippet}
     </Dialog>
   {/if}
 </div>
@@ -480,6 +503,8 @@
     --short-height: 70px;
     --edge: 6px;
     --pinned: calc(var(--short-height) + var(--edge));
+    --below-tabs: calc(var(--pinned) + var(--tabs-height));
+    --panel-scroll-margin: calc(var(--below-tabs) + var(--layout-gap));
   }
   .app-workspace.library {
     --pinned: 0px;
@@ -490,8 +515,11 @@
     align-items: center;
     background: var(--mod-card);
     border: 1px solid var(--mod-border);
-    border-top: 0;
     font-size: 0.8rem;
+  }
+  .controls:has(+ .update-status, + .sections),
+  .update-status:has(+ .sections) {
+    border-bottom: 0;
   }
   .update-status button {
     min-height: 42px;
@@ -556,22 +584,14 @@
   .kill:hover:enabled {
     background: var(--mod-negative-dark);
   }
-  .confirm {
-    display: flex;
-    justify-content: end;
-    gap: 8px;
-    margin-top: 16px;
-  }
   .sections {
     container: sections / inline-size;
     position: sticky;
     top: var(--pinned);
     z-index: 4;
     background: var(--mod-card);
-    margin-bottom: var(--layout-gap);
-  }
-  .sections.integrated {
-    margin-bottom: 0;
+    /* Cover the panel's top rule in place and keep the same divider when pinned. */
+    box-shadow: 0 1px var(--mod-border-hot);
   }
   @media (max-width: 700px) {
     .app-workspace {

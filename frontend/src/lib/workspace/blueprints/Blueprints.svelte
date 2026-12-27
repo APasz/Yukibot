@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { api, errorMessage } from '../../api';
@@ -143,7 +144,7 @@
 
 {#snippet feedback()}
   {#if listing.retry}<button onclick={listing.retry}>Retry catalogue</button>{/if}
-  {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+  {#if error}<ErrorToast title="Blueprints" message={error} />{/if}
 {/snippet}
 
 {#snippet upload(files: readonly File[])}
@@ -162,7 +163,6 @@
       </div>
       <div class="action-group">
         <button
-          title="Refresh catalogue"
           aria-label="Refresh catalogue"
           disabled={busy}
           onclick={() => {
@@ -170,9 +170,7 @@
             void listing.reload();
           }}
         >
-          <Icon name={listing.loading ? 'spinner' : 'refresh'} spin={listing.loading} /><span
-            >Refresh</span
-          >
+          <Icon name={listing.loading ? 'spinner' : 'refresh'} spin={listing.loading} />Refresh
         </button>
         <button class="primary" disabled={blocked || uploading} onclick={() => stage([])}
           ><Icon name="upload" />Upload</button
@@ -233,7 +231,7 @@
               >{@render upload(files)}</Dialog
             >
           {:else if inspecting && selected}
-            <Dialog title="Blueprint details" flush closeOnBackdrop onclose={close}>
+            <Dialog title="Blueprint details" flush onclose={close}>
               <Details row={selected} {blocked} {remove} />
             </Dialog>
           {/if}
@@ -262,15 +260,14 @@
 <style>
   .blueprints {
     --control-height: 44px;
+    --toolbar-columns: minmax(0, 1fr) repeat(2, minmax(150px, 200px));
     --focus-outline-offset: -2px;
-    --library-top: calc(var(--pinned, 0px) + var(--control-height) + var(--layout-gap));
     --grid-line: color-mix(in srgb, var(--mod-text) 4%, transparent);
     --blueprint-grid:
       linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
       linear-gradient(var(--grid-line) 1px, transparent 1px);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
   }
   .toolbar,
   .filters,
@@ -279,7 +276,6 @@
     border: 1px solid var(--mod-border);
     background: var(--mod-card);
   }
-  .toolbar,
   .summary,
   h2,
   .upload-heading,
@@ -288,14 +284,18 @@
     align-items: center;
   }
   .toolbar {
-    justify-content: space-between;
-    align-items: stretch;
     min-height: 52px;
+    border-bottom: 0;
+  }
+  .toolbar,
+  .filters {
+    display: grid;
+    grid-template-columns: var(--toolbar-columns);
   }
   .summary {
     flex-wrap: wrap;
     gap: 4px 18px;
-    padding: 10px 15px;
+    padding: 10px 12px;
   }
   .summary span {
     color: var(--mod-muted);
@@ -311,22 +311,18 @@
     color: var(--mod-accent-text);
   }
   .action-group {
-    border-width: 0 0 0 1px;
-    flex-wrap: nowrap;
+    display: grid;
+    grid-column: 2 / -1;
+    grid-template-columns: subgrid;
+    border: 0;
   }
   .action-group button {
     gap: 8px;
-    white-space: nowrap;
-    padding-inline: 16px;
     font-size: 13px;
-  }
-  .filters {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) repeat(2, minmax(150px, 200px));
   }
   .filters label {
     gap: 0;
-    padding-left: 13px;
+    padding-left: 12px;
     min-width: 0;
   }
   .filters label:focus-within,
@@ -343,14 +339,16 @@
     border: 0;
     font-weight: 450;
   }
+  .action-group button:first-child,
   select {
     border-left: 1px solid var(--mod-border);
   }
   .library {
+    margin-top: var(--layout-gap);
     display: grid;
     grid-template-columns: minmax(0, 1.85fr) minmax(346px, 1fr);
     align-items: start;
-    gap: 16px;
+    gap: var(--layout-gap);
   }
   .library.narrow {
     grid-template-columns: minmax(0, 1fr);
@@ -366,8 +364,8 @@
   aside {
     min-width: 0;
     position: sticky;
-    top: var(--library-top);
-    max-height: calc(100dvh - var(--library-top) - var(--layout-gap));
+    top: var(--panel-scroll-margin);
+    max-height: calc(100dvh - var(--panel-scroll-margin) - var(--layout-gap));
     overflow-y: auto;
   }
   .upload-heading {
@@ -380,32 +378,20 @@
     border-width: 0 0 0 1px;
   }
   @media (max-width: 700px) {
-    .filters {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .blueprints {
+      --toolbar-columns: repeat(2, minmax(0, 1fr));
     }
+    .summary,
     .filters label {
       grid-column: 1/-1;
       border-bottom: 1px solid var(--mod-border);
     }
+    .action-group button:first-child,
     select:first-of-type {
       border-left: 0;
     }
-    .action-group button {
-      padding-inline: 10px;
-    }
-    .action-group span {
-      display: none;
-    }
-  }
-  @media (max-width: 480px) {
-    .toolbar {
-      display: grid;
-    }
     .action-group {
-      border-width: 1px 0 0;
-    }
-    .action-group span {
-      display: inline;
+      grid-column: 1 / -1;
     }
   }
 </style>

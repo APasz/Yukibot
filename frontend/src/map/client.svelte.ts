@@ -128,8 +128,11 @@ export class MapController {
   canModifyDraft = $derived(
     this.draft?.original && !this.conflict ? !!this.selected?.can_modify : this.canCreate,
   );
-  get error() {
-    return Array.from(this.failures.values()).at(-1);
+  get navigationError() {
+    return this.failures.get('navigation');
+  }
+  get annotationError() {
+    return this.failures.get('save-annotation') ?? this.failures.get('delete-annotation');
   }
   get readError() {
     return (
@@ -138,6 +141,9 @@ export class MapController {
       this.failures.get('players') ??
       this.failures.get('annotations')
     );
+  }
+  get error() {
+    return this.failures.size ? Array.from(this.failures.values()).at(-1) : undefined;
   }
   get status() {
     return (
@@ -818,6 +824,7 @@ export class MapController {
     const suffix =
       change.action === 'create' ? '' : `/${encodeURIComponent(change.id)}/${change.action}`;
     const revision = this.revision;
+    this.recovered(context);
     this.busy = true;
     try {
       const result = await fetchJson(this.worldUrl(world.name, 'annotations' + suffix), {
@@ -835,7 +842,6 @@ export class MapController {
       )
         throw new Error('Map annotation response is invalid.');
       this.busy = false;
-      this.recovered(context);
       this.cancelDraft();
       // A successful write is authoritative even when the following read is unavailable.
       const next = this.annotations.slice();
@@ -850,7 +856,6 @@ export class MapController {
       this.busy = false;
       const status = error instanceof ApiError ? error.status : undefined;
       if (change.action === 'edit' && (status === 412 || status === 404)) {
-        this.recovered(context);
         this.conflict = true;
       } else this.failure(error, context, revision);
       if (status !== 412 && status !== 404 && status !== 403) return;

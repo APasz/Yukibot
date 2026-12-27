@@ -18,6 +18,7 @@ import pytest
 from fastapi import Request
 
 from _json_data import decode_json
+from checks.browser_layout import assert_connected, error_toast
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -529,7 +530,7 @@ def test_configs_create_and_delete(workspace_preview: str, page: Page) -> None:
     panel.get_by_role("button", name="New file", exact=True).click()
     field = page.get_by_label("Relative path")
     field.fill("events/rail.js")
-    expect(page.get_by_text("This file already exists.")).to_be_visible()
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_have_text("This file already exists")
     field.fill(name)
     page.get_by_role("button", name="Start draft").click()
     content = panel.locator(".cm-content")
@@ -619,7 +620,7 @@ def test_configs_write_holds_settings_and_next_start(workspace_preview: str, pag
     route.fulfill(status=400, json={"detail": "Invalid value."})
     expect(page.get_by_label("XP multiplier numeric value")).to_be_enabled()
     page.get_by_role("tab", name="Configs").click()
-    expect(panel.get_by_text("Invalid value.")).to_be_visible()
+    expect(page.get_by_role("region", name="Notifications").get_by_text("Invalid value.")).to_be_visible()
     expect(content).to_contain_text("rate=30")
     expect(panel.get_by_role("button", name="Save", exact=True)).to_be_enabled()
 
@@ -1156,7 +1157,7 @@ def test_recipe_grid_conflict_does_not_clobber_account_or_draft(workspace_previe
     page.route("**/api/user-settings", lambda route: route.fulfill(status=409), times=1)
     columns.select_option("7")
     expect(columns).to_be_disabled()
-    panel.get_by_role("button", name="Reload settings").click()
+    error_toast(page).get_by_role("button", name="Reload settings").click()
     expect(columns).to_have_value("")
     expect(columns).to_be_enabled()
     expect(panel.locator(".status")).to_have_text("Unsaved")
@@ -1516,7 +1517,7 @@ def test_generation_exchange_consent_and_expiry(workspace_preview: str, page: Pa
     panel.get_by_text("Full text of map-gen-settings.json").click()
     expect(panel.get_by_label("Proposed map-gen-settings.json")).to_have_value('{"seed": 42}')
     apply.click()
-    expect(panel.get_by_text(message)).to_be_visible()
+    expect(error_toast(page)).to_contain_text(message)
     expect(apply).to_be_disabled()
     back = panel.get_by_role("button", name="Back", exact=True)
     back.click()
@@ -1538,7 +1539,7 @@ def test_generation_repair_retry_and_explicit_reset(workspace_preview: str, page
     expect(panel.get_by_text("1 unsaved")).to_be_visible()
     retry = page.get_by_role("region", name="Notifications").get_by_role("button", name="Preview repair")
     retry.click()
-    expect(panel.get_by_text("Instance busy.")).to_be_visible()
+    expect(error_toast(page)).to_contain_text("Instance busy.")
     expect(retry).to_be_enabled()
     preview = _generation_preview(initial, "repair")
     page.route(_GENERATION_PATH + "/repair", lambda route: route.fulfill(json=preview.model_dump(mode="json")))
@@ -1583,8 +1584,9 @@ def test_generation_retry_compares_with_the_last_readable_files(
     })
     page.route(_GENERATION_PATH, lambda route: route.fulfill(json=unavailable.model_dump(mode="json")), times=1)
     page.get_by_role("tab", name="Generation").click()
-    retry = panel.get_by_role("button", name="Reload", exact=True)
-    expect(retry).to_be_visible()
+    failure = error_toast(page, "Unable to load")
+    expect(failure).to_contain_text("Failed to read mod-list.json.")
+    expect(panel).not_to_contain_text("Failed to read mod-list.json.")
     save = panel.get_by_role("button", name="Save", exact=True)
     expect(save).to_be_disabled()
     if change != "none":
@@ -1593,8 +1595,8 @@ def test_generation_retry_compares_with_the_last_readable_files(
             if change == "files" else initial.model_copy(update={"space_age_enabled": False})
         )
         page.route(_GENERATION_PATH, lambda route: route.fulfill(json=updated.model_dump(mode="json")), times=1)
-    retry.click()
-    expect(retry).to_have_count(0)
+    failure.get_by_role("button", name="Retry").click()
+    expect(failure).to_have_count(0)
     expect(seed).to_have_value("123")
     if change != "none":
         expect(panel.get_by_role("button", name="Discard & reload")).to_be_visible()
@@ -1613,7 +1615,7 @@ def test_generation_stale_revision_retains_draft_for_review(workspace_preview: s
     page.route(_GENERATION_PATH, lambda route: route.fulfill(status=412, json={"detail": "Reload Generation."}), times=1)
     save = panel.get_by_role("button", name="Save", exact=True)
     save.click()
-    expect(panel.get_by_text("Reload Generation.", exact=True)).to_be_visible()
+    expect(error_toast(page)).to_contain_text("Reload Generation.")
     expect(save).to_be_disabled()
     panel.get_by_role("button", name="Review changes").click()
     expect(panel.get_by_role("cell", name="42", exact=True)).to_be_visible()
@@ -1815,6 +1817,14 @@ def test_blueprint_library(workspace_preview: str, page: Page, width: int) -> No
     page.goto(f"{workspace_preview}/?app_name=factory&tab=blueprints&mode=compact")
     library = page.get_by_role("region", name="Blueprint library")
     expect(library).to_be_visible()
+    toolbar = page.locator(".blueprints .toolbar")
+    filters = page.locator(".blueprints .filters")
+    assert_connected(page.get_by_role("tablist"), toolbar, filters, stacked=True)
+    for button, select in zip(toolbar.get_by_role("button").all(), filters.get_by_role("combobox").all(), strict=True):
+        action, field = button.bounding_box(), select.bounding_box()
+        assert action and field
+        assert action["x"] == pytest.approx(field["x"], abs=0.5)
+        assert action["width"] == pytest.approx(field["width"], abs=0.5)
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     catwalk = library.get_by_role("button", name=re.compile("Catwalk"))
     expect(catwalk.locator("img")).to_have_attribute("src", re.compile("blueprint_compact|data:image/svg"))
@@ -1988,7 +1998,7 @@ def test_workspace_saves(workspace_preview: str, page: Page, width: int) -> None
         apply.click()
     assert request.value.post_data_json == {"revision": catalogue.revision, "id": target.id}
     expect(bar).not_to_be_visible()
-    expect(panel.get_by_role("alert")).to_have_text("Review again.")
+    expect(error_toast(page)).to_contain_text("Review again.")
     assert not errors
 
 
@@ -2043,6 +2053,10 @@ def test_saves_confirm_selection_and_delete(workspace_preview: str, page: Page) 
     panel = page.get_by_role("tabpanel", name="Saves")
     panel.get_by_role("button", name="Manage factory2.zip").click()
     dialog = page.get_by_role("dialog")
+    expect(dialog).to_be_visible()
+    page.mouse.click(4, 100)
+    expect(dialog).not_to_be_visible()
+    panel.get_by_role("button", name="Manage factory2.zip").click()
     dialog.get_by_role("button", name="Use on next start").click()
     expect(dialog.get_by_text(original.name)).to_be_visible()
     page.route("**/saves/select", lambda route: route.fulfill(json={"message": "Selected."}))
@@ -2089,6 +2103,8 @@ def _stage_save(page: Page, catalogue: SaveCatalogue, suggested: SaveDestination
     )
     dialog.get_by_role("button", name="Upload for review").click()
     expect(dialog.get_by_role("heading", name="Review upload")).to_be_visible()
+    page.mouse.click(4, 100)
+    expect(dialog).to_be_visible()
     return dialog
 
 
@@ -2109,7 +2125,7 @@ def test_save_packages_require_two_non_empty_files(workspace_preview: str, page:
         {"name": data, "mimeType": "application/octet-stream", "buffer": b""},
     ])
     expect(inspect).to_be_disabled()
-    expect(dialog.get_by_text("Save files cannot be empty.", exact=False)).to_be_visible()
+    expect(error_toast(page)).to_contain_text("Save files cannot be empty.")
     files.set_input_files([
         {"name": data, "mimeType": "application/octet-stream", "buffer": b"package"},
         {"name": config, "mimeType": "text/plain", "buffer": b"config"},
@@ -2198,7 +2214,7 @@ def test_workspace_save_reuse_terrain(workspace_preview: str, page: Page) -> Non
     expect(apply).to_be_disabled()
     dialog.get_by_text("Reuse matching terrain").click()
     apply.click()
-    expect(dialog.get_by_role("alert")).to_have_text("Choose a new name.")
+    expect(error_toast(page)).to_contain_text("Choose a new name.")
     dialog.get_by_label("Save name").fill("New")
     assert not scans
     with page.expect_request(apply_url) as request, page.expect_response("**/saves/catalogue"):
@@ -2252,7 +2268,7 @@ def test_workspace_mods(workspace_preview: str, page: Page, width: int) -> None:
     expect(page.get_by_text("1–8 of 13")).to_be_visible()
     mods = page.get_by_role("tabpanel", name="Mods")
     expect(mods.get_by_label("Order", exact=True)).to_have_value("source")
-    _assert_connected(mods.locator(".bar"), mods.locator(".toolbar"), mods.locator(".listing"), stacked=True)
+    assert_connected(mods.locator(".bar"), mods.locator(".toolbar"), mods.locator(".listing"), stacked=True)
     page.get_by_label("Next page").click()
     expect(page.get_by_text("9–13 of 13")).to_be_visible()
     page.get_by_label("Search mods").fill("alpha")
@@ -2272,6 +2288,11 @@ def test_workspace_mods(workspace_preview: str, page: Page, width: int) -> None:
     draft = dialog.get_by_label("Description", exact=True)
     original = draft.input_value()
     draft.fill("Discard this draft")
+    page.mouse.click(4, 100)
+    expect(draft).to_have_value("Discard this draft")
+    assert dialog.evaluate("""el => el.getAnimations().some(animation =>
+        animation.effect.getKeyframes().some(frame => frame.borderColor))""")
+    draft.fill(original)
     page.mouse.click(4, 100)
     expect(dialog).not_to_be_visible()
     expect(properties).to_be_focused()
@@ -2299,6 +2320,10 @@ def test_workspace_mods(workspace_preview: str, page: Page, width: int) -> None:
     page.get_by_label("Next page").click()
     page.get_by_role("button", name="Select page").click()
     expect(page.get_by_text("13 selected")).to_be_visible()
+    mods.locator(".listing").evaluate("el => el.style.minHeight = '200vh'")
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    expect(page.locator(".app-workspace > .controls")).not_to_be_in_viewport()
+    assert_connected(page.get_by_role("tablist"), mods.locator(".bar"), stacked=True)
     page.get_by_role("button", name="Cancel", exact=True).click()
     page.get_by_role("tab", name="Console").click()
     with page.expect_response("**/mods/catalogue?known=*") as refresh:
@@ -2410,7 +2435,7 @@ def test_workspace_mods_workshop_single_reference(workspace_preview: str, page: 
         field.focus()
         page.keyboard.press("Control+v")
         assert field.input_value() == ""
-        expect(dialog.get_by_role("alert")).to_have_text("Paste one Workshop ID or URL at a time.")
+        expect(dialog.get_by_role("alert")).to_have_text("Paste one Workshop ID or URL at a time")
         expect(dialog.locator("button[type=submit]")).to_be_disabled()
         field.fill("200")
         expect(dialog.get_by_role("alert")).to_have_count(0)
@@ -2431,14 +2456,19 @@ def test_workspace_mods_workshop(workspace_preview: str, page: Page, width: int)
     dialog = page.get_by_role("dialog")
     save = dialog.get_by_role("button", name="Save", exact=True)
     expect(collection).to_contain_text("No collection configured")
-    _assert_connected(mods.locator(".bar"), collection, mods.locator(".toolbar"), mods.locator(".listing"), stacked=True)
+    assert_connected(
+        page.get_by_role("tablist"), mods.locator(".bar"), collection, mods.locator(".toolbar"), mods.locator(".listing"),
+        stacked=True,
+    )
     collection.get_by_role("button", name="Set collection").click()
     field = dialog.get_by_label("Collection ID or URL")
     field.fill("https://example.com/bad")
+    assert_connected(dialog.locator(".dialog-heading"), dialog.locator("form"), dialog.locator(".dialog-footer"), stacked=True)
+    assert_connected(dialog.get_by_role("button", name="Cancel"), save)
     save.click()
-    expect(dialog.get_by_role("alert")).to_have_text("Enter a Steam Workshop ID or official Steam Workshop URL.")
+    expect(error_toast(page)).to_contain_text("Enter a Steam Workshop ID or official Steam Workshop URL.")
     field.fill("https://steamcommunity.com/sharedfiles/filedetails/?id=100")
-    expect(dialog.get_by_role("alert")).to_have_count(0)
+    expect(error_toast(page)).to_have_count(0)
     save.click()
     expect(collection.get_by_role("link", name=re.compile("Sandbox essentials"))).to_have_attribute(
         "href", "https://steamcommunity.com/sharedfiles/filedetails/?id=100"
@@ -2487,14 +2517,14 @@ def test_workspace_mods_workshop(workspace_preview: str, page: Page, width: int)
         page.set_viewport_size({"width": width, "height": 400})
     ids.fill("100 200")
     save.click()
-    expect(dialog.get_by_role("alert")).to_contain_text("configured Workshop collection ID")
-    expect(dialog.get_by_role("alert")).to_be_in_viewport(ratio=1, timeout=1000)
+    expect(error_toast(page)).to_contain_text("configured Workshop collection ID")
+    expect(error_toast(page)).to_be_in_viewport(ratio=1, timeout=1000)
     ids.fill("200 400, 400")
     expect(save).to_be_disabled()
     ids.fill("200 400, 0")
     save.click()
-    expect(dialog.get_by_role("alert")).to_have_text("Enter a non-zero decimal Steam Workshop ID.")
-    expect(dialog.get_by_role("alert")).to_be_in_viewport(ratio=1)
+    expect(error_toast(page)).to_contain_text("Enter a non-zero decimal Steam Workshop ID.")
+    expect(error_toast(page)).to_be_in_viewport(ratio=1)
     if width == 390:
         page.set_viewport_size({"width": width, "height": 844})
     ids.fill("400, 200\n500")
@@ -2608,7 +2638,7 @@ def test_workspace_mods_workshop_offline(workspace_preview: str, page: Page) -> 
     add = dialog.get_by_role("button", name="Add item")
     field.fill("bad")
     add.click()
-    expect(dialog.get_by_role("alert")).to_have_text("Enter a Steam Workshop ID or official Steam Workshop URL.")
+    expect(error_toast(page)).to_contain_text("Enter a Steam Workshop ID or official Steam Workshop URL.")
     field.fill("https://steamcommunity.com/sharedfiles/filedetails/?id=400")
     add.click()
     row = mods.locator(".entry")
@@ -2696,7 +2726,7 @@ def test_workspace_mods_list_layout_and_focus(workspace_preview: str, page: Page
     listing = dialog.get_by_role("textbox", name="Mod list")
     copy = dialog.get_by_role("button", name="Copy list")
     expect(listing).to_have_value(re.compile("Rail Logistics"))
-    _assert_connected(dialog.locator(".choices"), listing, copy, stacked=True)
+    assert_connected(dialog.locator(".choices"), listing, copy, stacked=True)
     header = dialog.locator(".dialog-heading").bounding_box()
     box = listing.bounding_box()
     assert box and header and box["x"] == header["x"] and box["width"] == header["width"]
@@ -2795,7 +2825,7 @@ def test_workspace_mods_portal_review(workspace_preview: str, page: Page, width:
         skip.click()
     selection = FactorioModSelection.model_validate_json(edit.value.post_data or "")
     assert selection.skip == ("StationLabels",) and selection.version == "2.1.0" and selection.prune_skips
-    expect(dialog.get_by_text("Lookup failed.")).to_be_visible()
+    expect(error_toast(page)).to_contain_text("Lookup failed.")
     with page.expect_request(preview_url) as retry:
         dialog.get_by_role("button", name="Refresh preview").click()
     assert FactorioModSelection.model_validate_json(retry.value.post_data or "") == selection
@@ -2871,7 +2901,7 @@ def test_workspace_mods_portal_install(workspace_preview: str, page: Page) -> No
     link.fill("https://example.org/mod/CircuitTools")
     expect(dialog.get_by_label("Choose ZIP files")).to_be_disabled()
     dialog.get_by_role("button", name="Find mod").click()
-    expect(dialog.get_by_role("alert")).to_contain_text("Enter a Factorio Mod Portal link")
+    expect(error_toast(page)).to_contain_text("Enter a Factorio Mod Portal link")
     link.fill("https://mods.factorio.com/mod/CircuitTools")
     dialog.get_by_role("button", name="Find mod").click()
     dialog.get_by_role("button", name="Review changes").click()
@@ -3025,8 +3055,17 @@ def test_single_new_mod_installs_automatically_and_allows_retry(workspace_previe
     pending = _hold_request(page, _APPLY_MOD_UPLOAD, upload.click)
     assert pending.request.post_data_json == {"names": ["new"], "replace_names": []}
     expect(dialog.get_by_role("button", name="Discard")).to_be_disabled()
+    page.emulate_media(reduced_motion="reduce")
+    page.mouse.click(4, 100)
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate("""el => el.getAnimations().some(animation => {
+        const frames = animation.effect.getKeyframes();
+        return frames[0].borderColor && frames[0].borderColor === frames.at(-1).borderColor;
+    })""")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_visible()
     pending.fulfill(status=409, json={"detail": "Mod is busy."})
-    expect(dialog.get_by_role("alert")).to_have_text("Mod is busy.")
+    expect(error_toast(page)).to_contain_text("Mod is busy.")
     with page.expect_request(_APPLY_MOD_UPLOAD) as retry:
         dialog.get_by_role("button", name="Install selected (1)").click()
     assert retry.value.post_data_json == pending.request.post_data_json
@@ -3062,7 +3101,7 @@ def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> Non
     assert reinstall.value.post_data_json == {
         "names": ["new", "update", "existing"], "replace_names": ["update", "existing"],
     }
-    expect(dialog.get_by_role("alert")).to_have_text("Preview expired.")
+    expect(error_toast(page)).to_contain_text("Preview expired.")
     expect(dialog.get_by_label("Mod files")).to_be_visible()
     upload.click()
     expect(dialog.get_by_role("checkbox", name=re.compile("existing"))).not_to_be_checked()
@@ -3183,7 +3222,7 @@ def test_workspace_mods_pack_shared_notes(workspace_preview: str, page: Page) ->
     notes.fill("Manual release.")
     page.route("**/mods/publish", lambda route: route.fulfill(status=409, json={"detail": "Preflight failed."}), times=1)
     publish.click()
-    expect(dialog.get_by_text("Preflight failed.")).to_be_visible()
+    expect(error_toast(page)).to_contain_text("Preflight failed.")
     expect(notes).to_have_value("Manual release.")
     saved_notes = page.request.get(base).json()["draft"]
     assert saved_notes["changelog"] == "Manual release."
@@ -3238,6 +3277,15 @@ def test_workspace_mods_long_dialog_title(workspace_preview: str, page: Page) ->
     row.get_by_role("button", expanded=False).click()
     row.get_by_role("button", name="Properties").click()
     dialog = page.get_by_role("dialog", name=f"{title} Properties", exact=True)
+    prefix = dialog.locator(".title-prefix")
+    expect(prefix).to_be_visible()
+    assert prefix.evaluate("el => el.scrollHeight > el.clientHeight")
+    prefix.hover()
+    hint = dialog.get_by_role("tooltip")
+    expect(hint).to_have_text(title)
+    expect(hint).to_be_in_viewport(ratio=1)
+    page.mouse.move(0, 0)
+    expect(hint).not_to_be_visible()
     if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
         page.screenshot(path="/tmp/yukibot-long-mod-properties.png")
     expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_in_viewport(ratio=1)
@@ -3410,9 +3458,13 @@ def test_workspace_mods_launcher_scan(workspace_preview: str, page: Page, width:
     suggested = dialog.get_by_label("Set alpha.jar to Client")
     expect(suggested).not_to_be_checked()
     suggested.check()
+    page.mouse.click(4, 100)
+    expect(suggested).to_be_checked()
     first.uncheck()
     expect(suggested).not_to_be_checked()
     expect(suggested).to_be_disabled()
+    page.mouse.click(4, 100)
+    expect(first).not_to_be_checked()
     dialog.get_by_label("Set beta.jar to Client").check()
     _check_metadata_layout(page, width, "review")
     dialog.get_by_label("Next results").click()
@@ -3940,7 +3992,10 @@ def test_workspace_log_drawer(workspace_preview: str, page: Page, width: int) ->
     expect(preview).to_contain_text("Newest")
     preview.get_by_text("Show more").click()
     expect(preview).to_contain_text("Older")
+    preview.get_by_label("Download stdout.log").hover()
+    expect(preview.get_by_role("tooltip")).to_have_text("Download full file")
     page.keyboard.press("Escape")
+    expect(preview).not_to_be_visible()
     with page.expect_download() as single:
         dialog.get_by_label("Download stdout.log").click()
     assert single.value.path().read_text() == "full file"
@@ -4208,18 +4263,44 @@ def test_pending_power_action_keeps_the_latest_runtime_after_failure(workspace_p
     )
 
 
+def test_clipped_status_hint_follows_runtime_updates(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    status = page.get_by_role("region", name="App status").get_by_role("status")
+    expect(status).to_have_text("Stopped")
+    status.evaluate("element => element.style.maxWidth = '48px'")
+    status.hover()
+    hint = page.get_by_role("tooltip")
+    expect(hint).to_have_text("Stopped")
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(hint).to_have_text("Running")
+
+
 def test_workspace_follows_runtime_updates(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(workspace_preview)
     expect(page.get_by_role("button", name="Start", exact=True)).to_be_visible()
-    assert page.request.post(f"{workspace_preview}/running").ok
+    kill = page.get_by_role("button", name="Kill", exact=True)
+    expect(kill).to_be_disabled()
+    kill.hover()
+    hint = page.get_by_role("tooltip")
+    expect(hint).to_have_text("No running process")
+    assert page.request.post(f"{workspace_preview}/running?outbound_only=true").ok
     expect(
         page.get_by_role("region", name="App status").get_by_role("status")
     ).to_have_text("Running")
     expect(page.get_by_role("button", name="Stop", exact=True)).to_be_enabled()
-    expect(page.get_by_role("button", name="Kill", exact=True)).to_be_enabled()
-    activity = page.get_by_title("Live activity")
+    expect(kill).to_be_enabled()
+    expect(hint).to_contain_text("Unsaved changes")
+    page.get_by_role("button", name="Chat relay").click()
+    relay = page.get_by_role("group", name="Chat relay", exact=True)
+    expect(relay.locator("dt")).to_have_text(["Game → Chat", "Chat → Game"])
+    expect(relay.locator("dd")).to_have_text(["Supported", "Unsupported"])
+    assert relay.locator("dd svg path").evaluate_all("paths => new Set(paths.map(p => p.getAttribute('d'))).size") == 2
+    page.keyboard.press("Escape")
+    activity = page.get_by_role("button", name="Live activity")
     expect(activity).to_contain_text("0 / 8")
     expect(activity).to_contain_text("Day 42 · 21:00")
     activity.click()
@@ -4239,7 +4320,7 @@ def test_activity_overflow_keeps_warning_and_restores_readings(
     page.goto(workspace_preview)
     expect(page.get_by_role("region", name="App status")).to_be_visible()
     assert page.request.post(f"{workspace_preview}/running?extended=true").ok
-    activity = page.get_by_title("Live activity")
+    activity = page.get_by_role("button", name="Live activity")
     expect(activity.get_by_text("Day 42", exact=False)).to_be_visible()
     expect(activity.get_by_text("+1", exact=True)).to_be_visible()
     activity.click()
@@ -4675,6 +4756,9 @@ def test_properties_edit_without_reloading_the_workspace(
     drawer.get_by_role("button", name="Discard").click()
     expect(drawer.get_by_text("4 of 5")).to_be_visible()
     name.fill("Edited server")
+    if width >= 800:
+        page.mouse.click(4, 100)
+        expect(name).to_have_value("Edited server")
     drawer.get_by_label("Shared notes").fill("Temporary")
     drawer.get_by_role("button", name="2 unsaved").click()
     drawer.get_by_role("button", name="Undo Shared notes").click()
@@ -4747,7 +4831,7 @@ def test_runtime_change_during_properties_load_blocks_migration(
     def start_before_reply(route: Route) -> None:
         stopped = route.fetch()
         assert page.request.post(f"{workspace_preview}/running").ok
-        expect(page.get_by_title("Live activity")).to_contain_text("Day 42")
+        expect(page.get_by_role("button", name="Live activity")).to_contain_text("Day 42")
         route.fulfill(response=stopped)
 
     properties = "**/api/workspace/*/*/properties"
@@ -4773,8 +4857,8 @@ def test_saved_points_survive_runtime_updates_and_activity_can_return(
     page.keyboard.press("Escape")
     # The next node event reports Game time enabled again.
     assert page.request.post(f"{workspace_preview}/running").ok
-    expect(page.get_by_title("Live activity")).to_contain_text("Day 42")
-    expect(page.get_by_title("Resource points")).to_contain_text("12")
+    expect(page.get_by_role("button", name="Live activity")).to_contain_text("Day 42")
+    expect(page.get_by_role("button", name="Resource points")).to_contain_text("12")
 
 
 def test_properties_stale_draft_and_independent_actions(
@@ -4804,7 +4888,7 @@ def test_properties_stale_draft_and_independent_actions(
     expect(field).to_have_value("Unsubmitted")
     save = drawer.get_by_role("button", name="Save", exact=True)
     save.click()
-    expect(drawer.get_by_role("alert")).to_contain_text("changed elsewhere")
+    expect(error_toast(page)).to_contain_text("changed elsewhere")
     expect(save).to_be_disabled()
     expect(field).to_have_value("Unsubmitted")
     page.route(
@@ -4813,13 +4897,13 @@ def test_properties_stale_draft_and_independent_actions(
         times=1,
     )
     drawer.get_by_role("button", name="Discard & reload").click()
-    expect(drawer.get_by_role("alert")).to_contain_text("Offline")
+    expect(error_toast(page)).to_contain_text("Offline")
     expect(field).to_have_value("Unsubmitted")
     field.fill("Newer edits")
     page.route("**/api/workspace/*/*/console", lambda route: route.abort(), times=1)
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    toast = page.locator(".notification-stack article")
-    expect(toast).to_contain_text("Console")
+    toast = page.locator(".notification-stack article").filter(has_text="Console")
+    expect(toast).to_be_visible()
     _expect_toast_clear_of_bar(page, drawer.locator(".save-bar"))
     toast.get_by_role("button", name="Retry").click()
     expect(toast).to_have_count(0)
@@ -4862,14 +4946,19 @@ def test_profile_migration_requires_fresh_review_and_conflict_consent(
     review = wizard.get_by_role("button", name="Review")
     execute = wizard.get_by_role("button", name="Migrate", exact=True)
     expect(wizard.get_by_label("Destination backend")).to_have_value("Steam")
+    page.mouse.click(4, 100)
+    expect(wizard).not_to_be_visible()
+    page.get_by_role("button", name="Migrate player profiles").click()
     expect(
         wizard.get_by_role("checkbox", name="Switch server backend to Steam")
     ).to_be_checked()
     expect(execute).to_be_disabled()
     target = wizard.get_by_label("Steam ID64").first
     target.fill("invalid")
+    page.mouse.click(4, 100)
+    expect(target).to_have_value("invalid")
     review.click()
-    expect(wizard.get_by_role("alert")).to_contain_text("Tester · World/Main")
+    expect(error_toast(page)).to_contain_text("Tester · World/Main")
     expect(execute).to_be_disabled()
     target.fill("76561198000000003")
     wizard.get_by_text("World/Main (configured save)", exact=True).click()
@@ -4940,7 +5029,7 @@ def test_information_strip_reserves_spare_width_for_version(
     page.goto(workspace_preview)
     facts = page.get_by_role("group", name="Instance information")
     version = "Steam x86-64 build 12345678 (experimental)"
-    value = facts.get_by_title("Game version").locator("b")
+    value = facts.get_by_role("button", name="Game version").locator("b")
     expect(value).to_be_visible()
     assert page.request.post(
         f"{workspace_preview}/running", params={"version": version}
@@ -4955,7 +5044,7 @@ def test_information_strip_reserves_spare_width_for_version(
         ))
         assert game > max(node, points, relay)
         assert (
-            facts.get_by_title("Chat relay")
+            facts.get_by_role("button", name="Chat relay")
             .locator("b")
             .evaluate("el => el.scrollWidth <= el.clientWidth")
         )
@@ -4991,15 +5080,27 @@ def test_undead_legacy_strip_keeps_base_version_in_details(
 
     _use_undead_legacy(page)
     page.goto(workspace_preview)
-    version = page.get_by_title("Game version", exact=True)
+    version = page.get_by_role("button", name="Game version")
     expect(version).to_be_visible()
     full_version = "UL 2.7.40 · Game 2.6:14"
     assert page.request.post(
         f"{workspace_preview}/running", params={"version": full_version}
     ).ok
     expect(version.locator("b")).to_have_text("UL 2.7.40")
+    details = page.get_by_role("group", name="Game version", exact=True)
+    version.hover()
+    expect(page.get_by_role("tooltip")).to_have_text("Game version")
+    expect(details).not_to_be_visible()
     version.click()
-    expect(page.get_by_role("group", name="Game version")).to_contain_text(full_version)
+    expect(details).to_contain_text(full_version)
+    expect(details).to_contain_text("Server startup")
+    expect(page.get_by_role("tooltip")).not_to_be_visible()
+    expect(details).to_be_in_viewport(ratio=1)
+    assert details.evaluate("""panel => {
+        const size = getComputedStyle(panel).fontSize;
+        return [...panel.querySelectorAll('h3, dt, dd')].every(el => getComputedStyle(el).fontSize === size)
+            && panel.scrollWidth <= panel.clientWidth;
+    }""")
 
 
 def test_mobile_header_keeps_the_strip_pinned_and_status_clear_during_partial_scroll(
@@ -5012,9 +5113,15 @@ def test_mobile_header_keeps_the_strip_pinned_and_status_clear_during_partial_sc
     page.goto(f"{workspace_preview}/?mode=auto")
     hero = page.get_by_role("region", name="App status")
     expect(hero).to_be_visible()
+    heading = hero.get_by_role("heading")
+    title = heading.inner_text()
+    assert heading.evaluate("el => el.scrollWidth > el.clientWidth")
+    heading.hover()
+    expect(page.get_by_role("tooltip")).to_have_text(title)
+    page.keyboard.press("Escape")
     page.get_by_role("tabpanel").evaluate("el => el.style.minHeight = '1600px'")
     assert page.request.post(f"{workspace_preview}/running").ok
-    expect(page.get_by_title("Live activity")).to_be_visible()
+    expect(page.get_by_role("button", name="Live activity")).to_be_visible()
     page.emulate_media(reduced_motion="reduce")
     for offset in (24, 48):
         hero.evaluate(
@@ -5083,7 +5190,7 @@ def test_workspace_scroll_and_details(
         facts.evaluate("el => el.style.getPropertyValue('--node-color')") == "#e67e22"
     )
     assert page.request.post(f"{workspace_preview}/running").ok
-    expect(page.get_by_title("Live activity")).to_contain_text("0 / 8")
+    expect(page.get_by_role("button", name="Live activity")).to_contain_text("0 / 8")
     original_url = page.url
     for title, detail in (
         ("Node details", "example.test:26900"),
@@ -5091,10 +5198,19 @@ def test_workspace_scroll_and_details(
         ("Chat relay", "Supported"),
         ("Resource points", "Startup"),
     ):
-        page.get_by_title(title, exact=True).click()
+        trigger = page.get_by_role("button", name=title)
+        divider = trigger.evaluate("el => getComputedStyle(el).borderRightColor")
+        trigger.hover()
+        expect(trigger).to_have_css("border-right-color", divider)
+        trigger.click()
         panel = page.get_by_role("group", name=title, exact=True)
         expect(panel).to_be_visible()
         expect(panel).to_contain_text(detail)
+        expect(panel.get_by_text("App status", exact=True)).to_have_count(0)
+        if title == "Chat relay":
+            expect(panel.locator("dd svg")).to_have_count(2)
+            assert panel.locator("dt").evaluate_all("""labels => labels.every(label =>
+                label.clientHeight <= Math.ceil(parseFloat(getComputedStyle(label).lineHeight)))""")
         expect(facts.locator(":popover-open")).to_have_count(1)
     assert page.url == original_url
 
@@ -5105,9 +5221,16 @@ def test_workspace_scroll_and_details(
         )
         == edge
     )
-    assert hero.evaluate(
-        "el => el.getBoundingClientRect().top - document.querySelector('.site-header').getBoundingClientRect().bottom"
-    ) == pytest.approx(0, abs=0.5)
+    controls = page.locator(".app-workspace > .controls")
+    assert_connected(page.locator(".site-header"), hero, facts, controls, tabs, page.get_by_role("tabpanel"), stacked=True)
+    assert controls.evaluate("""row => {
+        const bounds = row.getBoundingClientRect();
+        return [...row.children].every(button => {
+            const box = button.getBoundingClientRect();
+            return box.top > bounds.top && box.bottom < bounds.bottom &&
+                box.left > bounds.left && box.right < bounds.right;
+        });
+    }""")
     short_height = (74 if width <= 700 else 70) + edge
     full_height = (158 if width <= 700 else 176) + edge
     expect(hero).to_have_css(
@@ -5128,27 +5251,17 @@ def test_workspace_scroll_and_details(
         expect(hero).not_to_be_in_viewport()
     else:
         expect(page.get_by_role("heading", name="Example server")).to_be_in_viewport()
-        expect(page.get_by_title("Live activity")).to_be_in_viewport()
+        expect(page.get_by_role("button", name="Live activity")).to_be_in_viewport()
     page.evaluate("window.scrollTo(0,0)")
     expect(facts).to_be_in_viewport()
     if mode == "auto":
-        expect(page.get_by_title("example.test:26900")).to_be_visible()
+        expect(page.get_by_role("button", name="Copy join address")).to_be_visible()
 
 
 def _all_settings(page: Page) -> Locator:
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_label("Rows per page").select_option("all")
     return editor
-
-
-def _assert_connected(*controls: Locator, stacked: bool = False) -> None:
-    axis, size, cross, extent = ("y", "height", "x", "width") if stacked else ("x", "width", "y", "height")
-    boxes = [control.bounding_box() for control in controls]
-    for first, second in pairwise(boxes):
-        assert first and second
-        assert first[axis] + first[size] == pytest.approx(second[axis], abs=0.5)
-        assert first[cross] == pytest.approx(second[cross], abs=0.5)
-        assert first[extent] == pytest.approx(second[extent], abs=0.5)
 
 
 def test_settings_page_size_override_is_local_to_the_workspace(workspace_preview: str, page: Page) -> None:
@@ -5182,7 +5295,9 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     size = editor.get_by_label("Rows per page")
     expect(size).to_have_value("32")
     expect(rows).to_have_count(32)
-    _assert_connected(editor.locator(".toolbar"), editor.get_by_role("group", name="Game settings"), stacked=True)
+    assert_connected(
+        page.get_by_role("tablist"), editor.locator(".toolbar"), editor.get_by_role("group", name="Game settings"), stacked=True
+    )
     for label in ("Source", "Settings group", "Filter settings", "Order", "Rows per page"):
         select = editor.get_by_label(label, exact=True)
         select.focus()
@@ -5216,7 +5331,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     row = editor.locator('[data-setting="ChuckAbundance"]')
     exact = row.get_by_label("Chuck Abundance numeric value")
     expect(row.locator(".saved")).to_have_text("100%")
-    _assert_connected(row.locator(".track"), exact)
+    assert_connected(row.locator(".track"), exact)
     before = row.bounding_box()
     control = exact.bounding_box()
     assert before and control
@@ -5270,7 +5385,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     seed = editor.locator('[data-setting="WorldGenSeed"]')
     note = seed.locator(".note")
     if width == 1280:
-        _assert_connected(seed.locator("[data-draft]"), note, stacked=True)
+        assert_connected(seed.locator("[data-draft]"), note, stacked=True)
     for side in ("left", "right"):
         expect(note).to_have_css(f"border-{side}-width", "1px" if width == 1280 else "0px")
     editor.get_by_role("button", name="Active World Save", exact=True).click()
@@ -5446,9 +5561,9 @@ def test_settings_validation_flyover_keeps_the_table_still(
     bar = footer.bounding_box()
     slots.fill("0a")
     message = row.get_by_role("alert")
-    expect(message).to_have_text("Enter a whole number.")
+    expect(message).to_have_text("Enter a whole number")
     expect(message).to_be_in_viewport()
-    expect(slots).to_have_accessible_description("Enter a whole number.")
+    expect(slots).to_have_accessible_description("Enter a whole number")
     expect(slots).to_have_attribute("aria-invalid", "true")
     expect(slots).to_be_focused()
     if reduced_motion:
@@ -5886,7 +6001,7 @@ def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page
     expect(timer).to_have_text("")
     expect(minimum).to_have_value("5")
     expect(maximum).to_have_value("15")
-    _assert_connected(minimum, count.locator(".track"), maximum)
+    assert_connected(minimum, count.locator(".track"), maximum)
     expect(timer.get_by_label("Minimum", exact=True)).to_have_value("16")
     expect(timer.get_by_label("Maximum", exact=True)).to_have_value("24")
     search = editor.get_by_label("Search settings")
@@ -5917,8 +6032,9 @@ def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page
     minimum.fill("5")
     maximum.fill("65")
     expect(save).to_be_disabled()
-    expect(editor.get_by_text("Maximum · Enter at most 64.")).to_be_visible()
-    expect(maximum).to_have_accessible_description("Maximum · Enter at most 64.")
+    editor.get_by_role("button", name="Undo Wandering Horde Enemies").hover()
+    expect(editor.get_by_text("Maximum · Enter at most 64")).to_be_visible()
+    expect(maximum).to_have_accessible_description("Maximum · Enter at most 64")
     editor.get_by_role("button", name="Review invalid settings").click()
     expect(maximum).to_be_focused()
     filtering.select_option("all")
@@ -5959,15 +6075,15 @@ def test_horde_range_errors_follow_each_endpoint(workspace_preview: str, page: P
     maximum.fill("65")
     expect(minimum).to_have_attribute("aria-invalid", "true")
     expect(maximum).to_have_attribute("aria-invalid", "true")
-    expect(editor.get_by_role("alert")).to_have_text("Maximum · Enter at most 64.")
+    expect(editor.get_by_role("alert")).to_have_text("Maximum · Enter at most 64")
     minimum.focus()
-    expect(editor.get_by_role("alert")).to_have_text("Minimum · Enter a whole number.")
+    expect(editor.get_by_role("alert")).to_have_text("Minimum · Enter a whole number")
     minimum.fill("6")
     expect(editor.get_by_role("alert")).to_have_count(0)
     expect(minimum).to_have_attribute("aria-invalid", "false")
     editor.get_by_role("button", name="Review invalid settings").click()
     expect(maximum).to_be_focused()
-    expect(editor.get_by_role("alert")).to_have_text("Maximum · Enter at most 64.")
+    expect(editor.get_by_role("alert")).to_have_text("Maximum · Enter at most 64")
     maximum.fill("20")
     expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
 
@@ -6164,7 +6280,7 @@ def test_fixed_tuple_inputs_and_mixed_colour_ranges(workspace_preview: str, page
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     coordinates.get_by_label("Y", exact=True).fill("-3.125")
     alpha = tint.get_by_label("Alpha", exact=True)
-    _assert_connected(tint.locator(".track").last, alpha, stacked=width == 360)
+    assert_connected(tint.locator(".track").last, alpha, stacked=width == 360)
     alpha.fill("2")
     expect(save).to_be_disabled()
     expect(preview).to_have_count(0)
@@ -6525,7 +6641,12 @@ def test_workspace_sandbox(workspace_preview: str, page: Page, width: int) -> No
     expect(draft).to_have_value("DRAFT")
     page.route("**/outdoor/sandbox/code", lambda route: route.fulfill(status=503), times=1)
     discard.click()
-    expect(panel.get_by_text("Could not load the next-start code.", exact=False)).to_be_visible()
+    failure = error_toast(page, "Unable to load")
+    expect(failure).to_contain_text("Sandbox Code")
+    expect(panel.get_by_role("alert")).to_have_count(0)
+    expect(draft).to_have_value("DRAFT")
+    failure.get_by_role("button", name="Retry").click()
+    expect(failure).to_have_count(0)
     expect(draft).to_have_value("DRAFT")
     discard.click()
     expect(draft).to_have_value("EXTERNAL")
@@ -6550,8 +6671,21 @@ def test_sandbox_rechecks_permissions_and_settings_drafts(workspace_preview: str
     draft = panel.get_by_label("Sandbox Code for next start")
     save = panel.get_by_role("button", name="Save code")
     expect(panel.get_by_text("No sandbox settings have been captured yet.")).to_be_visible()
+    sandbox.hover()
+    expect(page.get_by_role("tooltip")).to_have_text("Compare sandbox settings with the game defaults")
     expect(draft).to_be_editable()
     draft.fill("DRAFT")
+    settings.click()
+    page.route("**/outdoor/sandbox/code", lambda route: route.fulfill(status=503), times=1)
+    sandbox.click()
+    failure = error_toast(page, "Unable to load")
+    expect(failure).to_contain_text("Sandbox Code")
+    expect(panel.get_by_role("alert")).to_have_count(0)
+    expect(draft).to_have_value("DRAFT")
+    failure.get_by_role("button", name="Dismiss notification").click()
+    panel.get_by_role("button", name="Retry next start code").click()
+    expect(draft).to_be_editable()
+    expect(draft).to_have_value("DRAFT")
     settings.click()
     editor = _all_settings(page)
     editor.get_by_label("Active World Save", exact=True).select_option("new-rwg")
@@ -6664,7 +6798,7 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         page.get_by_role("tab", name="Map", exact=True).click()
         expect(label).to_have_value("Hilltop base")
         button("Save").click()
-        pin = canvas.get_by_title("Hilltop base")
+        pin = canvas.get_by_role("button", name="Hilltop base")
         expect(pin).to_be_visible()
         if width > 720:
             tooltip = canvas.get_by_text("Hilltop base", exact=True)
@@ -6686,10 +6820,10 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         button("Save as new").click()
         expect(pin).to_be_visible()
-        canvas.get_by_title("Coal mine").click()
+        canvas.get_by_role("button", name="Coal mine").click()
         button("Delete").click()
         button("Confirm delete").click()
-        expect(canvas.get_by_title("Coal mine")).to_have_count(0)
+        expect(canvas.get_by_role("button", name="Coal mine")).to_have_count(0)
         button("Line").click()
         canvas.click(position={"x": 95, "y": 120})
         canvas.click(position={"x": 165, "y": 152})
@@ -6706,7 +6840,7 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         index.get_by_role("button", name=re.compile("Supply run")).click()
         button("Edit").click()
         button("Reshape").click()
-        handle = canvas.get_by_title("Drag point 1")
+        handle = canvas.get_by_role("button", name="Drag point 1")
         handle.hover()
         box = handle.bounding_box()
         assert box
@@ -6724,8 +6858,17 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         assert change.draft.points[0] != line.points[0]
         assert change.draft.points[1:] == line.points[1:]
         button("Go to coordinates").click()
-        panel.get_by_role("textbox", name="North", exact=False).fill("448")
+        north = panel.get_by_role("textbox", name="North", exact=False)
+        north.fill("invalid")
         panel.get_by_role("textbox", name="East", exact=False).fill("-192")
+        button("Go").click()
+        coordinates_error = error_toast(page, "Map")
+        expect(coordinates_error).to_contain_text("Enter valid north/east coordinates")
+        page.keyboard.press("Escape")
+        expect(north).to_have_count(0)
+        expect(coordinates_error).to_have_count(0)
+        button("Go to coordinates").click()
+        north.fill("448")
         button("Go").click()
         button("Map options").click()
         button("Selected").click()
@@ -7265,6 +7408,7 @@ def _serve_preview(port: int) -> None:
         version: str = "1.0",
         running: bool = True,
         players: bool = False,
+        outbound_only: bool = False,
     ) -> None:
         stats = NodeAppRuntimeSummary(
             running=running,
@@ -7273,7 +7417,7 @@ def _serve_preview(port: int) -> None:
             player_count=int(players),
             connected_player_names=("Alex",) if players else (),
             player_capacity=8,
-            relay_support=ChatRelaySupport.BIDIRECTIONAL,
+            relay_support=ChatRelaySupport.OUTBOUND if outbound_only else ChatRelaySupport.BIDIRECTIONAL,
             activity_providers=(
                 NodeAppActivityProviderEntry(
                     "world", "World", True, "Eastern settlement" if extended else None

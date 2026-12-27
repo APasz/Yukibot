@@ -84,7 +84,7 @@
     <span>{selected?.label ?? prompt}</span><Icon name="search" />
   </button>
   {#if picking && active}
-    <Dialog title={label} onclose={() => (picking = false)} closeOnBackdrop flush>
+    <Dialog title={label} onclose={() => (picking = false)} flush>
       <div class="filter">
         <ConsoleSearch
           bind:input

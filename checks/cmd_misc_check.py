@@ -328,7 +328,8 @@ def test_time_command_inherits_account_settings_unless_overridden(
     command.zone, command.output, command.rounding = zone, style, rounding
     settings = ModWebUserSettings(
         timestamp=ModWebTimestampSettings(
-            timezone_name="UTC+10:00", style=TimestampStyle.FULL_DATE_TIME, rounding_unit=RoundingUnit.MINUTE,
+            timezone_name="UTC+10:00", style=TimestampStyle.LONG_DATE, rounding_unit=RoundingUnit.MINUTE,
+            starred=(TimestampStyle.FULL_DATE_TIME, TimestampStyle.RELATIVE),
         ),
     )
     store = Mock(spec=ModWebUserSettingsStore, get=Mock(return_value=settings))

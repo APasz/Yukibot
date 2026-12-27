@@ -269,7 +269,7 @@ def test_missing_account_only_confirms_an_unchanged_default(tmp_path: Path) -> N
 def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     path.write_text("""{"version":1,"users":{
-        "10":{"timestamp":{"format_template":"<t:{}:F>","rounding_unit":"MI"},"country":"AU"},
+        "10":{"timestamp":{"format_template":"<t:{}:F>","starred":["R","t"],"rounding_unit":"MI"},"country":"AU"},
         "11":{"timestamp":{"timezone_name":"UTC"}},
         "12":{"timestamp":{"timezone_name":"Asia/Tokyo"}},
         "13":{"web_chat":{"use_24_hour_time":false}},
@@ -285,7 +285,9 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         saved = json.loads(path.read_text())
         assert saved["version"] == 2
         users = saved["users"]
-        assert users["10"]["timestamp"] == {"timezone_name": "Australia/Melbourne", "style": "F", "rounding_unit": "MI"}
+        assert users["10"]["timestamp"] == {
+            "timezone_name": "Australia/Melbourne", "style": "F", "starred": ["R", "t"], "rounding_unit": "MI",
+        }
         assert users["10"]["country"] == "AU"
         assert users["11"]["timestamp"]["timezone_name"] == "UTC"
         assert users["12"]["timestamp"]["timezone_name"] == "Asia/Tokyo"

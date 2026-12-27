@@ -34,7 +34,7 @@
   }
 </script>
 
-<div class="body">
+<div class="body" data-dialog-draft={files.length > 0}>
   <strong><Icon name="folder" />Shared blueprints <small>All linked sessions</small></strong>
   <p>Choose one <b>.sbp</b> module and an optional <b>.sbpcfg</b> file with the same name.</p>
   <input

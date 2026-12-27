@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
   import { untrack } from 'svelte';
   import bookIcon from '../../../../../resources/artwork/minecraft/book.png?url';
   import { api, ApiError, errorMessage } from '../../api';
@@ -63,7 +64,6 @@
   let dialog = $state<DialogKind>();
   let manualId = $state('');
   let destination = $state<number | null>(null);
-  let failure = $state('');
   let writing = $state.raw<Promise<void>>();
   let benchWidth = $state(0);
   let contentHeight = $state(0);
@@ -103,6 +103,7 @@
   const issue = $derived(problem(draft));
   const canSave = $derived(editable && dirty && !issue);
   const canReview = $derived(dirty ? canSave : !!selected && !writing && !listing.loading);
+  const errorId = $props.id();
   const manualOutput = $derived(dialog === 'item' && target === 'output');
   const normalizedId = $derived(normalize(manualId));
   const manualValue = $derived(dialog === 'tag' ? parseCell(normalizedId).id : normalizedId);
@@ -136,7 +137,6 @@
     base = { index: i, id: entry?.id, revision: current.revision, fingerprint: fingerprint(saved) };
     if (!keepDraft) draft = saved;
     target = draft.output || draft.kind === 'remove' ? null : 'output';
-    failure = '';
     close();
   }
   function open(i: number | null) {
@@ -157,7 +157,6 @@
     try {
       place(draft, slot, cell);
       target = null;
-      failure = '';
     } catch (reason) {
       center.notify({ tone: 'warning', message: truncateMessage(errorMessage(reason)) });
     }
@@ -196,7 +195,6 @@
 
   async function commit(body: Edit) {
     try {
-      failure = '';
       const saved = result(await api.POST(recipesPath, { params: { path }, body }));
       accept(saved);
       const last = saved.book.mutations.length - 1;
@@ -208,11 +206,14 @@
         ),
       });
     } catch (reason) {
-      failure = errorMessage(reason);
+      center.notify({
+        tone: 'negative',
+        message: truncateMessage(errorMessage(reason)),
+        title: 'Recipes',
+      });
       close();
       // The node reports a missing or invalid Minecraft alias as HTTP 400.
       if (reason instanceof ApiError && [400, 403, 404, 412].includes(reason.status)) {
-        center.notify({ tone: 'warning', message: truncateMessage(failure) });
         void listing.reload();
       }
     }
@@ -244,10 +245,8 @@
 />
 
 {#snippet confirm(label: string, action: () => void, disabled: boolean, danger = false)}
-  <div class="action-group confirmation">
-    <button disabled={!!writing} onclick={close}>Cancel</button>
-    <button class:danger class:primary={!danger} {disabled} onclick={action}>{label}</button>
-  </div>
+  <button disabled={!!writing} onclick={close}>Cancel</button>
+  <button class:danger class:primary={!danger} {disabled} onclick={action}>{label}</button>
 {/snippet}
 
 {#if listing.retry}<button onclick={listing.retry}>Retry recipe book</button>{/if}
@@ -261,7 +260,7 @@
         The recipe book changed. Your draft is still here.
         <button disabled={blocked} onclick={() => (dialog = 'resolve')}>Resolve changes</button>
       </div>
-    {:else if failure}<div class="notice error" role="alert">{failure}</div>{/if}
+    {/if}
     <div class="station">
       <section class="bench" aria-label="Recipe editor">
         <div bind:offsetHeight={contentHeight}>
@@ -275,7 +274,6 @@
             </button>
             <button
               aria-label="Refresh recipe book"
-              title="Refresh recipe book"
               disabled={!!writing || listing.loading || unavailable}
               onclick={listing.reload}><Icon name="refresh" spin={listing.loading} /></button
             >
@@ -298,13 +296,11 @@
             <p class="notice">No saved recipes.</p>
           {/if}
         </div>
-        {#if issue && dirty}<div class="notice">{issue}</div>{/if}
         <footer class="bar">
           {#if book.can_delete && selected}
             <button
               class="delete"
               aria-label="Delete recipe"
-              title="Delete recipe"
               disabled={!deletable}
               onclick={() => (dialog = 'delete')}><Icon name="trash" /></button
             >
@@ -321,7 +317,7 @@
             <button
               class="primary"
               disabled={!canReview}
-              title={dirty ? (issue ?? 'Review changes') : 'View recipe'}
+              data-tooltip={dirty ? (issue ?? 'Review changes') : 'View recipe'}
               onclick={() => (dialog = 'review')}
               ><Icon name="arrow-right" />{book.can_edit ? 'Review' : 'Details'}</button
             >
@@ -360,7 +356,7 @@
             Keep this draft as a new recipe and check the latest book for duplicates before saving.
           </p>
         {/if}
-        {#snippet footer()}
+        {#snippet footerActions()}
           {@render confirm(
             selected ? 'Keep draft' : 'Keep as new',
             () => select(index, true),
@@ -371,26 +367,31 @@
     {:else if active && dialog === 'discard'}
       <Dialog title="Discard changes?" onclose={close}>
         <p>Your unsaved changes to this recipe will be lost.</p>
-        {#snippet footer()}
+        {#snippet footerActions()}
           {@render confirm('Discard changes', () => select(destination), !!writing, true)}
         {/snippet}
       </Dialog>
     {:else if active && (dialog === 'item' || dialog === 'tag')}
       <Dialog title={manualAction} onclose={close}>
-        <label
+        {@const invalid = !manualFull && manualValue && manualProblem}
+        <label class="validated-fields"
           >{dialog === 'tag' ? 'Tag ID' : 'Item ID'}
           <input
             bind:value={manualId}
+            aria-invalid={!!invalid}
+            aria-describedby={invalid ? errorId : undefined}
+            data-dialog-draft={!!manualId}
             placeholder={dialog === 'tag' ? 'forge:ingots/iron' : 'minecraft:iron_ingot'}
             onkeydown={(event) => {
               if (event.key === 'Enter') enter();
             }}
           />
         </label>
-        {#if (manualFull || manualValue) && manualProblem}<p class="notice error">
+        {#if invalid}<FieldError id={errorId} message={invalid} />{/if}
+        {#if manualFull}<p class="notice">
             {manualProblem}
           </p>{/if}
-        {#snippet footer()}
+        {#snippet footerActions()}
           {@render confirm(manualAction, enter, !!manualProblem || !editable)}
         {/snippet}
       </Dialog>
@@ -410,7 +411,7 @@
         {#if deleting || changing}<p class="notice">
             Restart Minecraft or run <code>/kubejs reload server_scripts</code> to apply changes.
           </p>{/if}
-        {#snippet footer()}
+        {#snippet footerActions()}
           {#if deleting}
             {@render confirm('Delete recipe', save, !deletable, true)}
           {:else if changing}
@@ -425,10 +426,6 @@
 {/if}
 
 <style>
-  .confirmation {
-    border-width: 1px 0 0;
-    flex-shrink: 0;
-  }
   .station {
     display: grid;
     grid-template-columns: clamp(320px, 37.4%, 390px) minmax(0, 1fr);

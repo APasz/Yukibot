@@ -123,7 +123,20 @@ class ModWebTimestampSettings(_UserSettingsModel):
 
     timezone_name: str = "UTC"
     style: TimestampStyle = TimestampStyle.SHORT_DATE_TIME
+    starred: tuple[TimestampStyle, ...] = Field(default=(), max_length=len(TimestampStyle))
     rounding_unit: RoundingUnit = RoundingUnit.SECOND
+
+    @property
+    def default_style(self) -> TimestampStyle:
+        """The first star overrides the saved command preference until all stars are cleared."""
+        return self.starred[0] if self.starred else self.style
+
+    @field_validator("starred")
+    @classmethod
+    def _validate_starred(cls, value: tuple[TimestampStyle, ...]) -> tuple[TimestampStyle, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("Starred timestamp formats must not contain duplicates.")
+        return value
 
     @field_validator("timezone_name", mode="before")
     @classmethod

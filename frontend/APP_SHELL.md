@@ -16,11 +16,15 @@ Choose **App header** under **Settings → Appearance**. The preference applies 
 
 All modes scroll the information strip and controls away. Auto crops a fixed-height banner so scrolling cannot change the height of the document. The icon follows the installation profile, and the instance retains its own title font and colour.
 
-**Node**, **Version**, **Resources** and **Relay** open detailed popovers. Version takes the remaining width after sizing the node, resource and relay cells within their limits. Long values truncate in the strip and remain available in the popovers. The strip uses a 32 px minimum height on desktop and 44 px for touch or small screens. Its left edge mixes 7% of the node colour into the surface, using the same role colour and cached fallback as Home. Without a node colour it stays neutral. CPU and RAM show startup costs in parentheses when they differ from running costs. Unknown data, unsupported capabilities and measured zeroes have distinct displays.
+Click or tap **Node**, **Version**, **Resources**, **Relay** or the live readings for details. Hover or focus shows a short hint. Version takes the remaining width after sizing the node, resource and relay cells within their limits. Long values truncate in the strip and remain available in the popovers. The strip uses a 32 px minimum height on desktop and 44 px for touch or small screens. Its left edge mixes 7% of the node colour into the surface, using the same role colour and cached fallback as Home. Without a node colour it stays neutral. CPU and RAM show startup costs in parentheses when they differ from running costs. Unknown data, unsupported capabilities and measured zeroes have distinct displays.
 
-The power control takes the remaining space beside fixed-width Properties and Kill buttons. Permissions come from the server. Kill requires confirmation in Svelte. Old `?tab=properties` links open the drawer over the default tab.
+Start or Stop, Properties and Kill stay inset within the control strip. The power control takes the remaining space beside fixed-width Properties and Kill buttons. Permissions come from the server. Kill requires confirmation in Svelte. Old `?tab=properties` links open the drawer over the default tab.
 
 ## Sections
+
+Home shortcuts and workspace tabs share icons and hints from [`sectionInfo`](src/lib/workspace/model.ts).
+
+Tabs meet the control strip or update status above and the active panel below. The shell measures the tab row as it resizes. Use `--below-tabs` for controls pinned directly beneath it and `--panel-scroll-margin` for scroll targets that need a small gap.
 
 [Home and the workspace](../web_dash/workspace.py) show tabs in the order **Mods → Map → Sandbox → Recipes → Names → Settings → Generation → Saves → Blueprints → Configs → Console → Chat**. Home groups featured shortcuts (Mods and Chat) beside the app title or below it on narrow screens. Both groups keep the workspace order. The first available tab opens when `?tab=` is missing or unavailable. Apps without sections still show their header and authorised controls.
 

@@ -218,7 +218,7 @@ def test_warm_comparison_survives_refresh_failure_and_retry(calculator: Settings
         page.route("**" + _CALCULATE, lambda route: route.fulfill(status=503), times=1)
         page.goto("/mod-web/settings?utility=currency")
         dialog = page.get_by_role("dialog", name="Currency")
-        expect(dialog.get_by_role("alert")).to_contain_text("503")
+        expect(dialog.get_by_role("article", name="Currency")).to_contain_text("503")
         expect(dialog.locator(".subtotal")).to_contain_text("1.000 AUD")
         expect(dialog.locator(".stamp")).to_contain_text("days old")
         expect(dialog.get_by_label("Backup currency")).to_be_visible()

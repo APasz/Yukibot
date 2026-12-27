@@ -81,7 +81,7 @@
     href={`${base}/${file.id}/download`}
     download
     aria-label={'Download ' + file.name}
-    title="Download full file"><Icon name="download" /></a
+    data-tooltip="Download full file"><Icon name="download" /></a
   >
 {/snippet}
 
@@ -106,7 +106,7 @@
       <button
         aria-haspopup="dialog"
         aria-label={'Preview ' + file.name}
-        title="Preview"
+        data-tooltip="Preview"
         onclick={() => {
           expanded = false;
           current = file;
@@ -117,13 +117,10 @@
   </div>
 {/snippet}
 
-<Dialog title="Server logs" layout="drawer" onclose={close} closeOnBackdrop flush>
+<Dialog title="Server logs" layout="drawer" onclose={close} flush>
   {#snippet headerActions()}
-    <button
-      aria-label="Refresh logs"
-      title="Refresh logs"
-      disabled={loading}
-      onclick={listing.reload}><Icon name={loading ? 'spinner' : 'refresh'} /></button
+    <button aria-label="Refresh logs" disabled={loading} onclick={listing.reload}
+      ><Icon name={loading ? 'spinner' : 'refresh'} /></button
     >
   {/snippet}
   <div class="search">
@@ -193,7 +190,7 @@
 
 {#if current}
   {@const file = current}
-  <Dialog title={current.name} onclose={() => (current = undefined)} closeOnBackdrop flush>
+  <Dialog title={current.name} onclose={() => (current = undefined)} flush>
     {#snippet headerActions()}{@render download(file)}{/snippet}
     {#if tail.failed}
       <p class="muted" role="status">Preview unavailable.</p>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onMount } from 'svelte';
   import { api, ApiError, errorMessage, readSignal } from '../../api';
   import { useRecovery, type NotificationHandle } from '../../notifications';
@@ -58,6 +59,16 @@
   let fileId = $state<number>();
   let fieldset: HTMLFieldSetElement;
   const editing = $derived(!!draft.manual);
+  const savedUrl = $derived(
+    (draft.manual && preview?.proposed[launcher(draft.manual).field]) || '',
+  );
+  const savedIds = $derived(
+    draft.manual === 'CURSEFORGE' ? preview?.proposed.curseforge_reference : undefined,
+  );
+  const edited = $derived(
+    editing &&
+      (url !== savedUrl || projectId !== savedIds?.project_id || fileId !== savedIds?.file_id),
+  );
   const pageUrls = $derived(pages.map((page) => page.url));
   const gaps = $derived(
     draft.previewId && preview && !draft.expired ? missingFiles(preview, providers) : undefined,
@@ -86,13 +97,11 @@
   function edit(provider?: Provider) {
     validation = '';
     draft.manual = provider;
-    const links = preview?.proposed;
-    const reference = provider === 'CURSEFORGE' ? links?.curseforge_reference : null;
-    url = (provider && links?.[launcher(provider).field]) || '';
+    url = savedUrl;
     useIds =
-      !!reference || (provider === 'CURSEFORGE' && !url && !preview?.curseforge_api_available);
-    projectId = reference?.project_id;
-    fileId = reference?.file_id;
+      !!savedIds || (provider === 'CURSEFORGE' && !url && !preview?.curseforge_api_available);
+    projectId = savedIds?.project_id;
+    fileId = savedIds?.file_id;
   }
 
   function submitFile(provider: Provider) {
@@ -198,9 +207,14 @@
   {/if}
 {/snippet}
 
-<fieldset bind:this={fieldset} disabled={draft.pending} aria-busy={draft.pending}>
+<fieldset
+  bind:this={fieldset}
+  disabled={draft.pending}
+  aria-busy={draft.pending}
+  data-dialog-draft={draft.pending || edited}
+>
   {#if validation}
-    <div class="notice error" role="alert">{validation}</div>
+    <ErrorToast title="Launcher metadata" message={validation} />
   {/if}
   {#if !preview && !draft.pending && inspection.fallback}
     <button type="button" onclick={inspection.fallback}>Retry launcher metadata</button>

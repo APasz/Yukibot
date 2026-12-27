@@ -5735,6 +5735,11 @@ export interface components {
             timezone_name: string;
             /** @default s */
             style: components["schemas"]["TimestampStyle"];
+            /**
+             * Starred
+             * @default []
+             */
+            starred: components["schemas"]["TimestampStyle"][];
             /** @default S */
             rounding_unit: components["schemas"]["RoundingUnit"];
         };
@@ -5750,6 +5755,11 @@ export interface components {
             timezone_name: string;
             /** @default s */
             style: components["schemas"]["TimestampStyle"];
+            /**
+             * Starred
+             * @default []
+             */
+            starred: components["schemas"]["TimestampStyle"][];
             /** @default S */
             rounding_unit: components["schemas"]["RoundingUnit"];
         };
@@ -5828,6 +5838,7 @@ export interface components {
              * @default {
              *       "timezone_name": "UTC",
              *       "style": "s",
+             *       "starred": [],
              *       "rounding_unit": "S"
              *     }
              */
@@ -5881,6 +5892,7 @@ export interface components {
              * @default {
              *       "timezone_name": "UTC",
              *       "style": "s",
+             *       "starred": [],
              *       "rounding_unit": "S"
              *     }
              */

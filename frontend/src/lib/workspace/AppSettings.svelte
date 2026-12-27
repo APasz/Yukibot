@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { getAbortSignal, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import Icon from '../Icon.svelte';
@@ -151,7 +152,11 @@
     return issues;
   });
   const unavailable = $derived(!!disabledReason);
-  const blocked = $derived(!!pending || unavailable || stale);
+  const writeBlock = $derived.by(() => {
+    if (disabledReason) return disabledReason;
+    if (pending) return 'Wait for the current action to finish.';
+    if (stale) return 'Load the latest settings first.';
+  });
   const changed = $derived(!!editCount || !!config?.pending_change_count);
   export function writeBlockReason() {
     if (pending === 'save' || pending === 'reload')
@@ -159,9 +164,17 @@
     if (editCount) return 'Save or discard your Settings edits before continuing.';
   }
 
-  const canSave = $derived(
-    !blocked && config?.can_save && changed && !problems.size && !conflicts.length,
+  const reloadBlock = $derived(
+    writeBlock ?? (config?.can_reload ? undefined : 'You cannot reload these settings.'),
   );
+  const savePermissionMessage = 'You do not have permission to save these settings.';
+  const saveBlock = $derived.by(() => {
+    if (writeBlock) return writeBlock;
+    if (!config?.can_save) return savePermissionMessage;
+    if (!changed) return 'No changes to save.';
+    if (problems.size) return 'Correct the invalid settings first.';
+    if (conflicts.length) return 'Resolve the conflicting changes first.';
+  });
 
   $effect(() => {
     if (!active || unavailable) return;
@@ -229,7 +242,7 @@
   }
 
   async function submit(action: 'save' | 'reload') {
-    if (!config || blocked || (action === 'save' ? !canSave : !config.can_reload)) return;
+    if (!config || (action === 'save' ? saveBlock : reloadBlock)) return;
     confirmReload = false;
     pending = action;
     error = '';
@@ -432,9 +445,9 @@
         <option value="source">By source</option>
       </select>
       <button
-        disabled={blocked || !config.can_reload}
+        disabled={!!reloadBlock}
         aria-label="Reload"
-        title="Reload from disk"
+        data-tooltip={reloadBlock ?? 'Reload from disk'}
         onclick={() => (changed ? (confirmReload = true) : void submit('reload'))}
       >
         <Icon name="refresh" /><span>Reload</span>
@@ -526,21 +539,25 @@
         <button disabled={!!pending || (stale ? unavailable : !editCount)} onclick={discard}>
           <Icon name="undo" />{stale ? 'Discard & load latest' : 'Discard'}</button
         >
-        <button class="primary" disabled={!canSave} onclick={() => submit('save')}>
+        <button
+          class="primary"
+          disabled={!!saveBlock}
+          data-tooltip={saveBlock}
+          onclick={() => submit('save')}
+        >
           <Icon name="save" />{config.pending_change_count ? 'Save all' : 'Save'}</button
         >
       </div>
-      {#if error || notices.length || conflicts.length || !config.can_save}
+      {#if error}
+        <ErrorToast
+          title="App settings"
+          message={error}
+          signIn={expired ? signInHref(location.pathname + location.search) : undefined}
+        />
+      {/if}
+      {#if notices.length || conflicts.length || !config.can_save}
         <div class="save-bar-feedback">
-          {#if error}<div role="alert">
-              {error}
-              {#if expired}<a
-                  target="_blank"
-                  rel="noopener"
-                  href={signInHref(location.pathname + location.search)}>Sign in ↗</a
-                >{/if}
-            </div>{/if}
-          {#if !config.can_save}<p>You do not have permission to save the pending settings.</p>{/if}
+          {#if !config.can_save}<p>{savePermissionMessage}</p>{/if}
           {#each conflicts as rule}
             <div role="alert">
               Resolve edits tied to {byKey.get(rule.source)?.label} before saving.
@@ -574,12 +591,15 @@
 {#if confirmReload}
   <Dialog title="Reload settings from disk?" onclose={() => (confirmReload = false)}>
     <p>This discards your unsaved edits and your pending changes on the node.</p>
-    <div class="actions">
+    {#snippet footerActions()}
       <button onclick={() => (confirmReload = false)}>Cancel</button>
-      <button class="danger" disabled={blocked} onclick={() => submit('reload')}
-        >Reload from disk</button
+      <button
+        class="danger"
+        disabled={!!reloadBlock}
+        data-tooltip={reloadBlock}
+        onclick={() => submit('reload')}>Reload from disk</button
       >
-    </div>
+    {/snippet}
   </Dialog>
 {/if}
 
@@ -692,6 +712,6 @@
   fieldset,
   fieldset > :global(.setting),
   fieldset :global(:is(input, select, button, textarea)) {
-    scroll-margin-block: calc(var(--pinned) + 64px) 100px;
+    scroll-margin-block: var(--panel-scroll-margin) 100px;
   }
 </style>

@@ -21,7 +21,7 @@ const defaults: UserSettings = {
   },
   user_plate: { visible_actions: ['settings'], icon_only: false },
   web_chat: { use_24_hour_time: true },
-  timestamp: { timezone_name: 'UTC', style: 's', rounding_unit: 'S' },
+  timestamp: { timezone_name: 'UTC', style: 's', starred: [], rounding_unit: 'S' },
   country: null,
   pinned_currencies: [],
   unit_converter: { significant_figures: 8, categories: [] },
@@ -40,6 +40,7 @@ function editedSettings(): UserSettings {
   values.timestamp = {
     timezone_name: 'Australia/Melbourne',
     style: 'F',
+    starred: ['R', 'T'],
     rounding_unit: 'MI',
   };
   values.country = 'AU';
@@ -67,6 +68,7 @@ describe('settings drafts', () => {
     expect(regional.timestamp).toEqual({
       timezone_name: 'UTC',
       style: 'F',
+      starred: ['R', 'T'],
       rounding_unit: 'MI',
     });
     expect(regional.country).toBeNull();
@@ -111,9 +113,12 @@ describe('settings drafts', () => {
     expect(settingsEqual(values, defaults)).toBe(false);
   });
 
-  it('preserves currency pin order as a preference', () => {
+  it('tracks currency pins and timestamp stars in saved order', () => {
     const values = editedSettings();
     values.pinned_currencies.reverse();
+    expect(settingsEqual(values, editedSettings())).toBe(false);
+    values.pinned_currencies.reverse();
+    values.timestamp.starred.reverse();
     expect(settingsEqual(values, editedSettings())).toBe(false);
   });
 

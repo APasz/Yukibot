@@ -1,10 +1,12 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
   import '@fontsource/fira-code/400.css';
   import type { Draft } from './draft.svelte';
   import { lineCount, type Span } from './names';
   import Mosaic from './Mosaic.svelte';
 
   let { draft, locked }: { draft: Draft; locked: boolean } = $props();
+  const errorId = $props.id();
   const splitWidth = 680;
   const lineHeight = 24;
   let width = $state(0);
@@ -64,7 +66,7 @@
   }
 </script>
 
-<div class="raw" bind:clientWidth={width}>
+<div class="raw validated-fields" bind:clientWidth={width}>
   <div class="source">
     <div class="code" style:--line-height={lineHeight + 'px'}>
       <span class="prefix" aria-hidden="true" bind:this={prefix}></span>
@@ -80,6 +82,8 @@
       </div>
       <textarea
         aria-label="Raw names"
+        aria-invalid={!!draft.issues.error}
+        aria-describedby={draft.issues.error ? errorId : undefined}
         readonly={locked}
         spellcheck="false"
         autocorrect="off"
@@ -94,6 +98,7 @@
         }}
         oninput={() => draft.edit(field.value)}
       ></textarea>
+      {#if draft.issues.error}<FieldError id={errorId} message={draft.issues.error} />{/if}
     </div>
     <div class="help">
       {#if draft.group.supports_commas}Quote names containing commas.{:else}Separate names by comma

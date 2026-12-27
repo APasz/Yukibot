@@ -20,6 +20,7 @@ from playwright.sync_api import Browser, Locator, expect
 import config
 from _security import Access_Control, Power_Level
 from apps._admission import AppAdmissionSummary
+from checks.browser_layout import assert_connected
 from checks.home_browser_check import browser as browser
 from checks.home_browser_check import home_server as home_server
 from checks.home_frontend_check import NODE, SNAPSHOT, SUMMARY
@@ -726,7 +727,14 @@ def test_monitor_browser(
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
 
-    def assert_avatar_fills_row() -> None:
+    def assert_node_header() -> None:
+        assert_connected(
+            page.locator(".site-header"),
+            page.locator(".node-heading"),
+            page.get_by_role("tablist"),
+            page.locator(".usage-grid"),
+            stacked=True,
+        )
         assert page.locator(".node-id img").evaluate("""img => {
             const bounds = img.getBoundingClientRect();
             const row = img.parentElement.getBoundingClientRect();
@@ -752,10 +760,10 @@ def test_monitor_browser(
         expect(tooltip).to_be_visible()
         page.keyboard.press("Escape")
         expect(tooltip).to_be_hidden()
-        assert_avatar_fills_row()
+        assert_node_header()
         page.screenshot(path=tmp_path / "monitor.png", full_page=True)
         page.set_viewport_size({"width": 360, "height": 800})
-        assert_avatar_fills_row()
+        assert_node_header()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("button", name="6h", exact=True).click()
         slider = page.get_by_role("slider")
@@ -773,7 +781,7 @@ def test_monitor_browser(
         page.screenshot(path=tmp_path / "properties.png", full_page=True)
         form = page.locator("form").filter(has=field)
         expect(form.get_by_role("button", name="Reset to defaults")).to_have_count(0)
-        expect(form.get_by_text("Warning must be lower than critical.")).to_have_count(
+        expect(form.get_by_text("Warning must be lower than critical")).to_have_count(
             0
         )
         save = form.get_by_role("button", name="Save", exact=True)
@@ -794,7 +802,7 @@ def test_monitor_browser(
         hint = cell.get_by_role("alert")
         expect(hint).to_have_css("opacity", "1")
         expect(field).to_have_accessible_description(
-            "Warning must be lower than critical."
+            "Warning must be lower than critical"
         )
         invalid = cell.bounding_box()
         assert initial and invalid and invalid["height"] == initial["height"]
@@ -864,7 +872,7 @@ def test_monitor_browser(
         installs.get_by_role("button", name="Save").click()
         expect(minecraft).to_be_focused()
         expect(installs.get_by_role("alert")).to_have_text(
-            "Choose at least one allowed app."
+            "Choose at least one allowed app"
         )
         minecraft.press("Space")
         expect(installs.get_by_role("alert")).to_have_count(0)
@@ -987,6 +995,7 @@ def test_monitor_browser(
             "aria-pressed", "true"
         )
         expect(page.get_by_role("tab")).to_have_count(0)
+        assert_connected(page.locator(".node-heading"), page.locator(".usage-grid"), stacked=True)
         expect(page.get_by_text("Core 1")).to_have_count(0)
         assert not errors
     finally:

@@ -9,7 +9,7 @@
     id,
     label,
   }: {
-    tabs: readonly { id: Tab; label: string; icon: IconName; count?: number }[];
+    tabs: readonly { id: Tab; label: string; icon: IconName; tooltip?: string; count?: number }[];
     active: Tab;
     onselect: (tab: Tab) => void;
     id: string;
@@ -60,6 +60,7 @@
   {#each tabs as tab (tab.id)}
     <button
       role="tab"
+      data-tooltip={tab.tooltip}
       id={tabId(tab.id)}
       aria-controls={`${id}-${tab.id}-panel`}
       aria-selected={active === tab.id}

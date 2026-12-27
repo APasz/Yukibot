@@ -1,6 +1,5 @@
 import type { NotificationSnapshot, NotificationView } from './center';
 
-const messagePreviewLength = 180;
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 export const historyDateFormat = new Intl.DateTimeFormat(undefined, {
@@ -15,18 +14,6 @@ export function historyEntries(
   const entries = new Map(snapshot.history.map((entry) => [entry.id, entry]));
   for (const entry of snapshot.active) entries.set(entry.id, entry);
   return entries;
-}
-
-export function historyMessage(message: string): string {
-  const compact = message.replace(/\s+/gu, ' ').trim();
-  if (compact.length <= messagePreviewLength) return compact;
-  const characters = Array.from(compact);
-  return characters.length > messagePreviewLength
-    ? `${characters
-        .slice(0, messagePreviewLength - 1)
-        .join('')
-        .trimEnd()}…`
-    : compact;
 }
 
 export function historyTime(timestamp: number, now: number): string {

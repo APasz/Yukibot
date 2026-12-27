@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Access_Control, Power_Level
+from checks.browser_layout import assert_connected
 from checks.name_cache_check import isolated_name_cache
 from deployment_metadata import DeploymentMetadata
 from mod_web_auth import ModWebAuthService, ModWebUser
@@ -203,6 +204,7 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             expect(page).to_have_title("About · Yukibot")
             expect(page.locator(".site-header").get_by_role("heading", name="About", level=1, exact=True)).to_be_visible()
             expect(page.locator("main h1")).to_have_count(0)
+            assert_connected(page.locator(".site-header"), page.get_by_role("region", name="What Yukibot does"), stacked=True)
             project = page.get_by_role("region", name="Project", exact=True)
             for contributor in ("NaiTechie", "AiviA", "APasz"):
                 expect(project).to_contain_text(contributor)

@@ -1,10 +1,12 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
   import { readNumber, showNumber } from '../number-input';
   import type { Draft } from './draft.svelte';
   import { controlError, percent, sliderPosition, sliderValue, stepNumber } from './model';
 
   let { draft, id, field, label }: { draft: Draft; id: string; field: string; label: string } =
     $props();
+  const errorId = $props.id();
   const row = $derived(draft.form.controls[id]!);
   const name = $derived([row.planet, row.label, label].filter(Boolean).join(' · '));
   const range = $derived(draft.form.control_ranges[field]!);
@@ -59,7 +61,7 @@
   <label
     class="amount"
     class:invalid={!!error}
-    title={error ?? displayText + ' · Clear to restore the game default'}
+    data-tooltip={error ? undefined : displayText + ' · Clear to restore the game default'}
   >
     <input
       type="number"
@@ -67,6 +69,7 @@
       step="any"
       aria-label={name + ' percent'}
       aria-invalid={!!error}
+      aria-describedby={error ? errorId : undefined}
       {disabled}
       placeholder={error ? '' : String(normal)}
       style:--digits={Math.min(7, String(amount ?? normal).length)}
@@ -75,6 +78,7 @@
       oninput={(e) => draft.setValue(id, field, readNumber(e.currentTarget, 100))}
     /><span>%</span>
   </label>
+  {#if error}<FieldError id={errorId} message={error} />{/if}
 </div>
 
 <style>

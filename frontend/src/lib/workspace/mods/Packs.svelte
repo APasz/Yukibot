@@ -145,7 +145,7 @@
 </script>
 
 {#if capabilities.supports_client_pack}
-  <div class="status">
+  <div class="status" data-dialog-draft={dirty || !!draft?.dirty}>
     <strong
       >{reviewed.published_version
         ? 'Version ' + reviewed.published_version

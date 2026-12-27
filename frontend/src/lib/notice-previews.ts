@@ -81,19 +81,22 @@ export function previewFeedback(scenario: NoticeScenario): 'inline' | 'toast' | 
     case 'aliases':
       return scenario.state.needsLogin
         ? 'signin'
-        : scenario.state.notification || scenario.state.draft.syncPending
+        : scenario.state.notification || scenario.state.notice
           ? 'toast'
           : 'inline';
     case 'mirrors':
       return scenario.state.needsLogin
         ? 'signin'
-        : scenario.state.notification || scenario.state.configurationError
+        : scenario.state.notification ||
+            scenario.state.configurationError ||
+            scenario.state.panelError
           ? 'toast'
           : 'inline';
     case 'installer':
       return scenario.state.accessError === 'expired'
         ? 'signin'
-        : scenario.state.releaseError ||
+        : scenario.state.error ||
+            scenario.state.releaseError ||
             scenario.state.availabilityError ||
             scenario.state.statusError
           ? 'toast'

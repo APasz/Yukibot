@@ -120,7 +120,7 @@
     {#each filtered as event}
       <details data-level={event.level}>
         <summary
-          ><b>{event.level}</b> <time title={event.timestamp}>{event.time}</time>
+          ><b>{event.level}</b> <time data-tooltip={event.timestamp}>{event.time}</time>
           <span>{event.message}</span></summary
         >
         <pre>{event.text}</pre>

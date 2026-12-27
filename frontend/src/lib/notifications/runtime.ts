@@ -2,6 +2,9 @@ import { createContext } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import { NotificationCenter, type NotificationStorage } from './center';
 
+export const [useNotificationCenter, provideNotificationCenter] =
+  createContext<() => NotificationCenter>();
+
 /** Register the sticky action bar for the active page or its containing dialog. */
 export const [useNotificationBar, provideNotificationBar] =
   createContext<Attachment<HTMLElement>>();

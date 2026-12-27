@@ -83,7 +83,6 @@
   title="Game Update"
   layout="drawer"
   flush
-  closeOnBackdrop
   closeLabel="Close game update"
   busy={session.submitting}
   {onclose}
@@ -105,10 +104,8 @@
   {/snippet}
   {#snippet headerActions()}
     {#if session.retry && !unavailable}
-      <button
-        aria-label="Retry game update details"
-        title="Retry game update details"
-        onclick={session.retry}><Icon name="refresh" /></button
+      <button aria-label="Retry game update details" onclick={session.retry}
+        ><Icon name="refresh" /></button
       >
     {/if}
     <strong
@@ -120,7 +117,13 @@
       {unavailable ? 'Offline' : runtime.status}
     </strong>
   {/snippet}
-  <div class="update-page">
+  <div
+    class="update-page"
+    data-dialog-draft={!session.report &&
+      !!choice &&
+      choice.revision === data?.revision &&
+      choice.target.id !== data.info.selected_branch_id}
+  >
     {#if session.report && data?.attempt}
       {@const report = data}
       {@const attempt = data.attempt}

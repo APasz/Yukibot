@@ -7,6 +7,16 @@ export type Calculation = Schemas['StandardDrinkCalculation'];
 type DrinkRequest = Schemas['StandardDrinkRequest'];
 type Drink = DrinkRequest['rows'][number];
 export type Draft = { kind: Drink['kind'] } & { [Row in Drink as Row['kind']]: Row };
+export type ExpressionField = 'volume_millilitres' | 'alcohol_by_volume_percent' | 'amount';
+
+export function isExpressionField(
+  draft: Draft | undefined,
+  field: string | number | undefined,
+): field is ExpressionField {
+  return draft?.kind === 'beverage'
+    ? field === 'volume_millilitres' || field === 'alcohol_by_volume_percent'
+    : draft?.kind === 'standard_drinks' && field === 'amount';
+}
 
 export function newDrink(unit: string): Draft {
   return {

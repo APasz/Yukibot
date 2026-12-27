@@ -63,7 +63,6 @@
 <Dialog
   title={mode === 'actions' ? 'Console actions' : 'Input history'}
   onclose={close}
-  closeOnBackdrop
   expandable
   flush
 >
@@ -97,7 +96,7 @@
           </button>
           <button
             class="toggle"
-            title={(prefs.isPinned(item) ? 'Unpin ' : 'Pin ') + item.label}
+            data-tooltip={(prefs.isPinned(item) ? 'Unpin ' : 'Pin ') + item.label}
             aria-label={'Pin ' + item.label}
             aria-pressed={prefs.isPinned(item)}
             disabled={!item.can_run}
@@ -130,42 +129,37 @@
         </button>
         <button
           class="toggle"
-          title={entry.favourite ? 'Remove from favourites' : 'Add to favourites'}
+          data-tooltip={entry.favourite ? 'Remove from favourites' : 'Add to favourites'}
           aria-label="Favourite input"
           aria-pressed={entry.favourite}
           disabled={!prefs.canFavourite(entry)}
           onclick={() => prefs.toggleFavourite(entry)}><Icon name="star" /></button
         >
-        <button
-          class="toggle"
-          aria-label="Forget input"
-          title="Forget input"
-          onclick={() => prefs.remove(entry)}><Icon name="close" /></button
+        <button class="toggle" aria-label="Forget input" onclick={() => prefs.remove(entry)}
+          ><Icon name="close" /></button
         >
       </div>
     {:else}<p>{query ? 'No matching inputs.' : 'No saved inputs for this app.'}</p>{/each}
   {/if}
-  {#snippet footer()}
-    <div class="action-group footer">
-      {#if mode === 'actions'}
-        <button disabled={prefs.data.pins === null} onclick={() => prefs.resetPins()}
-          ><Icon name="undo" />Reset pins</button
-        >
-      {:else if clearing}
-        <button onclick={() => (clearing = false)}>Cancel</button>
-        <button
-          class="danger"
-          onclick={() => {
-            prefs.clearHistory();
-            clearing = false;
-          }}>Remove all including favourites</button
-        >
-      {:else}
-        <button disabled={!prefs.data.history.length} onclick={() => (clearing = true)}
-          >Clear history</button
-        >
-      {/if}
-    </div>
+  {#snippet footerActions()}
+    {#if mode === 'actions'}
+      <button disabled={prefs.data.pins === null} onclick={() => prefs.resetPins()}
+        ><Icon name="undo" />Reset pins</button
+      >
+    {:else if clearing}
+      <button onclick={() => (clearing = false)}>Cancel</button>
+      <button
+        class="danger"
+        onclick={() => {
+          prefs.clearHistory();
+          clearing = false;
+        }}>Remove all including favourites</button
+      >
+    {:else}
+      <button disabled={!prefs.data.history.length} onclick={() => (clearing = true)}
+        >Clear history</button
+      >
+    {/if}
   {/snippet}
 </Dialog>
 
@@ -229,11 +223,6 @@
   }
   .toggle[aria-pressed='true'] :global(.icon) {
     fill: currentColor;
-  }
-  .footer {
-    flex: none;
-    border-width: 1px 0 0;
-    flex-wrap: nowrap;
   }
   h3,
   p,

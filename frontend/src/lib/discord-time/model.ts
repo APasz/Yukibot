@@ -18,6 +18,8 @@ export const durations = [
   { label: '30 min', value: '30m' },
   { label: '1 hour', value: '1h' },
   { label: '3 hours', value: '3h' },
+  { label: '8 hours', value: '8h' },
+  { label: '12 hours', value: '12h' },
   { label: '1 day', value: '1d' },
 ] as const;
 

@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import aclosing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -147,7 +147,7 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     assert missing.player_count is None and not missing.activity
     assert idle.running is False and idle.player_count is None and not idle.activity
     assert live.running is True and live.player_count == 0
-    assert live.version_source == "Game version updated live"
+    assert live.version_source == "Installed files (live)"
     assert live.relay == WorkspaceRelay(label="Game ↔ Chat", inbound=True, outbound=True)
     assert [item.id for item in live.activity] == ["players", "time", "stage", "map_age"]
     players, clock, stage, age = live.activity
@@ -160,7 +160,7 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
 @contextmanager
 def _workspace_stream(
     service: ModWebService, stats: NodeAppRuntimeSummary, system: NodeSystemSummary | None = None,
-) -> Iterator[Request]:
+) -> Generator[Request]:
     acl = _workspace_acl(service)
     acl._roles[USER.discord_id] = Power_Level.user
     with (

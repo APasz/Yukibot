@@ -212,8 +212,8 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         ).to_have_attribute("href", "/mod-web/nodes/yuki/mods/survival?tab=console")
         tooltip = page.get_by_role("tooltip")
         first.locator(".home-node-status").hover()
-        expect(tooltip.locator(".home-node-hint-title")).to_have_text("Erin Online")
-        rows = tooltip.locator(".home-node-hint-row")
+        expect(tooltip.locator(".tooltip-title")).to_have_text("Erin Online")
+        rows = tooltip.locator(".tooltip-row")
         expect(rows).to_have_text(["Portal to node 1 ms", "Discord 226 ms", "System uptime 1h 2m", "Bot uptime 8m"])
         assert rows.evaluate_all("""rows => rows.every((row, index) => {
             const value = row.lastElementChild.getBoundingClientRect();
@@ -387,7 +387,11 @@ def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
     base_url, service = home_server
     vanilla = replace(ENTRY, scope="sevendays", name="sevendays_alpha", friendly="Alpha")
     overhaul = replace(
-        vanilla, name="sevendays_beta", friendly="Beta", install_profile=AppInstallProfile.UNDEAD_LEGACY
+        vanilla,
+        name="sevendays_beta",
+        friendly="Beta",
+        install_profile=AppInstallProfile.UNDEAD_LEGACY,
+        supports_sevendays_sandbox_options=True,
     )
     snapshot = replace(SNAPSHOT, app_entries=(vanilla, overhaul))
     with (
@@ -402,9 +406,21 @@ def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
         expect(images.nth(1)).to_have_attribute("src", re.compile("undead_legacy"))
         expect(images.first).not_to_have_attribute("src", re.compile("undead_legacy"))
         expect(images.nth(1)).to_have_js_property("naturalWidth", 64)
-        expect(page.get_by_role("link", name="Beta", exact=True)).to_have_attribute(
-            "href", f"/mod-web/nodes/{NODE.node_name}/mods/{overhaul.name}"
-        )
+        title = page.get_by_role("link", name="Beta", exact=True)
+        expect(title).to_have_attribute("href", f"/mod-web/nodes/{NODE.node_name}/mods/{overhaul.name}")
+        hint = page.get_by_role("tooltip")
+        title.hover()
+        expect(hint).to_have_text("Undead Legacy")
+        expect(title).not_to_have_attribute("title", re.compile(".+"))
+        card = page.get_by_role("article", name="Beta", exact=True)
+        shortcut = card.get_by_role("link", name="Sandbox", exact=True)
+        shortcut.focus()
+        expect(hint).to_have_text("Compare sandbox settings with the game defaults")
+        expect(shortcut).to_have_accessible_description("Compare sandbox settings with the game defaults")
+        page.keyboard.press("Escape")
+        expect(hint).not_to_be_visible()
+        expect(shortcut).to_be_focused()
+        expect(shortcut).not_to_have_attribute("aria-describedby", re.compile(".+"))
 
 
 def test_narrow_sticky_heading_keeps_keyboard_focus_visible(
@@ -610,7 +626,7 @@ def test_touch_hints_and_degraded_node(
             expect(status.locator(".home-ping")).to_have_count(0)
             expect(page.locator(".home-app")).to_have_attribute("data-stale", "false")
             hold(status)
-            expect(tooltip.locator(".home-node-hint-title")).to_have_text("Erin Degraded")
+            expect(tooltip.locator(".tooltip-title")).to_have_text("Erin Degraded")
             expect(tooltip).to_contain_text("Since 18 Dec 2026, 21:54:47 UTC")
             expect(tooltip).to_contain_text(
                 f"Portal to node {NODE_LATENCY_WARNING_MS} ms"
@@ -627,6 +643,8 @@ def test_touch_hints_and_degraded_node(
             expect(tooltip).to_have_text("Running")
             hold(page.locator(".home-players"))
             expect(tooltip).to_have_text("Finch, Moss")
+            hold(page.get_by_role("link", name="Mods", exact=True))
+            expect(tooltip).to_contain_text("View installed mods")
             page.locator("h1").tap()
             expect(tooltip).to_have_count(0)
         page.route(f"**{APP_URL}", lambda route: route.fulfill(body="Survival"))

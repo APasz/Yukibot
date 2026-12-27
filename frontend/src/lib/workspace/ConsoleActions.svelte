@@ -173,7 +173,7 @@
       {#each pinned as item (item.key)}
         <button
           disabled={pending || (!item.parameter && !ready(item))}
-          title={shortcutTitle(item)}
+          data-tooltip={shortcutTitle(item)}
           aria-current={item === action ? 'true' : undefined}
           class:review={item.hints.confirm}
           class:editor={!!item.parameter}
@@ -189,7 +189,6 @@
       class="browse"
       aria-haspopup="dialog"
       aria-label="All actions"
-      title="All actions"
       disabled={pending}
       onclick={() => (picker = 'actions')}
     >
@@ -285,6 +284,7 @@
       aria-busy={pending}
       aria-haspopup={action.hints.confirm ? 'dialog' : undefined}
       disabled={!canRun}
+      data-tooltip={reason(action) || (parameter && !value.trim() ? 'Enter a value.' : undefined)}
       onclick={() => submit()}
     >
       <Icon name={pending ? 'spinner' : 'terminal'} /><span>{runLabel}</span>
@@ -308,7 +308,6 @@
       class="history"
       aria-haspopup="dialog"
       aria-label="Input history"
-      title="Input history"
       disabled={pending}
       onclick={() => (picker = 'history')}><Icon name="history" /><span>History</span></button
     >
@@ -333,13 +332,11 @@
       <p>{request.action.description}</p>
     </div>
     {#if request.value}<pre>{request.value}</pre>{/if}
-    {#snippet footer()}
-      <div class="action-group confirm">
-        <button onclick={() => (confirmation = undefined)}>Cancel</button>
-        <button class="danger" disabled={!ready(request.action)} onclick={() => run(request)}
-          >Confirm {request.action.label}</button
-        >
-      </div>
+    {#snippet footerActions()}
+      <button onclick={() => (confirmation = undefined)}>Cancel</button>
+      <button class="danger" disabled={!ready(request.action)} onclick={() => run(request)}
+        >Confirm {request.action.label}</button
+      >
     {/snippet}
   </Dialog>
 {/if}
@@ -484,10 +481,6 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     background: var(--mod-bg);
-  }
-  .confirm {
-    border-width: 1px 0 0;
-    flex: none;
   }
   @container (max-width: 650px) {
     .composer {

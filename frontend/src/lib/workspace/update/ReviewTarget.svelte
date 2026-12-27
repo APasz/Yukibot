@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import type { Snippet } from 'svelte';
   import { ApiError, errorMessage } from '../../api';
   import Icon from '../../Icon.svelte';
@@ -83,7 +84,7 @@
       again.
     </div>
   {:else}
-    {#if error}<div class="message negative" role="alert">{error}</div>{/if}
+    {#if error}<ErrorToast title="Game update" message={error} />{/if}
     <table>
       <thead><tr><th>Change</th><th>Current</th><th>After success</th></tr></thead>
       <tbody>
@@ -118,6 +119,7 @@
           disabled={session.submitting}
           placeholder={branch?.password_saved ? 'Use saved password' : 'Beta password'}
           bind:value={password}
+          data-dialog-draft={!!password}
         />
         <small class="muted"
           >{verify

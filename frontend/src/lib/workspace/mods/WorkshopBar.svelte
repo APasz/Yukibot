@@ -33,7 +33,7 @@
         href={workshopUrl(id)}
         target="_blank"
         rel="noopener noreferrer"
-        title={workshop.collection_title ?? id}
+        data-tooltip={workshop.collection_title ?? id}
       >
         {#if workshop.collection_title}<strong>{workshop.collection_title}</strong>{/if}
         <code>{id}<Icon name="external" /></code>

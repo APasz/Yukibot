@@ -16,12 +16,14 @@
   import {
     drinkRequest,
     gramLabel,
+    isExpressionField,
     newDrink,
     rangeLabel,
     rowColour,
     type Calculation,
     type Configuration,
     type Draft,
+    type ExpressionField,
   } from './model';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -53,13 +55,15 @@
       : 0,
   );
   const rowIssues = $derived.by(() => {
-    const issues = new Map<number, ValidationIssue[]>();
+    const issues = new Map<number, Map<ExpressionField, string>>();
     const errors = lengthIssue ? [lengthIssue] : failure instanceof ApiError ? failure.issues : [];
-    for (const issue of errors) {
-      const [, key, index] = issue.path;
-      if (key !== 'rows' || typeof index !== 'number') continue;
-      const row = issues.get(index) ?? [];
-      row.push(issue);
+    for (const { path, message } of errors) {
+      const [, key, index] = path;
+      const field = path.at(-1);
+      if (key !== 'rows' || typeof index !== 'number' || !isExpressionField(drafts[index], field))
+        return undefined;
+      const row = issues.get(index) ?? new Map<ExpressionField, string>();
+      row.set(field, message);
       issues.set(index, row);
     }
     return issues;
@@ -136,8 +140,10 @@
   icon="local_bar"
   {onclose}
   reset={config && reset}
-  failure={rowIssues.size ? undefined : failure}
-  retry={() => retry++}
+  failure={rowIssues?.size ? undefined : failure}
+  retry={() => {
+    retry++;
+  }}
 >
   {#if config}
     <div class="calculator">
@@ -149,7 +155,7 @@
               {index}
               {units}
               maxLength={config.max_expression_length}
-              issues={rowIssues.get(index) ?? []}
+              fields={rowIssues?.get(index)}
               onLengthIssue={(issue) => (lengthIssue = issue)}
               remove={drafts.length > 1 ? () => removeDrink(index) : undefined}
             />

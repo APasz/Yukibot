@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import AppShell from './lib/AppShell.svelte';
@@ -66,7 +67,6 @@
   let installLogOpen = $state(false);
   let installLogElement = $state<HTMLTextAreaElement>();
   let heading = $state<HTMLHeadingElement>();
-  let noticeElement = $state<HTMLDivElement>();
   let generation = 0;
   let destroyed = false;
   let pollRequest: AbortController | null = null;
@@ -238,7 +238,6 @@
       accessError = 'forbidden';
       clearTimeout(pollTimer);
     }
-    void tick().then(() => noticeElement?.focus());
   }
 
   function failAccess(error: unknown): void {
@@ -722,11 +721,7 @@
   liveTransfers={!preview}
 >
   <div class="installer">
-    {#if notice}
-      <div class="notice error" role="alert" tabindex="-1" bind:this={noticeElement}>
-        {notice}
-      </div>
-    {/if}
+    {#if notice}<ErrorToast title="App Installer" message={notice} />{/if}
     {#if pending === 'config'}<section class="panel" role="status">Loading installer…</section>
     {:else if configuration && jobId}
       <section class="panel panel-stack status-panel" aria-label="Install status">
@@ -834,8 +829,8 @@
           </div>
           {#if headerStatus || (fieldStep && recipe)}
             <div class="wizard-meta heading-meta">
-              <span class="muted wizard-node" title={node?.label}>{node?.label}</span>
-              {#if recipe}<p class="muted selected-app" title={appLabel}>
+              <span class="muted wizard-node" data-tooltip={node?.label}>{node?.label}</span>
+              {#if recipe}<p class="muted selected-app" data-tooltip={appLabel}>
                   <AppIcon scope={recipe.scope} profile={draft?.profile} size="small" /><span
                     class="game-label">{appLabel}</span
                   >
@@ -846,7 +841,7 @@
                     class:busy={headerStatus.tone === 'busy'}
                     class:error={headerStatus.tone === 'error'}
                     class:warning={headerStatus.tone === 'warning'}
-                    title={headerStatus.detail ?? headerStatus.label}
+                    data-tooltip={headerStatus.detail ?? headerStatus.label}
                   >
                     <Icon
                       name={statusIcons[headerStatus.tone]}
@@ -1092,7 +1087,10 @@
                         <p class="muted">
                           Saved secrets stay on the servers. This creates an independent copy.
                         </p>
-                        {#if credentialError}<p role="alert">{credentialError}</p>{/if}
+                        {#if credentialError}<ErrorToast
+                            title="App Installer"
+                            message={credentialError}
+                          />{/if}
                         <button
                           class="secondary"
                           disabled={credentialsLoading}
@@ -1164,7 +1162,6 @@
                         class="icon-button"
                         type="button"
                         aria-label={visibilityLabel}
-                        title={visibilityLabel}
                         aria-controls={`${releaseHintId}-${field.key}`}
                         onclick={() => (visibleInputs[field.key] = !visibleInputs[field.key])}
                         ><Icon name={visibleInputs[field.key] ? 'eye-off' : 'eye'} /></button
@@ -1287,7 +1284,7 @@
     padding-block: 0 var(--wizard-padding);
   }
   .wizard,
-  .wizard :is(.muted, .notice) {
+  .wizard .muted {
     line-height: var(--wizard-line-height);
   }
   .wizard button:not(.choice) {

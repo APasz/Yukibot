@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import expect, sync_playwright
 
+from checks.browser_layout import error_toast
 from checks.chat_frontend_check import CHAT_API, ChatFixture, chat as chat, event
 from web_dash.types import _ModWebChatPanelSignal
 
@@ -69,6 +70,13 @@ def test_chat_live_page_and_reply(chat: ChatFixture, tmp_path: Path) -> None:
                         incoming = event("A live message <t:1700000000:T>", id="event-2")
                         callbacks[0](_ModWebChatPanelSignal.chat(events=(incoming,)))
                         expect(page.get_by_text("A live message 22:13:20")).to_be_visible()
+                        page.evaluate("() => { navigator.clipboard.writeText = async () => { throw new Error('Denied') } }")
+                        for _ in range(2):
+                            page.get_by_label("Message actions").first.click()
+                            page.get_by_role("button", name="Copy", exact=True).click()
+                            failure = error_toast(page, "Chat")
+                            expect(failure).to_contain_text("Could not copy the message")
+                            failure.get_by_role("button", name="Dismiss notification").click()
                         page.get_by_label("Message actions").first.click()
                         page.get_by_role("button", name="Reply").click()
                         expect(page.get_by_text("Replying to", exact=False)).to_be_visible()
@@ -82,7 +90,7 @@ def test_chat_live_page_and_reply(chat: ChatFixture, tmp_path: Path) -> None:
                             times=1,
                         )
                         send.click()
-                        alert = page.get_by_role("alert")
+                        alert = error_toast(page)
                         expect(alert).to_contain_text("Chat send failed: Relay unavailable")
                         expect(composer).to_have_value("A reply")
                         alert.get_by_role("button", name="Dismiss").click()

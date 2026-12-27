@@ -91,8 +91,8 @@ def runtime_status(stats: NodeAppRuntimeSummary | None) -> tuple[str, BadgeTone]
 
 def version_tooltip(version_source: AppVersionSource) -> str:
     if version_source is AppVersionSource.INSTALLED_FILES:
-        return "Game version updated live"
-    return "Game version updated upon start"
+        return "Installed files (live)"
+    return "Server startup"
 
 
 def start_stop_control(stats: NodeAppRuntimeSummary | None, *, start_blocked: bool) -> WorkspaceControl:

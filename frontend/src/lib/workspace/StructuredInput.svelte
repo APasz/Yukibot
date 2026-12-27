@@ -392,21 +392,19 @@
             <button
               aria-label="Move up"
               data-move="-1"
-              title="Move up"
               disabled={i === 0}
               onclick={() => move(i, -1)}><Icon name="chevrons-up" /></button
             >
             <button
               aria-label="Move down"
               data-move="1"
-              title="Move down"
               disabled={i === list.length - 1}
               onclick={() => move(i, 1)}><Icon name="chevrons-down" /></button
             >
           {/if}
           <button
             aria-label={'Remove ' + rowLabel.toLowerCase()}
-            title="Remove"
+            data-tooltip="Remove"
             onclick={() => update(list.filter((_, j) => i !== j))}><Icon name="close" /></button
           >
         </div>

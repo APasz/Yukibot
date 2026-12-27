@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
   import Icon from '../../Icon.svelte';
   import { readNumber, showNumber } from '../number-input';
   import type { Draft } from './draft.svelte';
@@ -6,6 +7,7 @@
 
   let { draft, section, planet }: { draft: Draft; section: Section; planet: string | null } =
     $props();
+  const id = $props.id();
   const form = $derived(draft.form);
   const nauvis = $derived(!planet || planet === 'Nauvis');
   const groups = $derived(
@@ -70,7 +72,8 @@
                 step={spec.kind === 'integer' ? spec.step : 'any'}
                 aria-label={spec.label}
                 aria-invalid={!!error}
-                title={error ?? spec.hint ?? undefined}
+                aria-describedby={error ? id + '-' + key : undefined}
+                data-tooltip={spec.hint ?? undefined}
                 placeholder={error
                   ? ''
                   : expression != null
@@ -85,9 +88,10 @@
                 oninput={(e) => draft.setNumber(key, readNumber(e.currentTarget))}
               />
             </label>
+            {#if error}<FieldError id={id + '-' + key} message={error} />{/if}
             <button
               aria-label={'Reset ' + spec.label}
-              title={reset
+              data-tooltip={reset
                 ? 'Reset to ' + (spec.default ?? 'game default')
                 : 'No installed default'}
               disabled={!reset}

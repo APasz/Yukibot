@@ -45,7 +45,6 @@
         type="button"
         class="alias-clear"
         aria-label={`Clear ${label}`}
-        title={`Clear ${label}`}
         onclick={() => {
           value = '';
           input.focus();

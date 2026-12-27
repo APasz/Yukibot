@@ -46,11 +46,7 @@
 </script>
 
 <svelte:head><title>{page.title} · Yukibot</title></svelte:head>
-<AppShell
-  identity={configuration.identity ?? null}
-  deployment={configuration.deployment ?? null}
-  connectHeader
->
+<AppShell identity={configuration.identity ?? null} deployment={configuration.deployment ?? null}>
   <StatusPage
     configuration={page}
     recovery={page.recovery_url ? recovery : undefined}

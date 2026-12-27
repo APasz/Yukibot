@@ -47,7 +47,6 @@
   let denied = $state(false);
   let failure = $state.raw<unknown>();
   let offset = $state(0);
-  let copyError = $state<string | null>(null);
   let retry = $state(0);
   let current = $derived(drafts[index]?.value);
   const messages = $derived(rendered.results.map(({ message }) => message));
@@ -58,7 +57,7 @@
     failure instanceof RangeError || (failure instanceof ApiError && failure.status === 422),
   );
   const problem = $derived.by(() => {
-    if (!failure) return copyError;
+    if (!failure) return;
     if (!(failure instanceof ApiError) || !failure.issues.length) return errorMessage(failure);
     return failure.issues
       .map(({ path, message }) => {
@@ -147,7 +146,6 @@
   async function render(snapshot: readonly Entry[], time: string, signal: AbortSignal) {
     pending = true;
     failure = undefined;
-    copyError = null;
     try {
       if (!snapshot.length) {
         rendered = emptyPreview;
@@ -285,7 +283,6 @@
             {groupMessages}
             onselect={select}
             selectedId={current?.id}
-            onerror={(message) => (copyError = message)}
           />
         </ChatViewport>
         {@render feedback()}

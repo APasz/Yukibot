@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import chest from '../../../../../resources/artwork/minecraft/chest.png?url';
@@ -151,13 +152,13 @@
         <small>On click</small>
         <button
           aria-pressed={target !== 'output'}
-          title={slot !== null ? 'Cancel slot selection' : 'Use an item as an ingredient'}
+          data-tooltip={slot !== null ? 'Cancel slot selection' : 'Use an item as an ingredient'}
           onclick={() => (target = null)}
           ><Icon name={slot !== null ? 'close' : 'plus'} />{action}</button
         >
         <button
           aria-pressed={target === 'output'}
-          title="Choose the output from the inventory"
+          data-tooltip="Choose the output from the inventory"
           onclick={() => (target = 'output')}><Icon name="arrow-right" />Set output</button
         >
       </div>
@@ -168,7 +169,6 @@
         aria-label="Grid settings"
         aria-expanded={expanded}
         aria-controls={systemId}
-        title="Grid settings"
         onclick={() => (expanded = !expanded)}><Icon name="settings" /><span>Grid</span></button
       >
     {/if}
@@ -219,17 +219,16 @@
     </div>
     {#if expanded && prefs.retry}<button onclick={prefs.retry}>Retry grid settings</button>{/if}
     {#if prefs.failure}
-      <div role="alert" class="notice error">
-        Grid settings were not saved. {prefs.failure}
-        {#if !expanded || prefs.conflict}
-          <button
-            onclick={() => {
-              if (expanded) void prefs.reload();
-              else expanded = true;
-            }}>Reload settings</button
-          >
-        {:else}<button onclick={() => prefs.update(prefs.grid)}>Retry</button>{/if}
-      </div>
+      <ErrorToast
+        title="Grid settings"
+        message={'Grid settings were not saved. ' + prefs.failure}
+        retryLabel={!expanded || prefs.conflict ? 'Reload settings' : 'Retry'}
+        retry={() => {
+          if (!expanded) expanded = true;
+          else if (prefs.conflict) return prefs.reload();
+          else prefs.update(prefs.grid);
+        }}
+      />
     {/if}
   {/if}
   <div class="tools bar" bind:offsetHeight={toolsHeight}>
@@ -285,7 +284,8 @@
             class="tile"
             class:selected={!editable && selected === id}
             aria-label={id}
-            title={id + (editable ? ' · ' + (target === 'output' ? 'Set output' : action) : '')}
+            data-tooltip={id +
+              (editable ? ' · ' + (target === 'output' ? 'Set output' : action) : '')}
             draggable={editable && !remove}
             ondragstart={(event) => onstart(event, id)}
             onclick={() => select(id)}
@@ -316,7 +316,7 @@
     <div class="inspector" class:inspecting={!!selected}>
       {#if displayed}
         <span class="thumb"><Item cell={{ kind: 'item', id: displayed }} /></span>
-        <div title={displayed}><b>{label(displayed)}</b><code>{displayed}</code></div>
+        <div data-tooltip={displayed}><b>{label(displayed)}</b><code>{displayed}</code></div>
       {/if}
     </div>
     <small role="status"
@@ -330,7 +330,6 @@
     >
     <button
       aria-label="Refresh items"
-      title="Refresh items"
       disabled={!enabled || registry.loading}
       onclick={registry.reload}><Icon name="refresh" spin={registry.loading} /></button
     >

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import historySchema from '../../generated/notification-history.schema.json';
 import {
   commonInput,
+  messagePreview,
   parseHistory,
   parseNotification,
   textLimits,
@@ -92,6 +93,13 @@ describe('stored notification presentation compatibility', () => {
 });
 
 describe('external notification text', () => {
+  it('summarizes multiline and Unicode messages without breaking characters', () => {
+    expect(messagePreview('  First\n\tsecond  ')).toBe('First second');
+    expect(messagePreview('🦊'.repeat(181))).toBe(`${'🦊'.repeat(179)}…`);
+    expect(messagePreview('🦊'.repeat(180))).toBe('🦊'.repeat(180));
+    expect(messagePreview('🦊'.repeat(178) + ' end')).toBe('🦊'.repeat(178) + '…');
+  });
+
   it('preserves text within the contract, including Unicode code points', () => {
     for (const message of [
       'Short feedback',
@@ -103,6 +111,10 @@ describe('external notification text', () => {
 
   it('marks truncated feedback without splitting Unicode characters or weakening validation', () => {
     const message = '🦊'.repeat(textLimits.message + 1);
+    expect(truncateMessage(message, 'details')).toBe(message);
+    expect(truncateMessage('🦊'.repeat(textLimits.details + 1), 'details')).toBe(
+      '🦊'.repeat(textLimits.details - 1) + '…',
+    );
     expect(() =>
       parseNotification({ ...commonInput({}), kind: 'message', tone: 'negative', message }),
     ).toThrow('Invalid notification');

@@ -138,21 +138,15 @@
     </select>
   {/if}
   {#if roots.some((root) => root.mode !== 'file')}
-    <button aria-label="Collapse folders" title="Collapse folders" onclick={collapse}
-      ><Icon name="chevrons-up" /></button
-    >
+    <button aria-label="Collapse folders" onclick={collapse}><Icon name="chevrons-up" /></button>
   {/if}
-  <button
-    aria-label="Refresh catalogue"
-    title="Refresh catalogue"
-    disabled={blocked}
-    onclick={refresh}><Icon name={refreshing ? 'spinner' : 'refresh'} /></button
+  <button aria-label="Refresh catalogue" disabled={blocked} onclick={refresh}
+    ><Icon name={refreshing ? 'spinner' : 'refresh'} /></button
   >
   {#if defaultTarget}
     <button
       class="primary"
       aria-label="New file"
-      title="New file"
       disabled={blocked}
       onclick={() => create(current?.can_create ? current : defaultTarget)}
       ><Icon name="plus" /><span>New file</span></button
@@ -193,7 +187,7 @@
               <button
                 class="node"
                 aria-expanded={folder ? opened : undefined}
-                title={entry?.disabled.read ?? entry?.disabled.write ?? name}
+                data-tooltip={entry?.disabled.read ?? entry?.disabled.write ?? name}
                 aria-label={folder ? name : 'Open ' + name}
                 disabled={folder ? !folder.count : blocked || disabled}
                 onclick={() => (folder ? toggle(folder.key) : file && open(file))}
@@ -219,7 +213,7 @@
             <td class="date"
               >{#if entry}<time
                   datetime={entry.modified_at}
-                  title={formatModified(entry.modified_at)}
+                  data-tooltip={formatModified(entry.modified_at)}
                   >{formatDate.format(Date.parse(entry.modified_at))}</time
                 >{:else}—{/if}</td
             >
@@ -229,8 +223,8 @@
                 >
               {:else if folder}{quantity(folder.count, 'file')}
               {:else if disabled}{entry?.disabled.read ?? 'Unavailable'}
-              {:else if entry && !entry.actions.includes('write')}<span title={entry.disabled.write}
-                  ><Icon name="lock" />Read only</span
+              {:else if entry && !entry.actions.includes('write')}<span
+                  data-tooltip={entry.disabled.write}><Icon name="lock" />Read only</span
                 >
               {:else}<span class="saved"><Icon name="check" />Saved</span>{/if}
             </td>
@@ -239,7 +233,7 @@
                 <a
                   download
                   href={downloadUrl(path, folder.root)}
-                  title={'Download saved files in ' + folder.name}
+                  data-tooltip={'Download saved files in ' + folder.name}
                   aria-label={'Download ' + folder.name + ' ZIP'}
                   ><Icon name="download" /><span>ZIP</span></a
                 >

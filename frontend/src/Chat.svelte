@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
@@ -52,7 +53,7 @@
   let config = $state.raw<Configuration | null>(null);
   let snapshot = $state.raw<Snapshot | null>(null);
   let stopReason = $state<string | null>(null);
-  let actionError = $state<string | null>(null);
+  let sendError = $state<string | null>(null);
   const recovery = inline ? useRecovery() : provideRecovery(() => config?.identity.user_id ?? null);
   let connection = $state<'checking' | 'connecting' | 'live'>('checking');
   let sending = $state(false);
@@ -74,7 +75,7 @@
   function clearDraft() {
     text = '';
     reply = null;
-    actionError = null;
+    sendError = null;
   }
 
   livePanel(() => active, {
@@ -114,7 +115,7 @@
   async function send(): Promise<void> {
     if (!config || !canSend) return;
     const userId = config.identity.user_id;
-    actionError = null;
+    sendError = null;
     const content = text.trim();
     const target = reply;
     sending = true;
@@ -137,7 +138,7 @@
     } catch (cause) {
       if (sessionExpired(cause)) signOut();
       else if (config?.identity.user_id === userId)
-        actionError = `Chat send failed: ${errorMessage(cause)}`;
+        sendError = `Chat send failed: ${errorMessage(cause)}`;
     } finally {
       sending = false;
     }
@@ -150,7 +151,7 @@
 </script>
 
 {#snippet content()}
-  <section class:embedded class="chat-page panel">
+  <section class:embedded class="chat-page panel flush-panel">
     {#if config && snapshot}
       <header class="chat-heading panel-heading">
         <div>
@@ -161,7 +162,9 @@
           <span class="muted">{config.node}</span>
         </div>
         <div class="chat-badges">
-          <span title={snapshot.endpoints.join('\n')}>{snapshot.endpoint_count} endpoints</span>
+          <span data-tooltip={snapshot.endpoints.join('\n')}
+            >{snapshot.endpoint_count} endpoints</span
+          >
           <span>{connection === 'live' ? 'Live' : 'Reconnecting'}</span>
           <span>{snapshot.status}</span>
           {#if snapshot.players}
@@ -188,7 +191,6 @@
         {active}
         {embedded}
         onreply={config.can_send ? selectReply : undefined}
-        onerror={(message) => (actionError = message)}
       />
       <form
         class="composer"
@@ -197,12 +199,7 @@
           void send();
         }}
       >
-        {#if actionError}
-          <div class="chat-error" role="alert">
-            {actionError}
-            <button type="button" onclick={() => (actionError = null)}>Dismiss</button>
-          </div>
-        {/if}
+        {#if sendError}<ErrorToast title="Chat" message={sendError} />{/if}
         {#if reply}
           <div class="reply">
             Replying to <strong>{reply.author}</strong>
@@ -210,7 +207,7 @@
             <button type="button" onclick={() => (reply = null)}>Cancel</button>
           </div>
         {/if}
-        <div class="compose-row">
+        <div class="control-group">
           <input
             bind:this={input}
             bind:value={text}
@@ -250,15 +247,16 @@
 
 <style>
   .chat-page {
+    container: chat / inline-size;
     display: flex;
     flex-direction: column;
-    min-width: 0;
-    padding: 0;
   }
   .chat-heading {
-    margin: 0;
-    align-items: center;
-    gap: 12px;
+    border-bottom: 0;
+  }
+  .chat-badges {
+    align-self: center;
+    padding: 8px 12px;
   }
   .chat-heading h1 {
     margin: 0;
@@ -268,24 +266,19 @@
   .muted {
     color: var(--mod-dim);
   }
-  .composer {
-    padding: 10px;
+  .control-group {
+    border: 0;
   }
-  .compose-row {
-    display: flex;
-  }
-  .compose-row input {
-    min-width: 0;
-    flex: 1;
-  }
-  .compose-row button small {
-    display: block;
+  .composer p,
+  .reply {
+    padding: 8px 12px;
+    font-size: 0.8rem;
   }
   .reply {
     display: flex;
     gap: 6px;
     align-items: center;
-    padding: 5px;
+    border-bottom: 1px solid var(--mod-border);
   }
   .reply button {
     margin-left: auto;
@@ -297,12 +290,11 @@
   .chat-error {
     color: var(--mod-warning);
   }
-  @media (max-width: 600px) {
-    .chat-heading {
-      align-items: flex-start;
-    }
+  @container chat (width < 660px) {
     .chat-badges {
-      margin-left: 0;
+      order: 1;
+      flex-basis: 100%;
+      border-top: 1px solid var(--mod-border);
     }
   }
 </style>

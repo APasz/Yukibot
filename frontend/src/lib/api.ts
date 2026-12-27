@@ -59,7 +59,9 @@ export function requireData<T>(
 }
 
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'An unexpected error occurred.';
+  return error instanceof Error && error.message.trim()
+    ? error.message
+    : 'An unexpected error occurred.';
 }
 
 export function validatedData<T>(

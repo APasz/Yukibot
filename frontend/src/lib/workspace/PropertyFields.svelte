@@ -95,7 +95,7 @@
                 type="button"
                 aria-pressed={linked}
                 aria-label="Link startup {label} to running {label}"
-                title={linked ? 'Unlink startup ' + label : 'Use running ' + label}
+                data-tooltip={linked ? 'Unlink startup ' + label : 'Use running ' + label}
                 onmousedown={(event) => {
                   // A blank field links on blur. Let the click perform that transition once.
                   if (Number.isNaN(draft[startup])) event.preventDefault();

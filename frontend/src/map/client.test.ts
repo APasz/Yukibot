@@ -317,8 +317,12 @@ it.each(['retry', 'cancel'] as const)('keeps a failed save until %s retires it',
   controller.start('marker');
   mapClick(10, 20);
   controller.draft!.label = 'Retry this point';
+  expect(controller.go('invalid', '0')).toBe(false);
   void controller.saveDraft();
   await settle();
+  expect(controller.navigationError).toContain('Enter valid');
+  expect(controller.annotationError).toBe('Could not save point');
+  controller.clearNavigationError();
   expect(controller.status).toBe('Could not save point');
   await advance(16000);
   expect(controller.status).toBe('Could not save point');
@@ -327,6 +331,7 @@ it.each(['retry', 'cancel'] as const)('keeps a failed save until %s retires it',
   if (action === 'retry') void controller.saveDraft();
   else controller.cancelDraft();
   await settle();
+  expect(controller.annotationError).toBeUndefined();
   expect(controller.draft).toBeUndefined();
   await expectAnnotationReadRecovery();
 });

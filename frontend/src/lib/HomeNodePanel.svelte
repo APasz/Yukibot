@@ -19,12 +19,10 @@
     view,
     readings,
     settings,
-    aboveOnTouch,
   }: {
     view: HomeNodeView;
     readings: HomeMetrics | undefined;
     settings: ProbeSettings;
-    aboveOnTouch: boolean;
   } = $props();
   const node = $derived(view.node);
   const headingId = $derived(`home-node-${encodeURIComponent(node.name)}`);
@@ -42,14 +40,14 @@
   <header class="home-node-heading" bind:offsetHeight={headingHeight}>
     <div class="home-node-bar">
       <h2>
-        <TooltipControl class="home-node-title" href={node.href} {aboveOnTouch}>
+        <TooltipControl class="home-node-title" href={node.href}>
           {#snippet tooltip()}
-            <span class="home-node-hint">
-              <span class="home-node-hint-title">
+            <span class="tooltip-details">
+              <span class="tooltip-title">
                 <strong>{node.label}</strong> <span>{view.label}</span>
               </span>
               {#each view.details as detail (detail.label)}
-                <span class="home-node-hint-row">
+                <span class="tooltip-row">
                   <span>{detail.label}</span> <strong>{detail.value}</strong>
                 </span>
               {/each}
@@ -92,7 +90,6 @@
                 tone={pointTone(points.available, points.capacity)}
                 label={`${node.label} · ${text}`}
                 tooltip={text}
-                {aboveOnTouch}
               >
                 <Icon name={metric.icon} /><span>{metric.label}</span>
                 <strong>{points.available}/{points.capacity}</strong>
@@ -105,11 +102,7 @@
     {#if readings || view.running.length}
       <div class="home-stats" data-stale={view.stale}>
         {#if view.running.length}
-          <TooltipControl
-            class="home-running"
-            tooltip={`${prefix}Running · ${runningNames}`}
-            {aboveOnTouch}
-          >
+          <TooltipControl class="home-running" tooltip={`${prefix}Running · ${runningNames}`}>
             <Icon name="activity" /><span
               >{view.running.length === 1 ? runningNames : `${view.running.length} running`}</span
             >
@@ -124,7 +117,6 @@
                 class="home-measure"
                 style={`--home-used: ${value ?? 0}%`}
                 tooltip={`${prefix}${metric.label} usage · ${text}`}
-                {aboveOnTouch}
               >
                 <Icon name={metric.icon} />{value == null ? '—' : text}
               </TooltipControl>
@@ -135,7 +127,7 @@
     {/if}
   </header>
   {#each node.apps as app (app.name)}
-    <HomeAppCard {app} stale={view.stale} {aboveOnTouch} />
+    <HomeAppCard {app} stale={view.stale} />
   {:else}
     <p class="home-empty muted">
       {node.availability === 'online'

@@ -52,10 +52,10 @@
   pageTitle="About"
   signInHref={configuration && !configuration.identity ? signInHref('/auth/about') : undefined}
 >
-  <div class="about-page">
-    <div class="about-overview">
-      <section class="panel panel-stack" aria-labelledby="about-purpose">
-        <div class="panel-heading"><h2 id="about-purpose">What Yukibot does</h2></div>
+  <div class="page-stack">
+    <section class="panel panel-stack about-overview" aria-labelledby="about-purpose">
+      <div class="panel-heading"><h2 id="about-purpose">What Yukibot does</h2></div>
+      <div class="panel-stack">
         <p class="about-description">
           A Discord bot and web dashboard for managing dedicated game servers.
         </p>
@@ -73,11 +73,15 @@
             <dd>Use game-specific tools. Features vary by game and server.</dd>
           </div>
         </dl>
-      </section>
+      </div>
       <img class="about-mascot" src={aboutIllustration} alt="" width="280" height="280" />
-    </div>
+    </section>
 
-    <section class="panel panel-stack" aria-labelledby="about-applications" aria-busy={loading}>
+    <section
+      class="panel panel-stack flush-panel"
+      aria-labelledby="about-applications"
+      aria-busy={loading}
+    >
       <div class="panel-heading"><h2 id="about-applications">Supported applications</h2></div>
       {#if configuration}
         <ul class="about-apps">
@@ -122,29 +126,26 @@
 </AppShell>
 
 <style>
-  .about-page,
-  .about-overview,
   .about-details {
     display: grid;
     gap: var(--layout-gap);
     min-width: 0;
     align-content: start;
   }
-  .about-page {
-    --panel-padding: 12px;
-    padding-bottom: 12px;
-  }
-  .about-overview,
-  .about-details {
+  .about-details,
+  .about-overview {
     grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
     align-items: start;
   }
-  .about-overview {
-    align-items: center;
+  .about-overview .panel-heading {
+    grid-column: 1 / -1;
+  }
+  .about-overview > .panel-stack {
+    align-self: center;
   }
   .about-mascot {
-    justify-self: center;
-    width: clamp(240px, 24vw, 320px);
+    place-self: center;
+    width: clamp(160px, 16vw, 210px);
     max-width: 100%;
     height: auto;
   }
@@ -180,33 +181,38 @@
     font-size: inherit;
   }
   .about-apps {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   .about-apps .badge {
-    display: inline-grid;
-    grid-template-columns: 2rem minmax(0, 1fr);
-    min-height: calc(2rem + 2px);
-    max-width: 100%;
+    display: grid;
+    grid-template-columns: var(--control-height) minmax(0, 1fr);
+    min-height: var(--control-height);
+    border: 0;
+    outline: 1px solid var(--mod-border);
     padding: 0;
     white-space: normal;
   }
   .about-app-label {
     display: flex;
     align-items: center;
-    padding: 4px 8px;
+    padding: 4px 12px;
+  }
+  .flush-panel > p {
+    padding: var(--panel-padding);
   }
   @media (max-width: 760px) {
     .about-overview,
+    .about-apps,
     .about-details {
       grid-template-columns: minmax(0, 1fr);
     }
     .about-mascot {
-      grid-row: 1;
+      grid-row: 2;
       width: 64px;
     }
     .about-capabilities > div {

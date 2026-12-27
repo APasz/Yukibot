@@ -36,7 +36,6 @@
     {/if}
     <button
       aria-label="Clear search"
-      title="Clear search"
       onclick={() => {
         value = '';
         input?.focus();

@@ -1,9 +1,15 @@
 import { onDestroy } from 'svelte';
 import { randomId } from '../id';
 import type { NotificationCenter, NotificationHandle } from './center';
-import { truncateMessage, type MessageInput } from './contracts';
+import { truncateMessage, type MessageInput, type NotificationAction } from './contracts';
 
 export type Retry = () => void | Promise<void>;
+interface RetryOptions extends Pick<MessageInput, 'title' | 'tone' | 'details'> {
+  reopen?: boolean;
+  retryLabel?: string;
+  link?: Extract<NotificationAction, { kind: 'link' }>;
+}
+
 interface RetryNotice {
   center: NotificationCenter;
   handle: NotificationHandle;
@@ -29,15 +35,10 @@ export function retryNotices(center: () => NotificationCenter, namespace: string
     for (const key of notices.keys()) clear(key);
   }
 
-  function show(
-    key: string,
-    message: string,
-    retry: Retry,
-    options: Pick<MessageInput, 'title' | 'tone' | 'details'> & { reopen?: boolean } = {},
-  ): void {
+  function show(key: string, message: string, retry: Retry, options: RetryOptions = {}): void {
     if (destroyed) return;
     const current = center();
-    const { reopen, ...content } = options;
+    const { reopen, retryLabel = 'Retry', link, ...content } = options;
     let notice = notices.get(key);
     if (notice && (notice.center !== current || (reopen && !current.isActive(notice.handle.id)))) {
       clear(key);
@@ -53,7 +54,10 @@ export function retryNotices(center: () => NotificationCenter, namespace: string
       tone: options.tone ?? 'negative',
       message: truncateMessage(message),
       preset: 'persistent',
-      actions: [{ kind: 'command', id: actionId, label: 'Retry', dismiss_on_success: false }],
+      actions: [
+        ...(link ? [link] : []),
+        { kind: 'command', id: actionId, label: retryLabel, dismiss_on_success: false },
+      ],
     };
     if (notice) {
       notice.retry = retry;

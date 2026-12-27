@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import ColorPicker from './lib/ColorPicker.svelte';
@@ -56,6 +57,7 @@
     if (draft.timestamp.timezone_name === configuration.profile.values.timestamp.timezone_name)
       draft.timestamp.timezone_name = timestamp.timezone_name;
     draft.timestamp.style = timestamp.style;
+    draft.timestamp.starred = [...timestamp.starred];
     draft.timestamp.rounding_unit = timestamp.rounding_unit;
     configuration = { ...configuration, profile, identity };
     draft.pinned_currencies = [...profile.values.pinned_currencies];
@@ -90,6 +92,12 @@
 
   onMount(() => void load());
 
+  const draftBlock = $derived.by(() => {
+    if (saving || loading) return 'Wait for the current action to finish.';
+    if (conflicted) return 'Reload the saved settings first.';
+    if (!dirty) return 'No changes.';
+  });
+
   function discard(): void {
     if (!configuration || saving) return;
     draft = structuredClone(configuration.profile.values);
@@ -108,7 +116,7 @@
 
   async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (!configuration || !draft || saving || !dirty || conflicted) return;
+    if (!configuration || !draft || draftBlock) return;
     saving = true;
     error = null;
     expired = false;
@@ -148,14 +156,14 @@
   pageTitle="Settings"
   onSettingsSaved={settingsSaved}
 >
-  <div class="settings-page" style:--save-bar-height={`${saveBarHeight}px`}>
+  <div class="page-stack" style:--save-bar-height={`${saveBarHeight}px`}>
     {#if !configuration}
       <p role="status">{loading ? 'Loading…' : 'Settings unavailable.'}</p>
     {:else if draft}
       <form onsubmit={save} aria-busy={saving || loading}>
         <div class="settings-content">
           <section
-            class="panel panel-stack settings-section flush-section"
+            class="panel panel-stack flush-panel settings-section"
             id="appearance"
             aria-labelledby="appearance-heading"
           >
@@ -229,7 +237,7 @@
           </section>
 
           <section
-            class="panel panel-stack settings-section flush-section"
+            class="panel panel-stack flush-panel settings-section"
             id="user-plate"
             aria-labelledby="plate-heading"
           >
@@ -273,7 +281,7 @@
           </section>
 
           <section
-            class="panel panel-stack settings-section flush-section regional-section"
+            class="panel panel-stack flush-panel settings-section regional-section"
             id="regional"
             aria-labelledby="regional-heading"
           >
@@ -290,9 +298,9 @@
             </div>
             <fieldset disabled={saving || loading}>
               <legend class="sr-only">Regional preferences</legend>
-              <div class="regional-grid">
-                <label class="regional-field">
-                  <span class="regional-label" id="settings-country-label">Country</span>
+              <div class="field-grid regional-grid">
+                <label class="field-cell">
+                  <span class="field-label" id="settings-country-label">Country</span>
                   <select aria-labelledby="settings-country-label" bind:value={draft.country}>
                     <option value={null}>Not set</option>
                     {#each configuration.countries as country}<option value={country.value}
@@ -300,10 +308,10 @@
                       >{/each}
                   </select>
                 </label>
-                <div class="regional-field">
-                  <div class="regional-label timezone-heading">
+                <div class="field-cell">
+                  <div class="field-heading">
                     <label id="settings-timezone-label" for="settings-timezone">Timezone</label>
-                    <span class="hint" id="timezone-hint"
+                    <span class="field-note" id="timezone-hint"
                       >{suggestionsUnavailable
                         ? 'Suggestions unavailable. Enter a timezone.'
                         : 'City, abbreviation or UTC offset.'}</span
@@ -318,8 +326,8 @@
                     disabled={saving || loading}
                   />
                 </div>
-                <label class="regional-field">
-                  <span class="regional-label" id="settings-time-format-label">Time format</span>
+                <label class="field-cell">
+                  <span class="field-label" id="settings-time-format-label">Time format</span>
                   <select
                     aria-labelledby="settings-time-format-label"
                     bind:value={draft.web_chat.use_24_hour_time}
@@ -345,31 +353,30 @@
                 ? 'Unsaved'
                 : status}
           </div>
-          {#if error}<div class="save-error save-bar-feedback" role="alert">
-              <span>{error}</span>
-              {#if conflicted}<button
-                  type="button"
-                  aria-label="Reload saved settings"
-                  disabled={saving || loading}
-                  onclick={() => void load()}>Reload</button
-                >{/if}
-              {#if expired}<a href={signInHref(USER_SETTINGS_PATH)} target="_blank" rel="noopener"
-                  >Sign in ↗</a
-                >{/if}
-            </div>{/if}
+          {#if error}
+            <ErrorToast
+              title="Settings"
+              message={error}
+              retry={conflicted ? load : undefined}
+              retryLabel="Reload saved settings"
+              busy={saving || loading}
+              signIn={expired ? signInHref(USER_SETTINGS_PATH) : undefined}
+            />
+          {/if}
           <div class="save-bar-actions action-group">
             <button
               type="button"
               aria-label="Discard changes"
-              disabled={!dirty || saving || loading || conflicted}
+              disabled={!!draftBlock}
+              data-tooltip={draftBlock}
               onclick={discard}>Discard</button
             >
             <button
               class="primary"
               type="submit"
               aria-label="Save changes"
-              disabled={!dirty || saving || loading || conflicted}
-              ><Icon name={saving ? 'spinner' : 'save'} />Save</button
+              disabled={!!draftBlock}
+              data-tooltip={draftBlock}><Icon name={saving ? 'spinner' : 'save'} />Save</button
             >
           </div>
         </div>
@@ -379,37 +386,18 @@
 </AppShell>
 
 <style>
-  .settings-page,
   form,
   .settings-content {
     display: grid;
     gap: var(--layout-gap);
     min-width: 0;
   }
-  .settings-page {
-    padding-bottom: 12px;
-  }
-  .hint {
-    color: var(--mod-muted);
-    font-size: 0.75rem;
-    font-weight: 400;
-  }
   .settings-content {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     align-items: start;
   }
   .settings-section {
-    display: grid;
-    gap: 12px;
-    min-width: 0;
-    padding: var(--panel-padding);
     scroll-margin-top: 16px;
-  }
-  .flush-section {
-    gap: 0;
-  }
-  .flush-section fieldset {
-    margin: 0 calc(-1 * var(--panel-padding)) calc(-1 * var(--panel-padding));
   }
   .pin-display-toggle[aria-pressed='true'] {
     background: var(--mod-accent-wash);
@@ -478,51 +466,11 @@
     box-shadow: inset -1px -1px var(--mod-border);
   }
   .regional-grid {
-    display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr);
-    gap: 1px;
-    background: var(--mod-border);
   }
-  .regional-field {
-    display: grid;
-    align-content: start;
-    min-width: 0;
-    gap: 0;
-    color: var(--mod-muted);
-    background: var(--mod-card);
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-  .regional-label {
-    padding: 8px 12px 0;
-  }
-  .timezone-heading {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    column-gap: 8px;
-  }
-  .timezone-heading .hint {
-    margin-inline-start: auto;
-    text-align: right;
-  }
-  .regional-field :global(input),
-  .regional-field select {
-    padding: 4px 12px 8px;
-    border: 0;
-    background: transparent;
-  }
-  .regional-field:has(:global(input:enabled), select:enabled):hover,
-  .regional-field:focus-within {
-    background: var(--mod-card-2);
-  }
-  .regional-field:has(:global(:focus-visible)) {
-    outline: 2px solid var(--mod-accent);
-    outline-offset: -2px;
-  }
-  .regional-field :global(input:focus-visible),
-  .regional-field select:focus-visible {
-    outline: none;
+  .regional-grid .field-cell {
+    grid-row: span 2;
+    grid-template-rows: subgrid;
   }
   .save-status {
     font-size: 0.75rem;
@@ -536,19 +484,6 @@
   }
   .save-status-dot.changed {
     background: var(--mod-accent);
-  }
-  .save-error {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    max-height: 25dvh;
-    overflow-y: auto;
-    color: var(--mod-negative-text);
-    font-size: 0.8rem;
-  }
-  .save-error a {
-    text-decoration: underline;
   }
   @media (max-width: 960px) {
     .settings-content {
@@ -565,9 +500,6 @@
     }
   }
   @media (max-width: 480px) {
-    .settings-section {
-      --panel-padding: 12px;
-    }
     .action-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

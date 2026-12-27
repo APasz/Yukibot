@@ -31,12 +31,26 @@
   onDestroy(() => stop?.());
 </script>
 
-<button bind:this={button} popovertarget={id} class:activity class:open {title}>
+<button
+  bind:this={button}
+  popovertarget={id}
+  class:activity
+  class:open
+  data-tooltip={open ? undefined : title}
+>
   <span class="sr-only">{title}</span>
   {@render trigger()}
 </button>
-<div bind:this={panel} {id} popover="auto" ontoggle={toggle} role="group" aria-label={title}>
-  <h3>{title}</h3>
+<div
+  bind:this={panel}
+  {id}
+  class="tooltip"
+  popover="auto"
+  ontoggle={toggle}
+  role="group"
+  aria-label={title}
+>
+  <h3 class="tooltip-title">{title}</h3>
   {@render children()}
 </div>
 
@@ -72,45 +86,9 @@
     color: var(--mod-accent-text);
   }
   [popover] {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-    padding: 16px 18px;
-    min-width: min(300px, 100vw - 16px);
-    max-width: min(400px, 100vw - 16px);
+    max-width: min(26rem, 100vw - 16px);
     max-height: 70dvh;
-    overflow: auto;
-    overscroll-behavior: contain;
-    color: var(--mod-text);
-    background: var(--mod-card-2);
-    border: 1px solid var(--mod-border-hot);
-    border-top: 2px solid var(--mod-accent);
-    box-shadow: 0 12px 60px #000a;
-    font-size: 13px;
     white-space: normal;
-    text-shadow: none;
-  }
-  h3 {
-    margin: 0 0 12px;
-    font-size: 16px;
-  }
-  [popover] :global(dl) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 10px 16px;
-    margin: 0;
-  }
-  [popover] :global(dt) {
-    font-size: 11px;
-    font-weight: 650;
-    color: var(--mod-muted);
-    align-self: center;
-  }
-  [popover] :global(dd) {
-    margin: 0;
-    text-align: right;
-    white-space: pre-line;
-    overflow-wrap: anywhere;
   }
   @media (max-width: 800px), (pointer: coarse) {
     button {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Message } from './chat';
+  import { useNotificationCenter } from './notifications/runtime';
   import { observePopoverPosition, positionPanel } from './popover';
   import { discordClock } from './time';
 
@@ -12,7 +13,6 @@
     selectedId,
     onselect,
     onreply,
-    onerror,
   }: {
     messages: readonly Message[];
     use24Hour: boolean;
@@ -22,9 +22,9 @@
     selectedId?: string;
     onselect?: (id: string) => void;
     onreply?: (message: Message) => void;
-    onerror: (error: string | null) => void;
   } = $props();
 
+  const getCenter = useNotificationCenter();
   const clock = $derived(discordClock(use24Hour));
   let scroll = $state<HTMLDivElement>();
   let visible = $state(!document.hidden);
@@ -103,11 +103,16 @@
 
   async function copyMessage(message: Message) {
     panel.hidePopover();
+    const center = getCenter();
     try {
       await navigator.clipboard.writeText(message.copy_text);
-      onerror(null);
     } catch {
-      onerror('Could not copy this message. Select the text to copy it manually.');
+      center.notify({
+        title: 'Chat',
+        tone: 'negative',
+        message: 'Could not copy the message. Select the text and copy it manually.',
+        group_key: 'chat.copy',
+      });
     }
   }
 
@@ -233,6 +238,7 @@
 
 <div
   bind:this={panel}
+  class="action-menu"
   id={menuId}
   popover="auto"
   ontoggle={() => {
@@ -416,21 +422,6 @@
     padding: 0;
     border: 0;
     background: transparent;
-  }
-  [popover] {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-    padding: 0;
-    border: 1px solid var(--mod-border-hot);
-    background: var(--mod-card-2);
-    box-shadow: 0 8px 24px #0008;
-  }
-  [popover]:popover-open {
-    display: grid;
-  }
-  [popover] button {
-    border: none;
   }
   .chat-empty {
     padding: 12px;

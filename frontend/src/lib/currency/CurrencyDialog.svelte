@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FieldError from '../FieldError.svelte';
   import { getAbortSignal } from 'svelte';
   import CalculatorDialog, {
     calculatorDebounceMs,
@@ -162,7 +163,7 @@
 >
   {#snippet status()}
     {#if rates}
-      <span class="stamp" class:warning={rates.needs_backup} title={rates.summary}>
+      <span class="stamp" class:warning={rates.needs_backup} data-tooltip={rates.summary}>
         {rates.stamp}
       </span>
     {:else if config && pending}
@@ -171,7 +172,7 @@
   {/snippet}
   {#if config && draft}
     <div class="calculator">
-      <div class="field-grid entry">
+      <div class="field-grid entry validated-fields">
         <label class="field-cell">
           <span class="field-label">From</span>
           <select bind:value={() => source, changeSource} bind:clientWidth={selectorWidth}>
@@ -188,7 +189,7 @@
             bind:this={editor}
             bind:value={draft.amount}
             {...expressionInput(config.max_expression_length, (issue) => (lengthIssue = issue))}
-            title="Enter an amount or one adjustment, e.g. 10+2 or 10-5%."
+            data-tooltip="Enter an amount. You can add or subtract once, as in 10+2 or 10-5%."
             autocomplete="off"
             spellcheck={false}
             aria-invalid={!!invalid}
@@ -196,6 +197,7 @@
             onfocus={() => editor?.select()}
           />
         </label>
+        {#if invalid}<FieldError id={issueId} message={invalid} />{/if}
         <div class="field-cell subtotal">
           <span class="field-label">{comparison?.adjusted ? 'After adjustment' : 'Total'}</span>
           <strong aria-live="polite" aria-busy={pending}>
@@ -203,13 +205,12 @@
           </strong>
         </div>
       </div>
-      {#if invalid}<div class="notice error" id={issueId} role="alert">{invalid}</div>{/if}
       {#if rates?.needs_backup && request}
         <BackupQuote
           {config}
           {request}
           bind:target={draft.target}
-          summary={invalid ? null : rates.summary}
+          summary={rates.summary}
           disabled={!comparison}
         />
       {/if}
@@ -237,7 +238,6 @@
               <td class="converted">{current ? (row?.amount ?? '—') : '—'}</td>
               <td class="pin">
                 <button
-                  title={label}
                   aria-label={label}
                   aria-pressed={pinned}
                   disabled={busy || !!pinFailure}

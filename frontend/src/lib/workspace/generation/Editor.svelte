@@ -82,7 +82,9 @@
         <button
           aria-label={label + (dirty ? ', unsaved changes' : '')}
           aria-pressed={name === planet}
-          title={name && !available.has(name) ? 'No ' + section + ' controls on ' + name : label}
+          data-tooltip={name && !available.has(name)
+            ? 'No ' + section + ' controls on ' + name
+            : label}
           disabled={!!name && !available.has(name)}
           onclick={() => selectWorld(name)}
         >
@@ -184,7 +186,7 @@
   }
   .content,
   .content :global(.row input) {
-    scroll-margin-block: calc(var(--pinned) + 64px) 100px;
+    scroll-margin-block: var(--panel-scroll-margin) 100px;
   }
   .worlds {
     --sprite: 40px;

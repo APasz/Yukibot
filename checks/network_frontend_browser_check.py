@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
 
+from checks.browser_layout import assert_connected, error_toast
 from user_preferences import ModWebUserPlateAction
 from web_api.browser import BrowserDeployment, BrowserIdentity, BrowserUtilityLink
 from web_api.network_models import (
@@ -32,12 +34,22 @@ from web_api.network_models import (
 )
 
 
+if TYPE_CHECKING:
+    from playwright.sync_api import Page, Route
+
+
+def _mock_network(page: Page, handler: Callable[[Route], None]) -> None:
+    """The standalone fixture serves diagnostics without an account transfer stream."""
+    page.route("**/api/**", handler)
+    page.route("**/api/transfers", lambda route: route.fulfill(status=404))
+
+
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 @pytest.mark.parametrize("width", [320, 360, 390, 601, 768, 1920])
 def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     targets = [
         NetworkTarget(
@@ -194,7 +206,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
 
             errors: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/api/**", api_route)
+            _mock_network(page, api_route)
             if width == 320:
                 page.route("**/api/network/apps", lambda route: route.fulfill(status=503), times=1)
             page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
@@ -210,6 +222,13 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
                 page.get_by_role("heading", name="Network", exact=True, level=1)
             ).to_be_visible()
             expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
+            assert_connected(
+                page.locator(".site-header"),
+                page.locator(".network-toolbar"),
+                page.get_by_role("tablist"),
+                page.get_by_role("region", name="Recording controls"),
+                stacked=True,
+            )
             expect(page.get_by_text("Root", exact=True)).to_be_visible()
             expect(account.locator("img")).to_be_visible()
             page.get_by_label("Utilities", exact=True).click()
@@ -376,7 +395,10 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(dialog.locator(".chart-legend")).not_to_contain_text("Yuki")
             dialog.get_by_role("button", name="Latest", exact=True).click()
             dialog.get_by_role("slider", name="Inspect timeline").press("Home")
-            page.keyboard.press("Escape")
+            if width == 320:
+                page.mouse.click(2, 2)
+            else:
+                page.keyboard.press("Escape")
             expect(dialog).not_to_be_visible()
             expect(
                 page.get_by_role(
@@ -457,6 +479,11 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             page.get_by_role("button", name="Open", exact=True).first.click()
             plot = page.locator(".timeline")
             plot.scroll_into_view_if_needed()
+            plot.locator("circle").last.hover()
+            last_probe = recording.probes[-1]
+            assert isinstance(last_probe, SuccessfulProbe)
+            expect(page.get_by_role("tooltip")).to_have_text(f"Erin · {int(last_probe.rtt_ms + 0.5)} ms")
+            page.keyboard.press("Escape")
             plot_box = plot.bounding_box()
             assert plot_box is not None
             page.mouse.move(plot_box["x"] + plot_box["width"] * 0.5, plot_box["y"] + 80)
@@ -521,7 +548,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
 )
 @pytest.mark.parametrize("width", [320, 768, 1280])
 def test_speed_test_activity_tracks_real_progress_and_cleans_up(width: int) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     target = NetworkTarget(
         id="erin",
@@ -594,7 +621,7 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(width: int) -> N
             page = browser.new_page(viewport={"width": width, "height": 1000})
             errors: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/api/**", api_route)
+            _mock_network(page, api_route)
             page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
             expect(
                 page.get_by_role("heading", name="Ready when you are")
@@ -702,7 +729,7 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(width: int) -> N
                 run.click()
             grant_requests.pop().fulfill(status=503)
             expect(activity).to_have_count(0)
-            expect(page.get_by_role("alert")).to_contain_text("Speed test unavailable")
+            expect(error_toast(page)).to_contain_text("Speed test unavailable")
 
             recording_tab.click()
             include_speed = page.get_by_role(

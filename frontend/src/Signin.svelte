@@ -27,7 +27,6 @@
     checking: { label: 'Checking…', icon: 'spinner' },
     degraded: { label: 'High latency', icon: 'alert' },
   };
-  const nodeTooltipId = $props.id();
   const query = new URLSearchParams(window.location.search);
   const nextPath = query.get('next_path') ?? '/';
   const oauthFailure = preview
@@ -46,7 +45,6 @@
   let nodeError = $state(false);
   let remember = $state(query.get('remember') === 'true');
   let showApiActions = $state(false);
-  let tooltipDismissed = $state(false);
   let oauthNotice: NotificationHandle<MessagePatch> | undefined;
 
   $effect(() => {
@@ -68,10 +66,6 @@
       ],
     });
   });
-
-  function showNodeTooltip(): void {
-    tooltipDismissed = false;
-  }
 
   async function loadConfiguration(): Promise<void> {
     if (loading || lifetime.signal.aborted) return;
@@ -156,16 +150,6 @@
     };
   });
 </script>
-
-<svelte:window
-  onkeydown={(event) => {
-    if (event.key === 'Escape') tooltipDismissed = true;
-  }}
-  onpointerdown={(event) => {
-    if (!(event.target instanceof Element) || !event.target.closest('.node-status-wrap'))
-      tooltipDismissed = true;
-  }}
-/>
 
 <svelte:head>
   <title>{oauthFailure ? 'Discord sign-in failed' : 'Sign in'} · Yukibot</title>
@@ -309,6 +293,7 @@
           {:else}
             {#each nodes as node, index (node.name)}
               {@const status = nodePresentation[node.state]}
+              {@const tooltipId = `node-status-${index}`}
               <span class="node-status-wrap">
                 <button
                   type="button"
@@ -317,20 +302,15 @@
                   class:node-degraded={node.state === 'degraded'}
                   class:node-checking={node.state === 'checking'}
                   aria-label={node.label}
-                  aria-describedby={`${nodeTooltipId}-${index}`}
-                  onpointerenter={showNodeTooltip}
-                  onfocus={showNodeTooltip}
-                  onclick={showNodeTooltip}
+                  aria-describedby={tooltipId}
+                  data-tooltip-id={tooltipId}
                 >
                   {@render badgeAvatar(node.avatar_uri)}
                   <span class="badge-label">{node.label}</span>
                   <span class="node-status-icon"><Icon name={status.icon} /></span>
                 </button>
-                <span
-                  class="node-tooltip"
-                  class:tooltip-dismissed={tooltipDismissed}
-                  id={`${nodeTooltipId}-${index}`}
-                  role="tooltip">{status.label}</span
+                <span class="tooltip" popover="hint" id={tooltipId} role="tooltip"
+                  >{status.label}</span
                 >
               </span>
             {/each}
@@ -442,32 +422,6 @@
     width: 32px;
     flex-shrink: 0;
     color: var(--mod-muted);
-  }
-  .node-tooltip {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 5;
-    width: max-content;
-    padding: 6px 10px;
-    border: 1px solid var(--mod-border-hot);
-    background: var(--mod-card-2);
-    color: var(--mod-text);
-    font-size: 0.75rem;
-    white-space: nowrap;
-    visibility: hidden;
-  }
-  .node-tooltip::after {
-    content: '';
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    height: 8px;
-  }
-  .node-status-wrap:is(:hover, :focus-within) .node-tooltip:not(.tooltip-dismissed) {
-    visibility: visible;
   }
   .signin-actions button {
     width: 100%;

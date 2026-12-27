@@ -309,7 +309,7 @@
   {#snippet status()}
     {#if result}
       {@const offset = 'UTC' + result.local_time.slice(19)}
-      <span class="stamp" title={result.timezone_name}>
+      <span class="stamp" data-tooltip={result.timezone_name}>
         {result.timezone_code}{result.timezone_code !== offset && result.timezone_code !== 'UTC'
           ? ' · ' + offset
           : ''}
@@ -357,7 +357,7 @@
             <button
               class="pick"
               aria-label="Choose a date"
-              title={timeIssue ? 'Choose a date from the last valid time' : 'Choose a date'}
+              data-tooltip={timeIssue ? 'Choose a date from the last valid time' : 'Choose a date'}
               disabled={!pickerStart}
               onclick={togglePicker}><Icon name="calendar" /></button
             >
@@ -372,7 +372,9 @@
           <button
             class="save"
             aria-label="Save timezone as default"
-            title={isDefault ? 'Saved timezone' : 'Save this timezone as your account default'}
+            data-tooltip={isDefault
+              ? 'Saved timezone'
+              : 'Save this timezone as your account default'}
             disabled={locked ||
               isDefault ||
               !result ||
@@ -439,7 +441,7 @@
             {/if}
             {@render timezone()}
           </div>
-          <div class="action-group shortcuts">
+          <div class="action-group" class:durations={mode === 'relative'}>
             {#if mode === 'exact'}
               <button onclick={now}>Now</button>
               <button disabled={!result} onclick={() => advance(60)}>+1 hour</button>
@@ -468,10 +470,10 @@
         formats={config.formats}
         latest={latest?.data}
         current={!!result}
-        preferred={profile.values.timestamp.style}
+        preferences={profile.values.timestamp}
         use24Hour={profile.values.web_chat.use_24_hour_time}
         busy={locked}
-        onprefer={(style) => save({ style })}
+        onstar={(starred) => save({ starred })}
       />
     </div>
   {:else if !failure}
@@ -598,6 +600,16 @@
     color: var(--mod-accent-text);
   }
   @container (max-width: 550px) {
+    .durations {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .durations button:nth-child(3n + 1) {
+      border-inline-start: 0;
+    }
+    .durations button:nth-child(n + 4) {
+      border-top: 1px solid var(--mod-border);
+    }
     .entry,
     .picker {
       grid-template-columns: 1fr;

@@ -86,18 +86,16 @@
       />
     {/each}
     <p class="warn"><Icon name="alert" />Deletion cannot be undone.</p>
-    {#snippet footer()}
-      <div class="action-group">
-        <button onclick={() => (pending = undefined)}>Cancel</button>
-        <button
-          class="stop"
-          disabled={blocked || !action.target.can_delete}
-          onclick={() => {
-            remove({ id: action.target.id, revision: row.revision });
-            pending = undefined;
-          }}><Icon name="trash" />{action.label}</button
-        >
-      </div>
+    {#snippet footerActions()}
+      <button onclick={() => (pending = undefined)}>Cancel</button>
+      <button
+        class="stop"
+        disabled={blocked || !action.target.can_delete}
+        onclick={() => {
+          remove({ id: action.target.id, revision: row.revision });
+          pending = undefined;
+        }}><Icon name="trash" />{action.label}</button
+      >
     {/snippet}
   </Dialog>
 {/if}
@@ -180,8 +178,5 @@
     padding: 14px 16px;
     margin: 0;
     font-size: 14px;
-  }
-  .action-group {
-    border-width: 1px 0 0;
   }
 </style>

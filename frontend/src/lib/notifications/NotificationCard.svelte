@@ -32,9 +32,9 @@
   import { fly, fade, slide } from 'svelte/transition';
   import Icon from '../Icon.svelte';
   import { bytes } from '../metrics';
-  import { notificationTone } from './contracts';
+  import { messagePreview, notificationTone } from './contracts';
   import type { NotificationCenter, NotificationView } from './center';
-  import { historyDateFormat, historyMessage, historyTime } from './history';
+  import { historyDateFormat, historyTime } from './history';
   import { notificationMotion } from './motion';
 
   let {
@@ -57,7 +57,7 @@
   const updatedMs = $derived(notification.updated_at_ms);
   const updatedAt = $derived(new Date(updatedMs));
   const receivedAt = $derived(new Date(notification.created_at_ms));
-  const preview = $derived(history ? historyMessage(data.message) : data.message);
+  const preview = $derived(history ? messagePreview(data.message) : data.message);
   const firstTurn = new SvelteSet<string>();
   function actionBusy(id: string): boolean {
     return notification.busy_actions.includes(id) || firstTurn.has(id);
@@ -174,7 +174,7 @@
         class:busy
         disabled={!available || busy}
         aria-busy={busy}
-        title={!available ? 'This action is no longer available.' : undefined}
+        data-tooltip={!available ? 'This action is no longer available.' : undefined}
         {@attach firstTurn.has(action.id) ? (button) => trackTurn(button, action.id) : undefined}
         onanimationiteration={() => firstTurn.delete(action.id)}
         onclick={() => {
@@ -319,7 +319,9 @@
     {#if history}
       <details class="history-details">
         <summary
-          ><time datetime={receivedAt.toISOString()} title={historyDateFormat.format(receivedAt)}
+          ><time
+            datetime={receivedAt.toISOString()}
+            data-tooltip={historyDateFormat.format(receivedAt)}
             >{historyTime(notification.created_at_ms, now)}</time
           ><span class="details-label">Details</span></summary
         >

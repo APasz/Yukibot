@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import { api } from '../api';
   import { path, result, type Clock, type Schema } from './model';
@@ -261,7 +262,7 @@
       </Field>
     </div>
   </fieldset>
-  {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+  {#if error}<ErrorToast title="Schedule" message={error} />{/if}
 </form>
 
 <style>

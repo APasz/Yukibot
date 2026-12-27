@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from './notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
   import ColorCode from './ColorCode.svelte';
   import Icon from './Icon.svelte';
@@ -226,7 +227,6 @@
             type="button"
             class="icon-button"
             aria-label="Pick a colour from the screen"
-            title="Pick a colour from the screen"
             disabled={sampling}
             onclick={() => void sampleScreen()}><Icon name="pipette" /></button
           >{/if}
@@ -236,7 +236,7 @@
       </div>
     </header>
     <div class="editor-body">
-      {#if samplingError}<p class="gamut-notice" role="alert">{samplingError}</p>{/if}
+      {#if samplingError}<ErrorToast title="Colour picker" message={samplingError} />{/if}
 
       <button
         type="button"
@@ -307,7 +307,6 @@
           type="button"
           class="original"
           aria-label="Restore original colour"
-          title="Restore original colour"
           onclick={onrestore}
         >
           <span class="preview-color" style:--preview-color={original}></span><span

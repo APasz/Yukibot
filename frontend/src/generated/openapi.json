@@ -17920,6 +17920,15 @@
             "$ref": "#/components/schemas/TimestampStyle",
             "default": "s"
           },
+          "starred": {
+            "items": {
+              "$ref": "#/components/schemas/TimestampStyle"
+            },
+            "type": "array",
+            "maxItems": 9,
+            "title": "Starred",
+            "default": []
+          },
           "rounding_unit": {
             "$ref": "#/components/schemas/RoundingUnit",
             "default": "S"
@@ -17941,6 +17950,15 @@
             "$ref": "#/components/schemas/TimestampStyle",
             "default": "s"
           },
+          "starred": {
+            "items": {
+              "$ref": "#/components/schemas/TimestampStyle"
+            },
+            "type": "array",
+            "maxItems": 9,
+            "title": "Starred",
+            "default": []
+          },
           "rounding_unit": {
             "$ref": "#/components/schemas/RoundingUnit",
             "default": "S"
@@ -17951,6 +17969,7 @@
         "required": [
           "timezone_name",
           "style",
+          "starred",
           "rounding_unit"
         ],
         "title": "ModWebTimestampSettings",
@@ -18055,6 +18074,7 @@
             "default": {
               "timezone_name": "UTC",
               "style": "s",
+              "starred": [],
               "rounding_unit": "S"
             }
           },
@@ -18124,6 +18144,7 @@
             "default": {
               "timezone_name": "UTC",
               "style": "s",
+              "starred": [],
               "rounding_unit": "S"
             }
           },

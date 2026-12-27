@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { sizePanel, toggleFullscreen } from './panel';
   import { untrack } from 'svelte';
   import { validateConsoleOutput } from '../../generated/console-validator';
@@ -123,7 +124,7 @@
     bind:this={root}
     use:sizePanel={() => expanded}
   >
-    {#if prefs.warning}<div class="notice error" role="alert">{prefs.warning}</div>{/if}
+    {#if prefs.warning}<ErrorToast title="Console" message={prefs.warning} tone="warning" />{/if}
     <ConsoleFeed
       logPath={logs ? path : undefined}
       {active}

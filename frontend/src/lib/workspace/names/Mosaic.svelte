@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
   import { tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Icon from '../../Icon.svelte';
@@ -76,7 +77,7 @@
   }
 </script>
 
-<div class="mosaic" class:preview={!!locate}>
+<div class="mosaic validated-fields" class:preview={!!locate}>
   <div class="tools">
     {#if locate}
       <h3><Icon name="grid" />Live mosaic</h3>
@@ -120,7 +121,7 @@
     {/if}
   </div>
   {#if entryError && !locked}
-    <div {id} class="notice error" role="alert">{entryError}</div>
+    <FieldError {id} message={entryError} />
   {/if}
   <div class="cloud" bind:this={cloud}>
     {#each rows as index (index)}
@@ -135,12 +136,12 @@
         onclick={() => choose(index)}
       >
         {#if selected.has(index)}<span class="tick"><Icon name="check" /></span>{/if}
-        {#if draft.index.added.has(index)}<span class="added" title="Added in this draft"
+        {#if draft.index.added.has(index)}<span class="added" data-tooltip="Added in this draft"
             ><Icon name="plus" /></span
           >{/if}
         <span>{name}</span>
         {#if repeats > 1}
-          <small title={repeats + ' occurrences'}
+          <small data-tooltip={repeats + ' occurrences'}
             >{#if locate}×{repeats}{:else}<Icon name="repeat" />{/if}</small
           >
         {/if}

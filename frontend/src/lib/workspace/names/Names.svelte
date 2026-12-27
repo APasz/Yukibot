@@ -118,7 +118,7 @@
       {download}
       aria-disabled={unavailable}
       aria-label="Download ZIP"
-      title="Download saved groups only"
+      data-tooltip="Download saved groups only"
     >
       <Icon name="download" /><span>Download </span>ZIP
     </a>
@@ -156,7 +156,7 @@
               aria-describedby="{id}-status-{i}"
               aria-current={current.id === item.id}
               style:--color={item.color}
-              title={item.path}
+              data-tooltip={item.path}
               onclick={() => select(item.id)}
             >
               <Icon name={item.icon} />{item.title}
@@ -241,7 +241,7 @@
     --name-height: clamp(21rem, 50dvh, 42rem);
   }
   .names :global(:is(button, input, select, textarea, a)) {
-    scroll-margin-top: calc(var(--pinned) + 4rem);
+    scroll-margin-top: var(--panel-scroll-margin);
   }
   .browser,
   .empty,
@@ -255,6 +255,14 @@
   .files {
     flex-direction: column;
   }
+  .browser {
+    gap: 0;
+    border: var(--rule);
+    background: var(--mod-card);
+  }
+  .browser > .panel {
+    border: 0;
+  }
   .picker,
   .empty {
     align-items: center;
@@ -263,7 +271,20 @@
   }
   .picker {
     justify-content: space-between;
-    gap: 6px;
+    gap: 0;
+    align-items: stretch;
+    border-bottom: var(--rule);
+  }
+  .picker > span {
+    align-self: center;
+    padding-inline: 12px;
+  }
+  .picker select {
+    border: 0;
+    background: transparent;
+  }
+  .picker .download {
+    border-width: 0 0 0 1px;
   }
   .empty {
     flex-wrap: wrap;
@@ -297,7 +318,6 @@
     display: none;
     padding: 0;
     flex-direction: column;
-    align-self: start;
   }
   h3,
   .provider,
@@ -372,9 +392,9 @@
     .multiple .picker {
       display: none;
     }
-    aside.panel {
+    .browser > aside.panel {
       display: flex;
-      min-height: calc(var(--name-height) + 8rem);
+      border-right: var(--rule);
     }
   }
   @container names (width < 460px) {

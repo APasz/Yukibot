@@ -1,7 +1,7 @@
 /** Keep an open popover anchored without reacting to scrolling inside it. */
 export function observePopoverPosition(
   popover: HTMLElement,
-  anchor: HTMLElement,
+  anchor: Element,
   position: () => void,
 ): () => void {
   let frame = 0;
@@ -41,8 +41,8 @@ export function showTooltip(hint: HTMLElement): void {
   hint.scrollTop = 0;
 }
 
-/** Clamp the hint to the visible viewport and report whether it needs scrolling. */
-export function positionTooltip(hint: HTMLElement, trigger: HTMLElement, above = true): boolean {
+/** Clamp the hint to the visible viewport. Only scrollable hints need to capture pointer input. */
+export function positionTooltip(hint: HTMLElement, trigger: Element, above = true): void {
   const gap = 6;
   const viewport = window.visualViewport;
   const left = viewport?.offsetLeft ?? 0;
@@ -61,7 +61,7 @@ export function positionTooltip(hint: HTMLElement, trigger: HTMLElement, above =
     bounds.left >= left + width
   ) {
     hint.hidePopover();
-    return false;
+    return;
   }
   const availableAbove = bounds.top - top - 2 * gap;
   const availableBelow = top + height - bounds.bottom - 2 * gap;
@@ -72,12 +72,11 @@ export function positionTooltip(hint: HTMLElement, trigger: HTMLElement, above =
     : availableBelow < Math.min(desired, availableAbove);
   hint.style.maxHeight = `${Math.max(0, useTop ? availableAbove : availableBelow)}px`;
   const scrollable = hint.scrollHeight > hint.clientHeight;
-  hint.style.pointerEvents = scrollable ? 'auto' : 'none';
+  hint.style.pointerEvents = scrollable ? 'auto' : '';
   const centered = bounds.left + (bounds.width - hint.offsetWidth) / 2;
   const rightLimit = left + width - hint.offsetWidth - gap;
   hint.style.left = `${Math.max(left + gap, Math.min(centered, rightLimit))}px`;
   hint.style.top = `${useTop ? bounds.top - hint.offsetHeight - gap : bounds.bottom + gap}px`;
-  return scrollable;
 }
 
 export function positionPanel(

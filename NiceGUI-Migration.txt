@@ -35,7 +35,9 @@ I. [x] Test Portal and the node server on a clean installation without NiceGUI.
 
 5. Polish
 A. [x] Make the latency icon reflect health
-B. [ ] Ensure UI things line up and are aligned in the integrated/connected style
+B. [x] Ensure UI things line up and are aligned in the integrated/connected style
 C. [ ] Add way to set custom icon/artwork per app
 D. [ ] Make app colour strip animated again
 E. [ ] Fix Factorio Generation tab mosaic
+F. [ ] Ensure Settings tab sliders and such have reasonable options
+G. [ ] Chat

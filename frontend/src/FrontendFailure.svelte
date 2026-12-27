@@ -10,6 +10,6 @@
 </script>
 
 <svelte:head><title>{configuration.title} · Yukibot</title></svelte:head>
-<AppShell identity={null} connectHeader>
+<AppShell identity={null}>
   <StatusPage {configuration} />
 </AppShell>

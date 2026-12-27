@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { getAbortSignal, untrack } from 'svelte';
   import { api, ApiError, readSignal, validatedData, errorMessage } from '../api';
   import { useNotificationBar, useRecovery } from '../notifications';
@@ -149,7 +150,6 @@
     layout="drawer"
     flush
     closeLabel="Close properties"
-    closeOnBackdrop
     busy={pending === 'action' || pending === 'save'}
     {onclose}
   >
@@ -166,7 +166,7 @@
             <Icon name="right" />
           </button>
         {/if}
-        <form id={formId} onsubmit={save}>
+        <form id={formId} onsubmit={save} data-dialog-draft={edits.length > 0}>
           <PropertyFields {config} {groups} bind:draft />
         </form>
         <InstanceActions
@@ -181,7 +181,7 @@
     {/if}
     {#snippet footer()}
       {#if config && draft && pending !== 'load'}
-        {#if error}<div class="feedback" role="alert">{error}</div>{/if}
+        {#if error}<ErrorToast title="Properties" message={error} />{/if}
         {#if review && edits.length}
           <div class="review">
             {#each edits as edit}
@@ -281,11 +281,6 @@
   }
   .change button {
     flex-shrink: 0;
-  }
-  .feedback[role='alert'] {
-    color: var(--mod-negative-text);
-    max-height: 22dvh;
-    overflow: auto;
   }
   .save-bar {
     flex: none;

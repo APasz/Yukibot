@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { api, errorMessage } from '../../api';
@@ -147,7 +148,7 @@
     </p>
   {/if}
   {#if preview && destination && review}
-    <form onsubmit={apply}>
+    <form onsubmit={apply} data-dialog-draft="true">
       <p>
         <strong>{preview.filenames.join(' · ')}</strong><br />
         Review before {new Date(preview.expires_at).toLocaleTimeString()}.
@@ -251,6 +252,7 @@
       >Save files
       <input
         type="file"
+        data-dialog-draft={!!files?.length || inspecting}
         multiple={policy.filenames.length > 1}
         accept={policy.extensions.join(',')}
         bind:files
@@ -262,10 +264,12 @@
       {bytes(total)} of {bytes(catalogue.max_upload_bytes)} upload limit
       {#if policy.extensions.includes('.zip')}
         · {bytes(catalogue.max_extracted_bytes)} extracted{/if}
-      {#if fileIssue}<br />{fileIssue}{/if}
     </p>
     {@render feedback()}
-    {#if inspectionError}<p class="notice error" role="alert">{inspectionError}</p>{/if}
+    {#if fileIssue || inspectionError}<ErrorToast
+        title="Save upload"
+        message={fileIssue || inspectionError}
+      />{/if}
     <div class="action-group">
       <button class="primary" disabled={!canInspect} onclick={inspect}
         ><Icon name={inspecting ? 'spinner' : 'upload'} />{inspecting

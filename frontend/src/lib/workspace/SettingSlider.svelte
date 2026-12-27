@@ -131,7 +131,7 @@
   role="presentation"
   class:dual
   class:unavailable={!domain}
-  title={!domain ? 'No bounded slider scale. Enter an exact value.' : undefined}
+  data-tooltip={!domain ? 'Enter an exact value. This setting has no fixed range.' : undefined}
   style:--start={(dual ? fraction(value) : 0) * 100 + '%'}
   style:--end={fraction(upper ?? value) * 100 + '%'}
   onpointerdown={startDrag}

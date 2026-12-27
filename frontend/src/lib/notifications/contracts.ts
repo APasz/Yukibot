@@ -55,15 +55,27 @@ const legacyPresentationDefaults: Readonly<Pick<Presentation, 'variant' | 'color
 };
 
 /** Explicitly bound external feedback while leaving notification validation strict. */
-export function truncateMessage(message: string): string {
-  if (message.length <= textLimits.message) return message;
-  const characters: string[] = [];
+export function truncateMessage(message: string, field: 'message' | 'details' = 'message'): string {
+  return truncate(message, textLimits[field]);
+}
+
+const previewLength = 180;
+
+export function messagePreview(message: string): string {
+  return truncate(message.replace(/\s+/gu, ' ').trim(), previewLength);
+}
+
+/** Count Unicode code points only up to the limit. Reserve the last one for the ellipsis. */
+function truncate(message: string, limit: number): string {
+  if (message.length <= limit) return message;
+  let offset = 0;
+  let count = 0;
   for (const character of message) {
-    if (characters.length === textLimits.message) {
-      characters[characters.length - 1] = '…';
-      return characters.join('');
-    }
-    characters.push(character);
+    if (++count === limit)
+      return offset + character.length === message.length
+        ? message
+        : message.slice(0, offset).trimEnd() + '…';
+    offset += character.length;
   }
   return message;
 }

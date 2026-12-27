@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { api, ApiError, readSignal, validatedData, errorMessage } from '../api';
@@ -34,6 +35,21 @@
   let error = $state('');
   const lifetime = new AbortController();
   const loadNotice = useRecovery().load('player profiles', load);
+  const initialDestination = $derived.by((): Backend => {
+    if (!inventory?.eos_available) return 'Steam';
+    const current = inventory.current_backend;
+    if (inventory.profiles.some((profile) => profile.identity.backend !== current)) return current;
+    return current === 'Steam' ? 'EOS' : 'Steam';
+  });
+  const edited = $derived(
+    destination !== initialDestination ||
+      !switchBackend ||
+      saves.size !== inventory?.saves.length ||
+      rows.some(
+        ({ profile, selected, target, replace }) =>
+          !selected || replace || target !== (profile.suggested_target?.user_id ?? ''),
+      ),
+  );
 
   const visible = $derived(
     rows.filter(
@@ -129,13 +145,7 @@
       );
       inventory = data;
       loadNotice.clear();
-      if (data.eos_available) {
-        destination = data.profiles.some((p) => p.identity.backend !== data.current_backend)
-          ? data.current_backend
-          : data.current_backend === 'Steam'
-            ? 'EOS'
-            : 'Steam';
-      }
+      destination = initialDestination;
       for (const save of data.saves) saves.add(save.id);
       rows = data.profiles.map((profile) => ({
         profile,
@@ -197,6 +207,7 @@
   {:else if inventory}
     <fieldset
       bind:this={fields}
+      data-dialog-draft={edited}
       disabled={busy}
       oninput={() => {
         review = undefined;
@@ -309,8 +320,8 @@
   {#snippet footer()}
     {#if !result}
       <div class="footer">
-        {#if error}<p role="alert">{error}</p>
-        {:else if !stopped}<p role="alert">Stop the server before migration.</p>
+        {#if error}<ErrorToast title="Profile migration" message={error} />{/if}
+        {#if !stopped}<p role="alert">Stop the server before migration.</p>
         {:else if preview}
           <p role="status">
             Profiles {preview.profile_count} · Saves {preview.save_count} · Files {preview.changed_file_count}.

@@ -63,6 +63,28 @@
   let opened = $state(false);
 
   const showPack = $derived(full && capabilities.supports_client_pack);
+  const packChanged = $derived(showPack && !sameFields(pack, row.client_pack));
+  const pagesChanged = $derived(
+    !!draft.previewId ||
+      pages.length !== row.mod_pages.length ||
+      pages.some((page, i) => {
+        const previous = row.mod_pages[i];
+        return !previous || !sameFields(page, previous);
+      }),
+  );
+  const edited = $derived(
+    reset ||
+      name !== initial.friendly ||
+      description !== (initial.description ?? '') ||
+      notes !== (initial.notes ?? '') ||
+      required !== initial.client_required ||
+      type !== initial.mod_type ||
+      block !== initial.download_block_reason ||
+      origin !== (original.origin ?? '') ||
+      version !== (original.version ?? '') ||
+      pagesChanged ||
+      packChanged,
+  );
   const allowedTypes = $derived(
     Object.entries(types).filter(
       ([key]) =>
@@ -94,24 +116,16 @@
     if (reset) change.metadata_overrides.description = null;
     change.metadata_overrides.version = version.trim() || null;
     change.metadata_overrides.origin = origin.trim() || null;
-    if (
-      draft.previewId ||
-      pages.length !== row.mod_pages.length ||
-      pages.some((page, i) => {
-        const previous = row.mod_pages[i];
-        return !previous || !sameFields(page, previous);
-      })
-    )
-      change.mod_pages = pages;
+    if (pagesChanged) change.mod_pages = pages;
     change.mod_type = type;
     change.download_block_reason = block;
-    if (showPack && !sameFields(pack, row.client_pack)) change.client_pack = pack;
+    if (packChanged) change.client_pack = pack;
     if (draft.previewId) change.launcher_preview_id = draft.previewId;
     save(change);
   }
 </script>
 
-<form id={formId} onsubmit={submit}>
+<form id={formId} onsubmit={submit} data-dialog-draft={edited}>
   {#if mode === 'notes'}
     <label
       >Notes

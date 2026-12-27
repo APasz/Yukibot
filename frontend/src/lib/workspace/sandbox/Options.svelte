@@ -130,7 +130,7 @@
   }
   .table,
   .entry {
-    scroll-margin-block: calc(var(--pinned) + 64px) 100px;
+    scroll-margin-block: var(--panel-scroll-margin) 100px;
   }
   .line {
     display: grid;

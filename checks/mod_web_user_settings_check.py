@@ -64,6 +64,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                 timestamp=ModWebTimestampSettings(
                     timezone_name="Australia/Melbourne",
                     style=TimestampStyle.FULL_DATE_TIME,
+                    starred=(TimestampStyle.RELATIVE, TimestampStyle.LONG_TIME),
                     rounding_unit=RoundingUnit.MINUTE,
                 ),
                 country=config.Country.AUSTRALIA,
@@ -105,6 +106,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
             {
                 "timezone_name": "Australia/Melbourne",
                 "style": "F",
+                "starred": ["R", "T"],
                 "rounding_unit": "MI",
             },
         )
@@ -159,12 +161,25 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
         self.assertNotEqual(revision(length, mass), revision(reordered, mass))
 
     def test_timestamp_settings_reject_invalid_preferences(self) -> None:
+        with self.assertRaisesRegex(ValueError, "duplicates"):
+            ModWebTimestampSettings.model_validate({"starred": ["t", "t"]})
+        with self.assertRaisesRegex(ValueError, "starred"):
+            ModWebTimestampSettings.model_validate({"starred": ["invalid"]})
         with self.assertRaisesRegex(ValueError, "timezone"):
             ModWebTimestampSettings(timezone_name="Not/A/Timezone")
         with self.assertRaisesRegex(ValueError, "style"):
             ModWebTimestampSettings.model_validate({"style": "not a Discord timestamp"})
         with self.assertRaisesRegex(ValueError, "rounding"):
             ModWebTimestampSettings.model_validate({"rounding_unit": "quarter"})
+
+    def test_timestamp_stars_override_the_original_default_in_order(self) -> None:
+        timestamp = ModWebTimestampSettings.model_validate({"style": "D"})
+        self.assertEqual(timestamp.starred, ())
+        self.assertEqual(timestamp.default_style, "D")
+        starred = ModWebTimestampSettings.model_validate({**timestamp.model_dump(), "starred": ["R", "T"]})
+        self.assertEqual(starred.style, "D")
+        self.assertEqual(starred.default_style, "R")
+        self.assertEqual(starred.model_dump(mode="json")["starred"], ["R", "T"])
 
     def test_timestamp_settings_normalise_timezone_aliases(self) -> None:
         self.assertEqual(ModWebTimestampSettings().timezone_name, "UTC")

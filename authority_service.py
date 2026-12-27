@@ -72,9 +72,7 @@ def upgrade_user_settings() -> None:
             settings = users.get(user_id, DEFAULT_USER_SETTINGS)
             current = settings.timestamp
             if "timezone_name" not in current.model_fields_set:
-                seeded = ModWebTimestampSettings(
-                    timezone_name=zone, style=current.style, rounding_unit=current.rounding_unit,
-                )
+                seeded = ModWebTimestampSettings.model_validate({**current.model_dump(), "timezone_name": zone})
                 users[user_id] = settings.model_copy(update={"timestamp": seeded})
         write_json_object(path=path, payload=serialize_user_settings_payload(users))
 

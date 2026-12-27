@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { dismissOnBackdrop } from './dialog';
   import Icon from './Icon.svelte';
 
   let {
@@ -14,7 +15,7 @@
     outsideScrollbar = false,
     closeLabel = 'Close dialog',
     footer,
-    closeOnBackdrop = false,
+    footerActions,
     headerStart,
     headerActions,
     onclose,
@@ -31,26 +32,14 @@
     outsideScrollbar?: boolean;
     closeLabel?: string;
     footer?: Snippet;
-    closeOnBackdrop?: boolean;
+    footerActions?: Snippet;
     headerStart?: Snippet;
     headerActions?: Snippet;
     onclose: () => void;
     children: Snippet;
   } = $props();
   let dialog: HTMLDialogElement;
-  let pressedBackdrop = false;
   const titleId = $props.id();
-
-  function isBackdrop(event: MouseEvent): boolean {
-    if (event.composedPath()[0] !== dialog) return false;
-    const bounds = dialog.getBoundingClientRect();
-    return (
-      event.clientX < bounds.left ||
-      event.clientX > bounds.right ||
-      event.clientY < bounds.top ||
-      event.clientY > bounds.bottom
-    );
-  }
 
   onMount(() => {
     const root = dialog.getRootNode();
@@ -69,16 +58,9 @@
   });
 </script>
 
-<svelte:window
-  onclick={(event) => {
-    const shouldClose = pressedBackdrop && closeOnBackdrop && !busy && isBackdrop(event);
-    pressedBackdrop = false;
-    if (shouldClose) dialog.close();
-  }}
-/>
-
 <dialog
   bind:this={dialog}
+  {@attach dismissOnBackdrop}
   class:drawer={layout === 'drawer'}
   class:flush
   class:expandable
@@ -86,13 +68,6 @@
   class:outside-scrollbar={outsideScrollbar && layout === 'modal'}
   aria-labelledby={titleId}
   aria-busy={busy}
-  onpointerdown={(event) => {
-    pressedBackdrop =
-      closeOnBackdrop && !busy && event.isPrimary && event.button === 0 && isBackdrop(event);
-  }}
-  onpointercancel={() => {
-    pressedBackdrop = false;
-  }}
   oncancel={(event) => {
     if (busy) event.preventDefault();
   }}
@@ -105,7 +80,7 @@
     {@render headerStart?.()}
     <h2 id={titleId} class:prefixed={!!titlePrefix}>
       {#if titlePrefix}
-        <span class="title-prefix" title={titlePrefix}>{titlePrefix}</span>
+        <span class="title-prefix" data-tooltip={titlePrefix}>{titlePrefix}</span>
         <span class="header-separator" aria-hidden="true">/</span>
       {/if}
       {title}
@@ -121,6 +96,9 @@
     {@render children()}
   </div>
   {@render footer?.()}
+  {#if footerActions}
+    <div class="dialog-footer action-group equal-actions">{@render footerActions()}</div>
+  {/if}
 </dialog>
 
 <style>
@@ -168,12 +146,25 @@
     min-height: 0;
     padding: var(--body-padding);
   }
+  .dialog-footer.action-group:empty {
+    display: none;
+  }
+  .dialog-footer {
+    flex: none;
+    border-width: 1px 0 0;
+    border-color: var(--mod-border);
+  }
+  dialog:where(:not(.drawer)) {
+    container: modal / inline-size;
+  }
   dialog:where(:not(.drawer)) .dialog-body {
     overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  dialog:not(.drawer, .flush) .dialog-body {
     scrollbar-gutter: stable both-edges;
   }
   .outside-scrollbar {
-    container-type: inline-size;
     overflow: visible;
   }
   .outside-scrollbar .dialog-body {
@@ -181,21 +172,22 @@
     margin-inline-end: min(0px, env(safe-area-inset-right, 0px) - var(--dialog-inset));
     display: grid;
     grid-template-columns: min(100%, 100cqi - 2 * var(--body-padding));
+    align-content: start;
     scrollbar-gutter: stable;
-    overscroll-behavior: contain;
-  }
-  @container (max-width: 400px) {
-    .outside-scrollbar h2 {
-      padding-inline: 10px;
-      font-size: 1rem;
-    }
   }
   h2 {
     flex: 1 1 var(--dialog-title-basis, 8rem);
     min-width: 0;
     margin: 0;
     padding: 12px var(--panel-padding);
+    align-content: center;
     font-size: 1.2rem;
+  }
+  @container modal (max-width: 400px) {
+    h2 {
+      padding-inline: 10px;
+      font-size: 1rem;
+    }
   }
   .prefixed {
     overflow-wrap: normal;
@@ -243,7 +235,7 @@
   }
   .drawer .dialog-actions > button {
     width: 44px;
-    height: 44px;
+    min-height: 44px;
     padding: 0;
     background: transparent;
     color: var(--mod-muted);
@@ -295,8 +287,5 @@
   }
   .drawer.flush h2 {
     font-size: 1.125rem;
-  }
-  .drawer.flush .dialog-actions > button {
-    height: 100%;
   }
 </style>

@@ -100,7 +100,6 @@
     class="swatch"
     style:--swatch-color={value}
     aria-label={`Edit ${label}`}
-    title={`Edit ${label}`}
     popovertarget={popoverId}
     aria-haspopup="dialog"
     {disabled}
@@ -119,7 +118,7 @@
     type="button"
     class="default-color"
     aria-label={`Use default ${label}`}
-    title="Use default"
+    data-tooltip="Use default"
     disabled={disabled || isDefault}
     onclick={reset}><Icon name="refresh" /></button
   >

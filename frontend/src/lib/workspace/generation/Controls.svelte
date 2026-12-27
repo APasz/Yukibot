@@ -24,7 +24,7 @@
   {#each rows as [id, row] (id)}
     {@const title = [row.planet, row.label].filter(Boolean).join(' · ')}
     <div class="row" class:edited={draft.controls.has(id)} class:off={!draft.enabled(id)}>
-      <label class="name" title={id}>
+      <label class="name" data-tooltip={id}>
         <input
           type="checkbox"
           aria-label={title}
@@ -34,7 +34,7 @@
         <Artwork name={id} planet={row.planet} />{row.label}
       </label>
       {#if all}
-        <div class="planet" title={row.planet ?? id}>
+        <div class="planet" data-tooltip={row.planet ?? id}>
           {#if row.planet}<Artwork name={row.planet} /><span>{row.planet}</span>{:else}Custom{/if}
         </div>
       {/if}
@@ -47,7 +47,7 @@
       {/each}
       <button
         aria-label={'Restore ' + title + ' defaults'}
-        title="Restore defaults"
+        data-tooltip="Restore defaults"
         onclick={() => draft.resetControl(id)}><Icon name="undo" /></button
       >
     </div>

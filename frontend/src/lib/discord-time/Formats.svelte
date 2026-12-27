@@ -1,11 +1,13 @@
 <script lang="ts">
   import CalculatorClipboard from '../CalculatorClipboard.svelte';
+  import { pinnedFirst, togglePin } from '../comparisons';
   import Icon from '../Icon.svelte';
   import { discordClock } from '../time';
   import {
     discordCode,
     wallMilliseconds,
     type Configuration,
+    type Preferences,
     type Result,
     type Style,
   } from './model';
@@ -14,21 +16,23 @@
     formats,
     latest,
     current,
-    preferred,
+    preferences,
     use24Hour,
     busy,
-    onprefer,
+    onstar,
   }: {
     formats: Configuration['formats'];
     latest?: Result;
     current: boolean;
-    preferred: Style;
+    preferences: Preferences;
     use24Hour: boolean;
     busy: boolean;
-    onprefer: (style: Style) => void;
+    onstar: (starred: Style[]) => void;
   } = $props();
 
   const id = $props.id();
+  const starred = $derived(preferences.starred);
+  const ordered = $derived(pinnedFirst(formats, starred, (format) => format.style));
   const result = $derived(current ? latest : undefined);
   const clock = $derived(discordClock(use24Hour, undefined, 'UTC'));
   let visible = $state(!document.hidden);
@@ -54,23 +58,26 @@
     <span class="code-label">Discord code</span>
   </div>
   <CalculatorClipboard bind:this={clipboard} {result} label="Discord code" />
-  {#each formats as { style, label } (style)}
-    {@const active = style === preferred}
+  {#each ordered as { style, label } (style)}
+    {@const active = starred.includes(style)}
+    {@const primary = style === (starred[0] ?? preferences.style)}
     {@const preview =
       local === undefined ? '' : style === 'R' ? relative : clock.timestamp(local, style)}
     {@const code = latest && discordCode(latest.tokens, style)}
     {@const copied = clipboard?.copied(style)}
-    {@const preference = active ? label + ' is the default' : 'Set ' + label + ' as default'}
-    <div class="row" class:active>
+    {@const action = active ? 'Remove star' : 'Star format'}
+    <div class="row" class:active class:primary>
       <button
         class="preference"
-        aria-label={preference}
-        title={preference}
+        aria-label={'Star ' + label}
+        data-tooltip={primary
+          ? action + ' · Current /misc time default'
+          : !starred.length
+            ? 'Star to set the /misc time default'
+            : action}
         aria-pressed={active}
         disabled={busy}
-        onclick={() => {
-          if (!active) onprefer(style);
-        }}
+        onclick={() => onstar(togglePin(starred, style, 'last'))}
       >
         <strong>{style}</strong>
         <span>{label}</span>
@@ -81,7 +88,7 @@
         class:copied
         aria-label={`Copy ${label}`}
         aria-describedby={`${id}-${style}`}
-        title={current ? code : undefined}
+        data-tooltip={current ? code : undefined}
         disabled={!current || !code}
         onclick={() => code && clipboard?.copy(style, code)}
       >
@@ -199,6 +206,8 @@
   }
   .active strong {
     background: var(--mod-accent-surface);
+  }
+  .primary strong {
     box-shadow: inset 3px 0 var(--mod-accent);
   }
   .active button,
@@ -244,14 +253,10 @@
     .preference {
       grid-template-columns: var(--letter) 1fr;
     }
-    .preference :global(svg) {
-      display: none;
-    }
     .row span {
       padding-block: 8px;
     }
-    .active .preference :global(svg) {
-      display: block;
+    .preference :global(svg) {
       grid-column: 1;
       grid-row: 1;
       align-self: end;

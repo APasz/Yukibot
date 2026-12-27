@@ -1,5 +1,6 @@
 <script lang="ts">
   import { observePopoverPosition, positionTooltip, showTooltip } from './popover';
+  import { tooltipText } from './tooltips';
 
   let { id, message, below = false }: { id: string; message: string; below?: boolean } = $props();
   let hint: HTMLDivElement;
@@ -65,7 +66,7 @@
   }}
   {@attach listen}
 >
-  {message}
+  {tooltipText(message)}
 </div>
 
 <style>

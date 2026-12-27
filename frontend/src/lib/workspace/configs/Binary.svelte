@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { api, errorMessage } from '../../api';
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
@@ -101,26 +102,28 @@
       {#if data.file_exists}<p>This will replace the saved mod settings.</p>{/if}
       <input
         type="file"
+        data-dialog-draft={!!file}
         aria-label={'Choose ' + binaryName}
         accept=".dat"
         bind:files
         disabled={writing}
       />
-      {#if invalid}<p role="alert">Select a non-empty file named {binaryName}.</p>{/if}
+      {#if invalid}<ErrorToast
+          title="Mod settings"
+          message={'Select a non-empty file named ' + binaryName + '.'}
+        />{/if}
     {/if}
-    {#if error}<div class="notice error" role="alert">{error}</div>{/if}
-    {#snippet footer()}
-      <div class="action-group">
-        <button disabled={writing} onclick={dismiss}>Cancel</button>
-        <button
-          class:danger={reset}
-          class:primary={!reset}
-          disabled={blocked || (!reset && (!file || invalid))}
-          onclick={apply}
-        >
-          {reset ? 'Reset' : data.file_exists ? 'Replace' : 'Upload'}</button
-        >
-      </div>
+    {#if error}<ErrorToast title="Mod settings" message={error} />{/if}
+    {#snippet footerActions()}
+      <button disabled={writing} onclick={dismiss}>Cancel</button>
+      <button
+        class:danger={reset}
+        class:primary={!reset}
+        disabled={blocked || (!reset && (!file || invalid))}
+        onclick={apply}
+      >
+        {reset ? 'Reset' : data.file_exists ? 'Replace' : 'Upload'}</button
+      >
     {/snippet}
   </Dialog>
 {/if}

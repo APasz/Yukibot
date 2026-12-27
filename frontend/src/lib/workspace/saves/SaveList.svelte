@@ -55,19 +55,14 @@
 
 {#snippet controls()}
   <div class="action-group">
-    <button
-      disabled={blocked}
-      aria-label="Refresh catalogue"
-      title="Refresh catalogue"
-      onclick={refresh}
-    >
+    <button disabled={blocked} aria-label="Refresh catalogue" onclick={refresh}>
       <Icon name={refreshing ? 'spinner' : 'refresh'} /><span class="wide">Refresh</span>
     </button>
     {#if catalogue.upload_allowed || catalogue.upload_disabled}
       <button
         class="primary"
         disabled={blocked || !catalogue.upload_allowed}
-        title={catalogue.upload_disabled ?? undefined}
+        data-tooltip={catalogue.upload_disabled ?? undefined}
         onclick={() => open({ kind: 'upload' })}><Icon name="upload" />Upload</button
       >
     {/if}
@@ -144,7 +139,7 @@
       <div class="entry" class:current={row.configured} class:pending>
         <button
           class="choose"
-          {title}
+          data-tooltip={title}
           aria-label={title}
           aria-pressed={canSelect ? pending : undefined}
           disabled={writing || (blocked && canSelect)}
@@ -178,27 +173,20 @@
               <button
                 class="download"
                 aria-label={downloadTitle}
-                title={row.disabled.download ?? downloadTitle}
+                data-tooltip={row.disabled.download ?? downloadTitle}
                 disabled={blocked || !row.actions.includes('download')}
                 onclick={() => open({ kind: 'download', id: row.id })}
               >
                 <Icon name="download" />
               </button>
             {:else}
-              <a
-                class="download"
-                aria-label={downloadTitle}
-                title={downloadTitle}
-                href={downloadUrl(path, row)}
-                download><Icon name="download" /></a
+              <a class="download" aria-label={downloadTitle} href={downloadUrl(path, row)} download
+                ><Icon name="download" /></a
               >
             {/if}
           {/if}
-          <button
-            disabled={writing}
-            aria-label={'Manage ' + label}
-            title={'Manage ' + label}
-            onclick={details}><Icon name="more" /></button
+          <button disabled={writing} aria-label={'Manage ' + label} onclick={details}
+            ><Icon name="more" /></button
           >
         </div>
       </div>

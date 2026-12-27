@@ -130,7 +130,7 @@
       </select>
     </label>
     <label
-      title={rule
+      data-tooltip={rule
         ? 'Redistribute removed weight across this pool.'
         : 'Override an enemy to choose a replacement.'}
       >Pool replacement
@@ -164,7 +164,7 @@
     {@const inputError = shareError(label, retained)}
     {@const errorId = inputError ? errorPrefix + '-' + index : undefined}
     <div class="row" class:explicit={percent !== undefined}>
-      <div title={enemy}>
+      <div data-tooltip={enemy}>
         <strong>{label}</strong>
         <small class:zero={retained === 0}>
           {#if percent === undefined}{member ? family?.label : 'Stock'}

@@ -28,7 +28,6 @@
   let now = $state(Date.now());
   const overview = $derived(snapshot && homeOverview(snapshot, connected, now));
   const refreshAt = $derived(overview?.refreshAt ?? Infinity);
-  const aboveOnTouch = $derived(identity?.tooltip_above_on_touch_device ?? true);
   const accessDenied = 'You no longer have access to the dashboard.';
   const devApi = new URLSearchParams(window.location.search).getAll('dev_api').at(-1);
   const query = { dev_api: devApi };
@@ -91,7 +90,7 @@
 
 <svelte:head><title>Dashboard · Yukibot</title></svelte:head>
 
-<AppShell {identity} pageTitle="Dashboard" currentPage="/mod-web" connectHeader>
+<AppShell {identity} pageTitle="Dashboard" currentPage="/mod-web">
   <div class="home-overview">
     {#if stopReason}<div class="notice error" role="alert">{stopReason}</div>
     {:else if !snapshot}<section class="panel" role="status">Loading dashboard…</section>
@@ -125,7 +124,7 @@
       </svelte:element>
       <div class="home-nodes">
         {#each overview.nodes as view (view.node.name)}
-          <HomeNodePanel {view} readings={usage[view.node.name]} {settings} {aboveOnTouch} />
+          <HomeNodePanel {view} readings={usage[view.node.name]} {settings} />
         {:else}<section class="panel">No application nodes available.</section>{/each}
       </div>
     {/if}

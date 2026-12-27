@@ -1,16 +1,17 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { expressionInput } from '../CalculatorDialog.svelte';
+  import FieldError from '../FieldError.svelte';
   import Icon from '../Icon.svelte';
   import type { ValidationIssue } from '../api';
-  import { rowColour, type Draft } from './model';
+  import { rowColour, type Draft, type ExpressionField } from './model';
 
   let {
     draft = $bindable(),
     index,
     units,
     maxLength,
-    issues,
+    fields,
     onLengthIssue,
     remove,
   }: {
@@ -18,23 +19,23 @@
     index: number;
     units: Snippet;
     maxLength: number;
-    issues: readonly ValidationIssue[];
+    fields?: ReadonlyMap<ExpressionField, string>;
     onLengthIssue: (issue?: ValidationIssue) => void;
     remove?: () => void;
   } = $props();
   const id = $props.id();
   const name = $derived('Drink ' + (index + 1));
-  const fields = $derived(issues.map(({ path }) => path.at(-1)));
 
-  function expression(field: 'volume_millilitres' | 'alcohol_by_volume_percent' | 'amount') {
+  function expression(field: ExpressionField) {
     return {
       ...expressionInput(maxLength, (message) =>
         onLengthIssue(message ? { path: ['body', 'rows', index, field], message } : undefined),
       ),
       inputmode: 'decimal',
-      title: 'Enter a number, or use + and × to add and multiply.',
+      'data-tooltip': 'Use + to add or × to multiply.',
       onfocus: selectZero,
-      'aria-invalid': fields.includes(field),
+      'aria-invalid': fields?.has(field),
+      'aria-describedby': fields?.has(field) ? id + '-' + field : undefined,
     } as const;
   }
 
@@ -43,12 +44,7 @@
   }
 </script>
 
-<div
-  class="field-grid"
-  role="group"
-  aria-label={name}
-  aria-describedby={issues.length ? id : undefined}
->
+<div class="field-grid validated-fields" role="group" aria-label={name}>
   <span class="index" style:border-color={rowColour(index)}>{index + 1}</span>
   <label class="field-cell kind">
     <select aria-label={name + ' type'} bind:value={draft.kind}>
@@ -88,11 +84,9 @@
       </label>
     {/if}
   </div>
-  {#if issues.length}
-    <div class="field-cell-wide error" {id} role="alert">
-      {issues.map(({ message }) => message).join(' ')}
-    </div>
-  {/if}
+  {#each fields as [field, message] (field)}
+    <FieldError id={id + '-' + field} {message} />
+  {/each}
 </div>
 
 <style>
@@ -141,14 +135,5 @@
   button:hover:enabled {
     background: var(--mod-negative-surface);
     color: var(--mod-negative-text);
-  }
-  .error {
-    padding: 6px 12px;
-    background: var(--mod-negative-surface);
-    color: var(--mod-negative-text);
-    font-size: 0.78rem;
-  }
-  input[aria-invalid='true'] {
-    box-shadow: inset 0 -2px var(--mod-negative);
   }
 </style>

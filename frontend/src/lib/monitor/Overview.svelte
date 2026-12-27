@@ -83,17 +83,13 @@
     >
       <div>
         <Icon name={metric.icon} />{metric.label}
-        {#if change}<span class="muted" title={'Change over ' + change.minutes + ' minutes'}
+        {#if change}<span class="muted" data-tooltip={'Change over ' + change.minutes + ' minutes'}
             >{change.delta > 0 ? '+' : ''}{change.delta}pp · {change.minutes}m</span
           >{/if}
       </div>
       <div class="warning-slot">
         {#if warning}
-          <TooltipControl
-            class="metric-warning"
-            tooltip={warning.text}
-            aboveOnTouch={config.identity.tooltip_above_on_touch_device}
-          >
+          <TooltipControl class="metric-warning" tooltip={warning.text}>
             <Icon name="alert" />
           </TooltipControl>
         {/if}
@@ -128,7 +124,7 @@
         >{/if}
       {#each Object.entries(hardware.scopes) as [label, running]}<span
           data-running={running}
-          title={running ? 'Running' : 'Installed'}>{label}</span
+          data-tooltip={running ? 'Running' : 'Installed'}>{label}</span
         >{/each}
     </div>
   {/if}
@@ -167,7 +163,7 @@
     <span><Icon name="branch" />Deployment</span>
     {#if snapshot.commit_url}<a
         href={snapshot.commit_url}
-        title={snapshot.revision ?? ''}
+        data-tooltip={snapshot.revision ?? ''}
         target="_blank"
         rel="noopener noreferrer">{snapshot.revision?.slice(0, 7)}</a
       >{/if}

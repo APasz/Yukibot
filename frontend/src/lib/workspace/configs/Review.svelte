@@ -123,7 +123,7 @@
           <button
             disabled={locked}
             aria-label={(deleted ? 'Restore deleted line ' : 'Restore line ') + number}
-            title="Restore line"
+            data-tooltip="Restore line"
             onclick={() => restore?.(row)}><Icon name="undo" /></button
           >
         {/if}

@@ -83,7 +83,7 @@
       <AppIcon scope={config.scope} profile={config.install_profile} size="fill" />
     </div>
     <div class="game">{config.game}</div>
-    <h2 class:raised={progress > 0} style={config.title_style ?? undefined} title={config.title}>
+    <h2 class:raised={progress > 0} style={config.title_style ?? undefined}>
       {config.title}
     </h2>
     {#if runtime.activity.length}
@@ -98,11 +98,7 @@
       class:running={runtime.running}>{runtime.status}</strong
     >
     {#if config.address}
-      <button
-        aria-label={copied ? 'Address copied' : 'Copy join address'}
-        title={config.address}
-        onclick={copyAddress}
-      >
+      <button aria-label={copied ? 'Address copied' : 'Copy join address'} onclick={copyAddress}>
         <span bind:this={addressElement}>{config.address}</span><Icon
           name={copied ? 'check' : 'copy'}
         />

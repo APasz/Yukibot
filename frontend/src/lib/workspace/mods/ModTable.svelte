@@ -64,9 +64,11 @@
 
 {#snippet properties(row: Row)}
   {#if offered(row, 'update_properties') || offered(row, 'update_description')}
+    {@const reason = row.disabled.update_properties ?? row.disabled.update_description}
     <button
       class="properties"
-      disabled={disabled || !!row.disabled.update_properties || !!row.disabled.update_description}
+      disabled={disabled || !!reason}
+      data-tooltip={reason}
       onclick={() => act('properties', row)}><Icon name="settings" />Properties</button
     >
   {/if}
@@ -181,13 +183,13 @@
               class="quick"
               type="button"
               disabled={disabled || !!row.disabled.download}
-              title={row.disabled.download ?? 'Download ' + title}
+              data-tooltip={row.disabled.download ?? 'Download ' + title}
               aria-label={'Download ' + title}
               onclick={() => act('download', row)}
               ><Icon name="download" /><span>Download</span></button
             >
           {:else if locked}
-            <span class="quick blocked" title={locked}>
+            <span class="quick blocked" data-tooltip={locked}>
               <span>{locked}</span>
               <Icon name={exported ? 'package' : 'disabled'} />
             </span>
@@ -249,12 +251,14 @@
                 <button
                   class="notes"
                   disabled={disabled || !!row.disabled.update_notes}
+                  data-tooltip={row.disabled.update_notes}
                   onclick={() => act('notes', row)}><Icon name="document" />Notes</button
                 >
               {/if}
               {#if offered(row, 'update_client_required')}
                 <button
                   disabled={disabled || !!row.disabled.update_client_required}
+                  data-tooltip={row.disabled.update_client_required}
                   onclick={() => act('requirement', row)}
                   ><Icon name="monitor" />Player requirement</button
                 >
@@ -264,6 +268,7 @@
                   <button
                     class="toggle"
                     disabled={disabled || !!row.disabled[action]}
+                    data-tooltip={row.disabled[action]}
                     onclick={() => act(action, row)}
                   >
                     <Icon name={action === 'enable' ? 'check' : 'disabled'} />{operations[action]}
@@ -277,9 +282,8 @@
                   aria-label={row.source === 'steam_workshop'
                     ? 'Remove ' + title + ' from client downloads'
                     : 'Delete ' + title}
-                  title={row.source === 'steam_workshop'
-                    ? 'Remove from client downloads'
-                    : 'Delete'}
+                  data-tooltip={row.disabled.delete ??
+                    (row.source === 'steam_workshop' ? 'Remove from client downloads' : 'Delete')}
                   onclick={() => act('delete', row)}><Icon name="trash" /></button
                 >
               {/if}
@@ -319,7 +323,7 @@
     --columns: 48px minmax(0, 1fr) 95px var(--target);
   }
   .entry {
-    scroll-margin-block: calc(var(--pinned) + 60px) 70px;
+    scroll-margin-block: calc(var(--panel-scroll-margin) + var(--bar-height)) 70px;
     border-top: 1px solid var(--mod-border);
   }
   .line {

@@ -24,6 +24,13 @@
   );
 </script>
 
+{#snippet support(enabled: boolean)}
+  <dd class="support" class:enabled>
+    <Icon name={enabled ? 'check' : 'close'} />
+    <span class="sr-only">{enabled ? 'Supported' : 'Unsupported'}</span>
+  </dd>
+{/snippet}
+
 <div
   class="facts"
   role="group"
@@ -41,8 +48,6 @@
       <dd>{config.node}</dd>
       <dt>Node status</dt>
       <dd>{nodeDown ? 'Unavailable' : 'Online'}</dd>
-      <dt>App status</dt>
-      <dd>{runtime.status}</dd>
       {#if config.address}<dt>Address</dt>
         <dd>{config.address}</dd>{/if}
       {#if config.direct_address}<dt>Direct IP</dt>
@@ -70,7 +75,7 @@
         aria-expanded={updateOpen}
         aria-haspopup="dialog"
         aria-label="Update"
-        title="Game update"
+        data-tooltip="Game update"
       >
         <Icon name="download" /><span>Update</span>
       </button>
@@ -109,8 +114,8 @@
           {/each}</tbody
         >
       </table>
-      <p>Parentheses show a different startup cost.</p>
-    {:else}Resource points are unavailable.{/if}
+      <p>Values in parentheses apply at startup</p>
+    {:else}Resource points are unavailable{/if}
   </Detail>
   <Detail title="Chat relay">
     {#snippet trigger()}
@@ -119,15 +124,13 @@
       >
     {/snippet}
     {#if runtime.relay}
-      <dl>
+      <dl class="relay">
         <dt>Game → Chat</dt>
-        <dd>{runtime.relay.outbound ? 'Supported' : 'Unsupported'}</dd>
+        {@render support(runtime.relay.outbound)}
         <dt>Chat → Game</dt>
-        <dd>{runtime.relay.inbound ? 'Supported' : 'Unsupported'}</dd>
-        <dt>App status</dt>
-        <dd>{runtime.status}</dd>
+        {@render support(runtime.relay.inbound)}
       </dl>
-    {:else}Relay information is unavailable.{/if}
+    {:else}Relay information is unavailable{/if}
   </Detail>
 </div>
 
@@ -149,6 +152,21 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     min-width: 0;
+  }
+  .facts :global(button:hover:enabled) {
+    border-right-color: var(--mod-border);
+  }
+  dl.relay {
+    grid-template-columns: max-content 1fr;
+  }
+  .relay .support {
+    display: flex;
+    align-items: center;
+    justify-content: end;
+    color: var(--mod-negative);
+  }
+  .relay .enabled {
+    color: var(--mod-positive);
   }
   .update {
     min-height: 32px;
@@ -221,13 +239,12 @@
   }
   th,
   td {
-    padding: 7px 10px;
+    padding: 3px 8px;
     border-bottom: 1px solid var(--mod-border-hot);
   }
   thead th {
     color: var(--mod-muted);
-    font-size: 11px;
-    letter-spacing: 0.07em;
+    font-size: inherit;
     text-transform: uppercase;
   }
   tr > :first-child {
@@ -236,7 +253,7 @@
   }
   p {
     font-size: 12px;
-    margin-top: 12px;
+    margin-top: 5px;
     color: var(--mod-muted);
   }
   @media (max-width: 800px) {

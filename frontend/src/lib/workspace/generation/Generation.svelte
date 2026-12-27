@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { getAbortSignal, tick, untrack } from 'svelte';
   import { api, ApiError, errorMessage, readSignal } from '../../api';
   import Dialog from '../../Dialog.svelte';
@@ -50,15 +51,13 @@
   let exported = $state('');
   let loading = $state(false);
   let failed = $state(false);
-  let loadError = $state<string | null>(null);
   let conflict = $state(false);
   let expired = $state(false);
   let pending = $state<Request['kind']>();
   let error = $state('');
   const enabled = $derived(active && !unavailable && !writeBlock);
   const busy = $derived(writing || !!pending);
-  const locked = $derived(!enabled || busy || loading || failed);
-  const blocked = $derived(locked || conflict || !!loadError);
+  const blocked = $derived(!enabled || busy || loading || failed || conflict);
   const changes = $derived(draft?.changes ?? []);
   const dirty = $derived(changes.length > 0);
   const invalid = $derived(draft?.error);
@@ -89,7 +88,7 @@
       notified = '';
       return;
     }
-    if (!active || view !== 'edit' || conflict || loadError || notified === signature) return;
+    if (!active || view !== 'edit' || conflict || failed || notified === signature) return;
     notified = signature;
     const id = 'generation.repair.' + randomId();
     const unregister = center.registerAction(id, () => {
@@ -145,11 +144,10 @@
         await api.GET(generationPath, { params: { path }, signal: readSignal(signal) }),
       );
       signal.throwIfAborted();
-      recovery.clear();
       // A read failure has no revision and can report a placeholder Space Age flag.
       // Compare the next successful read with the last readable state.
-      loadError = next.load_error;
-      if (loadError) return;
+      if (next.load_error) throw new Error(next.load_error);
+      recovery.clear();
       if (!draft || discard || (!dirty && !busy && !conflict && view === 'edit')) accept(next);
       else {
         conflict ||=
@@ -160,7 +158,6 @@
       }
     } catch (reason) {
       if (signal.aborted) return;
-      loadError = null;
       if (reason instanceof ApiError && [401, 403, 404].includes(reason.status)) {
         draft = undefined;
         config = undefined;
@@ -282,11 +279,6 @@
 <div class="generation" aria-busy={busy || loading}>
   {#if failed && recovery.fallback}<button onclick={recovery.fallback}>Retry Generation</button
     >{/if}
-  {#if loadError}
-    <div class="notice error" role="alert">
-      {loadError}<button disabled={locked} onclick={() => load()}>Reload</button>
-    </div>
-  {/if}
   {#if draft && config}
     <section class="machine" aria-label="World generation" tabindex="-1" bind:this={machine}>
       <Header
@@ -296,7 +288,7 @@
         onexchange={() => open('exchange')}
         onsync={() => request({ kind: 'running-world' })}
       />
-      <fieldset disabled={blocked} hidden={view !== 'edit'}>
+      <fieldset class="validated-fields" disabled={blocked} hidden={view !== 'edit'}>
         <Editor {draft} {blocked} {repair} {defaultPageSize} />
       </fieldset>
       {#if view === 'exchange'}
@@ -389,20 +381,26 @@
             >Preview import</button
           >
         {:else}
-          <button class="primary" disabled={!canSave} onclick={save}
-            ><Icon name="save" />Save</button
+          <button
+            class="primary"
+            disabled={!canSave}
+            data-tooltip={invalid
+              ? [invalid.planet, invalid.label, invalid.error].filter(Boolean).join(' · ')
+              : undefined}
+            onclick={save}><Icon name="save" />Save</button
           >
         {/if}
       </div>
-      {#if error || (invalid && !preview)}
-        <div class="save-bar-feedback" role="alert">
-          {error || [invalid?.planet, invalid?.label, invalid?.error].filter(Boolean).join(' · ')}
-        </div>
-      {/if}
+      {#if error}<ErrorToast title="Generation" message={error} />{/if}
     </footer>
-  {:else if !loadError && !failed}
+  {:else}
     <p class="panel muted" role="status">
-      {writeBlock ?? (unavailable ? 'Node unavailable' : 'Loading Generation…')}
+      {writeBlock ??
+        (unavailable
+          ? 'Node unavailable'
+          : failed
+            ? 'Generation unavailable'
+            : 'Loading Generation…')}
     </p>
   {/if}
 </div>
@@ -414,7 +412,7 @@
       This server needs a live Lua command for this request. It can disable achievements on the
       active save and advance the simulation. The online-player check still applies.
     </p>
-    {#snippet footer()}
+    {#snippet footerActions()}
       <button onclick={() => (consent = undefined)}>Cancel</button>
       <button class="danger" disabled={blocked} onclick={() => request(action, true)}
         >Allow once</button
@@ -443,7 +441,7 @@
     font-variant-numeric: tabular-nums;
   }
   .machine {
-    scroll-margin-top: calc(var(--pinned) + 64px);
+    scroll-margin-top: var(--panel-scroll-margin);
     container: generation / inline-size;
     background: var(--steel);
     color: var(--light);
@@ -518,8 +516,5 @@
     min-height: 32px;
     padding: 0 4px;
     font-size: 12px;
-  }
-  .save-bar-feedback {
-    color: var(--mod-negative-text);
   }
 </style>

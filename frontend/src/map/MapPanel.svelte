@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../lib/notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
   import '../../../resources/vendor/leaflet/leaflet.css';
   import Icon from '../lib/Icon.svelte';
@@ -93,7 +94,7 @@
       !active ||
       event.key !== 'Escape' ||
       event.defaultPrevented ||
-      document.querySelector('dialog[open],:popover-open')
+      document.querySelector('dialog[open], :popover-open:not([popover="manual"])')
     )
       return;
     if (drawer) drawer = undefined;
@@ -144,13 +145,12 @@
           {/each}
         </select>
       {:else}
-        <strong title={world?.display_name}>{world?.display_name ?? 'Map'}</strong>
+        <strong data-tooltip={world?.display_name}>{world?.display_name ?? 'Map'}</strong>
       {/if}
     </div>
     <div class="action-group panel-actions">
       {#if world && client}
         <button
-          title="Map index"
           aria-label="Map index"
           aria-expanded={indexOpen}
           onclick={() => {
@@ -163,7 +163,6 @@
             >{/if}
         </button>
         <button
-          title="Fit terrain"
           aria-label="Fit terrain"
           onclick={() => {
             drawer = undefined;
@@ -173,7 +172,6 @@
           <Icon name="fit" /><span>Fit terrain</span>
         </button>
         <button
-          title="Go to coordinates"
           aria-label="Go to coordinates"
           aria-expanded={drawer === 'coordinates'}
           onclick={() => (drawer = drawer === 'coordinates' ? undefined : 'coordinates')}
@@ -182,14 +180,12 @@
         </button>
       {/if}
       <button
-        title="Map options"
         aria-label="Map options"
         aria-expanded={drawer === 'options'}
         onclick={() => (drawer = drawer === 'options' ? undefined : 'options')}
         ><Icon name="settings" /></button
       >
       <a
-        title={popout ? 'Open app' : 'Pop out'}
         aria-label={popout ? 'Open app' : 'Pop out'}
         href={panelLink('map', popout)}
         target={popout ? '_self' : '_blank'}
@@ -199,7 +195,6 @@
       </a>
       <button
         aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'}
-        title={expanded ? 'Exit fullscreen' : 'Fullscreen'}
         onclick={async () => (expanded = await toggleFullscreen(root, expanded))}
         ><Icon name={expanded ? 'contract' : 'expand'} /></button
       >
@@ -209,6 +204,7 @@
   {#if drawer === 'coordinates'}
     <form
       class="tray"
+      oninput={() => client?.clearNavigationError()}
       onsubmit={(event) => {
         event.preventDefault();
         if (client?.go(north, east)) drawer = undefined;
@@ -264,16 +260,20 @@
     </div>
   {/if}
 
-  {#if prefs?.warning}<div class="notice" role="alert">{prefs.warning}</div>{/if}
-  {#if unavailable || startupError || client?.status || (world && client?.notice)}
-    <div class="feedback" class:error={unavailable || startupError || client?.error} role="status">
+  {#if prefs?.warning}<ErrorToast title="Map" message={prefs.warning} tone="warning" />{/if}
+  {#if visible && client?.navigationError}
+    <ErrorToast title="Map" message={client.navigationError} />
+  {/if}
+  {#if visible && client?.annotationError}
+    <ErrorToast title="Map" message={client.annotationError} />
+  {/if}
+  {#if unavailable || startupError || (!client?.error && (client?.status || (world && client?.notice)))}
+    <div class="feedback" class:error={unavailable || startupError} role="status">
       {unavailable
         ? 'Node unavailable. Waiting to reconnect…'
         : startupError || client?.status || client?.notice}
       {#if startupError}
         <button onclick={() => location.reload()}>Reload</button>
-      {:else if client?.readError && !unavailable}
-        <button onclick={() => client?.refresh()}>Refresh</button>
       {/if}
     </div>
   {/if}
@@ -645,7 +645,7 @@
     display: block;
     image-rendering: pixelated;
   }
-  .canvas :global(.leaflet-tooltip) {
+  .canvas :global(.leaflet-tooltip:not(.map-hint)) {
     font:
       700 0.75rem/1.3 system-ui,
       sans-serif;
@@ -663,7 +663,7 @@
     pointer-events: auto;
     cursor: pointer;
   }
-  .canvas :global(.leaflet-tooltip span) {
+  .canvas :global(.leaflet-tooltip:not(.map-hint) span) {
     display: block;
     max-width: 16rem;
     overflow: hidden;

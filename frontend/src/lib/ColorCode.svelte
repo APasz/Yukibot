@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FieldError from './FieldError.svelte';
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import {
@@ -100,7 +101,7 @@
   }
 </script>
 
-<div class="color-code" class:compact class:embedded>
+<div class="color-code validated-fields" class:compact class:embedded>
   <div class="code-entry">
     {#if prefix}{@render prefix()}{/if}
     <input
@@ -116,12 +117,16 @@
       autocapitalize="off"
       maxlength={MAX_COLOR_CODE_LENGTH}
       bind:value={text}
+      oninvalid={(event) => {
+        event.preventDefault();
+        input.focus();
+      }}
       oninput={edit}
       onblur={normalize}
       onkeydown={(event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
-          if (input.reportValidity()) normalize();
+          if (!error) normalize();
         }
       }}
     />
@@ -129,14 +134,14 @@
       <button
         type="button"
         aria-label={`Copy ${format.toUpperCase()} colour code`}
-        title={copyStatus === 'copied' ? 'Copied' : 'Copy colour code'}
+        data-tooltip={copyStatus === 'copied' ? 'Copied' : 'Copy colour code'}
         disabled={disabled || error !== null}
         onclick={() => void copy()}
         ><Icon name={copyStatus === 'copied' ? 'check' : 'copy'} /></button
       >
     {/if}
   </div>
-  {#if error}<p class="code-error" id={errorId}>{error}</p>{/if}
+  {#if error}<FieldError id={errorId} message={error} />{/if}
   {#if copyStatus !== 'idle'}
     <span class="copy-status" role="status"
       >{copyStatus === 'copied'
@@ -184,20 +189,15 @@
     background: var(--mod-accent-wash);
     box-shadow: inset 0 2px var(--mod-accent);
   }
-  .code-error,
   .copy-status {
     display: block;
     margin: 4px 0 0;
     font-size: 0.7rem;
     line-height: 1.4;
   }
-  .code-error {
-    color: var(--mod-negative-text);
-  }
   .copy-status {
     color: var(--mod-muted);
   }
-  .embedded .code-error,
   .embedded .copy-status {
     margin: 0;
     padding: 6px 12px;

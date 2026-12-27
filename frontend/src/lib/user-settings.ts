@@ -61,6 +61,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&
     left.timestamp.timezone_name === right.timestamp.timezone_name &&
     left.timestamp.style === right.timestamp.style &&
+    samePins(left.timestamp.starred, right.timestamp.starred) &&
     left.timestamp.rounding_unit === right.timestamp.rounding_unit &&
     Object.entries(left.appearance).every(
       ([key, value]) => value === right.appearance[key as keyof UserSettings['appearance']],

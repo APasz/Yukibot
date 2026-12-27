@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Route, expect, sync_playwright
 
+from checks.browser_layout import assert_connected, error_toast
 from checks.mirrors_check import MirrorsFixture, PAYLOAD, REVISION, SOURCE, USER, archive_bytes
 from checks.mirrors_check import mirrors as mirrors
 from mirror_models import MirrorError
@@ -174,7 +175,7 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
                 card.get_by_role("button", name="ComputerCraft setup")
             ).to_be_focused()
             for timestamp in card.locator("time").all():
-                title = timestamp.get_attribute("title")
+                title = timestamp.get_attribute("data-tooltip")
                 assert title is not None and "UTC:" in title
             assert page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
@@ -411,10 +412,9 @@ def test_long_mirror_content_and_keyboard_configuration_remain_usable(
                 return bounds.height >= minimum && bounds.left >= card.left && bounds.right <= card.right;
             })""")
             page.get_by_role("button", name="Link Git repository").click()
-            page.get_by_role("textbox", name="Repository URL", exact=True).fill(
-                "https://github.com/example/project"
-            )
-            page.get_by_role("button", name="Fetch repository").click()
+            repository = page.get_by_role("textbox", name="Repository URL", exact=True)
+            repository.fill("https://github.com/example/project")
+            repository.press("Enter")
             mirror_id = page.get_by_role("textbox", name="Mirror ID", exact=True)
             display_name = page.get_by_role("textbox", name="Display name", exact=True)
             publish_root = page.get_by_role("textbox", name="Publish root (optional)", exact=True)
@@ -430,6 +430,9 @@ def test_long_mirror_content_and_keyboard_configuration_remain_usable(
             publish_root.press("Tab")
             expect(page.get_by_role("combobox", name="Source mode", exact=True)).to_be_focused()
             expect(page.get_by_role("button", name="Close dialog")).to_be_in_viewport(ratio=1)
+            create = page.get_by_role("button", name="Create mirror")
+            expect(create).to_be_in_viewport(ratio=1)
+            assert_connected(page.get_by_role("button", name="Change URL"), create)
             assert page.get_by_role("dialog").evaluate(
                 "element => element.scrollWidth <= element.clientWidth"
             )
@@ -511,7 +514,7 @@ def test_closed_dialog_ignores_delayed_response_and_polling_pauses(
 
 
 @pytest.mark.parametrize("width", [320, 1440])
-def test_action_and_clipboard_toasts_preserve_inline_recovery(
+def test_action_and_clipboard_toasts_preserve_dialog_recovery(
     browser_server: tuple[str, MirrorsFixture], width: int,
 ) -> None:
     base_url, (client, _, _) = browser_server
@@ -598,9 +601,10 @@ def test_action_and_clipboard_toasts_preserve_inline_recovery(
             page.get_by_role("button", name="Link Git repository").click()
             page.get_by_label("Repository URL").fill("https://github.com/example/project")
             page.get_by_role("button", name="Fetch repository").click()
-            expect(dialog.get_by_role("alert")).to_contain_text("Check the repository URL.")
-            expect(toast).to_have_count(0)
+            expect(error_toast(page)).to_contain_text("Check the repository URL.")
+            expect(dialog.locator(".dialog-body")).not_to_contain_text("Check the repository URL.")
             page.keyboard.press("Escape")
+            expect(toast).to_have_count(0)
             page.route(
                 "**/api/mirrors/projects/example/actions",
                 lambda route: route.fulfill(status=401, json={"detail": "Session expired."}),
@@ -780,7 +784,7 @@ def test_stale_configuration_cannot_restore_revoked_access(
             page.wait_for_timeout(100)
             assert len(deferred_action) == len(deferred_config) == 1
             deferred_action[0].fulfill(status=403, json={"detail": "Access revoked."})
-            expect(page.get_by_role("alert")).to_contain_text("Access revoked.")
+            expect(error_toast(page)).to_contain_text("Access revoked.")
             expect(
                 page.get_by_role("button", name="Upload ZIP", exact=True)
             ).to_be_disabled()

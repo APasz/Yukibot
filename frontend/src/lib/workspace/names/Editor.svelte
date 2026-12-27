@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import Dialog from '../../Dialog.svelte';
   import Icon, { type IconName } from '../../Icon.svelte';
   import { quantity } from '../files';
@@ -38,7 +39,8 @@
   let review = $state.raw<Group>();
   const canSave = $derived(writable && !blocked && draft.ready);
   const locked = $derived(saving || !writable);
-  const feedback = $derived(draft.failure || draft.issues.error);
+  const showRaw = $derived(raw || !!draft.syntaxError);
+  const feedback = $derived(draft.failure || (!showRaw && draft.issues.error));
   const changes = $derived(
     [
       draft.index.added.size && draft.index.added.size + ' added',
@@ -47,7 +49,6 @@
       .filter(Boolean)
       .join(' · '),
   );
-  const showRaw = $derived(raw || !!draft.syntaxError);
 
   // A modal stays in the browser's top layer even when its tab is hidden.
   $effect(() => {
@@ -59,7 +60,7 @@
   <header>
     <div class="heading" style:--color={color}>
       <Icon name={icon} />
-      <h2 title={draft.group.source_path}>{title}</h2>
+      <h2 data-tooltip={draft.group.source_path}>{title}</h2>
       {#if !draft.syntaxError}
         <small>{quantity(draft.names.length, 'name')} · {draft.index.positions.size} unique</small>
       {/if}
@@ -71,7 +72,7 @@
       <button aria-pressed={showRaw} aria-label="Raw text" onclick={() => (raw = true)}>
         <Icon name="text" />Raw<span> text</span>
       </button>
-      <button title="Refresh names" aria-label="Refresh names" disabled={busy} onclick={reload}>
+      <button aria-label="Refresh names" disabled={busy} onclick={reload}>
         <Icon name="refresh" />
       </button>
     </div>
@@ -131,7 +132,7 @@
       </div>
     {/if}
     {#if feedback && (!draft.conflict || draft.syntaxError)}
-      <div class="save-bar-feedback notice error" role="alert">{feedback}</div>
+      <ErrorToast title="Names" message={feedback} />
     {:else if draft.issues.warning || draft.group.warning}
       <div class="save-bar-feedback notice warning" role="status">
         {draft.issues.warning || draft.group.warning}
@@ -153,7 +154,7 @@
       Keep your draft to edit against this saved version. Saving later will replace the entire
       group.
     </p>
-    <div class="action-group">
+    {#snippet footerActions()}
       <button
         disabled={busy}
         onclick={() => {
@@ -169,7 +170,7 @@
           review = undefined;
         }}>Keep draft</button
       >
-    </div>
+    {/snippet}
   </Dialog>
 {/if}
 
@@ -179,8 +180,6 @@
     width: 100%;
     min-width: 0;
     align-self: start;
-    background: var(--mod-card);
-    border: var(--rule);
   }
   header,
   .heading,

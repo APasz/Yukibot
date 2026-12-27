@@ -30,7 +30,7 @@
   class:experimental={kind === 'experimental'}
   role="img"
   aria-label={releaseIndicator.description}
-  title={releaseIndicator.description}
+  data-tooltip={releaseIndicator.description}
 >
   <Icon name={releaseIndicator.icon} />
   {#if hintId}<span class="sr-only" id={hintId}>{releaseIndicator.description}</span>{/if}

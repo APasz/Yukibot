@@ -203,7 +203,7 @@
       {@const current = settings}
       <select
         class="digits"
-        title="Display precision in significant figures"
+        data-tooltip="Display precision in significant figures"
         aria-label="Significant figures"
         disabled={locked}
         bind:value={
@@ -253,7 +253,7 @@
               {...expressionInput(config.max_expression_length, (issue) => (lengthIssue = issue))}
               autocomplete="off"
               spellcheck="false"
-              title="Enter a number or expression, e.g. (2 + 3) × 4 or 750 + 20%."
+              data-tooltip="Enter a number or a calculation, such as 750 + 20%."
               aria-invalid={!!amountIssue}
               aria-describedby={amountIssue ? id + '-error' : undefined}
               onfocus={() => editor?.select()}
@@ -282,7 +282,6 @@
           <button
             class="only"
             aria-pressed={onlyPins}
-            title="Only show pinned units"
             aria-label="Only show pinned units"
             onclick={() => (onlyPins = !onlyPins)}
           >
@@ -311,7 +310,7 @@
             <button
               class="identity"
               aria-label={promote}
-              title={promote + ' and keep the amount'}
+              data-tooltip={promote + ' and keep the amount'}
               disabled={locked}
               onclick={() => {
                 editor?.focus();
@@ -326,7 +325,7 @@
               class="copy"
               class:copied
               disabled={!row?.copy_value}
-              title={row?.copy_value ? 'Copy ' + row.copy_value : undefined}
+              data-tooltip={row?.copy_value ? 'Copy ' + row.copy_value : undefined}
               aria-label={'Copy ' + unit.name}
               aria-describedby={id + '-' + unit.code}
               onclick={() => row?.copy_value && clipboard?.copy(unit.code, row.copy_value)}
@@ -339,7 +338,6 @@
             </button>
             <button
               class="pin"
-              title={pinLabel}
               aria-label={pinLabel}
               aria-pressed={pinned}
               disabled={locked}

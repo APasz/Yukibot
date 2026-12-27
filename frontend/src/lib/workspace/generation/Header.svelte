@@ -37,17 +37,13 @@
         step={seed.step}
         placeholder="Random"
         aria-label="Map seed"
-        title={seed.hint ?? undefined}
+        data-tooltip={seed.hint ?? undefined}
         {@attach showNumber(draft.number('seed'))}
         oninput={(e) => draft.setNumber('seed', readNumber(e.currentTarget))}
       />
     </label>
-    <button
-      class="bevel"
-      {disabled}
-      aria-label="Roll a new seed"
-      title="Roll a new seed"
-      onclick={roll}><Icon name="shuffle" /></button
+    <button class="bevel" {disabled} aria-label="Roll a new seed" onclick={roll}
+      ><Icon name="shuffle" /></button
     >
   </div>
   <div class="tools">
@@ -56,7 +52,7 @@
     <button
       class="bevel"
       disabled={disabled || !state.running_world_mapgen_available}
-      title={state.running_world_mapgen_available
+      data-tooltip={state.running_world_mapgen_available
         ? 'Preview the running world settings'
         : 'A running world snapshot is required'}
       aria-label="Sync running world"

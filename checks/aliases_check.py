@@ -16,6 +16,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 
 import config
+from checks.browser_layout import error_toast
 import identity
 from _security import Power_Level
 from _authority import NameMutationKind
@@ -590,12 +591,14 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             assert writes == []
             page.get_by_role("textbox", name="Display name", exact=True).fill("Saved display")
             page.get_by_role("textbox", name="General aliases", exact=True).fill("Saved alias")
+            save_bar = page.locator(".alias-save-bar")
+            bar_height = save_bar.evaluate("element => element.offsetHeight")
             page.get_by_label("Steam ID", exact=True).fill("invalid")
             page.get_by_role("button", name="Save changes", exact=True).click()
-            save_bar = page.locator(".alias-save-bar")
-            expect(save_bar.get_by_role("alert")).to_contain_text("steam_id must be numeric")
-            expect(save_bar.get_by_role("alert")).to_be_focused()
-            expect(save_bar.get_by_role("alert")).to_be_in_viewport()
+            problem = error_toast(page)
+            expect(problem).to_contain_text("steam_id must be numeric")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
+            expect(problem).to_be_in_viewport()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 page.screenshot(path=str(Path(directory) / f"aliases-validation-{width}.png"))
@@ -604,10 +607,13 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             long_error = "Validation problem. " * 200
             page.route("**/api/aliases/users/42", lambda route: route.fulfill(status=422, json={"detail": long_error}), times=1)
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(save_bar.get_by_role("alert")).to_have_text(long_error)
-            expect(save_bar.get_by_role("alert")).to_be_in_viewport()
+            expect(problem.locator(".message")).to_contain_text("Validation problem.")
+            expect(problem).to_be_in_viewport()
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_in_viewport()
-            assert save_bar.evaluate("element => element.offsetHeight < innerHeight / 2")
+            assert save_bar.evaluate("element => element.offsetHeight") == bar_height
+            problem.get_by_text("Details", exact=True).click()
+            expect(problem.locator("pre")).to_have_text(long_error)
+            problem.get_by_text("Details", exact=True).click()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_label("Steam ID", exact=True).fill("76561198000000042")
             page.get_by_role("button", name="Save changes", exact=True).click()
@@ -648,19 +654,20 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_role("textbox", name="Display name", exact=True).fill("Stale draft")
             cache.set_display_override(42, "Newer saved display")
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(save_bar.get_by_role("alert")).to_contain_text("changed since you loaded it")
-            expect(save_bar.get_by_role("alert")).to_be_in_viewport()
+            expect(problem).to_contain_text("changed since you loaded it")
+            expect(problem).to_be_in_viewport()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Stale draft")
             assert cache.get_display_override(42) == "Newer saved display"
             page.get_by_label("Editing user").select_option("7")
             page.get_by_label("Editing user").select_option("42")
-            expect(save_bar.get_by_role("status")).to_contain_text("This draft conflicts with a newer saved profile.")
-            expect(save_bar.get_by_role("status")).to_be_in_viewport()
+            conflict = toast.filter(has_text="This draft conflicts with a newer saved profile.")
+            expect(conflict).to_be_in_viewport()
+            assert save_bar.evaluate("element => element.offsetHeight") == bar_height
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 page.screenshot(path=str(Path(directory) / f"aliases-conflict-{width}.png"))
-            page.get_by_role("button", name="Load saved profile").click()
+            page.get_by_role("button", name="Reload profile").click()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Newer saved display")
             expect(account).to_have_accessible_description("Discord · Finch Alias · Newer saved display")
             page.get_by_role("textbox", name="Display name", exact=True).fill("Saved display")
@@ -680,7 +687,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_text("Add user", exact=True).click()
             page.get_by_label("Discord user ID", exact=True).fill(str(1 << 63))
             page.get_by_role("button", name="Open draft").click()
-            expect(page.get_by_role("alert")).to_contain_text("valid positive snowflake")
+            expect(problem).to_contain_text("valid positive snowflake")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
             page.get_by_label("Discord user ID", exact=True).fill("123")
             page.get_by_label("Account display name (optional)", exact=True).fill("Manual Finch")
@@ -691,7 +698,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_text("Add user", exact=True).click()
             page.get_by_label("Discord user ID", exact=True).fill("123")
             page.get_by_role("button", name="Open draft").click()
-            expect(page.get_by_role("alert")).to_contain_text("already listed")
+            expect(problem).to_contain_text("already listed")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Keep this manual draft")
             page.get_by_text("Add user", exact=True).click()
             page.get_by_role("button", name="Discard changes").click()

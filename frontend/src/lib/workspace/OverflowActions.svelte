@@ -81,13 +81,13 @@
     bind:offsetWidth={moreWidth}
     popovertarget={id}
     aria-label={label}
-    title={label}
     aria-expanded={open}><Icon name="more" /></button
   >
 </div>
 
 <div
   bind:this={panel}
+  class="action-menu"
   {id}
   popover="auto"
   role="group"
@@ -112,13 +112,11 @@
     min-width: 0;
     overflow: clip;
   }
-  button {
+  .strip button {
     min-height: 44px;
     font-size: 0.8rem;
     border: 0;
     outline-offset: -2px;
-  }
-  .strip button {
     padding: 0;
     flex: none;
     align-items: stretch;
@@ -153,25 +151,7 @@
     pointer-events: none;
   }
   [popover] {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-    padding: 0;
     width: min(220px, 100vw - 16px);
-    max-height: calc(100dvh - 16px);
-    overscroll-behavior: contain;
-    color: var(--mod-text);
-    border: 1px solid var(--mod-border-hot);
-    background: var(--mod-card-2);
-    box-shadow: 0 8px 24px #0008;
-  }
-  [popover] button {
-    width: 100%;
-    justify-content: start;
-    padding-inline: 12px;
-  }
-  [popover] button + button {
-    border-top: 1px solid var(--mod-border);
   }
   @container mods (width < 560px) {
     .strip {

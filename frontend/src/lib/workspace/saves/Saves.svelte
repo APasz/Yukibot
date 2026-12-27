@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import { api, ApiError, errorMessage } from '../../api';
   import { notificationsFor, truncateMessage, useNotificationBar } from '../../notifications';
@@ -148,8 +149,9 @@
   {#if listing.retry}
     <button onclick={listing.retry}>Retry catalogue</button>
   {/if}
-  {#if error}<div class="notice error" role="alert">{error}</div>{/if}
 {/snippet}
+
+{#if error}<ErrorToast title="Saves" message={error} />{/if}
 
 <div class="saves" aria-busy={writing || listing.loading}>
   {#if !panel && !draft}{@render feedback()}{/if}
@@ -187,7 +189,7 @@
             <Icon name={selecting ? 'spinner' : 'check'} />Apply change
           </button>
         </div>
-        {#if !panel && (error || listing.retry)}
+        {#if !panel && listing.retry}
           <div class="save-bar-feedback">{@render feedback()}</div>
         {/if}
       </div>
@@ -222,9 +224,6 @@
     --save-current: color-mix(in srgb, var(--mod-positive) 80%, white);
     --save-pending: var(--mod-accent-text);
     --save-tint: var(--mod-accent-text);
-  }
-  .notice {
-    padding: 8px 12px;
   }
   .save-bar {
     border-color: var(--mod-accent-border);

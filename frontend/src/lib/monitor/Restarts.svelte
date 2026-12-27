@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
@@ -93,7 +94,8 @@
   {/if}
 </section>
 {#if pending && capabilities}
-  <Dialog title={labels[pending] + ' on ' + name + '?'} {busy} onclose={() => (pending = null)}>
+  {@const label = labels[pending]}
+  <Dialog title={label + ' on ' + name + '?'} {busy} onclose={() => (pending = null)}>
     <p>
       {pending === 'reboot_host'
         ? 'This affects every service running on the host.'
@@ -111,14 +113,14 @@
         <SelectionLabel text="Suppress the restart notice" />
       </label>
     {/if}
-    {#if error}<div class="notice error" role="alert">{error}</div>{/if}
-    <div class="action-group">
+    {#if error}<ErrorToast title="Restarts" message={error} />{/if}
+    {#snippet footerActions()}
       <button disabled={busy} onclick={() => (pending = null)}>Cancel</button><button
         disabled={busy || !online}
         class="danger"
-        onclick={confirm}>{labels[pending]}</button
+        onclick={confirm}>{label}</button
       >
-    </div>
+    {/snippet}
   </Dialog>
 {/if}
 {#if restarts.loading}<div class="panel muted">Loading schedules…</div>{/if}

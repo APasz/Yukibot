@@ -23,7 +23,7 @@
     <strong>Map index</strong>
     {#if !narrow}<button
         aria-label="Pin index"
-        title={pinned ? 'Unpin index' : 'Pin index'}
+        data-tooltip={pinned ? 'Unpin index' : 'Pin index'}
         aria-pressed={pinned}
         onclick={togglePin}><Icon name="pin" /></button
       >{/if}

@@ -176,7 +176,7 @@
   <div class="action-group tools">
     <button
       aria-label={paused ? 'Resume' : 'Pause'}
-      title={paused ? 'Resume feed' : 'Pause feed'}
+      data-tooltip={paused ? 'Resume feed' : 'Pause feed'}
       class:paused={!!paused}
       onclick={() => {
         if (paused) latest();
@@ -186,7 +186,6 @@
       <Icon name={paused ? 'play' : 'pause'} /><span>{paused ? 'Resume' : 'Pause'}</span>
     </button>
     <button
-      title="Copy selection or visible lines"
       aria-label="Copy selection or visible lines"
       disabled={!visible.length}
       onmousedown={(e) => e.preventDefault()}
@@ -194,20 +193,16 @@
     >
     {#if logPath}
       <button
-        title="Server logs"
+        data-tooltip="Server logs"
         aria-label="Logs"
         aria-haspopup="dialog"
         onclick={() => (panel = 'logs')}><Icon name="document" /><span>Logs</span></button
       >
     {/if}
-    <button
-      title="Output options"
-      aria-label="Output options"
-      aria-haspopup="dialog"
-      onclick={() => (panel = 'options')}><Icon name="settings" /><span>Options</span></button
+    <button aria-label="Output options" aria-haspopup="dialog" onclick={() => (panel = 'options')}
+      ><Icon name="settings" /><span>Options</span></button
     >
     <a
-      title={popout ? 'Open app' : 'Pop out'}
       aria-label={popout ? 'Open app' : 'Pop out'}
       {href}
       target={popout ? '_self' : '_blank'}
@@ -215,10 +210,7 @@
       ><Icon name={popout ? 'server' : 'external'} /><span>{popout ? 'Open app' : 'Pop out'}</span
       ></a
     >
-    <button
-      title={expanded ? 'Exit fullscreen' : 'Fullscreen'}
-      aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'}
-      onclick={fullscreen}
+    <button aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'} onclick={fullscreen}
       ><Icon name={expanded ? 'contract' : 'expand'} /><span
         >{expanded ? 'Exit fullscreen' : 'Fullscreen'}</span
       ></button
@@ -279,7 +271,7 @@
 {#if panel === 'logs' && logPath}
   <LogsDrawer path={logPath} close={() => (panel = undefined)} />
 {:else if panel === 'options'}
-  <Dialog title="Output options" onclose={() => (panel = undefined)} closeOnBackdrop flush>
+  <Dialog title="Output options" onclose={() => (panel = undefined)} flush>
     <label class="field-cell">
       <span class="field-heading">
         <span class="field-label">Scrollback</span>

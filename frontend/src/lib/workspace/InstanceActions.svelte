@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../notifications/ErrorToast.svelte';
   import { tick } from 'svelte';
   import { api, errorMessage, validatedData } from '../api';
   import Dialog from '../Dialog.svelte';
@@ -100,6 +101,7 @@
               aria-label="Steam login token"
               placeholder="New login token"
               bind:value={token}
+              data-dialog-draft={!!token}
               {disabled}
               onkeydown={(e) => {
                 if (e.key === 'Enter') e.preventDefault();
@@ -154,7 +156,11 @@
     {:else if config.can_migrate && running}
       <p>Stop the server before profile migration.</p>
     {/if}
-    {#if error}<p role="alert">{error}</p>{:else if feedback}<p role="status">{feedback}</p>{/if}
+    {#if error}<ErrorToast title="Instance actions" message={error} />{:else if feedback}<p
+        role="status"
+      >
+        {feedback}
+      </p>{/if}
   </div>
 {/if}
 {#if confirming}
@@ -169,12 +175,12 @@
         ? 'Permanently delete the managed install directory and instance configuration. Back up saves and mods first. External saves require separate cleanup.'
         : 'Remove the stored token. Anonymous Steam login takes effect on restart.'}
     </p>
-    <div class="action-group">
+    {#snippet footerActions()}
       <button type="button" onclick={() => (confirming = undefined)}>Cancel</button>
       <button type="button" class="danger" onclick={() => run({ action })}
         >{removing ? 'Delete instance' : 'Remove token'}</button
       >
-    </div>
+    {/snippet}
   </Dialog>
 {/if}
 {#if migration}
@@ -226,9 +232,6 @@
   }
   .commands p {
     color: var(--mod-muted);
-  }
-  .commands [role='alert'] {
-    color: var(--mod-negative-text);
   }
   @container (max-width:540px) {
     .actions button {

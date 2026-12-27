@@ -76,7 +76,7 @@
     class:focused={focus}
     aria-label={name + ' · ' + (cell ? token(cell) : 'Empty')}
     aria-pressed={focus}
-    title={focus && cell && !output
+    data-tooltip={focus && cell && !output
       ? 'Clear ' + token(cell)
       : name + (cell ? ' · ' + token(cell) : '')}
     disabled={!editable}
@@ -207,7 +207,9 @@
     <b>Ingredients</b><small>{used} / {multi ? capacity : 1}</small>
     {#if editable}
       <button
-        title={target === 'output' ? 'Enter an output item ID' : 'Enter an ingredient item ID'}
+        data-tooltip={target === 'output'
+          ? 'Enter an output item ID'
+          : 'Enter an ingredient item ID'}
         onclick={() => manual('item')}>Item ID</button
       >
       <button onclick={() => manual('tag')}><Icon name="tag" />Use tag</button>
@@ -218,7 +220,7 @@
     <div class="ingredient" class:active={typeof target === 'number' && slots.includes(target)}>
       <button
         class="name"
-        title={token(cell)}
+        data-tooltip={token(cell)}
         disabled={!editable}
         onclick={() => choose(slots[0])}
       >

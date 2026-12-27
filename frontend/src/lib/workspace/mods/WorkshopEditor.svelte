@@ -1,4 +1,6 @@
 <script lang="ts">
+  import FieldError from '../../FieldError.svelte';
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { untrack } from 'svelte';
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
@@ -82,8 +84,8 @@
   }
 </script>
 
-<Dialog {title} {busy} {onclose} expandable flush closeOnBackdrop reserveNotifications>
-  <form id={form} onsubmit={submit}>
+<Dialog {title} {busy} {onclose} expandable flush reserveNotifications>
+  <form class="validated-fields" id={form} onsubmit={submit} data-dialog-draft={!unchanged}>
     {#if changes}
       <p>
         List the Workshop items players must download, including required collection items. Use
@@ -110,6 +112,7 @@
         placeholder="One ID per line"
         readonly={blocked || stale}
         aria-invalid={!!(problem || error)}
+        aria-describedby={problem ? form + '-error' : undefined}
         bind:value={() => text, update}
       ></textarea>
     {:else}
@@ -141,6 +144,7 @@
         placeholder="Paste an ID or Steam Workshop link"
         readonly={blocked || stale}
         aria-invalid={!!(problem || error)}
+        aria-describedby={problem ? form + '-error' : undefined}
         onpaste={pasteReference}
         bind:value={() => text, update}
       />
@@ -149,8 +153,10 @@
       <div class="notice warning" role="alert" {@attach revealNotice}>
         The catalogue changed. Review the latest Workshop settings before retrying.
       </div>
-    {:else if problem || error}
-      <div class="notice error" role="alert" {@attach revealNotice}>{problem || error}</div>
+    {:else if problem}
+      <FieldError id={form + '-error'} message={problem} />
+    {:else if error}
+      <ErrorToast {title} message={error} />
     {:else if clearing}
       <div class="notice warning" role="status" {@attach revealNotice}>
         {collection
@@ -159,23 +165,21 @@
       </div>
     {/if}
   </form>
-  {#snippet footer()}
-    <div class="action-group">
-      <button disabled={busy} onclick={onclose}>Cancel</button>
-      <button type="submit" {form} class:primary={!clearing} class:danger={clearing} {disabled}>
-        <Icon
-          name={busy ? 'spinner' : clearing ? 'unlink' : mode === 'add' ? 'plus' : 'save'}
-          spin={busy}
-        />
-        {clearing
-          ? collection
-            ? 'Disable collection'
-            : 'Clear list'
-          : mode === 'add'
-            ? 'Add item'
-            : 'Save'}
-      </button>
-    </div>
+  {#snippet footerActions()}
+    <button disabled={busy} onclick={onclose}>Cancel</button>
+    <button type="submit" {form} class:primary={!clearing} class:danger={clearing} {disabled}>
+      <Icon
+        name={busy ? 'spinner' : clearing ? 'unlink' : mode === 'add' ? 'plus' : 'save'}
+        spin={busy}
+      />
+      {clearing
+        ? collection
+          ? 'Disable collection'
+          : 'Clear list'
+        : mode === 'add'
+          ? 'Add item'
+          : 'Save'}
+    </button>
   {/snippet}
 </Dialog>
 
@@ -229,14 +233,5 @@
     font-family: monospace;
     line-height: 1.6;
     resize: vertical;
-  }
-  .action-group {
-    border: 0;
-    border-top: 1px solid var(--mod-border);
-    justify-content: end;
-  }
-  .action-group button {
-    flex: 0 1 auto;
-    min-width: min(104px, 40%);
   }
 </style>

@@ -28,7 +28,11 @@ export function label(
   layer.unbindTooltip().bindTooltip(content, {
     permanent,
     direction: 'top',
-    className: player ? 'mod-map-player-label' : 'mod-map-annotation-label',
+    className: permanent
+      ? player
+        ? 'mod-map-player-label'
+        : 'mod-map-annotation-label'
+      : 'map-hint',
     offset: [0, -offset],
   });
 }
@@ -45,11 +49,12 @@ export function annotationLayer(world: World, annotation: Annotation) {
     );
   const pin = document.createElement('span');
   pin.style.backgroundColor = color;
-  return L.marker(toLatLng(world, point), {
+  const marker = L.marker(toLatLng(world, point), {
     ...options,
-    title: annotation.label,
     icon: L.divIcon({ className: 'map-pin', html: pin, iconSize: [24, 30], iconAnchor: [12, 30] }),
   });
+  marker.on('add', () => marker.getElement()?.setAttribute('aria-label', annotation.label));
+  return marker;
 }
 
 /** Keep the cursor segment separate so pointer moves never redraw the completed line. */
@@ -102,8 +107,11 @@ export class DraftLayer {
         const marker = L.marker(position, {
           pane: preview.pane,
           draggable: true,
-          title: 'Drag point ' + (index + 1),
           icon: L.divIcon({ className: 'map-handle', iconSize: [28, 28] }),
+        });
+        marker.on('add', () => {
+          const handle = marker.getElement();
+          if (handle) handle.ariaLabel = handle.dataset.tooltip = 'Drag point ' + (index + 1);
         });
         marker.on('dragend', () => move(index, toPoint(world, marker.getLatLng())));
         this.vertices.push(marker.addTo(this.layers));

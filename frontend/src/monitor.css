@@ -1,11 +1,11 @@
-.monitor,
-.monitor > [role='tabpanel']:not([hidden]),
-.monitor > div:not([hidden]):has(> .usage-grid) {
+.monitor {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.monitor > .node-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--layout-gap);
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
 }
 .monitor .node-heading {
   display: flex;
@@ -13,6 +13,7 @@
   align-items: stretch;
   background: var(--mod-border);
   border: 1px solid var(--mod-border);
+  border-bottom: 0;
   gap: 1px;
 }
 .monitor .node-details,
@@ -214,13 +215,19 @@
 @media (max-width: 920px) {
   .monitor .tabs {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--mod-border);
   }
   .monitor .tabs > button {
+    grid-column: span 3;
     padding-inline: 4px;
-    border-bottom: 1px solid var(--mod-border);
+    border: 0;
     font-size: 0.68rem;
     white-space: normal;
+  }
+  .monitor .tabs:has(> :nth-child(5)) > button:nth-child(-n + 3) {
+    grid-column: span 2;
   }
   .monitor .node-id {
     flex-basis: 100%;

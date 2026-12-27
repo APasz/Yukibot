@@ -47,7 +47,7 @@
       {#if progress.phase === 'connecting'}<span class="handshake"></span>{/if}
     </div>
     <div class="endpoint">
-      <Icon name="server" /><span title={target.label}>{target.label}</span>
+      <Icon name="server" /><span data-tooltip={target.label}>{target.label}</span>
     </div>
   </div>
   <div class="terminal-line" aria-hidden="true">

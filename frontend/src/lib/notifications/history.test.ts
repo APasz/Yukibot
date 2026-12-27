@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NotificationCenter, type NotificationView } from './center';
-import { groupHistory, historyEntries, historyMessage, historyOrder, historyTime } from './history';
+import { groupHistory, historyEntries, historyOrder, historyTime } from './history';
 
 describe('notification history presentation', () => {
   it('includes every active notification without duplicating entries or expanding stored history', () => {
@@ -21,12 +21,6 @@ describe('notification history presentation', () => {
       expect(entries.get(queued.id)).toBe(snapshot.visible[0]);
     });
     unsubscribe();
-  });
-
-  it('summarizes multiline and Unicode messages without breaking characters', () => {
-    expect(historyMessage('  First\n\tsecond  ')).toBe('First second');
-    expect(historyMessage('🦊'.repeat(181))).toBe(`${'🦊'.repeat(179)}…`);
-    expect(historyMessage('🦊'.repeat(180))).toBe('🦊'.repeat(180));
   });
 
   it('uses relative arrival times and tolerates clock skew', () => {

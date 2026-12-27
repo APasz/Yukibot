@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { getAbortSignal, untrack } from 'svelte';
   import type { components } from '../../../generated/api';
   import { api, ApiError, errorMessage, readSignal } from '../../api';
@@ -160,12 +161,17 @@
   }}
 />
 
-{#snippet copy(key: string, value: string | null | undefined)}
+{#snippet codeActions(key: string, value: string | null | undefined, retry?: () => void)}
   {@const copied = clipboard?.copied(key)}
+  {#if retry}
+    <button type="button" aria-label={'Retry ' + key + ' code'} onclick={retry}>
+      <Icon name="refresh" />
+    </button>
+  {/if}
   <button
     type="button"
     aria-label={'Copy ' + key + ' code'}
-    title={copied ? 'Copied' : 'Copy ' + key + ' code'}
+    data-tooltip={!value ? 'No code to copy.' : copied ? 'Copied' : undefined}
     disabled={!value}
     onclick={() => value && clipboard?.copy(key, value)}
   >
@@ -182,6 +188,7 @@
           {#if editable && captured}
             <button
               disabled={locked || code === captured}
+              data-tooltip={code === captured ? 'The codes match.' : undefined}
               onclick={() => captured && edit(captured)}
             >
               Use captured code
@@ -192,7 +199,9 @@
               class="primary"
               disabled={!capture.canRefresh}
               onclick={capture.refresh}
-              title={consoleReady ? 'Request a new capture' : 'Requires a running server'}
+              data-tooltip={consoleReady
+                ? 'Read the current server settings.'
+                : 'Start the server to read its settings.'}
             >
               <Icon name={capture.busy ? 'spinner' : 'refresh'} />{capture.busy
                 ? 'Waiting…'
@@ -220,9 +229,13 @@
             readonly
             aria-label="Captured Sandbox Code"
             value={captured ?? ''}
-            placeholder={snapshot ? 'Code not reported' : 'No capture'}
+            placeholder={snapshot
+              ? 'Code not reported'
+              : listing.failed
+                ? 'Unavailable'
+                : 'No capture'}
           />
-          {@render copy('captured', captured)}
+          {@render codeActions('captured', captured, listing.retry)}
         </div>
       </div>
       {#if canReadCode}
@@ -246,30 +259,19 @@
               spellcheck="false"
               oninput={(event) => edit(event.currentTarget.value)}
             />
-            {@render copy('next start', draft)}
+            {@render codeActions('next start', draft, failed ? recovery.fallback : undefined)}
           </div>
         </div>
       {/if}
     </div>
     <Clipboard bind:this={clipboard} result={copySource} label="Sandbox Code" />
-    {#if failed}
-      <div class="notice error" role="alert">
-        Could not load the next-start code.
-        {#if recovery.fallback}<button onclick={recovery.fallback}>Retry</button>{/if}
-      </div>
-    {/if}
     {#if listing.data?.load_error}
       <div class="notice error" role="alert">{listing.data.load_error}</div>
     {/if}
     {#if capture.error}
-      <div class="notice error" role="alert">{capture.error}</div>
+      <ErrorToast title="Sandbox" message={capture.error} />
     {/if}
-    {#if listing.failed}
-      <div class="notice error" role="alert">
-        Could not load the last capture.
-        {#if listing.retry}<button onclick={listing.retry}>Retry</button>{/if}
-      </div>
-    {:else if capture.busy}
+    {#if capture.busy}
       <div class="notice" role="status">Waiting for a complete reply from the server…</div>
     {:else if listing.data?.refresh && !consoleReady}
       <div class="notice" role="status">Start the server to refresh the captured settings.</div>
@@ -303,11 +305,14 @@
         <button disabled={writing || loading || (stale ? !enabled : !dirty)} onclick={discard}>
           <Icon name="undo" />{stale ? 'Discard & reload' : 'Discard'}
         </button>
-        <button class="primary" disabled={!canSave} onclick={save}
-          ><Icon name="save" />Save code</button
+        <button
+          class="primary"
+          disabled={!canSave}
+          data-tooltip={block ?? (!locked && !dirty ? 'No changes to save.' : undefined)}
+          onclick={save}><Icon name="save" />Save code</button
         >
       </div>
-      {#if error}<div class="save-bar-feedback" role="alert">{error}</div>{/if}
+      {#if error}<ErrorToast title="Sandbox" message={error} />{/if}
     </footer>
   {/if}
 </div>
@@ -386,8 +391,7 @@
     padding: 0;
     width: var(--control-height);
   }
-  .notice,
-  .save-bar-feedback {
+  .notice {
     font-size: 0.8rem;
     overflow-wrap: anywhere;
   }

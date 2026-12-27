@@ -187,7 +187,7 @@ def test_discord_time_dialog(calculator: SettingsFixture, width: int, mobile: bo
         exact.fill("26/12/2026 18:30")
         token = "<t:1798270200:F>"
         relative = "<t:1798270200:R>"
-        expect(copy).to_have_attribute("title", token)
+        expect(copy).to_have_attribute("data-tooltip", token)
         exact.blur()
         assert dialog.locator(".dialog-body").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert dialog.locator(".dialog-heading").evaluate("el => el.clientHeight < 60")
@@ -225,8 +225,9 @@ def test_discord_time_dialog(calculator: SettingsFixture, width: int, mobile: bo
         dialog.get_by_role("button", name="Save timezone as default").click()
         expect(dialog.locator(".save")).to_have_text("Default")
         assert store.get(user_id=42).timestamp.timezone_name == "UTC+10:00"
-        dialog.get_by_role("button", name="Set Long date as default").press("Enter")
-        preferred = dialog.get_by_role("button", name="Long date is the default")
+        preferred = dialog.get_by_role("button", name="Star Long date")
+        preferred.press("Enter")
+        expect(preferred).to_have_attribute("aria-pressed", "true")
         expect(preferred).to_be_focused()
         dialog.get_by_role("tab", name="Duration").click()
         duration = dialog.get_by_label("From now")
@@ -243,6 +244,12 @@ def test_discord_time_dialog(calculator: SettingsFixture, width: int, mobile: bo
             page.screenshot(path=str(Path(directory) / f"discord-error-{width}.png"))
         page.emulate_media(reduced_motion="reduce")
         expect(duration).to_have_css("animation-name", "none")
+        for hours in (8, 12):
+            with page.expect_request("**" + _CALCULATE) as change:
+                dialog.get_by_role("button", name=f"{hours} hours").click()
+            assert _calculation(change.value).value == f"{hours}h"
+            expect(copy).to_be_enabled()
+        assert dialog.locator(".dialog-body").evaluate("el => el.scrollWidth <= el.clientWidth")
         with page.expect_request("**" + _CALCULATE) as preset:
             dialog.get_by_role("button", name="3 hours").click()
         expect(copy).to_be_enabled()
@@ -263,7 +270,38 @@ def test_discord_time_dialog(calculator: SettingsFixture, width: int, mobile: bo
         expect(page.locator("#settings-timezone")).to_have_value("UTC+10:00")
         expect(page.get_by_role("button", name="Save changes")).to_be_disabled()
         saved = store.get(user_id=42).timestamp
-        assert saved.style == "D" and saved.rounding_unit == "H"
+        assert saved.default_style == "D" and saved.style == before.timestamp.style and saved.rounding_unit == "H"
+
+
+@browser_check
+def test_star_order_survives_reopen_and_restores_the_command_default(calculator: SettingsFixture) -> None:
+    _, store, *_ = calculator
+    original = store.get(user_id=42).timestamp
+    with guest_page(calculator, 760, False) as page:
+        url = "/mod-web/settings?utility=discord_time"
+        page.goto(url)
+        dialog = page.get_by_role("dialog", name="Discord Time")
+        order = dialog.locator(".formats .row strong")
+        styles = [style.value for style in TimestampStyle]
+        expect(order).to_have_text(styles)
+        expect(dialog.locator(".preference[aria-pressed=true]")).to_have_count(0)
+        relative = dialog.get_by_role("button", name="Star Relative time")
+        date = dialog.get_by_role("button", name="Star Long date")
+        relative.click()
+        expect(relative).to_have_attribute("aria-pressed", "true")
+        date.click()
+        starred = ["R", "D", *(style for style in styles if style not in ("R", "D"))]
+        expect(order).to_have_text(starred)
+        assert store.get(user_id=42).timestamp.default_style == "R"
+        page.goto(url)
+        expect(order).to_have_text(starred)
+        relative.click()
+        expect(relative).to_have_attribute("aria-pressed", "false")
+        expect(order.first).to_have_text("D")
+        assert store.get(user_id=42).timestamp.default_style == "D"
+        date.click()
+        expect(order).to_have_text(styles)
+        assert store.get(user_id=42).timestamp == original
 
 
 @browser_check
@@ -303,7 +341,7 @@ def test_discord_time_recovers_from_denied_clipboard_and_conflicting_defaults(ca
         exact = dialog.get_by_label("Date & time", exact=True)
         exact.fill("0")
         copy = dialog.get_by_role("button", name="Copy Short time", exact=True)
-        expect(copy).to_have_attribute("title", "<t:0:t>")
+        expect(copy).to_have_attribute("data-tooltip", "<t:0:t>")
         copy.click()
         manual = dialog.get_by_label("Clipboard unavailable", exact=False)
         expect(manual).to_have_value("<t:0:t>")
@@ -313,7 +351,7 @@ def test_discord_time_recovers_from_denied_clipboard_and_conflicting_defaults(ca
         original = store.get(user_id=42)
         newer = original.model_copy(update={"timestamp": original.timestamp.model_copy(update={"timezone_name": "UTC+04:00"})})
         store.set(user_id=42, settings=newer)
-        prefer = dialog.get_by_role("button", name="Set Long date as default")
+        prefer = dialog.get_by_role("button", name="Star Long date")
         prefer.click()
         reload_defaults = dialog.get_by_role("button", name="Reload defaults")
         expect(reload_defaults).to_be_visible()
@@ -359,7 +397,7 @@ def test_inline_timezone_edits_and_pinned_instants(calculator: SettingsFixture) 
         expect(exact).to_have_value("03/10/2026 09:00")
         expect(zone).to_have_value("Australia/Melbourne")
         dialog.get_by_role("button", name="+1 day").click()
-        expect(copy).to_have_attribute("title", TimestampStyle.SHORT_TIME.token(
+        expect(copy).to_have_attribute("data-tooltip", TimestampStyle.SHORT_TIME.token(
             int(datetime.fromisoformat("2026-10-04T09:00+11:00").timestamp()),
         ))
         assert calculations == ["Melbourne 09:00 2026-10-03", "04/10/2026 09:00"]
@@ -367,33 +405,33 @@ def test_inline_timezone_edits_and_pinned_instants(calculator: SettingsFixture) 
         exact.press("Enter")
         expect(exact).to_have_value("01/01/1970 05:45")
         expect(zone).to_have_value("UTC+05:45")
-        expect(copy).to_have_attribute("title", "<t:0:t>")
+        expect(copy).to_have_attribute("data-tooltip", "<t:0:t>")
         zone.fill("UTC")
         zone.press("Tab")
         expect(exact).to_have_value("01/01/1970 05:45")
-        expect(copy).to_have_attribute("title", "<t:20700:t>")
+        expect(copy).to_have_attribute("data-tooltip", "<t:20700:t>")
         exact.fill("0")
-        expect(copy).to_have_attribute("title", "<t:0:t>")
+        expect(copy).to_have_attribute("data-tooltip", "<t:0:t>")
         dialog.get_by_role("button", name="Choose a date").click()
         zone.fill("UTC-05:00")
         zone.press("Tab")
         expect(dialog.get_by_label("Time", exact=True)).to_have_value("19:00")
         expect(dialog.locator(".days [aria-pressed=true]")).to_have_text("31")
-        expect(copy).to_have_attribute("title", "<t:0:t>")
+        expect(copy).to_have_attribute("data-tooltip", "<t:0:t>")
         dialog.get_by_role("button", name="Done").click()
         with page.expect_request("**" + _CALCULATE) as now:
             dialog.get_by_role("button", name="Now").click()
         instant = TimestampStyle.SHORT_TIME.token(int(_calculation(now.value).value))
-        expect(copy).to_have_attribute("title", instant)
+        expect(copy).to_have_attribute("data-tooltip", instant)
         zone.fill("Asia/Tokyo")
         zone.press("Tab")
-        expect(copy).to_have_attribute("title", instant)
+        expect(copy).to_have_attribute("data-tooltip", instant)
         exact.fill("1970-01-01T01:00Z")
         zone.fill("UTC+01:00")
         zone.press("Tab")
         expect(exact).to_have_value("01/01/1970 01:00")
         expect(zone).to_have_value("UTC+01:00")
-        expect(copy).to_have_attribute("title", "<t:0:t>")
+        expect(copy).to_have_attribute("data-tooltip", "<t:0:t>")
         assert store.get(user_id=42) == before
 
 
@@ -408,7 +446,7 @@ def test_adjustments_preserve_the_original_timezone_behaviour(calculator: Settin
 
         def expect_instant(iso: str) -> None:
             epoch = int(datetime.fromisoformat(iso).timestamp())
-            expect(copy).to_have_attribute("title", TimestampStyle.SHORT_TIME.token(epoch))
+            expect(copy).to_have_attribute("data-tooltip", TimestampStyle.SHORT_TIME.token(epoch))
 
         zone.fill("Australia/Melbourne")
         exact.fill("04/10/2026 01:45")

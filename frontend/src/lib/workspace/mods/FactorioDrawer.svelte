@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
   import { api, ApiError, errorMessage } from '../../api';
   import Dialog from '../../Dialog.svelte';
@@ -78,6 +79,7 @@
   const notificationBar = useNotificationBar();
   const step = $derived(receipt ? 2 : reviewing ? 1 : 0);
   const disabled = $derived(blocked || stale || !!pending);
+  const changedVersion = $derived(!!releases && version !== defaultRelease(releases)?.version);
   const selection = $derived(releases?.versions.find((item) => item.version === version));
   const plan = $derived(preview?.plan);
   const info = $derived(reviewing ? (archives.length ? undefined : plan?.root) : releases);
@@ -252,7 +254,6 @@
   title={row ? 'Mod Portal' : 'Install mods'}
   layout="drawer"
   flush
-  closeOnBackdrop
   {onclose}
   --drawer-width="574px"
   --notification-top-offset="52px"
@@ -262,7 +263,12 @@
   {#snippet headerActions()}<strong class="state" class:running={runtime.running}
       >{runtime.status}</strong
     >{/snippet}
-  <div class="portal" aria-busy={!!pending}>
+  <div
+    class="portal"
+    aria-busy={!!pending}
+    data-dialog-draft={!receipt &&
+      (!!pending || !!url || !!archives.length || !!upload || !!skip.length || changedVersion)}
+  >
     <ReleaseSteps {step} />
     {#if !receipt}
       {#if stale}
@@ -332,7 +338,7 @@
               />
             </label>
           {/if}
-          {#if uploadError}<div class="notice error" role="alert">{uploadError}</div>{/if}
+          {#if uploadError}<ErrorToast title="Factorio mods" message={uploadError} />{/if}
         </section>
       {/if}
     {/if}
@@ -360,7 +366,7 @@
     {:else if row}
       <div class="identity"><strong>{modTitle(row)}</strong></div>
     {/if}
-    {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+    {#if error}<ErrorToast title="Factorio mods" message={error} />{/if}
     {#if pending}
       <div role="status" class="notice">
         <Icon name="spinner" spin />{pending === 'versions'

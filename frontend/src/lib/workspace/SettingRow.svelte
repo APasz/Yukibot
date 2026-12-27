@@ -45,7 +45,7 @@
 </script>
 
 {#snippet fact(tooltip: string, value: string, icon?: IconName, accent = false)}
-  <TooltipControl class={accent ? 'fact source' : 'fact'} {tooltip} label={value} aboveOnTouch>
+  <TooltipControl class={accent ? 'fact source' : 'fact'} {tooltip} label={value}>
     {#if icon}
       <Icon name={icon} /><span>{value}</span>
     {:else}
@@ -72,8 +72,8 @@
       onclick={() => (expanded = !expanded)}
     >
       <span class="name"><Icon name="chevron-down" />{item.label}</span>
-      <span id={id + '-saved'} class="saved" title={saved}>
-        <span>{saved}</span>
+      <span id={id + '-saved'} class="saved">
+        <span data-tooltip={saved}>{saved}</span>
         {#if pending}<small>Pending</small>{/if}
       </span>
     </button>
@@ -83,11 +83,13 @@
         class="undo"
         type="button"
         aria-label={'Undo ' + item.label}
-        title="Undo edit"
+        data-tooltip="Undo edit"
         onclick={undo}><Icon name="undo" /></button
       >
     {:else if !item.can_edit}
-      <span class="locked" title="Read only" aria-label="Read only"><Icon name="disabled" /></span>
+      <span class="locked" data-tooltip="Read only" aria-label="Read only"
+        ><Icon name="disabled" /></span
+      >
     {/if}
     {#if dependency}
       <div class="note muted">

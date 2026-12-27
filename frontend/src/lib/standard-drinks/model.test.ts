@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { drinkRequest, newDrink, rangeLabel } from './model';
+import { drinkRequest, isExpressionField, newDrink, rangeLabel } from './model';
 
 describe('standard drinks', () => {
+  it('only attaches validation messages to visible expression inputs', () => {
+    const draft = newDrink('AU');
+    expect(isExpressionField(draft, 'amount')).toBe(false);
+    expect(isExpressionField(draft, 'volume_millilitres')).toBe(true);
+    draft.kind = 'standard_drinks';
+    expect(isExpressionField(draft, 'alcohol_by_volume_percent')).toBe(false);
+    expect(isExpressionField(draft, 'amount')).toBe(true);
+    expect(isExpressionField(draft, 'from_unit')).toBe(false);
+    expect(isExpressionField(undefined, 'amount')).toBe(false);
+  });
+
   it('starts with zeroed local drafts and submits only the selected expression in each row', () => {
     const first = newDrink('NO');
     const second = newDrink('NO');

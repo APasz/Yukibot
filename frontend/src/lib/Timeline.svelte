@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Recording } from './types';
-  import { milliseconds, probesByTarget } from './metrics';
+  import { probeLabel, probesByTarget } from './metrics';
   import { seriesColour } from './chart';
 
   let {
@@ -169,17 +169,15 @@
         pinned = true;
       }}
     >
-      <title
-        >HTTP round-trip latency; red marks indicate failed requests, grey marks indicate browser
-        scheduling delays.</title
-      >
+      <desc>Red marks show failed requests. Grey marks show browser scheduling delays.</desc>
       {#each loads as load}<rect
           x={x(load.start)}
           y={top}
           width={Math.max(1, x(load.end) - x(load.start))}
           height={bottom - top}
-          class="bandwidth-load"><title>{load.label}</title></rect
-        >{/each}
+          class="bandwidth-load"
+          data-tooltip={load.label}
+        />{/each}
       {#each ticks as tick}
         <line x1={left} x2={right} y1={tick.position} y2={tick.position} class="chart-grid" />
         <text x={left - 12} y={tick.position + 4} text-anchor="end" class="chart-text"
@@ -195,13 +193,15 @@
             stroke-width="2"
           />{/each}
         {#each item.probes as probe}
+          {@const hint = item.label + ' · ' + probeLabel(probe)}
           {#if probe.status === 'ok'}
             <circle
               cx={x(item.recording.started_at_ms + probe.offset_ms)}
               cy={y(probe.rtt_ms)}
               r="2"
-              fill={item.colour}><title>{item.label}: {milliseconds(probe.rtt_ms)}</title></circle
-            >
+              fill={item.colour}
+              data-tooltip={hint}
+            />
           {:else}
             <line
               x1={x(item.recording.started_at_ms + probe.offset_ms)}
@@ -209,8 +209,9 @@
               y1="17"
               y2="26"
               stroke={probe.status === 'browser_delayed' ? 'var(--mod-muted)' : 'var(--mod-red)'}
-              stroke-width="3"><title>{item.label}: {probe.status}</title></line
-            >
+              stroke-width="3"
+              data-tooltip={hint}
+            />
           {/if}
         {/each}
       {/each}
@@ -223,8 +224,9 @@
           y2={bottom}
           stroke={marker.colour}
           stroke-dasharray="3 5"
-          opacity="0.5"><title>{marker.label}</title></line
-        >
+          opacity="0.5"
+          data-tooltip={marker.label}
+        />
       {/each}
       {#if timestamp !== null && cursor !== null && cursor >= 0 && cursor <= 1}<line
           x1={x(timestamp)}
@@ -233,6 +235,7 @@
           y2={bottom}
           stroke="var(--mod-text)"
           stroke-dasharray="2 3"
+          pointer-events="none"
         />{/if}
       {#each fractions as fraction}
         <text

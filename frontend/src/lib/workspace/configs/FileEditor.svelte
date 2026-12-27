@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import type { Language } from '@codemirror/language';
   import Icon from '../../Icon.svelte';
   import Dialog from '../../Dialog.svelte';
@@ -104,7 +105,7 @@
     <a
       href={download}
       download
-      title={draft.pending ? 'Download saved file without draft edits' : 'Download file'}
+      data-tooltip={draft.pending ? 'Download saved file without draft edits' : 'Download file'}
       aria-label="Download saved file"><Icon name="download" /><span>Download</span></a
     >
   {/if}
@@ -113,7 +114,6 @@
       class="icon-only"
       aria-pressed={compare}
       aria-label="Compare with saved file"
-      title="Compare with saved file"
       onclick={() => {
         compare = !compare;
         menu = false;
@@ -123,7 +123,6 @@
   <button
     class="icon-only"
     aria-label={focused ? 'Exit focus mode' : 'Focus editor'}
-    title={focused ? 'Exit focus mode' : 'Focus editor'}
     onclick={() => {
       focused = !focused;
       menu = false;
@@ -140,27 +139,21 @@
   style:--tab-size={prefs.tabs}
 >
   <div class="tools action-group">
-    <div class="filename" title={root.label + ' / ' + name}>
+    <div class="filename" data-tooltip={root.label + ' / ' + name}>
       {#if root.mode !== 'file'}<small>{root.label}</small><Icon name="right" />{/if}
       <FileIcon path={name} /><strong>{name}</strong>
     </div>
     {#if !reviewing}
-      <button aria-label="Find in file" title="Find in file" onclick={() => editor?.find()}
+      <button aria-label="Find in file" onclick={() => editor?.find()}
         ><Icon name="search" /><span>Find</span></button
       >
-      <button
-        aria-label="Wrap lines"
-        title="Wrap lines"
-        aria-pressed={prefs.wrap}
-        onclick={toggleWrap}><Icon name="wrap" /><span>Wrap</span></button
+      <button aria-label="Wrap lines" aria-pressed={prefs.wrap} onclick={toggleWrap}
+        ><Icon name="wrap" /><span>Wrap</span></button
       >
     {/if}
     {@render links()}
-    <button
-      aria-label="File actions"
-      title="File actions"
-      disabled={writing}
-      onclick={() => (menu = true)}><Icon name="more" /></button
+    <button aria-label="File actions" disabled={writing} onclick={() => (menu = true)}
+      ><Icon name="more" /></button
     >
   </div>
 
@@ -182,7 +175,7 @@
     />
     <div class="tail">
       <span>{format?.name ?? 'Text'}</span>
-      {#if fileSize !== undefined}<span title="Saved size">{bytes(fileSize)}</span>{/if}
+      {#if fileSize !== undefined}<span data-tooltip="Saved size">{bytes(fileSize)}</span>{/if}
       {#if entry}<span class="modified">Edited {formatModified(entry.modified_at)}</span>{/if}
       <span class="position">{position}</span><span>UTF-8</span>
     </div>
@@ -224,10 +217,10 @@
 </div>
 
 {#if menu}
-  <Dialog title="File actions" titlePrefix={name} onclose={() => (menu = false)}>
-    <div class="settings">
-      <label
-        >Font size<select
+  <Dialog title="File actions" titlePrefix={name} flush onclose={() => (menu = false)}>
+    <div class="settings field-grid">
+      <label class="field-cell"
+        ><span class="field-label">Font size</span><select
           value={prefs.font}
           onchange={(event) => {
             const font = fontSizes[event.currentTarget.selectedIndex];
@@ -237,8 +230,8 @@
           {#each fontSizes as size}<option value={size}>{size} px</option>{/each}
         </select></label
       >
-      <label
-        >Tab width<select
+      <label class="field-cell"
+        ><span class="field-label">Tab width</span><select
           value={prefs.tabs}
           onchange={(event) => {
             const tabs = tabWidths[event.currentTarget.selectedIndex];
@@ -250,9 +243,13 @@
       >
       <button aria-pressed={prefs.wrap} onclick={toggleWrap}><Icon name="wrap" />Wrap lines</button>
     </div>
-    {#if preferences.warning}<p role="alert">{preferences.warning}</p>{/if}
-    <div class="extra action-group">{@render links()}</div>
-    <div class="extra action-group">
+    {#if preferences.warning}<ErrorToast
+        title="Editor"
+        message={preferences.warning}
+        tone="warning"
+      />{/if}
+    <div class="extra action-group equal-actions">{@render links()}</div>
+    {#snippet footerActions()}
       {#if doc}<button disabled={!canReload} onclick={() => action('reload')}
           ><Icon name="refresh" />Reload from disk</button
         >{/if}
@@ -262,7 +259,7 @@
       {#if canDelete}<button class="danger" disabled={blocked} onclick={() => action('delete')}
           ><Icon name="trash" />Delete file</button
         >{/if}
-    </div>
+    {/snippet}
   </Dialog>
 {/if}
 
@@ -354,7 +351,6 @@
     margin-left: auto;
   }
   .bottom {
-    margin-top: 12px;
     border-top: 1px solid var(--mod-border-hot);
     min-height: 46px;
   }
@@ -368,16 +364,23 @@
     background: var(--mod-warning);
   }
   .settings {
-    display: flex;
-    align-items: end;
-    flex-wrap: wrap;
-    gap: 12px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .settings label {
-    flex: 1;
+  .settings button {
+    white-space: normal;
+    border: 0;
+    outline-offset: -2px;
   }
   .extra {
-    margin-top: 12px;
+    border-width: 1px 0 0;
+  }
+  @container modal (width < 420px) {
+    .settings {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .settings button {
+      grid-column: 1 / -1;
+    }
   }
   @container (max-width:780px) {
     .tools :is(a, button) span {

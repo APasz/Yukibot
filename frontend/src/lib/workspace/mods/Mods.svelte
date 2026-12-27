@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onDestroy, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { validateModFeed } from '../../../generated/mod-feed-validator';
@@ -497,7 +498,8 @@
     <Icon name="spinner" spin />
     {#if progress?.action === 'check_update'}
       Checking {checkPosition(progress)}{progress.current_name ? ':' : ''}
-      {#if progress.current_name}<span title={progress.current_name}>{progress.current_name}</span
+      {#if progress.current_name}<span data-tooltip={progress.current_name}
+          >{progress.current_name}</span
         >{/if}
     {:else if progress}
       <span>{progress.action.replaceAll('_', ' ')}</span>
@@ -638,7 +640,7 @@
           {/each}
         </select>
       {/if}
-      <button disabled={blocked} aria-label="Refresh mods" title="Refresh mods" onclick={refresh}
+      <button disabled={blocked} aria-label="Refresh mods" onclick={refresh}
         ><Icon name="refresh" /></button
       >
     </div>
@@ -768,10 +770,9 @@
     flush
     outsideScrollbar={review.kind === 'list'}
     expandable
-    closeOnBackdrop
     onclose={close}
   >
-    {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+    {#if error}<ErrorToast title="Mods" message={error} />{/if}
     {#if stale}<div class="notice warning" role="alert">
         The catalogue changed. {#if canSaveDraft}You can still save your draft.{/if}
         Close this dialog and review the latest mods before retrying.
@@ -829,26 +830,24 @@
         <ModList {path} catalogue={review.catalogue} />
       {/if}
     </fieldset>
-    {#snippet footer()}
+    {#snippet footerActions()}
       {#if review.kind === 'editor' || review.kind === 'confirm'}
-        <div class="footer action-group">
-          <button disabled={busy} onclick={close}>Cancel</button>
-          {#if review.kind === 'confirm'}
-            <button
-              class:danger={review.action === 'delete'}
-              disabled={blocked || stale}
-              onclick={() => batch(review.action, review.rows, review.catalogue.revision)}
-              >{removal ? 'Remove' : operations[review.action]}</button
-            >
-          {:else}
-            <button
-              class="primary"
-              type="submit"
-              form={formId}
-              disabled={blocked || stale || review.draft.blocked}><Icon name="save" />Save</button
-            >
-          {/if}
-        </div>
+        <button disabled={busy} onclick={close}>Cancel</button>
+        {#if review.kind === 'confirm'}
+          <button
+            class:danger={review.action === 'delete'}
+            disabled={blocked || stale}
+            onclick={() => batch(review.action, review.rows, review.catalogue.revision)}
+            >{removal ? 'Remove' : operations[review.action]}</button
+          >
+        {:else}
+          <button
+            class="primary"
+            type="submit"
+            form={formId}
+            disabled={blocked || stale || review.draft.blocked}><Icon name="save" />Save</button
+          >
+        {/if}
       {/if}
     {/snippet}
   </Dialog>
@@ -860,7 +859,6 @@
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
     container: mods / inline-size;
-    --below-tabs: calc(var(--pinned) + 52px);
   }
   .toolbar,
   .listing {
@@ -874,7 +872,6 @@
     margin-top: var(--layout-gap);
   }
   .panel,
-  .action-group,
   button,
   input,
   select,
@@ -959,10 +956,6 @@
   .off {
     color: var(--mod-warning);
   }
-  .action-group {
-    border: 0;
-    border-left: 1px solid var(--mod-border);
-  }
   .toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -1026,13 +1019,6 @@
     color: inherit;
     font-size: 0.76rem;
     width: auto;
-  }
-  .footer {
-    border-top: 1px solid var(--mod-border);
-    justify-content: end;
-  }
-  .footer button {
-    flex: 0 0 104px;
   }
   @container mods (max-width:710px) {
     .toolbar label {
