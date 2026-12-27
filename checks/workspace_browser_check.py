@@ -1694,14 +1694,76 @@ def test_generation_slider_and_exact_input_stay_in_sync(workspace_preview: str, 
         expect(amount).to_have_value(expected)
     slider.press("ArrowRight")
     expect(amount).to_have_value("10")
-    amount.fill("100")
-    slider.evaluate("el => { el.value = 50.1; el.dispatchEvent(new Event('input', {bubbles: true})) }")
-    expect(slider).to_have_value("50")
+    for typed, position, snapped, percent in (
+        ("1", 0.5, "0", "5"), ("100", 50.1, "50", "100"), ("1000", 99.9, "100", "600"),
+    ):
+        amount.fill(typed)
+        slider.evaluate("""(el, position) => {
+            el.valueAsNumber = position;
+            el.dispatchEvent(new Event('input', {bubbles: true}));
+        }""", position)
+        expect(slider).to_have_value(snapped)
+        expect(amount).to_have_value(percent)
     panel.get_by_role("button", name="Enemy").click()
     factor = panel.get_by_label("Time factor", exact=True)
     factor.fill("0.00001")
     factor.press("ArrowUp")
     expect(factor).to_have_value("0.000011")
+
+
+@pytest.mark.parametrize(("width", "stacked"), [(320, True), (768, False), (1280, False)])
+def test_generation_options_fill_the_available_space(
+    workspace_preview: str, page: Page, width: int, stacked: bool,
+) -> None:
+    from playwright.sync_api import expect
+
+    _serve_generation(page)
+    page.set_viewport_size({"width": width, "height": 900})
+    panel = _open_generation(workspace_preview, page)
+    options = panel.locator(".options")
+    panel.get_by_role("button", name="Terrain").click()
+    expect(panel.get_by_label("Elevation")).to_be_visible()
+    fields = options.locator(".setting")
+    assert_connected(fields.first, fields.nth(1), stacked=stacked, divider=1)
+    panel.get_by_role("button", name="Gleba", exact=True).click()
+    expect(options).to_have_count(0)
+
+    groups = options.locator("section")
+    for category, tall_group in (("Enemy", "Expansion"), ("Advanced", "Pollution")):
+        panel.get_by_role("button", name=category, exact=True).click()
+        heading = page.get_by_role("heading", name=tall_group, exact=True)
+        tall = groups.filter(has=heading)
+        expect(tall).to_be_visible()
+        if stacked:
+            assert_connected(*groups.all(), stacked=True, divider=1)
+            continue
+        headings = options.get_by_role("heading")
+        assert_connected(headings.first, headings.nth(1), divider=1)
+        column = groups.filter(has_not=heading).all()
+        assert_connected(*column, stacked=True, divider=1)
+        last, full = column[-1].bounding_box(), tall.bounding_box()
+        assert last and full
+        assert full["y"] + full["height"] == pytest.approx(last["y"] + last["height"], abs=0.5)
+
+
+def test_generation_keyboard_focus_stays_clear_of_sticky_controls(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _serve_generation(page)
+    page.set_viewport_size({"width": 320, "height": 600})
+    panel = _open_generation(workspace_preview, page, "&mode=compact")
+    panel.get_by_role("button", name="Advanced").click()
+    panel.get_by_label("Pollution", exact=True).uncheck()
+    fields = panel.locator(".options input, .options button:enabled").all()
+    fields[0].focus()
+    for key, stops in (("Tab", fields[1:]), ("Shift+Tab", reversed(fields[:-1]))):
+        for field in stops:
+            page.keyboard.press(key)
+            expect(field).to_be_focused()
+            assert field.evaluate("""field => {
+                const {left, top, width, height} = field.getBoundingClientRect();
+                return field.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+            }""")
 
 
 @pytest.mark.parametrize(("width", "rows"), [(320, 8), (1280, 32)])

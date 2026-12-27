@@ -14,7 +14,7 @@
   const headings = { resources: 'Resource', terrain: 'Feature', cliffs: 'Feature', enemy: 'Enemy' };
 </script>
 
-<div class="table" class:all style:--count={labels.length}>
+<div class="table inset" class:all style:--count={labels.length}>
   <div class="headings" aria-hidden="true">
     <span>{headings[category]}</span>
     {#if all}<span class="where">Appears on</span>{/if}
@@ -57,11 +57,6 @@
 <style>
   .table {
     --leading: 1.25fr;
-    padding: 2px;
-    background: var(--cut);
-    box-shadow:
-      0 1px var(--lip),
-      inset 0 2px 4px #000a;
   }
   .all {
     --leading: 1.25fr 0.92fr;

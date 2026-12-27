@@ -42,6 +42,7 @@
   const recovery = useRecovery().load('Generation', () => load());
   let lifetime: AbortSignal;
   let machine = $state<HTMLElement>();
+  let saveBarHeight = $state(0);
   let config = $state.raw<State>();
   let draft = $state.raw<Draft>();
   let view = $state<View>('edit');
@@ -280,7 +281,13 @@
   {#if failed && recovery.fallback}<button onclick={recovery.fallback}>Retry Generation</button
     >{/if}
   {#if draft && config}
-    <section class="machine" aria-label="World generation" tabindex="-1" bind:this={machine}>
+    <section
+      class="machine"
+      aria-label="World generation"
+      tabindex="-1"
+      bind:this={machine}
+      style:--save-bar-height={`${saveBarHeight}px`}
+    >
       <Header
         {draft}
         state={config}
@@ -336,7 +343,11 @@
         <Review {changes} {preview} />
       {/if}
     </section>
-    <footer class="save-bar" {@attach active ? notificationBar : undefined}>
+    <footer
+      class="save-bar"
+      bind:offsetHeight={saveBarHeight}
+      {@attach active ? notificationBar : undefined}
+    >
       <div class="save-bar-status" role="status">
         {#if writing}Saving…
         {:else if pending}{pending === 'export' ? 'Reading exchange string…' : 'Preparing preview…'}
@@ -447,6 +458,13 @@
     color: var(--light);
     border: 1px solid var(--lip);
     box-shadow: inset 0 -2px #0006;
+  }
+  .machine :global(:is(input, select, button, textarea, summary)) {
+    scroll-margin-block: var(--panel-scroll-margin)
+      calc(
+        var(--save-bar-height) + var(--layout-gap) + var(--notification-clearance, 0px) +
+          env(safe-area-inset-bottom, 0px)
+      );
   }
   fieldset {
     border: 0;

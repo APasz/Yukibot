@@ -5,7 +5,7 @@
   import SettingsPages from '../SettingsPages.svelte';
   import { groupRows, settingsPage } from '../settings-list';
   import type { Draft } from './draft.svelte';
-  import { sections, sectionOf, type Section } from './model';
+  import { sections, type Section } from './model';
   import Artwork from './Artwork.svelte';
   import Controls from './Controls.svelte';
   import Options from './Options.svelte';
@@ -26,9 +26,7 @@
   let content: HTMLDivElement;
   let pageSize = $state(untrack(() => defaultPageSize));
   let page = $state(0);
-  const rows = $derived(
-    draft.index.controls.filter(([, row]) => sectionOf(row.category) === section),
-  );
+  const rows = $derived(draft.index.rows.get(section) ?? []);
   const available = $derived(new Set(rows.map(([, row]) => row.planet)));
   const planet = $derived(available.has(requested) ? requested : null);
   const visible = $derived(
@@ -75,7 +73,12 @@
 </div>
 <div class="content" bind:this={content}>
   {#if section !== 'advanced'}
-    <div class="worlds" role="group" aria-label="Filter by planet" style:--count={worlds.length}>
+    <div
+      class="worlds inset"
+      role="group"
+      aria-label="Filter by planet"
+      style:--count={worlds.length}
+    >
       {#each worlds as name (name)}
         {@const dirty = name === null ? draft.dirtyPlanets.size > 0 : draft.dirtyPlanets.has(name)}
         {@const label = name ?? 'All planets'}
@@ -183,21 +186,20 @@
     gap: 10px;
     grid-template-columns: minmax(0, 1fr);
     padding: 10px 11px 12px;
+    scroll-margin-top: var(--panel-scroll-margin);
   }
-  .content,
-  .content :global(.row input) {
-    scroll-margin-block: var(--panel-scroll-margin) 100px;
+  .content > :global(.inset) {
+    padding: 2px;
+    background: var(--cut);
+    box-shadow:
+      0 1px var(--lip),
+      inset 0 2px 4px #000a;
   }
   .worlds {
     --sprite: 40px;
     display: grid;
     grid-template-columns: repeat(var(--count), minmax(0, 1fr));
-    padding: 2px;
     gap: 1px;
-    background: var(--cut);
-    box-shadow:
-      0 1px var(--lip),
-      inset 0 2px 4px #000a;
   }
   .worlds button {
     position: relative;

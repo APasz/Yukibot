@@ -11,22 +11,24 @@
   const form = $derived(draft.form);
   const nauvis = $derived(!planet || planet === 'Nauvis');
   const groups = $derived(
-    draft.index.groups
-      .filter((group) => group.section === section)
-      .map(({ name, numbers, toggles }) => ({
-        name,
-        numbers: nauvis ? numbers : numbers.filter(([key, spec]) => !onNauvis(key, spec)),
-        toggles,
-        elevation: name === 'Terrain' && nauvis,
-      }))
-      .filter((group) => group.numbers.length || group.toggles.length || group.elevation),
+    (draft.index.groups.get(section) ?? [])
+      .map(({ name, numbers, toggles }) => {
+        const visible = nauvis ? numbers : numbers.filter(([key, spec]) => !onNauvis(key, spec));
+        const elevation = section === 'terrain' && nauvis;
+        const count = visible.length + toggles.length + Number(elevation);
+        return { name, numbers: visible, toggles, elevation, count };
+      })
+      .filter((group) => group.count > 0),
+  );
+  const largest = $derived(
+    groups.length > 1 ? groups.reduce((a, b) => (a.count >= b.count ? a : b)) : undefined,
   );
 </script>
 
 {#if groups.length}
-  <div class="options">
+  <div class="options inset" style:--rows={groups.length - 1}>
     {#each groups as group (group.name)}
-      <section>
+      <section class:tall={group === largest}>
         <h4>{group.name}</h4>
         {#if group.elevation}
           <label class:edited={draft.elevation !== undefined}>
@@ -105,15 +107,18 @@
 {/if}
 
 <style>
-  .options {
+  .options,
+  section {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
   }
   section {
-    border: 1px solid var(--cut);
-    background: #252426;
+    grid-template-rows: max-content;
+  }
+  h4,
+  section > label {
+    grid-column: 1 / -1;
   }
   h4 {
     margin: 0;
@@ -134,7 +139,7 @@
   section > label,
   .setting {
     padding: 4px 9px 4px 12px;
-    border-top: 1px solid var(--cut);
+    background: var(--mod-card-2);
     min-height: 46px;
   }
   .setting {
@@ -186,9 +191,22 @@
     background: transparent;
     color: var(--dim);
   }
-  @container generation (max-width:669px) {
+  @container generation (width > 669px) {
     .options {
-      grid-template-columns: 1fr;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tall {
+      grid-row: 1 / span var(--rows);
+    }
+    .tall:not(:first-child) {
+      grid-column: 2;
+    }
+    section:only-child {
+      grid-column: 1 / -1;
+      grid-template-columns: subgrid;
+    }
+    section:only-child > .setting:last-child:nth-of-type(odd) {
+      grid-column: 1 / -1;
     }
   }
   @media (pointer: coarse) {

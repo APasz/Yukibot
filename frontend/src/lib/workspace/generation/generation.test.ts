@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Draft } from './draft.svelte';
 import {
   controlError,
+  indexForm,
   numberError,
   percent,
   sameRevision,
@@ -78,6 +79,21 @@ const form: Form = {
   },
   control_ranges: { frequency: { ...range, minimum: range.step }, size: range, richness: range },
 };
+
+it('indexes controls by section without splitting interleaved terrain and cliff rows', () => {
+  const index = indexForm({
+    ...form,
+    controls: {
+      ...form.controls,
+      cliff: { ...control, category: 'cliffs' },
+      trees: { ...control, category: 'terrain' },
+    },
+  });
+  expect(index.rows.get('terrain')?.map(([key]) => key)).toEqual(['water', 'trees', 'cliff']);
+  expect(index.rows.get('resources')?.map(([key]) => key)).toEqual(['coal', 'lava', 'custom']);
+  expect([...index.planets]).toEqual(['Nauvis', 'Vulcanus', 'Gleba']);
+  expect(index.groups.get('advanced')?.map(({ name }) => name)).toEqual(['Pollution']);
+});
 
 describe('Generation drafts', () => {
   it.each([0.082, 1 / Math.sqrt(2), Math.sqrt(2)])(

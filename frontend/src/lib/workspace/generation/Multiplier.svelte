@@ -25,9 +25,9 @@
 
   function slide(input: HTMLInputElement) {
     const next = sliderValue(input.valueAsNumber, bounds);
-    // The native thumb can move within the same step without changing the draft.
-    if (next === display) input.valueAsNumber = position;
-    else draft.setValue(id, field, next);
+    if (next !== display) draft.setValue(id, field, next);
+    // Snapping can leave the computed position unchanged, even when an exact value changed.
+    input.valueAsNumber = position;
   }
 
   function adjust(event: KeyboardEvent & { currentTarget: HTMLInputElement }) {

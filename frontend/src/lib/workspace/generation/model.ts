@@ -46,11 +46,7 @@ export function sameRevision(a: Revision, b: Revision) {
   );
 }
 
-export function sectionOf(category: Category): Section {
-  return category === 'cliffs' ? 'terrain' : category;
-}
-
-export function settingSection(group: string): Section {
+function settingSection(group: string): Section {
   switch (group) {
     case 'Terrain':
       return 'terrain';
@@ -64,7 +60,7 @@ export function settingSection(group: string): Section {
 }
 
 export function onNauvis(key: string, spec: NumberSpec) {
-  return key === 'starting_area' || spec.group === 'Terrain';
+  return key === 'starting_area' || settingSection(spec.group) === 'terrain';
 }
 
 export function canReset(spec: NumberSpec) {
@@ -156,9 +152,13 @@ export function numberLabel(
 
 export function indexForm(form: Form) {
   const controls = Object.entries(form.controls);
-  const planets = [
-    ...new Set(controls.flatMap(([, row]) => (row.planet === null ? [] : [row.planet]))),
-  ];
+  const planets = new Set<string>();
+  for (const [, { planet }] of controls) if (planet !== null) planets.add(planet);
+  // Keep each category contiguous across page sizes, including cliffs in Terrain.
+  const categories = groupRows(controls, ([, row]) => row.category);
+  const rows = groupRows([...categories.values()].flat(), ([, { category }]): Section =>
+    category === 'cliffs' ? 'terrain' : category,
+  );
   const toggles = groupRows(Object.entries(form.toggles), ([, spec]) => spec.group);
   const numbers = groupRows(
     Object.entries(form.numbers).filter(([key]) => key !== 'seed'),
@@ -166,11 +166,8 @@ export function indexForm(form: Form) {
   );
   const groups = [...new Set([...toggles.keys(), ...numbers.keys()])].map((name) => ({
     name,
-    section: settingSection(name),
     numbers: numbers.get(name) ?? [],
     toggles: toggles.get(name) ?? [],
   }));
-  // Group before pagination so cliffs stay in the same order at every page size.
-  const categories = groupRows(controls, ([, row]) => row.category);
-  return { controls: [...categories.values()].flat(), planets, groups };
+  return { rows, planets, groups: groupRows(groups, ({ name }) => settingSection(name)) };
 }
