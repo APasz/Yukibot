@@ -18,11 +18,11 @@ import pytest
 from fastapi import Request
 
 from _json_data import decode_json
-from checks.browser_layout import assert_connected, error_toast
+from checks.browser_layout import assert_connected, error_toast, swipe
+from checks.browser_layout import browser as browser
+from checks.browser_layout import page as page
 
 if TYPE_CHECKING:
-    from typing import Protocol
-
     from playwright.sync_api import Browser, FilePayload, FloatRect, Locator, Page, Route
 
     from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintFileEntry
@@ -35,9 +35,6 @@ if TYPE_CHECKING:
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
     from web_api.mod_models import ModPanelFeed
-
-    class TouchSession(Protocol):
-        def send(self, method: Literal["Input.dispatchTouchEvent"], params: dict[str, object], /) -> object: ...
 
 
 pytestmark = pytest.mark.skipif(
@@ -91,23 +88,6 @@ def workspace_preview(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
-
-
-@pytest.fixture(scope="module")
-def browser() -> Iterator[Browser]:
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as playwright:
-        with playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        ) as chromium:
-            yield chromium
-
-
-@pytest.fixture
-def page(browser: Browser) -> Iterator[Page]:
-    with browser.new_page() as page:
-        yield page
 
 
 def test_workspace_alias_shows_a_terminal_error_with_home_link(workspace_preview: str, page: Page) -> None:
@@ -5438,28 +5418,23 @@ def test_settings_touch_sliders_distinguish_scrolling_from_edits(
         saved = exact.input_value()
         touch = page.context.new_cdp_session(page)
 
-        def swipe(session: TouchSession, dx: int, dy: int) -> None:
+        def swipe_track(dx: int, dy: int) -> None:
             track.evaluate("el => el.scrollIntoView({block:'center'})")
             before = cast(float, page.evaluate("scrollY"))
             box = track.bounding_box()
             assert box
             x, y = box["x"] + box["width"] * 0.75, box["y"] + box["height"] / 2
-            for i in range(5):
-                session.send("Input.dispatchTouchEvent", {
-                    "type": "touchMove" if i else "touchStart",
-                    "touchPoints": [{"x": x + i * dx, "y": y + i * dy}],
-                })
-            session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            swipe(touch, x=x, y=y, dx=dx, dy=dy)
             if dy:
                 page.wait_for_function("before => scrollY > before", arg=before)
 
         track.tap()
         expect(exact).not_to_have_value(saved)
         tapped = exact.input_value()
-        swipe(touch, 8, 0)
+        swipe_track(32, 0)
         expect(exact).not_to_have_value(tapped)
         dragged = exact.input_value()
-        swipe(touch, 1, -20)
+        swipe_track(4, -80)
         expect(exact).to_have_value(dragged)
 
         row.locator(".saved").tap()

@@ -12,6 +12,7 @@ from .browser import (
     FRONTEND_ROOT,
     SIGN_IN_PATH,
     BROWSER_NO_STORE_HEADERS,
+    BrowserDeployment,
     BrowserUtilityLink,
     frontend_page,
     no_browser_cache,
@@ -40,6 +41,10 @@ class SignInDevelopmentLevel(BaseModel):
     label: str
 
 
+class SignInInformationLink(BrowserUtilityLink):
+    deployment: BrowserDeployment | None = None
+
+
 class SignInConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -48,7 +53,7 @@ class SignInConfiguration(BaseModel):
     show_api_actions: bool = False
     development_levels: tuple[SignInDevelopmentLevel, ...] = ()
     administrator_groups: tuple[SignInAdministratorGroup, ...] = ()
-    information_links: tuple[BrowserUtilityLink, ...]
+    information_links: tuple[SignInInformationLink, ...]
     callback_url: str | None = None
 
 

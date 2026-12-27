@@ -22,6 +22,6 @@ loads status illustrations, and `frontend/src/About.svelte` imports the About
 illustration. Offline nodes share `cats/pages/framework_error.svg`; do not add a
 duplicate node-offline asset.
 
-Use [the cat preview](cats/preview.html) to browse all 40 variants. Optional animated
-and interactive assets are available for future use and are not mounted by the
-application. Toolbar and action glyphs remain in `frontend/src/lib/Icon.svelte`.
+Use [the cat preview](cats/preview.html) to browse the variants. The sign-in page
+uses the interactive perch from `cats/live` through [the Svelte attachment](../../frontend/src/lib/resident.ts).
+Toolbar and action glyphs remain in `frontend/src/lib/Icon.svelte`.

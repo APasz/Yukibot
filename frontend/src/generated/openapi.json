@@ -9693,6 +9693,7 @@
           "straighten",
           "badge",
           "info",
+          "github",
           "logout",
           "terminal"
         ]
@@ -25208,7 +25209,7 @@
           },
           "information_links": {
             "items": {
-              "$ref": "#/components/schemas/BrowserUtilityLink"
+              "$ref": "#/components/schemas/SignInInformationLink"
             },
             "type": "array",
             "title": "Information Links"
@@ -25252,6 +25253,67 @@
           "label"
         ],
         "title": "SignInDevelopmentLevel"
+      },
+      "SignInInformationLink": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserUtilityIcon"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new_tab": {
+            "type": "boolean",
+            "title": "New Tab",
+            "default": false
+          },
+          "dialog": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "standard_drinks",
+                  "currency",
+                  "discord_time",
+                  "unit_converter"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dialog"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "href"
+        ],
+        "title": "SignInInformationLink"
       },
       "SignInNode": {
         "properties": {

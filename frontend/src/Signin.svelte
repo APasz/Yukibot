@@ -2,10 +2,13 @@
   import { onMount, untrack } from 'svelte';
   import type { components } from './generated/api';
   import AppShell from './lib/AppShell.svelte';
+  import BuildChip from './lib/BuildChip.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
+  import SigninForm from './lib/SigninForm.svelte';
   import { api, requireData } from './lib/api';
   import { pause, waitForVisible } from './lib/async';
   import { signInHref } from './lib/signin';
+  import { perch } from './lib/resident';
   import {
     notificationsFor,
     retryNotices,
@@ -44,7 +47,6 @@
   const feedback = retryNotices(() => notifications, 'signin');
   let nodeError = $state(false);
   let remember = $state(query.get('remember') === 'true');
-  let showApiActions = $state(false);
   let oauthNotice: NotificationHandle<MessagePatch> | undefined;
 
   $effect(() => {
@@ -67,6 +69,10 @@
     });
   });
 
+  function showConfigurationError() {
+    feedback.show('config', 'Unable to load sign-in options. Please try again.', loadConfiguration);
+  }
+
   async function loadConfiguration(): Promise<void> {
     if (loading || lifetime.signal.aborted) return;
     loading = true;
@@ -79,16 +85,10 @@
       );
       if (!lifetime.signal.aborted) {
         configuration = result;
-        showApiActions = result.show_api_actions;
         feedback.clear('config');
       }
     } catch {
-      if (!lifetime.signal.aborted)
-        feedback.show(
-          'config',
-          'Unable to load sign-in options. Please try again.',
-          loadConfiguration,
-        );
+      if (!lifetime.signal.aborted) showConfigurationError();
     } finally {
       if (!lifetime.signal.aborted) loading = false;
     }
@@ -99,47 +99,40 @@
     while (!lifetime.signal.aborted) {
       await waitForVisible(lifetime.signal);
       if (lifetime.signal.aborted) return;
-      const visible = new AbortController();
-      const onVisibilityChange = () => {
-        if (document.hidden) visible.abort();
-      };
-      document.addEventListener('visibilitychange', onVisibilityChange);
-      onVisibilityChange();
-      const signal = AbortSignal.any([lifetime.signal, visible.signal]);
-      try {
+      if (document.hidden) continue;
+      // One signal cancels both the request and the refresh timer when the tab goes away.
+      const hidden = new AbortController();
+      const signal = AbortSignal.any([lifetime.signal, hidden.signal]);
+      document.addEventListener(
+        'visibilitychange',
+        () => {
+          if (document.hidden) hidden.abort();
+        },
+        { signal },
+      );
+      while (!signal.aborted) {
         try {
           const result = requireData(
             await api.GET('/api/signin/nodes', {
               signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
             }),
           );
-          if (lifetime.signal.aborted) return;
-          if (!visible.signal.aborted) {
-            nodes = result;
-            nodeError = false;
-            delay = NODE_REFRESH_MS;
-          }
+          if (signal.aborted) break;
+          nodes = result;
+          nodeError = false;
+          delay = NODE_REFRESH_MS;
         } catch {
-          if (lifetime.signal.aborted) return;
-          if (!visible.signal.aborted) {
-            nodeError = true;
-            delay = Math.min(delay * 2, NODE_BACKOFF_LIMIT_MS);
-          }
+          if (signal.aborted) break;
+          nodeError = true;
+          delay = Math.min(delay * 2, NODE_BACKOFF_LIMIT_MS);
         }
         await pause(delay, signal);
-      } finally {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     }
   }
 
   onMount(() => {
-    if (preview?.configurationError)
-      feedback.show(
-        'config',
-        'Unable to load sign-in options. Please try again.',
-        loadConfiguration,
-      );
+    if (preview?.configurationError) showConfigurationError();
     if (!preview) {
       void loadConfiguration();
       void monitorNodes();
@@ -172,16 +165,17 @@
       aria-busy={loading}
     >
       <div class="signin-heading panel-heading">
-        <h1 id="signin-title">
-          {configuration?.mode === 'unavailable' ? 'Login Unavailable' : 'Yukibot Login'}
-        </h1>
-        <p>
-          {configuration?.mode === 'development'
-            ? 'Choose a permission level to sign in'
-            : configuration?.mode === 'unavailable'
+        <div>
+          <h1 id="signin-title">
+            {configuration?.mode === 'unavailable' ? 'Login Unavailable' : 'Yukibot Login'}
+          </h1>
+          <p>
+            {configuration?.mode === 'unavailable'
               ? 'Configure Discord OAuth to enable sign-in.'
-              : 'Sign in with Discord to manage game servers and use dashboard tools'}
-        </p>
+              : 'Manage game servers and use dashboard tools'}
+          </p>
+        </div>
+        <div class="resident" {@attach perch}></div>
       </div>
 
       {#if !configuration}
@@ -193,61 +187,7 @@
           <code>{configuration.callback_url}</code>
         </div>
       {:else}
-        <form
-          method="get"
-          action={configuration.mode === 'development' ? '/auth/dev-login' : '/auth/login'}
-          class="signin-form"
-        >
-          <input type="hidden" name="next_path" value={configuration.next_path} />
-          <div>
-            <label class="check-label">
-              <input
-                type="checkbox"
-                name="remember"
-                value="true"
-                bind:checked={remember}
-                aria-describedby="remember-help"
-              />
-              Remember me
-            </label>
-            <p id="remember-help" class="remember-help">
-              Stay signed in for 30 days. Use only on a private device.
-            </p>
-          </div>
-          {#if configuration.mode === 'development'}
-            <fieldset class="development-options">
-              <legend>Sign in as</legend>
-              <div class="signin-actions development-actions action-group">
-                {#each configuration.development_levels as level (level.name)}
-                  <button
-                    type="submit"
-                    name="level"
-                    value={level.name}
-                    aria-label={`Sign in ${level.label}`}>{level.label}</button
-                  >
-                {/each}
-              </div>
-              <label class="check-label api-option">
-                <input type="checkbox" bind:checked={showApiActions} />
-                Show API pill on app lists
-              </label>
-              <input type="hidden" name="show_api_actions" value={String(showApiActions)} />
-            </fieldset>
-          {:else}
-            <div class="signin-actions action-group">
-              <button type="submit" class="primary"
-                ><Icon name="log-in" />Sign in with Discord</button
-              >
-            </div>
-          {/if}
-        </form>
-      {/if}
-
-      {#if configuration?.mode === 'discord'}
-        <p class="authentication-note">
-          Discord handles authentication. Yukibot only requests your identity and never receives
-          your password.
-        </p>
+        <SigninForm {configuration} bind:remember />
       {/if}
     </section>
 
@@ -320,11 +260,18 @@
       {#if configuration}
         <nav class="signin-links" aria-label="Project information">
           {#each configuration.information_links as link}
-            <a
-              href={link.href}
-              target={link.new_tab ? '_blank' : undefined}
-              rel={link.new_tab ? 'noopener noreferrer' : undefined}>{link.label}</a
-            >
+            {#if link.deployment}
+              <BuildChip deployment={link.deployment} {link} />
+            {:else}
+              <a
+                href={link.href}
+                target={link.new_tab ? '_blank' : undefined}
+                rel={link.new_tab ? 'noopener noreferrer' : undefined}
+              >
+                {#if link.icon}<Icon name={link.icon} />{/if}
+                {link.label}
+              </a>
+            {/if}
           {/each}
         </nav>
       {/if}
@@ -340,7 +287,6 @@
   }
   .signin-page,
   .signin-panel,
-  .signin-form,
   .signin-information,
   .signin-footer {
     display: grid;
@@ -348,10 +294,31 @@
     align-content: start;
   }
   .signin-heading {
-    display: block;
+    flex-wrap: nowrap;
+  }
+  .signin-panel {
+    container-type: inline-size;
+  }
+  .signin-heading > div:first-child {
+    padding-inline-end: 0;
+  }
+  @media (max-width: 380px) {
+    h1 {
+      font-size: clamp(1.5rem, 7.5vw, 1.75rem);
+    }
   }
   .signin-heading p {
-    padding: 0 var(--panel-padding) 12px;
+    margin-top: 8px;
+    text-wrap: balance;
+  }
+  .resident {
+    position: relative;
+    align-self: end;
+    width: clamp(96px, 30%, 144px);
+    margin-right: 20px;
+  }
+  .resident :global(.yb-friend > button:hover:enabled) {
+    background: transparent;
   }
   p {
     font-size: 0.8rem;
@@ -359,8 +326,6 @@
   }
   .signin-heading p,
   .signin-information p,
-  .remember-help,
-  .authentication-note,
   dd,
   dt {
     color: var(--mod-muted);
@@ -393,7 +358,8 @@
   .node-checking {
     --node-status-border: var(--mod-info);
   }
-  .node-statuses {
+  .node-statuses,
+  .signin-links {
     justify-content: center;
   }
   .node-status-wrap {
@@ -423,52 +389,10 @@
     flex-shrink: 0;
     color: var(--mod-muted);
   }
-  .signin-actions button {
-    width: 100%;
-    min-height: 48px;
-    white-space: normal;
-  }
-  .check-label {
-    min-height: var(--control-height);
-    cursor: pointer;
-  }
-  .remember-help {
-    margin-left: 24px;
-    font-size: 0.75rem;
-  }
-  .development-options {
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-  .development-options legend {
-    margin-bottom: 8px;
-    padding: 0;
-    color: var(--mod-muted);
-    font-size: 0.75rem;
-  }
-  .development-actions {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .development-actions > button {
-    border: 0;
-    box-shadow: inset -1px -1px var(--mod-border);
-  }
-  .api-option {
-    margin-top: 8px;
-    color: var(--mod-muted);
-    font-size: 0.75rem;
-  }
-  .authentication-note {
-    padding-top: var(--layout-gap);
-    border-top: 1px solid var(--mod-border);
-    font-size: 0.75rem;
-  }
   .signin-footer {
+    container-type: inline-size;
     padding-inline: var(--panel-padding);
-    gap: 8px;
+    gap: 5px;
   }
   .administrator-heading {
     display: flex;
@@ -503,21 +427,48 @@
     flex-shrink: 0;
     object-fit: cover;
   }
-  .signin-links a {
+  .signin-links {
+    gap: 0;
+  }
+  .signin-links :global(a) {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    min-height: var(--control-height);
-    padding: 4px 0;
+    min-height: max(42px, var(--control-height));
+    gap: 6px;
+    padding-inline: 12px;
     font-size: 0.75rem;
     color: var(--mod-muted);
   }
-  .signin-links a:hover {
-    color: var(--mod-accent-text);
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  .signin-links :global(a ~ a)::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: 0;
+    width: 1px;
+    height: 13px;
+    background: var(--mod-border-hot);
   }
-  nav.signin-links {
-    gap: 8px 20px;
+  .signin-links :global(.icon) {
+    width: 16px;
+    height: 16px;
+  }
+  .signin-links :global(a:is(:hover, :focus-visible)) {
+    color: var(--mod-accent-text-strong);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .signin-links :global(a:is(:hover, :focus-visible) .icon) {
+    color: var(--mod-accent-text);
+  }
+  @container (max-width: 345px) {
+    .signin-links :global(a) {
+      padding-inline: 7px;
+      gap: 4px;
+    }
+    .signin-links :global(.icon) {
+      width: 15px;
+      height: 15px;
+    }
   }
   .notice {
     display: grid;

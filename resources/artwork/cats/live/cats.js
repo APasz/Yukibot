@@ -36,6 +36,12 @@
     idle: 0,
   };
   const roll = (chance = 0.05) => Math.random() < clamp(chance);
+  function samePose(next, previous) {
+    for (const key in next) if (next[key] !== previous[key]) return false;
+    // Changing actions can drop a property, such as the heart after a pat.
+    for (const key in previous) if (!(key in next)) return false;
+    return true;
+  }
   const active = new WeakMap();
   function mount(host, options = {}) {
     if (active.has(host)) active.get(host).destroy();
@@ -174,7 +180,9 @@
       return p;
     }
     function draw(t) {
-      last = pose(t);
+      const next = pose(t);
+      if (samePose(next, last)) return;
+      last = next;
       picture.innerHTML = cable
         ? art.svg(360, 180, art.connection(last), 'yk-cable')
         : art.svg(240, 160, art.perch(last), 'yk-perch');

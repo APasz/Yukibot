@@ -3021,7 +3021,7 @@ export interface components {
             };
         };
         /** @enum {string} */
-        BrowserUtilityIcon: "cloud_sync" | "download" | "settings" | "network_check" | "local_bar" | "currency_exchange" | "schedule" | "straighten" | "badge" | "info" | "logout" | "terminal";
+        BrowserUtilityIcon: "cloud_sync" | "download" | "settings" | "network_check" | "local_bar" | "currency_exchange" | "schedule" | "straighten" | "badge" | "info" | "github" | "logout" | "terminal";
         /** BrowserUtilityLink */
         BrowserUtilityLink: {
             /** Label */
@@ -8209,7 +8209,7 @@ export interface components {
              */
             administrator_groups: components["schemas"]["SignInAdministratorGroup"][];
             /** Information Links */
-            information_links: components["schemas"]["BrowserUtilityLink"][];
+            information_links: components["schemas"]["SignInInformationLink"][];
             /** Callback Url */
             callback_url?: string | null;
         };
@@ -8219,6 +8219,22 @@ export interface components {
             name: string;
             /** Label */
             label: string;
+        };
+        /** SignInInformationLink */
+        SignInInformationLink: {
+            /** Label */
+            label: string;
+            /** Href */
+            href: string;
+            icon?: components["schemas"]["BrowserUtilityIcon"] | null;
+            /**
+             * New Tab
+             * @default false
+             */
+            new_tab: boolean;
+            /** Dialog */
+            dialog?: ("standard_drinks" | "currency" | "discord_time" | "unit_converter") | null;
+            deployment?: components["schemas"]["BrowserDeployment"] | null;
         };
         /** SignInNode */
         SignInNode: {

@@ -25,13 +25,14 @@ from node_api.route_contracts import (
     high_node_latency,
 )
 from web_api.about_routes import AboutApplication, AboutConfiguration
-from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path
+from web_api.browser import BrowserIdentity, safe_next_path
 from web_api.preview_routes import HTTP_ERROR_PREVIEW_STATUSES
 from web_api.signin_routes import (
     SignInAdministrator,
     SignInAdministratorGroup,
     SignInConfiguration,
     SignInDevelopmentLevel,
+    SignInInformationLink,
     SignInNode,
     SignInNodeState,
 )
@@ -303,10 +304,7 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
                 )
                 for level in self._login_administrator_levels()
             ) if administrators else (),
-            information_links=tuple(
-                BrowserUtilityLink(label=action.label, href=action.url, new_tab=action.new_tab)
-                for action in self._login_information_actions()
-            ),
+            information_links=self._login_information_actions(),
             callback_url=self._auth.redirect_url if not self._auth.enabled else None,
         )
 
@@ -385,18 +383,19 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
         )
 
     @staticmethod
-    def _login_information_actions() -> tuple[StatusPageLink, ...]:
-        actions: list[StatusPageLink] = [
-            StatusPageLink(label="About", url="/auth/about"),
-            StatusPageLink(label="GitHub", url=_MOD_WEB_REPOSITORY_URL, new_tab=True),
+    def _login_information_actions() -> tuple[SignInInformationLink, ...]:
+        actions = [
+            SignInInformationLink(label="About", href="/auth/about", icon="info"),
+            SignInInformationLink(label="GitHub", href=_MOD_WEB_REPOSITORY_URL, icon="github", new_tab=True),
         ]
-        build_sha: str | None = config.MOD_WEB_BUILD_SHA
-        if build_sha is not None:
+        deployment = browser_deployment(include_preview=False)
+        if deployment is not None:
             actions.append(
-                StatusPageLink(
-                    label=f"Build {build_sha[:7]}",
-                    url=f"{_MOD_WEB_REPOSITORY_URL}/commit/{build_sha}",
+                SignInInformationLink(
+                    label=f"Build {deployment.revision[:7]}",
+                    href=f"{_MOD_WEB_REPOSITORY_URL}/commit/{deployment.revision}",
                     new_tab=True,
+                    deployment=deployment,
                 )
             )
         return tuple(actions)

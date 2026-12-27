@@ -4,6 +4,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import type { Deployment, Identity } from './types';
   import type { SettingsSaved } from './user-settings';
+  import BuildChip from './BuildChip.svelte';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
@@ -74,14 +75,6 @@
   $effect(() => {
     if (liveTransfers && accountId && center.ownerId === accountId) return watchTransfers(center);
   });
-  const deployedAt = $derived(
-    deployment?.deployed_at
-      ? new Date(deployment.deployed_at).toLocaleString(undefined, {
-          dateStyle: 'medium',
-          timeStyle: 'long',
-        })
-      : null,
-  );
 
   $effect(() => {
     const style = document.documentElement.style;
@@ -312,22 +305,9 @@
     </main>
   {/if}
   {#if deployment}
-    {@const shortRevision = deployment.revision.slice(0, 7)}
     <footer class="build-footer" aria-label="Deployment">
       <div class="build-info" role="group" aria-label="Build information">
-        <TooltipControl class="build-chip" label={`Build ${shortRevision}`}>
-          <code>{shortRevision}</code>
-          {#snippet tooltip()}
-            <span class="build-details">
-              <code>{deployment.revision}</code>
-              {#if deployment.version}<span>{deployment.version}</span>{/if}
-              {#if deployedAt}<span
-                  >Deployed <time datetime={deployment.deployed_at ?? undefined}>{deployedAt}</time
-                  ></span
-                >{/if}
-            </span>
-          {/snippet}
-        </TooltipControl>
+        <BuildChip {deployment} />
       </div>
     </footer>
   {/if}
@@ -368,7 +348,7 @@
   .build-info {
     max-width: 100%;
   }
-  .build-info :global(.tooltip) {
+  .app-shell :global(.build-chip + .tooltip) {
     pointer-events: auto;
   }
   .build-info :global(.build-chip) {
@@ -379,14 +359,6 @@
     color: var(--mod-muted);
     font-size: 0.7rem;
     font-weight: 400;
-  }
-  .build-details {
-    display: grid;
-    gap: 4px;
-    color: var(--mod-muted);
-  }
-  .build-details code {
-    color: var(--mod-text);
   }
   .sign-in-link {
     display: inline-flex;

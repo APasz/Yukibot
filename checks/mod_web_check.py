@@ -5,7 +5,8 @@ import base64
 import json
 import unittest
 from calendar import Day
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -150,6 +151,16 @@ from web_dash.utils import _format_uptime_seconds
 
 if TYPE_CHECKING:
     from _manager import App_Manager
+
+
+@contextmanager
+def _deployment_config(
+    *, sha: str | None = None, metadata: DeploymentMetadata | None = None,
+) -> Generator[None]:
+    """Isolate deployment tests from lazy runtime configuration and its network probes."""
+    settings = SimpleNamespace(INDEV=True, MOD_WEB_BUILD_SHA=sha, MOD_WEB_DEPLOYMENT_METADATA=metadata)
+    with patch("web_dash.browser.config", settings):
+        yield
 
 
 def _manager_stub(**attrs: object) -> "App_Manager":
@@ -2210,14 +2221,17 @@ class ModWebTests(unittest.TestCase):
     def test_login_information_actions_include_source_about_and_optional_build(
         self,
     ) -> None:
-        with patch.object(config, "MOD_WEB_BUILD_SHA", "abcdef1234567890"):
+        with _deployment_config(sha="abcdef1234567890"):
             actions = ModWebService._login_information_actions()
 
         self.assertEqual([action.label for action in actions], ["About", "GitHub", "Build abcdef1"])
-        self.assertEqual(actions[0].url, "/auth/about")
-        self.assertEqual(actions[1].url, "https://github.com/APasz/Yukibot")
+        self.assertEqual(actions[0].href, "/auth/about")
+        self.assertEqual(actions[1].href, "https://github.com/APasz/Yukibot")
+        self.assertEqual([action.icon for action in actions[:2]], ["info", "github"])
+        assert actions[2].deployment is not None
+        self.assertEqual(actions[2].deployment.revision, "abcdef1234567890")
         self.assertEqual(
-            actions[2].url,
+            actions[2].href,
             "https://github.com/APasz/Yukibot/commit/abcdef1234567890",
         )
         self.assertFalse(actions[0].new_tab)
@@ -2225,7 +2239,8 @@ class ModWebTests(unittest.TestCase):
         self.assertTrue(actions[2].new_tab)
 
     def test_login_information_actions_omit_unconfigured_build(self) -> None:
-        with patch.object(config, "MOD_WEB_BUILD_SHA", None):
+        with _deployment_config():
+            self.assertIsNotNone(browser_deployment())
             actions = ModWebService._login_information_actions()
 
         self.assertEqual([action.label for action in actions], ["About", "GitHub"])
@@ -2239,11 +2254,7 @@ class ModWebTests(unittest.TestCase):
             target_name="portal",
             version="v2026.07.31.1",
         )
-        with (
-            patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", metadata),
-            patch.object(config, "MOD_WEB_BUILD_SHA", "1234567"),
-            patch.object(config, "INDEV", True),
-        ):
+        with _deployment_config(sha="1234567", metadata=metadata):
             deployment = browser_deployment()
 
         self.assertIsNotNone(deployment)
@@ -2253,11 +2264,7 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(deployment.version, metadata.version)
 
     def test_browser_deployment_uses_legacy_build_without_inventing_a_timestamp(self) -> None:
-        with (
-            patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", None),
-            patch.object(config, "MOD_WEB_BUILD_SHA", "abcdef1234567890"),
-            patch.object(config, "INDEV", True),
-        ):
+        with _deployment_config(sha="abcdef1234567890"):
             deployment = browser_deployment()
 
         self.assertIsNotNone(deployment)

@@ -90,7 +90,7 @@ export function positionPanel(
   const header = document.querySelector<HTMLElement>('[data-pinned-header]');
   const top =
     alignment === 'activity' ? 0 : Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
-  if (rect.top < top - 1 || rect.bottom < 0 || rect.top >= innerHeight) {
+  if (rect.bottom <= top || rect.top >= innerHeight) {
     panel.hidePopover();
     return;
   }

@@ -1,3 +1,4 @@
+import { DRAG_THRESHOLD_PX } from './gestures';
 import { observePopoverPosition, positionTooltip, showTooltip } from './popover';
 
 const HOLD_MS = 450;
@@ -66,8 +67,8 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
   let stopPositioning: (() => void) | undefined;
   let focusFrame = 0;
   let dismissal: ReturnType<typeof setTimeout> | undefined;
-  let hold: ReturnType<typeof setTimeout> | undefined;
-  let held: Trigger | undefined;
+  let touchPress: { start: PointerEvent; timer: ReturnType<typeof setTimeout> } | undefined;
+  let longPress: { trigger: Trigger; dragged: boolean } | undefined;
 
   function reset() {
     clearTimeout(dismissal);
@@ -215,12 +216,26 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
     event.preventDefault();
   });
 
-  function cancelHold() {
-    clearTimeout(hold);
+  function stopTrackingTouch() {
+    if (!touchPress) return;
+    clearTimeout(touchPress.timer);
+    touchPress = undefined;
+    document.removeEventListener('pointermove', cancelOnDrag, true);
+  }
+  function cancelOnDrag(event: PointerEvent) {
+    if (event.pointerId !== touchPress?.start.pointerId) return;
+    const dx = Math.abs(event.clientX - touchPress.start.clientX);
+    const dy = Math.abs(event.clientY - touchPress.start.clientY);
+    if (Math.max(dx, dy) < DRAG_THRESHOLD_PX) return;
+    stopTrackingTouch();
+    if (longPress) {
+      longPress.dragged = true;
+      if (active === longPress.trigger) hide();
+    }
   }
   listen('pointerdown', (event) => {
-    cancelHold();
-    held = undefined;
+    stopTrackingTouch();
+    longPress = undefined;
     if (event.target instanceof Node && hint?.contains(event.target)) {
       event.preventDefault();
       return;
@@ -228,36 +243,52 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
     if (!inside(event.target)) hide();
     if (event.pointerType !== 'touch' || !event.isPrimary) return;
     const trigger = triggerFor(event.target);
-    if (!trigger || trigger.matches('input, textarea, select, button[data-tooltip-id]')) return;
-    hold = setTimeout(() => {
+    if (
+      !trigger ||
+      trigger.matches('input:not([type="checkbox"]), textarea, select, button[data-tooltip-id]')
+    )
+      return;
+    const timer = setTimeout(() => {
       show(trigger, true);
-      if (active === trigger) held = trigger;
+      if (active === trigger) longPress = { trigger, dragged: false };
     }, HOLD_MS);
+    touchPress = { start: event, timer };
+    document.addEventListener('pointermove', cancelOnDrag, { capture: true, passive: true });
   });
-  listen('pointerup', cancelHold);
-  listen('pointercancel', cancelHold);
+  listen('pointerup', stopTrackingTouch);
+  listen('pointercancel', () => {
+    stopTrackingTouch();
+    if (longPress && active === longPress.trigger) hide();
+    longPress = undefined;
+  });
   listen('contextmenu', (event) => {
-    if (held) event.preventDefault();
+    if (longPress && event.target instanceof Node && longPress.trigger.contains(event.target))
+      event.preventDefault();
   });
   listen('click', (event) => {
     cancelAnimationFrame(focusFrame);
     const trigger =
       event.target instanceof Element ? event.target.closest('button[data-tooltip-id]') : null;
     const touch = event instanceof PointerEvent && event.pointerType === 'touch';
-    if (held && event.detail && event.target instanceof Node && held.contains(event.target)) {
+    if (
+      longPress &&
+      event.detail &&
+      event.target instanceof Node &&
+      longPress.trigger.contains(event.target)
+    ) {
       // A long press must not also follow the link or run the action.
       event.preventDefault();
       event.stopImmediatePropagation();
-      show(held, true);
+      if (!longPress.dragged) show(longPress.trigger, true);
     } else if (trigger instanceof HTMLButtonElement) show(trigger, touch);
     else if (!(event.target instanceof Node && hint?.contains(event.target))) hide();
-    held = undefined;
+    longPress = undefined;
   });
 
   return () => {
     listeners.abort();
     cancelAnimationFrame(focusFrame);
-    cancelHold();
+    stopTrackingTouch();
     hide();
   };
 }

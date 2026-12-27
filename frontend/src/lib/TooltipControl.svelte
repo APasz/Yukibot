@@ -5,6 +5,7 @@
   let {
     tooltip,
     href,
+    newTab = false,
     label,
     children,
     class: className,
@@ -15,6 +16,7 @@
     tone?: 'negative' | 'warning' | 'neutral';
     style?: string;
     href?: string;
+    newTab?: boolean;
     tooltip: string | Snippet;
     label?: string;
     children: Snippet;
@@ -30,6 +32,8 @@
   this={href ? 'a' : 'button'}
   role={href ? 'link' : 'button'}
   {href}
+  target={href && newTab ? '_blank' : undefined}
+  rel={href && newTab ? 'noopener noreferrer' : undefined}
   type={href ? undefined : 'button'}
   class={className}
   data-tone={tone}

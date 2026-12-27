@@ -1,14 +1,79 @@
-"""Geometry checks shared by the Portal browser fixtures."""
+"""Shared Chromium fixtures, layout checks and gestures for Portal pages."""
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import pytest
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Locator, Page
+    from typing import Literal, Protocol
+
+    from playwright.sync_api import Browser, Locator, Page
+
+    class TouchSession(Protocol):
+        def send(
+            self,
+            method: Literal["Input.dispatchTouchEvent"],
+            params: dict[str, object],
+            /,
+        ) -> object: ...
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        ) as chromium:
+            yield chromium
+
+
+@pytest.fixture
+def page(browser: Browser) -> Iterator[Page]:
+    with browser.new_page() as page:
+        yield page
+
+
+@contextmanager
+def touch_at(
+    session: TouchSession, x: float, y: float
+) -> Generator[Callable[[float, float], None]]:
+    """Hold a finger down and move it relative to the initial point."""
+
+    def move(dx: float, dy: float) -> None:
+        session.send(
+            "Input.dispatchTouchEvent",
+            {
+                "type": "touchMove",
+                "touchPoints": [{"x": x + dx, "y": y + dy}],
+            },
+        )
+
+    session.send(
+        "Input.dispatchTouchEvent",
+        {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]},
+    )
+    try:
+        yield move
+    finally:
+        session.send(
+            "Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}
+        )
+
+
+def swipe(session: TouchSession, *, x: float, y: float, dx: float, dy: float) -> None:
+    """Move a finger by the requested displacement in CSS pixels."""
+    steps = 4
+    with touch_at(session, x, y) as move:
+        for i in range(1, steps + 1):
+            move(dx * i / steps, dy * i / steps)
 
 
 def assert_connected(*controls: Locator, stacked: bool = False, divider: int = 0) -> None:

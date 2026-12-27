@@ -82,6 +82,7 @@ def signin(tmp_path: Path) -> Iterator[SignInFixture]:
     try:
         with (
             patch.object(config, "INDEV", False),
+            patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", None),
             patch.object(config, "MOD_WEB_BUILD_SHA", None),
             patch.object(service, "_known_bot_snapshots", return_value=()),
             patch("web_dash.status_pages.identity.Name_Cache", return_value=names),

@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import patch
@@ -17,9 +18,13 @@ import pytest
 import uvicorn
 
 import config
+from checks.browser_layout import assert_connected, swipe, touch_at
+from checks.browser_layout import browser as browser
+from checks.browser_layout import page as page
 from checks.signin_check import SignInFixture
 from checks.signin_check import dashboard as dashboard
 from checks.signin_check import signin as signin
+from deployment_metadata import DeploymentMetadata
 from mod_web_auth import _SESSION_COOKIE_NAME
 from web_api.signin_routes import (
     SignInAdministrator,
@@ -39,13 +44,15 @@ pytestmark = pytest.mark.skipif(
 type BrowserFixture = tuple[str, ModWebService]
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
+    from playwright.sync_api import Browser, Page
 
 
 def _save_screenshot(page: Page, tmp_path: Path, filename: str) -> None:
     directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
     directory.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(directory / filename), full_page=True)
+    page.screenshot(
+        path=str(directory / filename), full_page=True, animations="disabled"
+    )
 
 
 @pytest.fixture
@@ -119,13 +126,27 @@ def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
 @pytest.mark.parametrize("mode", ["discord", "development", "unavailable"])
 def test_layout_and_native_signin(
     browser_server: BrowserFixture,
+    browser: Browser,
     width: int,
     mode: Literal["discord", "development", "unavailable"],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     base_url, service = browser_server
+    revision = "89c2549abcdef0123456789abcdef0123456789a"
+    if mode == "discord":
+        monkeypatch.setattr(
+            config,
+            "MOD_WEB_DEPLOYMENT_METADATA",
+            DeploymentMetadata(
+                revision=revision,
+                deployed_at=datetime(2026, 7, 31, 4, 30, tzinfo=timezone.utc),
+                target_name="portal",
+                version="v2026.07.31.1",
+            ),
+        )
     service._auth._config = replace(
         service._auth._config,
         discord_client_id=None
@@ -134,106 +155,338 @@ def test_layout_and_native_signin(
         bypass_enabled=mode == "development",
     )
     destination = "/?tab=apps&dev_api=1"
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(
+        viewport={"width": width, "height": 1000}, has_touch=width < 768
+    ) as page:
+        errors: list[str] = []
+        requests: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        page.goto(f"{base_url}/auth/signin?{urlencode({'next_path': destination})}")
+        expect(page.get_by_role("heading", level=1)).to_have_text(
+            "Login Unavailable" if mode == "unavailable" else "Yukibot Login"
         )
-        try:
-            context = browser.new_context(
-                viewport={"width": width, "height": 1000}, has_touch=width < 768
+        expect(page.locator(".site-header")).to_have_count(0)
+        expect(page.get_by_role("link", name="About", exact=True)).to_be_visible()
+        expect(page.get_by_text("Root Riley", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Portal", exact=True)).to_have_count(0)
+        for label in ("Yuki", "Erin"):
+            badge = page.get_by_role("button", name=label, exact=True)
+            expect(badge).to_be_visible()
+            expect(badge).to_have_accessible_description("Alive")
+            avatar = badge.locator("img")
+            expect(avatar).to_have_attribute(
+                "src", service._node_bot_avatar_uri(node_name=label.lower())
             )
-            page = context.new_page()
-            errors: list[str] = []
-            requests: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on("request", lambda request: requests.append(request.url))
-            page.goto(f"{base_url}/auth/signin?{urlencode({'next_path': destination})}")
-            expect(page.get_by_role("heading", level=1)).to_have_text(
-                "Login Unavailable" if mode == "unavailable" else "Yukibot Login"
+            expect(avatar).to_be_visible()
+            expect(avatar).to_have_js_property("complete", True)
+            assert avatar.evaluate("image => image.complete && image.naturalWidth > 0")
+        badges = page.get_by_role("group", name="Node status", exact=True).locator(
+            ".node-status"
+        )
+        footer = page.get_by_role("navigation", name="Project information")
+        links = footer.get_by_role("link")
+        expect(links).to_have_text(
+            ["About", "GitHub", revision[:7]]
+            if mode == "discord"
+            else ["About", "GitHub"]
+        )
+        assert_connected(*links.all())
+        panel = page.locator(".signin-panel").bounding_box()
+        assert panel is not None
+        for row in (badges, links):
+            first, last = row.first.bounding_box(), row.last.bounding_box()
+            assert first is not None and last is not None
+            assert (first["x"] + last["x"] + last["width"]) / 2 == pytest.approx(
+                panel["x"] + panel["width"] / 2, abs=1
             )
-            expect(page.locator(".site-header")).to_have_count(0)
-            expect(page.get_by_role("link", name="About", exact=True)).to_be_visible()
-            expect(page.get_by_text("Root Riley", exact=True)).to_be_visible()
-            expect(page.get_by_role("button", name="Portal", exact=True)).to_have_count(
-                0
+        expect(page.get_by_role("button", name="Pat the cat")).to_be_visible()
+        expect(page.get_by_role("button", name="Nudge the star")).to_be_visible()
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        assert not any("socket.io" in url or "_nicegui" in url for url in requests)
+        _save_screenshot(page, tmp_path, f"signin-{mode}-{width}.png")
+        if mode == "discord":
+            build = footer.get_by_role("link", name=f"Build {revision[:7]}")
+            expect(build).to_have_attribute("target", "_blank")
+            expect(build).to_have_attribute(
+                "href", f"https://github.com/APasz/Yukibot/commit/{revision}"
             )
-            for label in ("Yuki", "Erin"):
-                badge = page.get_by_role("button", name=label, exact=True)
-                expect(badge).to_be_visible()
-                expect(badge).to_have_accessible_description("Alive")
-                avatar = badge.locator("img")
-                expect(avatar).to_have_attribute(
-                    "src", service._node_bot_avatar_uri(node_name=label.lower())
-                )
-                expect(avatar).to_be_visible()
-                expect(avatar).to_have_js_property("complete", True)
-                assert avatar.evaluate(
-                    "image => image.complete && image.naturalWidth > 0"
-                )
-            badges = page.get_by_role("group", name="Node status", exact=True).locator(
-                ".node-status"
-            )
-            first, last = badges.first.bounding_box(), badges.last.bounding_box()
-            panel = page.locator(".signin-panel").bounding_box()
-            assert first is not None and last is not None and panel is not None
-            assert (
-                abs(
-                    (first["x"] + last["x"] + last["width"]) / 2
-                    - (panel["x"] + panel["width"] / 2)
-                )
-                < 1
-            )
-            expect(
-                page.get_by_text("Discord handles authentication.", exact=False)
-            ).to_have_count(1 if mode == "discord" else 0)
-            assert page.evaluate(
-                "document.documentElement.scrollWidth <= window.innerWidth"
-            )
-            assert not any("socket.io" in url or "_nicegui" in url for url in requests)
-            _save_screenshot(page, tmp_path, f"signin-{mode}-{width}.png")
-            if mode == "unavailable":
-                expect(page.get_by_label("Remember me", exact=True)).to_have_count(0)
-                expect(page.get_by_text("Callback URL", exact=True)).to_be_visible()
+            if width < 768:
+                build.focus()
             else:
-                remember = page.get_by_label("Remember me", exact=True)
-                expect(remember).not_to_be_checked()
-                remember.focus()
-                page.keyboard.press("Space")
-                expect(remember).to_be_checked()
-                if mode == "development":
-                    api_toggle = page.get_by_label(
-                        "Show API pill on app lists", exact=True
-                    )
-                    expect(api_toggle).to_be_checked()
-                    api_toggle.uncheck()
-                    page.get_by_role("button", name="Sign in Sudo", exact=True).click()
-                    page.wait_for_url(f"{base_url}/?tab=apps")
-                    cookie = next(
-                        cookie
-                        for cookie in context.cookies()
-                        if cookie.get("name") == _SESSION_COOKIE_NAME
-                    )
-                    assert cookie.get("httpOnly") and cookie.get("sameSite") == "Lax"
-                    assert cookie.get("expires", 0) > time.time() + 29 * 24 * 60 * 60
-                    page.goto(f"{base_url}/auth/signin?next_path=%2F%3Freturned%3D1")
-                    page.wait_for_url(f"{base_url}/?returned=1")
-                else:
-                    page.route(
-                        "**/auth/login?*",
-                        lambda route: route.fulfill(
-                            content_type="text/html", body="Signed in"
-                        ),
-                    )
-                    page.get_by_role(
-                        "button", name="Sign in with Discord", exact=True
-                    ).focus()
-                    page.keyboard.press("Enter")
-                    page.wait_for_url("**/auth/login?*")
-                    query = parse_qs(urlsplit(page.url).query)
-                    assert query == {"next_path": [destination], "remember": ["true"]}
-            assert not errors
-        finally:
-            browser.close()
+                build.hover()
+            details = footer.get_by_role("tooltip")
+            expect(details).to_be_visible()
+            expect(details).to_contain_text(revision)
+            expect(details).to_contain_text("v2026.07.31.1")
+            expect(details.locator("time")).to_have_attribute(
+                "datetime", "2026-07-31T04:30:00Z"
+            )
+            expect(details).to_be_in_viewport(ratio=1)
+            assert details.evaluate("hint => hint.scrollWidth <= hint.clientWidth")
+            _save_screenshot(page, tmp_path, f"signin-build-{width}.png")
+            page.keyboard.press("Escape")
+            expect(details).to_be_hidden()
+        if mode == "unavailable":
+            expect(page.get_by_label("Remember me", exact=True)).to_have_count(0)
+            expect(page.get_by_text("Callback URL", exact=True)).to_be_visible()
+        else:
+            expect(
+                page.get_by_text("Manage game servers and use dashboard tools")
+            ).to_be_visible()
+            remember = page.get_by_label("Remember me", exact=True)
+            expect(remember).not_to_be_checked()
+            expect(remember).to_have_accessible_description(
+                "Stay signed in for 30 days. Use only on a private device"
+            )
+            assert_connected(
+                remember, page.locator(".signin-panel button.primary"), divider=1
+            )
+            if width < 768:
+                remember.tap()
+            else:
+                remember.click()
+            expect(remember).to_be_checked()
+            remember.press("Enter")
+            expect(remember).to_be_checked()
+            page.keyboard.press("Space")
+            expect(remember).not_to_be_checked()
+            page.keyboard.press("Space")
+            expect(remember).to_be_checked()
+            if mode == "development":
+                trigger = page.get_by_role("button", name="Sign in as…", exact=True)
+                picker = page.get_by_role("group", name="Permission level")
+                expect(picker).to_be_hidden()
+                trigger.click()
+                expect(picker).to_be_visible()
+                api_toggle = page.get_by_label("Show API pill on app lists", exact=True)
+                expect(api_toggle).to_be_checked()
+                api_toggle.uncheck()
+                api_toggle.press("Enter")
+                expect(picker).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(picker).to_be_hidden()
+                expect(trigger).to_be_focused()
+                page.keyboard.press("Enter")
+                expect(api_toggle).not_to_be_checked()
+                _save_screenshot(page, tmp_path, f"signin-picker-{width}.png")
+                page.get_by_role("button", name="Sign in Sudo", exact=True).click()
+                page.wait_for_url(f"{base_url}/?tab=apps")
+                cookie = next(
+                    cookie
+                    for cookie in page.context.cookies()
+                    if cookie.get("name") == _SESSION_COOKIE_NAME
+                )
+                assert cookie.get("httpOnly") and cookie.get("sameSite") == "Lax"
+                assert cookie.get("expires", 0) > time.time() + 29 * 24 * 60 * 60
+                page.goto(f"{base_url}/auth/signin?next_path=%2F%3Freturned%3D1")
+                page.wait_for_url(f"{base_url}/?returned=1")
+            else:
+                page.route(
+                    "**/auth/login?*",
+                    lambda route: route.fulfill(
+                        content_type="text/html", body="Signed in"
+                    ),
+                )
+                submit = page.get_by_role(
+                    "button", name="Sign in with Discord", exact=True
+                )
+                logo = submit.locator("svg")
+                expect(logo).to_be_visible()
+                expect(logo).to_have_attribute("aria-hidden", "true")
+                expect(logo).to_have_css(
+                    "fill", submit.evaluate("button => getComputedStyle(button).color")
+                )
+                expect(
+                    page.locator('[name="level"], [name="show_api_actions"]')
+                ).to_have_count(0)
+                submit.hover()
+                expect(page.get_by_role("tooltip")).to_contain_text(
+                    "never your password"
+                )
+                submit.focus()
+                page.keyboard.press("Enter")
+                page.wait_for_url("**/auth/login?*")
+                query = parse_qs(urlsplit(page.url).query)
+                assert query == {"next_path": [destination], "remember": ["true"]}
+        assert not errors
+
+
+@pytest.mark.parametrize("development", [False, True], ids=["discord", "development"])
+@pytest.mark.parametrize("touch", [False, True], ids=["mouse", "touch"])
+def test_remember_latch_drag(
+    browser_server: BrowserFixture,
+    browser: Browser,
+    development: bool,
+    touch: bool,
+) -> None:
+    from playwright.sync_api import expect
+
+    base_url, service = browser_server
+    service._auth._config = replace(service._auth._config, bypass_enabled=development)
+    with browser.new_page(
+        viewport={"width": 320 if touch else 768, "height": 380},
+        has_touch=touch,
+        reduced_motion="reduce",
+    ) as page:
+        page.goto(base_url + "/auth/signin")
+        remember = page.get_by_role("checkbox", name="Remember me")
+        grip = page.locator(".latch .grip")
+        label = page.locator(".latch-label")
+        track, start = remember.bounding_box(), grip.bounding_box()
+        assert track and start
+        assert start["x"] == track["x"] and start["height"] == track["height"]
+        assert label.evaluate("el => el.scrollWidth <= el.clientWidth")
+        travel = track["width"] - start["width"]
+        x = start["x"] + start["width"] / 2
+        y = start["y"] + start["height"] / 2
+        session = page.context.new_cdp_session(page) if touch else None
+
+        def drag(origin: float, distance: float) -> None:
+            if session:
+                swipe(session, x=origin, y=y, dx=distance, dy=0)
+            else:
+                page.mouse.move(origin, y)
+                page.mouse.down()
+                page.mouse.move(origin + distance, y, steps=5)
+                page.mouse.up()
+
+        drag(x, travel / 3)
+        expect(remember).not_to_be_checked()
+        drag(x, track["width"])
+        expect(remember).to_be_checked()
+        end = grip.bounding_box()
+        assert end and end["x"] == pytest.approx(start["x"] + travel, abs=0.5)
+        assert (
+            label.evaluate("el => el.getBoundingClientRect().right") <= end["x"] + 0.5
+        )
+        assert (
+            remember.evaluate("input => new FormData(input.form).get(input.name)")
+            == "true"
+        )
+        drag(x + travel, -travel)
+        expect(remember).not_to_be_checked()
+        assert grip.bounding_box() == start
+        assert remember.evaluate("input => !new FormData(input.form).has(input.name)")
+        if session:
+            swipe(session, x=x, y=y, dx=4, dy=-80)
+            page.wait_for_function("scrollY > 0")
+            expect(remember).not_to_be_checked()
+        expect(page.get_by_role("group", name="Permission level")).to_be_hidden()
+        expect(page).to_have_url(base_url + "/auth/signin")
+
+
+def test_latch_distinguishes_touch_help_from_drag(
+    browser_server: BrowserFixture, browser: Browser
+) -> None:
+    from playwright.sync_api import expect
+
+    base_url, _ = browser_server
+    with browser.new_page(
+        has_touch=True, viewport={"width": 320, "height": 568}
+    ) as page:
+        page.clock.install()
+        page.goto(base_url + "/auth/signin")
+        remember = page.get_by_role("checkbox", name="Remember me")
+        hint = page.get_by_role("tooltip")
+        grip = page.locator(".latch .grip").bounding_box()
+        track = remember.bounding_box()
+        assert grip and track
+        touch = page.context.new_cdp_session(page)
+        x = grip["x"] + grip["width"] / 2
+        y = grip["y"] + grip["height"] / 2
+        travel = track["width"] - grip["width"]
+
+        with touch_at(touch, x, y):
+            page.clock.fast_forward(500)
+        expect(hint).to_contain_text("30 days")
+        expect(remember).not_to_be_checked()
+        page.keyboard.press("Escape")
+
+        with touch_at(touch, x, y) as move:
+            move(travel / 3, 0)
+            page.clock.fast_forward(500)
+            expect(hint).to_be_hidden()
+            move(travel, 0)
+        expect(remember).to_be_checked()
+        expect(hint).to_be_hidden()
+
+        with touch_at(touch, x + travel, y) as move:
+            page.clock.fast_forward(500)
+            expect(hint).to_be_visible()
+            move(-travel, 0)
+        expect(remember).not_to_be_checked()
+        expect(hint).to_be_hidden()
+
+
+def test_permission_picker_with_large_text_and_partial_scroll(
+    browser_server: BrowserFixture,
+    page: Page,
+) -> None:
+    from playwright.sync_api import expect
+
+    base_url, service = browser_server
+    service._auth._config = replace(service._auth._config, bypass_enabled=True)
+    page.set_viewport_size({"width": 320, "height": 480})
+    page.goto(base_url + "/auth/signin")
+    page.evaluate("document.documentElement.style.fontSize = '200%'")
+    trigger = page.get_by_role("button", name="Sign in as…")
+    remember = page.get_by_role("checkbox", name="Remember me")
+    assert_connected(remember, trigger, stacked=True, divider=1)
+    trigger.evaluate("button => scrollBy(0, button.getBoundingClientRect().top + 8)")
+    bounds = trigger.bounding_box()
+    assert bounds and bounds["y"] < 0
+    page.mouse.click(
+        bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+    )
+    picker = page.get_by_role("group", name="Permission level")
+    expect(picker).to_be_in_viewport(ratio=1)
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+    levels = picker.get_by_role("button")
+    assert levels.evaluate_all("""levels => levels.every(button =>
+        button.scrollWidth <= button.clientWidth &&
+        button.offsetHeight < 2 * parseFloat(getComputedStyle(button).lineHeight))""")
+    expect(page.locator("html")).to_have_js_property("scrollWidth", 320)
+
+
+def test_signin_cat_and_keyboard_navigation(
+    browser_server: BrowserFixture, browser: Browser
+) -> None:
+    from playwright.sync_api import expect
+
+    base_url, service = browser_server
+    service._auth._config = replace(service._auth._config, bypass_enabled=True)
+    with browser.new_page(
+        viewport={"width": 320, "height": 568}, has_touch=True, reduced_motion="reduce"
+    ) as page:
+        page.goto(base_url + "/auth/signin")
+        trigger = page.get_by_role("button", name="Sign in as…")
+        expect(trigger).to_be_visible()
+        bounds = trigger.bounding_box()
+        page.get_by_role("button", name="Pat the cat").tap()
+        expect(page.locator('[data-part="heart"]')).to_be_visible()
+        star = page.get_by_role("button", name="Nudge the star")
+        star.focus()
+        page.keyboard.press("Enter")
+        expect(page.locator('[data-part="star"]')).to_have_count(0)
+        assert trigger.bounding_box() == bounds
+
+        page.keyboard.press("Tab")
+        remember = page.get_by_role("checkbox", name="Remember me")
+        expect(remember).to_be_focused()
+        expect(remember).not_to_be_checked()
+        hint = page.get_by_role("tooltip")
+        expect(hint).to_contain_text("30 days")
+        page.keyboard.press("Tab")
+        expect(trigger).to_be_focused()
+        expect(hint).to_be_hidden(timeout=1000)
+        page.keyboard.press("Enter")
+        page.keyboard.press("Tab")
+        expect(page.get_by_role("button", name="Sign in Guest")).to_be_focused()
+        page.get_by_role("heading", level=1).tap()
+        expect(page.get_by_role("group", name="Permission level")).to_be_hidden()
 
 
 @pytest.mark.parametrize(
@@ -247,6 +500,7 @@ def test_layout_and_native_signin(
 )
 def test_node_badges_reflect_connection_health(
     browser_server: BrowserFixture,
+    browser: Browser,
     availability: RemoteNodeAvailability,
     latency_ms: int | None,
     label: str,
@@ -255,7 +509,7 @@ def test_node_badges_reflect_connection_health(
     ],
     tmp_path: Path,
 ) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     base_url, service = browser_server
 
@@ -269,61 +523,55 @@ def test_node_badges_reflect_connection_health(
             "portal_node_latencies_async",
             return_value={"yuki": latency_ms, "erin": latency_ms},
         ),
-        sync_playwright() as playwright,
+        browser.new_page(viewport={"width": 390, "height": 1000}) as page,
     ):
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        page.goto(f"{base_url}/auth/signin")
+        badge = page.get_by_role("button", name="Yuki", exact=True)
+        expect(badge).to_be_visible()
+        expect(badge).to_have_accessible_description(label)
+        expect(badge.locator(".badge-label")).to_have_text("Yuki")
+        expect(badge.locator("svg")).to_have_count(1)
+        expect(badge.locator("img")).to_have_js_property("complete", True)
+        assert badge.evaluate(
+            """(element, token) => {
+            const probe = document.createElement('span');
+            probe.style.color = `var(${token})`;
+            element.append(probe);
+            const expected = getComputedStyle(probe).color;
+            probe.style.color = 'var(--mod-border)';
+            const neutral = getComputedStyle(probe).color;
+            probe.remove();
+            const style = getComputedStyle(element);
+            return style.borderTopColor === expected &&
+                [style.borderLeftColor, style.borderRightColor, style.borderBottomColor]
+                    .every(colour => colour === neutral);
+            }""",
+            border_token,
         )
-        try:
-            page = browser.new_page(viewport={"width": 390, "height": 1000})
-            page.goto(f"{base_url}/auth/signin")
-            badge = page.get_by_role("button", name="Yuki", exact=True)
-            expect(badge).to_be_visible()
-            expect(badge).to_have_accessible_description(label)
-            expect(badge.locator(".badge-label")).to_have_text("Yuki")
-            expect(badge.locator("svg")).to_have_count(1)
-            expect(badge.locator("img")).to_have_js_property("complete", True)
-            assert badge.evaluate(
-                """(element, token) => {
-                const probe = document.createElement('span');
-                probe.style.color = `var(${token})`;
-                element.append(probe);
-                const expected = getComputedStyle(probe).color;
-                probe.style.color = 'var(--mod-border)';
-                const neutral = getComputedStyle(probe).color;
-                probe.remove();
-                const style = getComputedStyle(element);
-                return style.borderTopColor === expected &&
-                    [style.borderLeftColor, style.borderRightColor, style.borderBottomColor]
-                        .every(colour => colour === neutral);
-                }""",
-                border_token,
-            )
-            _save_screenshot(
-                page, tmp_path, f"signin-node-{availability.value}-{latency_ms}.png"
-            )
-            tooltip = badge.locator("..").get_by_role("tooltip")
-            badge.hover()
-            expect(tooltip).to_be_visible()
-            expect(tooltip).to_have_text(label)
-            page.keyboard.press("Escape")
-            expect(tooltip).to_be_hidden()
-            badge.focus()
-            expect(tooltip).to_be_visible()
-            page.keyboard.press("Escape")
-            expect(tooltip).to_be_hidden()
-            badge.click()
-            expect(tooltip).to_be_visible()
-            page.get_by_role("heading", level=1).click()
-            expect(tooltip).to_be_hidden()
-        finally:
-            browser.close()
+        _save_screenshot(
+            page, tmp_path, f"signin-node-{availability.value}-{latency_ms}.png"
+        )
+        tooltip = badge.locator("..").get_by_role("tooltip")
+        badge.hover()
+        expect(tooltip).to_be_visible()
+        expect(tooltip).to_have_text(label)
+        page.keyboard.press("Escape")
+        expect(tooltip).to_be_hidden()
+        badge.focus()
+        expect(tooltip).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(tooltip).to_be_hidden()
+        badge.click()
+        expect(tooltip).to_be_visible()
+        page.get_by_role("heading", level=1).click()
+        expect(tooltip).to_be_hidden()
 
 
 def test_node_status_changes_keep_badge_dimensions(
     browser_server: BrowserFixture,
+    browser: Browser,
 ) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     base_url, service = browser_server
     node = SignInNode(
@@ -332,41 +580,35 @@ def test_node_status_changes_keep_badge_dimensions(
         state="alive",
         avatar_uri=service._node_bot_avatar_uri(node_name="yuki"),
     )
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": 320, "height": 1000}) as page:
+        page.clock.install()
+        page.route(
+            "**/api/signin/nodes",
+            lambda route: route.fulfill(json=[node.model_dump(mode="json")]),
         )
-        try:
-            page = browser.new_page(viewport={"width": 320, "height": 1000})
-            page.clock.install()
-            page.route(
-                "**/api/signin/nodes",
-                lambda route: route.fulfill(json=[node.model_dump(mode="json")]),
-            )
-            page.goto(f"{base_url}/auth/signin")
-            badge = page.get_by_role("button", name="Yuki", exact=True)
-            expect(badge).to_have_accessible_description("Alive")
-            initial_bounds = badge.bounding_box()
-            assert initial_bounds is not None
-            for state, label in (
-                ("down", "Down"),
-                ("checking", "Checking…"),
-                ("degraded", "High latency"),
-                ("alive", "Alive"),
-            ):
-                node = node.model_copy(update={"state": state})
-                page.clock.fast_forward(15_000)
-                expect(badge).to_have_accessible_description(label)
-                assert badge.bounding_box() == initial_bounds
-        finally:
-            browser.close()
+        page.goto(f"{base_url}/auth/signin")
+        badge = page.get_by_role("button", name="Yuki", exact=True)
+        expect(badge).to_have_accessible_description("Alive")
+        initial_bounds = badge.bounding_box()
+        assert initial_bounds is not None
+        for state, label in (
+            ("down", "Down"),
+            ("checking", "Checking…"),
+            ("degraded", "High latency"),
+            ("alive", "Alive"),
+        ):
+            node = node.model_copy(update={"state": state})
+            page.clock.fast_forward(15_000)
+            expect(badge).to_have_accessible_description(label)
+            assert badge.bounding_box() == initial_bounds
 
 
 def test_long_administrator_name_keeps_avatar_square(
     browser_server: BrowserFixture,
+    browser: Browser,
     tmp_path: Path,
 ) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     base_url, service = browser_server
     configuration = service.sign_in_configuration("/").model_copy(
@@ -384,111 +626,92 @@ def test_long_administrator_name_keeps_avatar_square(
             ),
         }
     )
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": 320, "height": 1000}) as page:
+        page.route(
+            "**/api/signin/config?*",
+            lambda route: route.fulfill(json=configuration.model_dump(mode="json")),
         )
-        try:
-            page = browser.new_page(viewport={"width": 320, "height": 1000})
-            page.route(
-                "**/api/signin/config?*",
-                lambda route: route.fulfill(json=configuration.model_dump(mode="json")),
-            )
-            page.goto(f"{base_url}/auth/signin")
-            avatar = page.get_by_role(
-                "region", name="Need access?", exact=True
-            ).locator("img")
-            expect(avatar).to_be_visible()
-            bounds = avatar.bounding_box()
-            assert bounds is not None and bounds["width"] == bounds["height"]
-            assert page.evaluate(
-                "document.documentElement.scrollWidth <= window.innerWidth"
-            )
-            _save_screenshot(page, tmp_path, "signin-long-administrator-320.png")
-        finally:
-            browser.close()
+        page.goto(f"{base_url}/auth/signin")
+        avatar = page.get_by_role("region", name="Need access?", exact=True).locator(
+            "img"
+        )
+        expect(avatar).to_be_visible()
+        bounds = avatar.bounding_box()
+        assert bounds is not None and bounds["width"] == bounds["height"]
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        _save_screenshot(page, tmp_path, "signin-long-administrator-320.png")
 
 
-def test_header_remains_on_about_page(browser_server: BrowserFixture) -> None:
-    from playwright.sync_api import expect, sync_playwright
+def test_header_remains_on_about_page(
+    browser_server: BrowserFixture, page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect
 
     base_url, _ = browser_server
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
-        try:
-            page = browser.new_page()
-            page.goto(f"{base_url}/auth/about")
-            expect(page.locator(".site-header")).to_be_visible()
-            expect(page.get_by_role("link", name="Yukibot", exact=True)).to_be_visible()
-        finally:
-            browser.close()
+    revision = "abcdef1234567890"
+    monkeypatch.setattr(config, "MOD_WEB_BUILD_SHA", revision)
+    page.goto(f"{base_url}/auth/about")
+    expect(page.locator(".site-header")).to_be_visible()
+    expect(page.get_by_role("link", name="Yukibot", exact=True)).to_be_visible()
+    build = page.get_by_role("button", name=f"Build {revision[:7]}")
+    build.click()
+    expect(page.get_by_role("tooltip")).to_have_text(revision)
 
 
-def test_slow_node_status_does_not_block_signin(browser_server: BrowserFixture) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_slow_node_status_does_not_block_signin(
+    browser_server: BrowserFixture, page: Page
+) -> None:
+    from playwright.sync_api import Route, expect
 
     base_url, _ = browser_server
     deferred: list[Route] = []
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
-        try:
-            page = browser.new_page()
-            page.route("**/api/signin/nodes", lambda route: deferred.append(route))
-            page.goto(f"{base_url}/auth/signin")
-            expect(
-                page.get_by_role("button", name="Sign in with Discord", exact=True)
-            ).to_be_enabled()
-            expect(
-                page.get_by_text("Checking node status…", exact=True)
-            ).to_be_visible()
-            assert deferred
-            deferred.pop().fulfill(status=503, json={"detail": "Unavailable"})
-            expect(
-                page.get_by_text("Node status unavailable", exact=True)
-            ).to_be_visible()
-            expect(
-                page.get_by_role("button", name="Sign in with Discord", exact=True)
-            ).to_be_enabled()
-        finally:
-            browser.close()
+    page.clock.install()
+    page.route("**/api/signin/nodes", lambda route: deferred.append(route), times=1)
+    page.goto(f"{base_url}/auth/signin")
+    expect(
+        page.get_by_role("button", name="Sign in with Discord", exact=True)
+    ).to_be_enabled()
+    expect(page.get_by_text("Checking node status…", exact=True)).to_be_visible()
+    assert deferred
+    deferred.pop().fulfill(status=503, json={"detail": "Unavailable"})
+    unavailable = page.get_by_text("Node status unavailable", exact=True)
+    expect(unavailable).to_be_visible()
+    expect(
+        page.get_by_role("button", name="Sign in with Discord", exact=True)
+    ).to_be_enabled()
+    page.clock.fast_forward(15_000)
+    expect(unavailable).to_be_visible()
+    with page.expect_response("**/api/signin/nodes", timeout=5_000):
+        page.clock.fast_forward(15_000)
+    expect(page.get_by_role("button", name="Yuki", exact=True)).to_be_visible()
 
 
 def test_empty_node_list_does_not_remain_loading(
     browser_server: BrowserFixture,
+    page: Page,
 ) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     base_url, service = browser_server
     portal = next(node for node in service._node_links() if node.is_current)
-    with (
-        patch.object(service, "_node_links", return_value=(portal,)),
-        sync_playwright() as playwright,
-    ):
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with patch.object(service, "_node_links", return_value=(portal,)):
+        with page.expect_response("**/api/signin/nodes"):
+            page.goto(f"{base_url}/auth/signin")
+        expect(page.get_by_role("group", name="Node status", exact=True)).to_have_count(
+            0
         )
-        try:
-            page = browser.new_page()
-            with page.expect_response("**/api/signin/nodes"):
-                page.goto(f"{base_url}/auth/signin")
-            expect(
-                page.get_by_role("group", name="Node status", exact=True)
-            ).to_have_count(0)
-            expect(
-                page.get_by_role("button", name="Sign in with Discord", exact=True)
-            ).to_be_enabled()
-        finally:
-            browser.close()
+        expect(
+            page.get_by_role("button", name="Sign in with Discord", exact=True)
+        ).to_be_enabled()
 
 
 def test_configuration_retry_and_error_text_are_safe(
     browser_server: BrowserFixture,
+    page: Page,
 ) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import Route, expect
 
     base_url, _ = browser_server
     attempts = 0
@@ -501,46 +724,40 @@ def test_configuration_retry_and_error_text_are_safe(
         else:
             route.continue_()
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
-        try:
-            page = browser.new_page()
-            page.route("**/api/signin/config?*", configuration)
-            detail = '<img src=x onerror="window.compromised=true">'
-            page.goto(f"{base_url}/auth/error?{urlencode({'detail': detail})}")
-            expect(
-                page.get_by_role('region', name='Notifications', exact=True).get_by_role('article').filter(
-                    has_text="Unable to load sign-in options"
-                )
-            ).to_be_visible()
-            page.get_by_role("button", name="Retry", exact=True).click()
-            expect(
-                page.get_by_role("button", name="Sign in with Discord", exact=True)
-            ).to_be_visible()
-            assert attempts == 2
-            expect(
-                page.get_by_role('article', name='Discord sign-in failed', exact=True)
-            ).to_contain_text(detail)
-            alert = page.get_by_role('article', name='Discord sign-in failed', exact=True)
-            assert alert.locator(".message").evaluate(
-                "element => getComputedStyle(element).color === "
-                "getComputedStyle(document.querySelector('.signin-heading p')).color"
-            )
-            assert page.locator("img[src=x]").count() == 0
-            assert page.evaluate("window.compromised === undefined")
-            page.get_by_role("link", name="Retry", exact=True).click()
-            page.wait_for_url(f"{base_url}/auth/signin?next_path=%2F")
-            expect(
-                page.get_by_role("heading", name="Discord sign-in failed", exact=True)
-            ).to_have_count(0)
-        finally:
-            browser.close()
+    page.route("**/api/signin/config?*", configuration)
+    detail = '<img src=x onerror="window.compromised=true">'
+    page.goto(f"{base_url}/auth/error?{urlencode({'detail': detail})}")
+    expect(
+        page.get_by_role("region", name="Notifications", exact=True)
+        .get_by_role("article")
+        .filter(has_text="Unable to load sign-in options")
+    ).to_be_visible()
+    page.get_by_role("button", name="Retry", exact=True).click()
+    expect(
+        page.get_by_role("button", name="Sign in with Discord", exact=True)
+    ).to_be_visible()
+    assert attempts == 2
+    expect(
+        page.get_by_role("article", name="Discord sign-in failed", exact=True)
+    ).to_contain_text(detail)
+    alert = page.get_by_role("article", name="Discord sign-in failed", exact=True)
+    assert alert.locator(".message").evaluate(
+        "element => getComputedStyle(element).color === "
+        "getComputedStyle(document.querySelector('.signin-heading p')).color"
+    )
+    assert page.locator("img[src=x]").count() == 0
+    assert page.evaluate("window.compromised === undefined")
+    page.get_by_role("link", name="Retry", exact=True).click()
+    page.wait_for_url(f"{base_url}/auth/signin?next_path=%2F")
+    expect(
+        page.get_by_role("heading", name="Discord sign-in failed", exact=True)
+    ).to_have_count(0)
 
 
-def test_node_polling_pauses_in_hidden_tabs(browser_server: BrowserFixture) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_node_polling_and_cat_redraws_pause_in_hidden_tabs(
+    browser_server: BrowserFixture, page: Page
+) -> None:
+    from playwright.sync_api import Route, expect
 
     base_url, service = browser_server
     requests = 0
@@ -559,73 +776,61 @@ def test_node_polling_pauses_in_hidden_tabs(browser_server: BrowserFixture) -> N
             ]
         )
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
-        try:
-            page = browser.new_page()
-            page.clock.install()
-            page.route("**/api/signin/nodes", nodes)
-            page.goto(f"{base_url}/auth/signin")
-            expect(
-                page.get_by_role("button", name="Yuki 1", exact=True)
-            ).to_be_visible()
-            page.evaluate(
-                "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
-            )
-            page.clock.fast_forward(45_000)
-            assert requests == 1
-            page.evaluate(
-                "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
-            )
-            expect(
-                page.get_by_role("button", name="Yuki 2", exact=True)
-            ).to_be_visible()
-        finally:
-            browser.close()
+    page.clock.install()
+    page.route("**/api/signin/nodes", nodes)
+    page.goto(f"{base_url}/auth/signin")
+    expect(page.get_by_role("button", name="Yuki 1", exact=True)).to_be_visible()
+    drawing = page.locator(".yb-drawing > svg").element_handle()
+    page.evaluate(
+        "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
+    )
+    page.clock.fast_forward(45_000)
+    assert requests == 1
+    assert drawing.evaluate("svg => svg.isConnected")
+    page.evaluate(
+        "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
+    )
+    expect(page.get_by_role("button", name="Yuki 2", exact=True)).to_be_visible()
 
 
 def test_error_retry_keeps_destination_before_configuration_loads(
     browser_server: BrowserFixture,
+    page: Page,
 ) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import Route, expect
 
     base_url, _ = browser_server
     deferred: list[Route] = []
     destination = "/mod-web/nodes/erin/mods/ul?tab=mods"
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
-        try:
-            page = browser.new_page()
-            page.route("**/api/signin/config?*", lambda route: deferred.append(route))
-            page.goto(
-                f"{base_url}/auth/error?{urlencode({'next_path': destination, 'remember': 'true'})}"
-            )
-            expected = f"/auth/signin?{urlencode({'next_path': destination, 'remember': 'true'})}"
-            expect(
-                page.get_by_role("link", name="Retry", exact=True)
-            ).to_have_attribute("href", expected)
-            assert deferred
-            deferred.pop().continue_()
-            expect(page.get_by_label("Remember me", exact=True)).to_be_checked()
-            page.get_by_label("Remember me", exact=True).uncheck()
-            expect(page.get_by_role("link", name="Retry", exact=True)).to_have_attribute(
-                "href", f"/auth/signin?{urlencode({'next_path': destination})}"
-            )
-            page.get_by_role("button", name="Dismiss notification", exact=True).click()
-            page.get_by_label("Remember me", exact=True).check()
-            expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_have_count(0)
-        finally:
-            browser.close()
+    page.route("**/api/signin/config?*", lambda route: deferred.append(route))
+    page.goto(
+        f"{base_url}/auth/error?{urlencode({'next_path': destination, 'remember': 'true'})}"
+    )
+    expected = (
+        f"/auth/signin?{urlencode({'next_path': destination, 'remember': 'true'})}"
+    )
+    expect(page.get_by_role("link", name="Retry", exact=True)).to_have_attribute(
+        "href", expected
+    )
+    assert deferred
+    deferred.pop().continue_()
+    expect(page.get_by_label("Remember me", exact=True)).to_be_checked()
+    page.get_by_label("Remember me", exact=True).uncheck()
+    expect(page.get_by_role("link", name="Retry", exact=True)).to_have_attribute(
+        "href", f"/auth/signin?{urlencode({'next_path': destination})}"
+    )
+    page.get_by_role("button", name="Dismiss notification", exact=True).click()
+    page.get_by_label("Remember me", exact=True).check()
+    expect(
+        page.get_by_role("region", name="Notifications").get_by_role("article")
+    ).to_have_count(0)
 
 
 def test_hiding_the_page_cancels_an_inflight_status_request(
     browser_server: BrowserFixture,
+    page: Page,
 ) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import Route, expect
 
     base_url, service = browser_server
     deferred: list[Route] = []
@@ -648,55 +853,41 @@ def test_hiding_the_page_cancels_an_inflight_status_request(
                 ]
             )
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/api/signin/nodes", nodes)
+    page.goto(f"{base_url}/auth/signin")
+    expect(
+        page.get_by_role("button", name="Sign in with Discord", exact=True)
+    ).to_be_enabled()
+    assert deferred
+    with page.expect_event(
+        "requestfailed",
+        predicate=lambda request: request.url.endswith("/api/signin/nodes"),
+    ):
+        page.evaluate(
+            "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
         )
-        try:
-            page = browser.new_page()
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/api/signin/nodes", nodes)
-            page.goto(f"{base_url}/auth/signin")
-            expect(
-                page.get_by_role("button", name="Sign in with Discord", exact=True)
-            ).to_be_enabled()
-            assert deferred
-            with page.expect_event(
-                "requestfailed",
-                predicate=lambda request: request.url.endswith("/api/signin/nodes"),
-            ):
-                page.evaluate(
-                    "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
-                )
-            expect(
-                page.get_by_text("Node status unavailable", exact=True)
-            ).to_have_count(0)
-            page.evaluate(
-                "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
-            )
-            expect(
-                page.get_by_role("button", name="Resumed Yuki", exact=True)
-            ).to_be_visible()
-            assert requests == 2 and not errors
-        finally:
-            browser.close()
+    expect(page.get_by_text("Node status unavailable", exact=True)).to_have_count(0)
+    page.evaluate(
+        "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
+    )
+    expect(page.get_by_role("button", name="Resumed Yuki", exact=True)).to_be_visible()
+    assert requests == 2 and not errors
 
 
-def test_root_signin_returns_to_private_chat_preview(browser_server: BrowserFixture) -> None:
-    from playwright.sync_api import expect, sync_playwright
+def test_root_signin_returns_to_private_chat_preview(
+    browser_server: BrowserFixture, page: Page
+) -> None:
+    from playwright.sync_api import expect
 
     base_url, service = browser_server
     service._auth._config = replace(service._auth._config, bypass_enabled=True)
     destination = "/mod-web/dev/chat"
-    with (
-        patch.object(config, "INDEV", True),
-        sync_playwright() as playwright,
-        playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")) as browser,
-    ):
-        page = browser.new_page()
+    with patch.object(config, "INDEV", True):
         page.set_default_timeout(5000)
         page.goto(base_url + destination)
+        page.get_by_role("button", name="Sign in as…", exact=True).click()
         sign_in = page.get_by_role("button", name="Sign in Root", exact=True)
         expect(sign_in).to_be_visible()
         assert parse_qs(urlsplit(page.url).query)["next_path"] == [destination]
@@ -705,4 +896,6 @@ def test_root_signin_returns_to_private_chat_preview(browser_server: BrowserFixt
         expect(page).to_have_url(base_url + destination)
         expect(page.locator(".chat-message")).to_have_count(1)
         page.get_by_role("link", name="Dev Previews").click()
-        expect(page.get_by_role("link", name="Chat preview")).to_have_attribute("href", destination)
+        expect(page.get_by_role("link", name="Chat preview")).to_have_attribute(
+            "href", destination
+        )

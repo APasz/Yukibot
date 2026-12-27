@@ -12,7 +12,7 @@ _INDEV_DEPLOYMENT = BrowserDeployment(
 )
 
 
-def browser_deployment() -> BrowserDeployment | None:
+def browser_deployment(*, include_preview: bool = True) -> BrowserDeployment | None:
     metadata = config.MOD_WEB_DEPLOYMENT_METADATA
     if metadata is not None:
         return BrowserDeployment(
@@ -22,4 +22,4 @@ def browser_deployment() -> BrowserDeployment | None:
         )
     if config.MOD_WEB_BUILD_SHA is not None:
         return BrowserDeployment(revision=config.MOD_WEB_BUILD_SHA)
-    return _INDEV_DEPLOYMENT if config.INDEV else None
+    return _INDEV_DEPLOYMENT if include_preview and config.INDEV else None
