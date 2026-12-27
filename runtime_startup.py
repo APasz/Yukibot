@@ -303,6 +303,9 @@ def _initialise_process() -> None:
                 ],
             },
             "loggers": {
+                # Request URLs and wire traces can contain credentials and signed download links.
+                "httpx2": {"level": "WARNING"},
+                "httpcore2": {"level": "WARNING"},
                 "system": {
                     "level": root_lvl,
                     "handlers": ["file", "system_json_file"],

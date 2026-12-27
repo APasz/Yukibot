@@ -20,8 +20,8 @@ dependencies = [
     "hikari-ui",
     "hikari-wave>=0.7.0a1",
     "hikari[speedups]~=2.5.0",
-    "httpx",
-    "modmux",
+    "httpx2",
+    "modmux>=0.8.0",
     "pathvalidate",
     "piper-tts",
     "psutil",
@@ -49,7 +49,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "basedpyright",
-    "httpx2",
     "nicegui>=3.12.0",
     "playwright",
     "pytest",
@@ -61,9 +60,10 @@ package = false
 default-groups = ["dev"]
 # hikari-wave 0.7.0a1 does not implement Davey 0.2's explicit key transitions.
 constraint-dependencies = ["davey<0.2"]
-# The Satisfactory API client has an obsolete upper bound; its dotenv usage is
-# covered by the dashboard regression suite against the current secure release.
-override-dependencies = ["python-dotenv>=1.2.2"]
+# This SDK release declares an unused dotenv pin. Keep every other package's constraints.
+override-dependencies = [
+    { package = { name = "satisfactory-api-client", version = "0.2.1" }, dependencies = ["python-dotenv"] },
+]
 
 [tool.uv.sources]
 hikari-ui = { path = "../hikari_editor" }

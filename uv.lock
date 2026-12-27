@@ -4,7 +4,7 @@ requires-python = ">=3.14"
 
 [manifest]
 constraints = [{ name = "davey", specifier = "<0.2" }]
-overrides = [{ name = "python-dotenv", specifier = ">=1.2.2" }]
+overrides = [{ package = { name = "satisfactory-api-client", version = "0.2.1" }, dependencies = [{ name = "python-dotenv" }] }]
 
 [[package]]
 name = "aiodns"
@@ -897,29 +897,16 @@ wheels = [
 ]
 
 [[package]]
-name = "httpcore"
-version = "1.0.9"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "certifi" },
-    { name = "h11" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/06/94/82699a10bca87a5556c9c59b5963f2d039dbd239f25bc2a63907a05a14cb/httpcore-1.0.9.tar.gz", hash = "sha256:6e34463af53fd2ab5d807f399a9b45ea31c3dfa2276f15a2c3f00afff6e176e8", size = 85484, upload-time = "2025-04-24T22:06:22.219Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl", hash = "sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55", size = 78784, upload-time = "2025-04-24T22:06:20.566Z" },
-]
-
-[[package]]
 name = "httpcore2"
-version = "2.16.0"
+version = "2.18.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "truststore" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c0/61/afa9d6b7452f9eca73f73d45324eb0bb52f098fd5e6049bf6b8263be9b4e/httpcore2-2.16.0.tar.gz", hash = "sha256:c72cd0413563b17e1cd8354677dff887466f8ec2551679759e93126534428643", size = 69886, upload-time = "2026-10-21T07:09:45.31Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b0/7d/326e14a6cefea596280dabd176cdd5c3dc81eb26e5df68105b74c6015661/httpcore2-2.18.2.tar.gz", hash = "sha256:a794e9d7aecebfa87b67cb0d1b4db07eb307ffb7775c6c95c7f9de2e7b1c791d", size = 72949, upload-time = "2026-12-23T19:01:52.039Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/af/c2/ce417c397afa5181f0e3c6ff01a4d01639414e1adef08730d97571297151/httpcore2-2.16.0-py3-none-any.whl", hash = "sha256:5c4358319f2602d984ad93182c9fee5160f22e9da7babdda870a5e7c4e2dc34f", size = 85070, upload-time = "2026-10-21T07:09:42.802Z" },
+    { url = "https://files.pythonhosted.org/packages/83/18/be7c49a7aa79290e42d8458b6d011d6f10f08f5d2f610fe9a35ed973cf60/httpcore2-2.18.2-py3-none-any.whl", hash = "sha256:cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9", size = 87423, upload-time = "2026-12-23T19:01:49.031Z" },
 ]
 
 [[package]]
@@ -983,23 +970,8 @@ wheels = [
 ]
 
 [[package]]
-name = "httpx"
-version = "0.28.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "anyio" },
-    { name = "certifi" },
-    { name = "httpcore" },
-    { name = "idna" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b1/df/48c586a5fe32a0f01324ee087459e112ebb7224f646c0b5023f5e79e9956/httpx-0.28.1.tar.gz", hash = "sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc", size = 141406, upload-time = "2024-12-06T15:37:23.222Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl", hash = "sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad", size = 73517, upload-time = "2024-12-06T15:37:21.509Z" },
-]
-
-[[package]]
 name = "httpx2"
-version = "2.16.0"
+version = "2.18.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio", marker = "sys_platform != 'emscripten'" },
@@ -1008,9 +980,9 @@ dependencies = [
     { name = "idna" },
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/43/73/5ca2cedf5e4e50423d1c258877865a6b62793633b561c58499f8aeb33b7e/httpx2-2.16.0.tar.gz", hash = "sha256:0d54c98128e8f2ff7fbbde0fca8c359e5f032edeaaaac443cdb7f31f685bcd7f", size = 103116, upload-time = "2026-10-21T07:09:46.348Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/87/14/df83a1a4c537d28c33ad5aaa023e3bfb8d30ba362b11786c13e3424dcf82/httpx2-2.18.2.tar.gz", hash = "sha256:2efbda213d2f2d3dc92516b7269b18f038fde2abdaaec9a57f14fa169fee22db", size = 107336, upload-time = "2026-12-23T19:01:53.317Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/3d/2e4bc4fd1ef9770871669adb348d612a6e4786b303a23f9935b81c48dd60/httpx2-2.16.0-py3-none-any.whl", hash = "sha256:fd2c5d7909e8d86fe92d53020c310ca0e4e431b838c207c5754b9bbf0308d49a", size = 97880, upload-time = "2026-10-21T07:09:44.01Z" },
+    { url = "https://files.pythonhosted.org/packages/89/cf/47238c5b6763fb4467dd13e2b5a2c17b95bf96838280421a8f9818655c9b/httpx2-2.18.2-py3-none-any.whl", hash = "sha256:fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9", size = 100319, upload-time = "2026-12-23T19:01:50.627Z" },
 ]
 
 [[package]]
@@ -1196,16 +1168,16 @@ wheels = [
 
 [[package]]
 name = "modmux"
-version = "0.6.1"
+version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiolimiter" },
-    { name = "httpx" },
+    { name = "httpx2" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1d/94/1f08d3a380573e34c00a72f1f0656d16f57e3dae09d01c8388d171a866c5/modmux-0.6.1.tar.gz", hash = "sha256:b1061d59e76905d5da89385c7949e9d2c6c0202f52b3937edd3f93a3aea6d9b0", size = 36858, upload-time = "2026-05-23T02:55:09.433Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/99/c82feff5c57d831d4a50051e88104f05e131dff2477af1c560333f022354/modmux-0.8.0.tar.gz", hash = "sha256:2e9f023966becbb08ead02214e086b63c0f774225314c08cca02663baebd2ca1", size = 41508, upload-time = "2026-12-27T01:33:48.742Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/25/88/09ceb63da9f966315517aeda17b23d6694743b938e99681bccaf608785ef/modmux-0.6.1-py3-none-any.whl", hash = "sha256:acbcefcad079085126ef740a873dd6ff2c2273c4dbeaa63869d4e468c8d97944", size = 52560, upload-time = "2026-05-23T02:55:08.424Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/93/3b4e896dd1672f50490a854bf9ba455a31bb1bba751b1baa1f2e5db54abc/modmux-0.8.0-py3-none-any.whl", hash = "sha256:3837be55de1d68ddf439c1347f6280afbaa5f1c63621538f02b597da7d37e91f", size = 57717, upload-time = "2026-12-27T01:33:47.839Z" },
 ]
 
 [[package]]
@@ -2580,7 +2552,7 @@ dependencies = [
     { name = "hikari-lightbulb" },
     { name = "hikari-ui" },
     { name = "hikari-wave" },
-    { name = "httpx" },
+    { name = "httpx2" },
     { name = "modmux" },
     { name = "pathvalidate" },
     { name = "piper-tts" },
@@ -2609,7 +2581,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "basedpyright" },
-    { name = "httpx2" },
     { name = "nicegui" },
     { name = "playwright" },
     { name = "pytest" },
@@ -2633,8 +2604,8 @@ requires-dist = [
     { name = "hikari-lightbulb", specifier = "~=3.2.3" },
     { name = "hikari-ui", directory = "../hikari_editor" },
     { name = "hikari-wave", specifier = ">=0.7.0a1" },
-    { name = "httpx" },
-    { name = "modmux" },
+    { name = "httpx2" },
+    { name = "modmux", specifier = ">=0.8.0" },
     { name = "pathvalidate" },
     { name = "piper-tts" },
     { name = "psutil" },
@@ -2662,7 +2633,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "basedpyright" },
-    { name = "httpx2" },
     { name = "nicegui", specifier = ">=3.12.0" },
     { name = "playwright" },
     { name = "pytest" },

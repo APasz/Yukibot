@@ -12,7 +12,7 @@ import sys
 import time
 from typing import cast
 
-import httpx
+import httpx2
 import pytest
 
 
@@ -36,12 +36,12 @@ def names_preview(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         )
         try:
             deadline = time.monotonic() + 30
-            with httpx.Client(timeout=0.5, trust_env=False) as client:
+            with httpx2.Client(timeout=0.5, trust_env=False) as client:
                 while process.poll() is None and time.monotonic() < deadline:
                     try:
                         if client.get(f"{url}/saved").is_success:
                             break
-                    except httpx.TransportError:
+                    except httpx2.TransportError:
                         pass
                     time.sleep(0.05)
                 else:

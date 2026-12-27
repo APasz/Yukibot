@@ -18,7 +18,7 @@ import aiohttp
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
+from httpx2 import ASGITransport, AsyncClient, ConnectError, MockTransport, Request, Response
 from modmux import Muxer
 from modmux.models import ModID, Provider
 from modmux.modmux_errors import NotFound, ProviderError, RateLimited
@@ -80,6 +80,10 @@ class Lab:
         self.downloads: list[str] = []
         self.declare_size = False
         self.bodies_read: list[str] = []
+
+    def start_game(self) -> None:
+        assert isinstance(self.app.check_running, Mock)
+        self.app.check_running.return_value = True
 
     def add(
         self, name: str, version: str = "1.0.0", *dependencies: str, game: str = "2.0", installed: bool = False,
@@ -181,9 +185,15 @@ def lab(tmp_path: Path) -> Generator[Lab]:
         yield lab
 
 
-def test_modmux_lookups_keep_the_portal_timeout() -> None:
+def test_modmux_retries_connection_errors_with_the_portal_timeout() -> None:
+    attempts = 0
+
     def send(request: Request) -> Response:
+        nonlocal attempts
+        attempts += 1
         assert request.extensions["timeout"] == http.timeout.as_dict()
+        if attempts == 1:
+            raise ConnectError("offline", request=request)
         return Response(404)
 
     http = PortalRequests().client(transport=MockTransport(send))
@@ -192,6 +202,20 @@ def test_modmux_lookups_keep_the_portal_timeout() -> None:
         async with http, Muxer(http=http) as muxer:
             with pytest.raises(NotFound):
                 await muxer.get_mod(Provider.WUBE, ModID(provider=Provider.WUBE, id="root"), author_resolution=False)
+
+    with patch("apps.factorio.portal_http._REQUEST_INTERVAL", 0), patch("asyncio.sleep"):
+        asyncio.run(exercise())
+    assert attempts == 2
+
+
+def test_portal_honours_explicitly_disabled_request_timeout() -> None:
+    def send(request: Request) -> Response:
+        assert all(value is None for value in request.extensions["timeout"].values())
+        return Response(200)
+
+    async def exercise() -> None:
+        async with PortalRequests().client(transport=MockTransport(send)) as http:
+            await http.get(HOST, timeout=None)
 
     asyncio.run(exercise())
 
@@ -279,7 +303,7 @@ def test_download_backoff_stops_metadata_lookups_before_they_reach_the_portal(la
 
 
 def test_portal_access_does_not_require_an_installed_mod_or_a_stopped_game(lab: Lab) -> None:
-    lab.app.check_running.return_value = True
+    lab.start_game()
     lab.acl.level_of.return_value = Power_Level.visitor
     assert not lab.catalogue().can_use_mod_portal
     lab.acl.level_of.return_value = Power_Level.user
@@ -1003,9 +1027,11 @@ def test_web_routes_validate_origin_identity_and_scopes(lab: Lab) -> None:
             remote.return_value = lab.client.post(f"{PORTAL}/{route}", json=data).json()
             response = client.post(f"{path}/{route}", json=data)
             assert response.status_code == 200, response.text
+            assert remote.await_args is not None
             assert remote.await_args.kwargs["scopes"] == (
                 NodeApiScope.MODS_WRITE if route == "apply" else NodeApiScope.MODS_READ,
             )
+            assert access.await_args is not None
             assert access.await_args.kwargs["level"] == Power_Level.user
             if route == "preview":
                 data = dict(revision=data["revision"], preview_id=response.json()["preview_id"])
@@ -1061,7 +1087,7 @@ def test_apply_rechecks_local_state_after_download(lab: Lab, event: str) -> None
     def change(url: str, *, params: dict[str, str], allow_redirects: bool) -> nullcontext[SimpleNamespace]:
         match event:
             case "running":
-                lab.app.check_running.return_value = True
+                lab.start_game()
             case "changed":
                 lab.add("new", installed=True)
             case "revoked":
@@ -1125,7 +1151,7 @@ def test_conflicts_and_cycles_do_not_repeat_lookups(lab: Lab) -> None:
 
 def test_running_instance_allows_checks_only(lab: Lab) -> None:
     lab.add("root")
-    lab.app.check_running.return_value = True
+    lab.start_game()
     preview = lab.preview()
     assert preview.plan.root.action == "install" and preview.preview_id is None
     assert not lab.downloads

@@ -828,7 +828,7 @@ def test_authentication_runs_before_multipart_parsing(harness: tuple[NodeModServ
 
     # A streaming ASGI client avoids a client-side multipart encoder reading the file first.
     async def run() -> None:
-        from httpx import ASGITransport, AsyncClient
+        from httpx2 import ASGITransport, AsyncClient
         boundary = "audit-boundary"
         payload = _zip().getvalue()
 
@@ -851,7 +851,7 @@ def test_authentication_runs_before_multipart_parsing(harness: tuple[NodeModServ
 def test_unavailable_uploads_are_rejected_without_receiving_files(
     harness: tuple[NodeModService, App, Mod_Manager], monkeypatch: pytest.MonkeyPatch, running: bool,
 ) -> None:
-    from httpx import ASGITransport, AsyncClient
+    from httpx2 import ASGITransport, AsyncClient
 
     service, app_model, _manager = harness
     if running:

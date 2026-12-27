@@ -4,7 +4,7 @@ import asyncio
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from starlette.requests import ClientDisconnect
@@ -91,7 +91,7 @@ def test_cancellation_interrupts_a_stalled_receive_and_rechecks_account_and_orig
                 await anext(body)
                 await asyncio.Event().wait()
 
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
             with registry.subscribe(42) as updates:
                 updates.clear()
                 task = asyncio.create_task(stalled_upload())

@@ -13,7 +13,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
-import httpx
+import httpx2
 import pytest
 from fastapi import Request
 
@@ -70,12 +70,12 @@ def workspace_preview(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
         )
         try:
             deadline = time.monotonic() + 30
-            with httpx.Client(timeout=0.5, trust_env=False) as client:
+            with httpx2.Client(timeout=0.5, trust_env=False) as client:
                 while process.poll() is None and time.monotonic() < deadline:
                     try:
                         if client.get(f"{url}/clicked").is_success:
                             break
-                    except httpx.TransportError:
+                    except httpx2.TransportError:
                         pass
                     time.sleep(0.05)
                 else:
@@ -7007,7 +7007,7 @@ def _serve_preview(port: int) -> None:
                 headers={"Content-Disposition": "attachment; filename=outdoor-names.zip"},
             )
         if path.endswith("/mods/archive"):
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=local_api), base_url="http://node") as client:
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=local_api), base_url="http://node") as client:
                 response = await client.post("/api/node" + path, json=json_payload)
                 response.raise_for_status()
                 return StreamingResponse(iter([response.content]), headers=response.headers)
@@ -7027,7 +7027,7 @@ def _serve_preview(port: int) -> None:
         path: str, params: dict[str, str], result: type[T], **_kwargs: object,
     ) -> T:
         api = mod_apis.get(app_name, local_api)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=api), base_url="http://node") as client:
             response = await client.post(
                 "/api/node" + path, params=params, content=request.stream(),
                 headers={"content-type": request.headers["content-type"]},
@@ -7042,7 +7042,7 @@ def _serve_preview(port: int) -> None:
     ) -> dict[str, object]:
         if path.endswith("/mods") or "/mods/" in path:
             api = mod_apis.get(path.split("/")[2], local_api)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=api), base_url="http://node") as client:
                 response = await client.request(str(_kwargs.get("method", "GET")), "/api/node" + path, json=json_payload)
                 data = decode_json(response.content)
                 assert isinstance(data, dict)

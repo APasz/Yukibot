@@ -7,20 +7,21 @@ import json
 import logging
 import re
 import struct
-from collections.abc import Awaitable, Mapping
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import Awaitable, Callable, Collection, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import cast
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
-import httpx
+import httpx2
 from modmux import Muxer
 from modmux.models import ModID, Provider
 from modmux.modmux_errors import ModMuxError
 from modmux.providers.curseforge import CurseforgeCreds
 from modmux.utils.urls import parse_url
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 
 import config
 from _async_utils import run_blocking, run_blocking_owned
@@ -60,31 +61,26 @@ from apps._mod_models import (
     mod_capabilities_for_scope,
     normalise_mod_page_url,
 )
+from apps._provider_http import PROVIDER_ERRORS, provider_message, provider_requests, provider_session
 
 log = logging.getLogger(__name__)
 _LAUNCHER_BY_MOD_PAGE = {page: provider for provider, page in MOD_PAGE_PROVIDER_BY_LAUNCHER.items()}
 
 
-def _provider_session(http: httpx.AsyncClient | None) -> AbstractAsyncContextManager[httpx.AsyncClient]:
-    return httpx.AsyncClient() if http is None else nullcontext(http)
-
-
-def _provider_message(error: ValueError | httpx.HTTPError) -> str:
-    """Keep provider payloads and request URLs out of workspace errors."""
-    if isinstance(error, httpx.TimeoutException):
-        return "The provider timed out."
-    if isinstance(error, httpx.HTTPStatusError):
-        return f"Provider returned HTTP {error.response.status_code}."
-    if isinstance(error, (ValidationError, json.JSONDecodeError)):
-        return "Provider returned invalid metadata."
-    return str(error).strip() or type(error).__name__
-
-
-def _metadata_provider_error(
+async def _lookup_provider[T, **P](
     provider: Provider,
-    exception: ValueError | httpx.HTTPError,
-) -> LauncherMetadataProviderError:
-    return LauncherMetadataProviderError(provider=provider, message=_provider_message(exception))
+    errors: list[LauncherMetadataProviderError],
+    lookup: Callable[P, Awaitable[T]],
+    /,
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> T | None:
+    """Retain other providers' results when an independent lookup fails."""
+    try:
+        return await lookup(*args, **kwargs)
+    except PROVIDER_ERRORS as error:
+        errors.append(LauncherMetadataProviderError(provider=provider, message=provider_message(error)))
+        return None
 
 
 def _selected_launcher_metadata_providers(
@@ -335,7 +331,7 @@ def _collect_launcher_project_pages(
             project_pages.pop(provider, None)
             references.pop(provider, None)
             errors[provider] = LauncherMetadataProviderCandidates(
-                provider=provider, project_page_url=mod_page.url, error=_provider_message(error),
+                provider=provider, project_page_url=mod_page.url, error=provider_message(error),
             )
     return _LauncherProjectPageCollection(project_pages, references, errors)
 
@@ -399,14 +395,19 @@ type _Versions = tuple[Mapping[str, object], ...]
 type _VersionCache = dict[str, _Versions]
 
 
-async def _modrinth_versions(project_id: str, http: httpx.AsyncClient, cache: _VersionCache | None) -> _Versions:
+async def _modrinth_project(project_id: str, http: httpx2.AsyncClient) -> Mapping[str, object]:
+    response = await http.get(f"https://api.modrinth.com/v2/project/{project_id}")
+    response.raise_for_status()
+    return _required_mapping(cast(object, response.json()), label="Modrinth project")
+
+
+async def _modrinth_versions(project_id: str, http: httpx2.AsyncClient, cache: _VersionCache | None) -> _Versions:
     """Resolve a file from the same release list used to find its candidates."""
     if cache is not None and project_id in cache:
         return cache[project_id]
     response = await http.get(
         f"https://api.modrinth.com/v2/project/{project_id}/version",
         params={"include_changelog": "false"},
-        timeout=30,
     )
     response.raise_for_status()
     raw_versions = cast(object, response.json())
@@ -425,7 +426,7 @@ async def _discover_modrinth_candidates(
     local: _LocalFileIdentity,
     game_version: str | None,
     loader: str | None,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
     versions: _VersionCache | None,
 ) -> tuple[LauncherMetadataCandidate, ...]:
     mod_id = _provider_mod_id(project_page_url, Provider.MODRINTH)
@@ -514,17 +515,16 @@ async def _resolve_modrinth(
     *,
     local_filename: str,
     local_sha1: str | None,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
     versions: _VersionCache | None,
 ) -> _ModrinthMatch:
     project_url, version_reference = _file_reference(page_url, Provider.MODRINTH)
     mod_id = _provider_mod_id(project_url, Provider.MODRINTH)
     page_url = f"{project_url}/version/{quote(version_reference, safe='')}"
-    releases, project_response = await asyncio.gather(
-        _modrinth_versions(mod_id.id, http, versions),
-        http.get(f"https://api.modrinth.com/v2/project/{mod_id.id}", timeout=30),
-    )
-    project_response.raise_for_status()
+    async with provider_requests() as requests:
+        versions_task = requests.create_task(_modrinth_versions(mod_id.id, http, versions))
+        project_task = requests.create_task(_modrinth_project(mod_id.id, http))
+    releases = versions_task.result()
     version = next((release for release in releases if release.get("id") == version_reference), None)
     if version is None:
         matches = [release for release in releases if release.get("version_number") == version_reference]
@@ -565,8 +565,7 @@ async def _resolve_modrinth(
     if selected_file is None:
         selected_file = next((file_payload for file_payload in files if file_payload.get("primary") is True), files[0])
 
-    project = _required_mapping(cast(object, project_response.json()), label="Modrinth project")
-    return _modrinth_metadata(page_url, project, version, selected_file)
+    return _modrinth_metadata(page_url, project_task.result(), version, selected_file)
 
 
 def _modrinth_metadata(
@@ -611,7 +610,7 @@ def _modmux_credentials() -> list[CurseforgeCreds]:
 async def _curseforge_metadata_from_reference(
     reference: CurseForgeFileReference,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> CurseForgeModMetadata:
     api_key = _curseforge_api_key()
     if api_key is None:
@@ -630,7 +629,6 @@ async def _curseforge_metadata_from_reference(
     response = await http.get(
         f"https://api.curseforge.com/v1/mods/{reference.project_id}/files/{reference.file_id}",
         headers={"x-api-key": api_key},
-        timeout=30,
     )
     response.raise_for_status()
     payload = _required_mapping(cast(object, response.json()), label="CurseForge file response")
@@ -653,7 +651,7 @@ async def _curseforge_metadata_from_reference(
 async def _resolve_curseforge(
     page_url: str,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> CurseForgeModMetadata:
     project_url, file_reference = _file_reference(page_url, Provider.CURSEFORGE)
     mod_id = _provider_mod_id(project_url, Provider.CURSEFORGE)
@@ -670,7 +668,7 @@ async def _resolve_curseforge(
 async def _resolve_curseforge_project_id(
     mod_id: ModID,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> int:
     credentials = _modmux_credentials()
     if not credentials:
@@ -700,7 +698,7 @@ def _curseforge_sha1(file_payload: Mapping[str, object]) -> str | None:
 async def _curseforge_project_description(
     project_id: int,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> str | None:
     api_key = _curseforge_api_key()
     if api_key is None:
@@ -708,7 +706,6 @@ async def _curseforge_project_description(
     response = await http.get(
         f"https://api.curseforge.com/v1/mods/{project_id}",
         headers={"x-api-key": api_key},
-        timeout=30,
     )
     response.raise_for_status()
     payload = _required_mapping(cast(object, response.json()), label="CurseForge project response")
@@ -768,7 +765,7 @@ async def _discover_curseforge_candidates(
     local: _LocalFileIdentity,
     game_version: str | None,
     loader: str | None,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> tuple[LauncherMetadataCandidate, ...]:
     mod_id = _provider_mod_id(project_page_url, Provider.CURSEFORGE)
     project_id = await _resolve_curseforge_project_id(mod_id, http=http)
@@ -782,7 +779,6 @@ async def _discover_curseforge_candidates(
             f"https://api.curseforge.com/v1/mods/{project_id}/files",
             headers=headers,
             params={"index": index, "pageSize": page_size},
-            timeout=30,
         )
         response.raise_for_status()
         payload = _required_mapping(cast(object, response.json()), label="CurseForge files response")
@@ -828,7 +824,7 @@ async def _discover_curseforge_candidates(
 async def _resolve_curseforge_source(
     urls: LauncherProviderUrls,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> CurseForgeModMetadata | None:
     if urls.curseforge_reference is not None:
         return await _curseforge_metadata_from_reference(urls.curseforge_reference, http=http)
@@ -955,26 +951,18 @@ def _modrinth_project_candidate(
 async def _modrinth_exact_project_candidate(
     local: _LocalFileIdentity,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> ModPageCandidate | None:
     version_response = await http.get(
         f"https://api.modrinth.com/v2/version_file/{local.sha1}",
         params={"algorithm": "sha1"},
-        timeout=30,
     )
     if version_response.status_code == 404:
         return None
     version_response.raise_for_status()
     version = _required_mapping(cast(object, version_response.json()), label="Modrinth version")
     project_id = _required_text(version, "project_id", label="Modrinth version")
-    project_response = await http.get(
-        f"https://api.modrinth.com/v2/project/{quote(project_id, safe='')}",
-        timeout=30,
-    )
-    project_response.raise_for_status()
-    project = dict(
-        _required_mapping(cast(object, project_response.json()), label="Modrinth project")
-    )
+    project = dict(await _modrinth_project(quote(project_id, safe=""), http))
     project.setdefault("project_id", project_id)
     return _modrinth_project_candidate(
         project,
@@ -988,7 +976,7 @@ async def _search_modrinth_projects(
     search_terms: tuple[str, ...],
     game_version: str | None,
     loader: str | None,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> tuple[ModPageCandidate, ...]:
     facets: list[list[str]] = [["project_type:mod"]]
     raw_hits: dict[str, object] = {}
@@ -1001,7 +989,6 @@ async def _search_modrinth_projects(
                 "index": "relevance",
                 "limit": 10,
             },
-            timeout=30,
         )
         response.raise_for_status()
         payload = _required_mapping(cast(object, response.json()), label="Modrinth search")
@@ -1124,14 +1111,13 @@ async def _curseforge_projects_by_id(
     *,
     confidence: ModPageMatchConfidence,
     match_reasons: tuple[ModPageMatchReason, ...],
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
     api_key: str,
 ) -> tuple[ModPageCandidate, ...]:
     async def fetch(project_id: int) -> ModPageCandidate:
         response = await http.get(
             f"https://api.curseforge.com/v1/mods/{project_id}",
             headers={"x-api-key": api_key},
-            timeout=30,
         )
         response.raise_for_status()
         payload = _required_mapping(cast(object, response.json()), label="CurseForge project response")
@@ -1142,20 +1128,21 @@ async def _curseforge_projects_by_id(
             match_reasons=match_reasons,
         )
 
-    return tuple(await asyncio.gather(*(fetch(project_id) for project_id in project_ids)))
+    async with provider_requests() as requests:
+        projects = [requests.create_task(fetch(project_id)) for project_id in project_ids]
+    return tuple(project.result() for project in projects)
 
 
 async def _curseforge_exact_project_candidates(
     local: _LocalFileIdentity,
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
     api_key: str,
 ) -> tuple[ModPageCandidate, ...]:
     response = await http.post(
         "https://api.curseforge.com/v1/fingerprints",
         headers={"x-api-key": api_key},
         json={"fingerprints": [local.curseforge_fingerprint]},
-        timeout=30,
     )
     response.raise_for_status()
     payload = _required_mapping(cast(object, response.json()), label="CurseForge fingerprint response")
@@ -1184,7 +1171,7 @@ async def _search_curseforge_projects(
     search_terms: tuple[str, ...],
     game_version: str | None,
     loader: str | None,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
     api_key: str,
 ) -> tuple[ModPageCandidate, ...]:
     raw_projects: list[object] = []
@@ -1197,7 +1184,6 @@ async def _search_curseforge_projects(
                 "searchFilter": search_term,
                 "pageSize": 10,
             },
-            timeout=30,
         )
         response.raise_for_status()
         payload = _required_mapping(cast(object, response.json()), label="CurseForge search response")
@@ -1233,7 +1219,7 @@ async def _search_curseforge_projects(
 
 
 async def _bulk_local_file_identities(
-    targets: tuple[LauncherMetadataTarget, ...], *, fingerprint: bool,
+    targets: Collection[LauncherMetadataTarget], *, fingerprint: bool,
 ) -> dict[str, _LocalFileIdentity]:
     log.info("Bulk launcher metadata identity scan started: files=%s", len(targets))
     pending = iter(targets)
@@ -1260,19 +1246,13 @@ async def _bulk_modrinth_exact_matches(
     targets: tuple[LauncherMetadataTarget, ...],
     identities: Mapping[str, _LocalFileIdentity],
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> dict[str, _ModrinthMatch]:
-    eligible_targets = tuple(
-        target for target in targets if target.existing_platforms.modrinth is None
-    )
-    if not eligible_targets:
-        return {}
-    hashes = tuple(dict.fromkeys(identities[target.mod_name].sha1 for target in eligible_targets))
+    hashes = tuple(dict.fromkeys(identities[target.mod_name].sha1 for target in targets))
     log.info("Bulk Modrinth file lookup started: hashes=%s", len(hashes))
     response = await http.post(
         "https://api.modrinth.com/v2/version_files",
         json={"hashes": hashes, "algorithm": "sha1"},
-        timeout=30,
     )
     response.raise_for_status()
     versions_by_hash = _required_mapping(
@@ -1295,7 +1275,6 @@ async def _bulk_modrinth_exact_matches(
         projects_response = await http.get(
             "https://api.modrinth.com/v2/projects",
             params={"ids": json.dumps(project_id_chunk, separators=(",", ":"))},
-            timeout=30,
         )
         projects_response.raise_for_status()
         raw_projects = cast(object, projects_response.json())
@@ -1307,7 +1286,7 @@ async def _bulk_modrinth_exact_matches(
             projects_by_id[project_id] = project
 
     matches: dict[str, _ModrinthMatch] = {}
-    for target in eligible_targets:
+    for target in targets:
         local = identities[target.mod_name]
         raw_version = versions_by_hash.get(local.sha1)
         if raw_version is None:
@@ -1360,27 +1339,17 @@ async def _bulk_curseforge_exact_matches(
     targets: tuple[LauncherMetadataTarget, ...],
     identities: Mapping[str, _LocalFileIdentity],
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
+    api_key: str,
 ) -> dict[str, CurseForgeModMetadata]:
-    eligible_targets = tuple(
-        target for target in targets if target.existing_platforms.curseforge is None
-    )
-    if not eligible_targets:
-        return {}
-    api_key = _curseforge_api_key()
-    if api_key is None:
-        raise ValueError("CURSEFORGE_API_KEY is required for bulk CurseForge discovery.")
     fingerprints = tuple(
-        dict.fromkeys(
-            identities[target.mod_name].curseforge_fingerprint for target in eligible_targets
-        )
+        dict.fromkeys(identities[target.mod_name].curseforge_fingerprint for target in targets)
     )
     log.info("Bulk CurseForge fingerprint lookup started: fingerprints=%s", len(fingerprints))
     response = await http.post(
         "https://api.curseforge.com/v1/fingerprints/432",
         headers={"x-api-key": api_key},
         json={"fingerprints": fingerprints},
-        timeout=30,
     )
     response.raise_for_status()
     payload = _required_mapping(cast(object, response.json()), label="CurseForge fingerprint response")
@@ -1413,7 +1382,6 @@ async def _bulk_curseforge_exact_matches(
             "https://api.curseforge.com/v1/mods",
             headers={"x-api-key": api_key},
             json={"modIds": project_id_chunk},
-            timeout=30,
         )
         projects_response.raise_for_status()
         projects_payload = _required_mapping(
@@ -1429,7 +1397,7 @@ async def _bulk_curseforge_exact_matches(
             projects_by_id[project_id] = project
 
     matches: dict[str, CurseForgeModMetadata] = {}
-    for target in eligible_targets:
+    for target in targets:
         local = identities[target.mod_name]
         matched = files.get(local.curseforge_fingerprint)
         if matched is None or (matched.sha1 and matched.sha1.casefold() != local.sha1):
@@ -1470,57 +1438,51 @@ async def discover_bulk_launcher_metadata(
     *,
     scope: str,
     targets: tuple[LauncherMetadataTarget, ...],
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
 ) -> BulkLauncherMetadataDiscovery:
     capabilities = mod_capabilities_for_scope(scope)
     supported = frozenset(capabilities.launcher_metadata_providers)
     if not supported:
         raise ValueError(f"{scope} does not support bulk launcher metadata discovery.")
-    mod_names = tuple(target.mod_name for target in targets)
-    if len(mod_names) != len(set(mod_names)):
+    if len(targets) != len({target.mod_name for target in targets}):
         raise ValueError("Bulk launcher metadata targets must have unique mod names.")
     if not targets:
         return BulkLauncherMetadataDiscovery()
 
-    fingerprint = Provider.CURSEFORGE in supported and has_curseforge_api_key()
-    identity_targets = tuple(
+    modrinth_targets = tuple(
         target for target in targets
-        if (Provider.MODRINTH in supported and target.existing_platforms.modrinth is None)
-        or (fingerprint and target.existing_platforms.curseforge is None)
+        if Provider.MODRINTH in supported and target.existing_platforms.modrinth is None
     )
-    identities = await _bulk_local_file_identities(identity_targets, fingerprint=fingerprint)
-    modrinth_matches: dict[str, _ModrinthMatch] = {}
-    curseforge_matches: dict[str, CurseForgeModMetadata] = {}
+    curseforge_targets = tuple(
+        target for target in targets
+        if Provider.CURSEFORGE in supported and target.existing_platforms.curseforge is None
+    )
     provider_errors: list[LauncherMetadataProviderError] = []
+    api_key = _curseforge_api_key() if curseforge_targets else None
+    if curseforge_targets and api_key is None:
+        provider_errors.append(LauncherMetadataProviderError(
+            provider=Provider.CURSEFORGE,
+            message="CURSEFORGE_API_KEY is required for bulk CurseForge discovery.",
+        ))
+        curseforge_targets = ()
 
-    async def discover_modrinth() -> None:
-        nonlocal modrinth_matches
-        if Provider.MODRINTH not in supported:
-            return
-        try:
-            modrinth_matches = await _bulk_modrinth_exact_matches(
-                targets,
-                identities,
-                http=client,
-            )
-        except (ValueError, httpx.HTTPError) as xcp:
-            provider_errors.append(_metadata_provider_error(Provider.MODRINTH, xcp))
-
-    async def discover_curseforge() -> None:
-        nonlocal curseforge_matches
-        if Provider.CURSEFORGE not in supported:
-            return
-        try:
-            curseforge_matches = await _bulk_curseforge_exact_matches(
-                targets,
-                identities,
-                http=client,
-            )
-        except (ValueError, httpx.HTTPError) as xcp:
-            provider_errors.append(_metadata_provider_error(Provider.CURSEFORGE, xcp))
-
-    async with _provider_session(http) as client:
-        await asyncio.gather(discover_modrinth(), discover_curseforge())
+    modrinth_task = curseforge_task = None
+    if modrinth_targets or curseforge_targets:
+        scans = {target.mod_name: target for target in chain(modrinth_targets, curseforge_targets)}
+        identities = await _bulk_local_file_identities(scans.values(), fingerprint=api_key is not None)
+        async with provider_session(http) as client, asyncio.TaskGroup() as requests:
+            if modrinth_targets:
+                modrinth_task = requests.create_task(_lookup_provider(
+                    Provider.MODRINTH, provider_errors, _bulk_modrinth_exact_matches,
+                    modrinth_targets, identities, http=client,
+                ))
+            if api_key is not None:
+                curseforge_task = requests.create_task(_lookup_provider(
+                    Provider.CURSEFORGE, provider_errors, _bulk_curseforge_exact_matches,
+                    curseforge_targets, identities, http=client, api_key=api_key,
+                ))
+    modrinth_matches = (modrinth_task.result() if modrinth_task else None) or {}
+    curseforge_matches = (curseforge_task.result() if curseforge_task else None) or {}
 
     entries: list[BulkLauncherMetadataEntry] = []
     for target in targets:
@@ -1562,7 +1524,7 @@ async def discover_mod_pages(
     loader: str | None = None,
     providers: tuple[Provider, ...] | None = None,
     identity: _LocalFileIdentity | None = None,
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
 ) -> ModPageDiscovery:
     capabilities = mod_capabilities_for_scope(scope)
     selected_providers = _selected_launcher_metadata_providers(
@@ -1632,15 +1594,13 @@ async def discover_mod_pages(
                     )
                 case _:
                     raise ValueError(f"Unsupported mod page provider: {provider.value}")
-        except (ValueError, httpx.HTTPError) as xcp:
-            return ModPageProviderCandidates(provider=provider, error=_provider_message(xcp))
+        except PROVIDER_ERRORS as xcp:
+            return ModPageProviderCandidates(provider=provider, error=provider_message(xcp))
         return ModPageProviderCandidates(provider=provider, candidates=candidates)
 
-    async with _provider_session(http) as client:
-        results = await asyncio.gather(
-            *(discover_provider(provider) for provider in unresolved_providers)
-        )
-        return ModPageDiscovery(providers=tuple(results))
+    async with provider_session(http) as client, asyncio.TaskGroup() as requests:
+        results = [requests.create_task(discover_provider(provider)) for provider in unresolved_providers]
+    return ModPageDiscovery(providers=tuple(task.result() for task in results))
 
 
 async def discover_launcher_metadata(
@@ -1654,7 +1614,7 @@ async def discover_launcher_metadata(
     loader: str | None = None,
     providers: tuple[Provider, ...] | None = None,
     identity: _LocalFileIdentity | None = None,
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
     versions: _VersionCache | None = None,
 ) -> LauncherMetadataDiscovery:
     capabilities = mod_capabilities_for_scope(scope)
@@ -1719,11 +1679,11 @@ async def discover_launcher_metadata(
                 provider=provider,
                 explicit_reference=page_collection.file_references.get(provider),
             )
-        except (ValueError, httpx.HTTPError) as xcp:
+        except PROVIDER_ERRORS as xcp:
             return LauncherMetadataProviderCandidates(
                 provider=provider,
                 project_page_url=project_page_url,
-                error=_provider_message(xcp),
+                error=provider_message(xcp),
             )
         return LauncherMetadataProviderCandidates(
             provider=provider,
@@ -1731,24 +1691,13 @@ async def discover_launcher_metadata(
             candidates=candidates,
         )
 
-    async with _provider_session(http) as client:
-        provider_results = await asyncio.gather(
-            *(
-                discover_provider(provider, project_page_url)
-                for provider, project_page_url in page_collection.project_pages.items()
-            )
-        )
-        results_by_provider = {
-            **page_collection.errors,
-            **{result.provider: result for result in provider_results},
+    async with provider_session(http) as client, asyncio.TaskGroup() as requests:
+        provider_results = {
+            provider: requests.create_task(discover_provider(provider, project_page_url))
+            for provider, project_page_url in page_collection.project_pages.items()
         }
-        return LauncherMetadataDiscovery(
-            providers=tuple(
-                results_by_provider[provider]
-                for provider in selected_providers
-                if provider in results_by_provider
-            )
-        )
+    results = page_collection.errors | {provider: task.result() for provider, task in provider_results.items()}
+    return LauncherMetadataDiscovery(providers=tuple(results[p] for p in selected_providers if p in results))
 
 
 async def resolve_launcher_metadata(
@@ -1759,7 +1708,7 @@ async def resolve_launcher_metadata(
     local_path: Path | None = None,
     providers: tuple[Provider, ...] | None = None,
     identity: _LocalFileIdentity | None = None,
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
     versions: _VersionCache | None = None,
 ) -> LauncherMetadataResolution:
     capabilities = mod_capabilities_for_scope(scope)
@@ -1777,57 +1726,42 @@ async def resolve_launcher_metadata(
     if providers is not None and not supplied_providers:
         names = ", ".join(launcher_provider_label(provider) for provider in selected_providers)
         raise ValueError(f"No launcher metadata source was supplied for: {names}.")
+    if not supplied_providers:
+        return LauncherMetadataResolution()
 
-    async with _provider_session(http) as client:
-        if identity is None and local_path is not None and Provider.MODRINTH in supplied_providers:
-            identity = await run_blocking(_local_file_identity, local_path, logical_filename=local_filename)
-        local_sha1 = identity.sha1 if identity else None
-        modrinth: ModrinthModMetadata | None = None
-        curseforge: CurseForgeModMetadata | None = None
-        suggested_mod_type: ModType | None = None
-        provider_errors: list[LauncherMetadataProviderError] = []
+    if identity is None and local_path is not None and Provider.MODRINTH in supplied_providers:
+        identity = await run_blocking(_local_file_identity, local_path, logical_filename=local_filename)
 
-        async def resolve_modrinth_provider() -> None:
-            nonlocal modrinth, suggested_mod_type
-            try:
-                assert urls.modrinth is not None
-                modrinth, suggested_mod_type = await _resolve_modrinth(
-                    urls.modrinth,
-                    local_filename=local_filename,
-                    local_sha1=local_sha1,
-                    versions=versions,
-                    http=client,
-                )
-            except (ValueError, httpx.HTTPError) as xcp:
-                provider_errors.append(_metadata_provider_error(Provider.MODRINTH, xcp))
-
-        async def resolve_curseforge_provider() -> None:
-            nonlocal curseforge
-            try:
-                curseforge = await _resolve_curseforge_source(urls, http=client)
-            except (ValueError, httpx.HTTPError) as xcp:
-                provider_errors.append(_metadata_provider_error(Provider.CURSEFORGE, xcp))
-
-        provider_resolutions: list[Awaitable[None]] = []
+    provider_errors: list[LauncherMetadataProviderError] = []
+    modrinth_task = curseforge_task = None
+    async with provider_session(http) as client, asyncio.TaskGroup() as requests:
         if Provider.MODRINTH in supplied_providers:
-            provider_resolutions.append(resolve_modrinth_provider())
+            assert urls.modrinth is not None
+            modrinth_task = requests.create_task(_lookup_provider(
+                Provider.MODRINTH, provider_errors, _resolve_modrinth,
+                urls.modrinth,
+                local_filename=local_filename,
+                local_sha1=identity.sha1 if identity else None,
+                versions=versions,
+                http=client,
+            ))
         if Provider.CURSEFORGE in supplied_providers:
-            provider_resolutions.append(resolve_curseforge_provider())
-        await asyncio.gather(*provider_resolutions)
+            curseforge_task = requests.create_task(_lookup_provider(
+                Provider.CURSEFORGE, provider_errors, _resolve_curseforge_source, urls, http=client,
+            ))
 
-        provider_errors.sort(key=lambda error: error.provider.value)
-        for error in provider_errors:
-            log.warning(
-                "%s launcher metadata lookup failed; other providers will be retained: %s",
-                launcher_provider_label(error.provider),
-                error.message,
-            )
-        return LauncherMetadataResolution(
-            platforms=ModPlatformMetadata(modrinth=modrinth, curseforge=curseforge),
-            suggested_mod_type=suggested_mod_type,
-            suggestion_provider=(Provider.MODRINTH if suggested_mod_type is not None else None),
-            provider_errors=tuple(provider_errors),
-        )
+    match = modrinth_task.result() if modrinth_task else None
+    modrinth, suggested_mod_type = match or (None, None)
+    curseforge = curseforge_task.result() if curseforge_task else None
+    provider_errors.sort(key=lambda error: error.provider.value)
+    for error in provider_errors:
+        log.warning("%s launcher metadata lookup failed: %s", launcher_provider_label(error.provider), error.message)
+    return LauncherMetadataResolution(
+        platforms=ModPlatformMetadata(modrinth=modrinth, curseforge=curseforge),
+        suggested_mod_type=suggested_mod_type,
+        suggestion_provider=Provider.MODRINTH if suggested_mod_type is not None else None,
+        provider_errors=tuple(provider_errors),
+    )
 
 
 async def preview_launcher_metadata(
@@ -1894,7 +1828,7 @@ async def preview_launcher_metadata(
     files: LauncherMetadataDiscovery | None = None
     resolution = LauncherMetadataResolution()
     versions: _VersionCache = {}
-    session = httpx.AsyncClient() if scan or supplied.providers else nullcontext()
+    session = provider_session() if scan or any(supplied.has_provider(p) for p in providers) else nullcontext()
     async with session as client:
         if search:
             projects = await discover_mod_pages(

@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx
+import httpx2
 import pytest
 from fastapi import Response
 from fastapi.testclient import TestClient
@@ -95,7 +95,7 @@ def test_portal_starts_once_and_waits_for_shutdown() -> None:
                 server = service._server._server
                 assert server is not None and server.config.log_config is None
                 port = server.servers[0].sockets[0].getsockname()[1]
-                async with httpx.AsyncClient(trust_env=False) as client:
+                async with httpx2.AsyncClient(trust_env=False) as client:
                     response = await client.get(f"http://127.0.0.1:{port}/mod-web/health")
                     assert response.json() == {"ok": True}
             finally:

@@ -107,7 +107,7 @@ Before removing the startup blocker, the remaining work includes:
 uv run python main.py
 ```
 
-For a runtime-only installation, use `uv sync --locked --no-dev` and `uv run --locked --no-dev python main.py`. Portal and the node API share a Uvicorn runner. NiceGUI remains in the development group for legacy widget checks. The API tests use `httpx2` through FastAPI’s test client.
+For a runtime-only installation, use `uv sync --locked --no-dev` and `uv run --locked --no-dev python main.py`. Portal and the node API share a Uvicorn runner. NiceGUI remains in the development group for legacy widget checks. Launcher metadata, Minecraft pack exports, Factorio portal lookups and the API tests use `httpx2`.
 
 ### Svelte frontend
 

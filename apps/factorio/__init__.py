@@ -25,10 +25,9 @@ from typing import ClassVar, Generic, TypeAlias, TypeVar, assert_never, cast, ov
 from urllib.parse import unquote
 
 import hikari
-import httpx
 from modmux import Muxer, parse_url
 from modmux.models import ModID, Provider
-from modmux.modmux_errors import ModMuxError, RateLimited
+from modmux.modmux_errors import RateLimited
 
 import config
 from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
@@ -125,7 +124,7 @@ from apps.factorio.map_exchange import (
     ExchangeCommand, FactorioMapExchangeData, MapExchangeConsentRequired, MapSnapshot, bridge_commands, bridge_result,
     exchange_object, parse_offline,
 )
-from apps.factorio.portal_http import MAX_CONCURRENT_LOOKUPS, portal_requests
+from apps.factorio.portal_http import LOOKUP_ERRORS, MAX_CONCURRENT_LOOKUPS, portal_requests
 from apps.factorio.releases import (
     _FACTORIO_PLATFORM_BUILDS,
     _json_object,
@@ -698,8 +697,8 @@ class Mod_Factorio(Mod):
                         page = await _find_factorio_mod_page_via_modmux(mod_id=mod.factorio_mod_id, muxer=muxer)
                     except RateLimited:
                         return
-                    except (ModMuxError, ValueError, httpx.HTTPError, TimeoutError) as xcp:
-                        log.warning("Factorio mod page lookup failed for %s: %s", mod.name, xcp)
+                    except LOOKUP_ERRORS as error:
+                        log.warning("Factorio mod page lookup failed for %s (%s)", mod.name, type(error).__name__)
                     else:
                         mod._add_factorio_mod_page(page)
 

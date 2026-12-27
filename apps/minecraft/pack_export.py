@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import asyncio
 import enum
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from threading import Event
 
-import httpx
+import httpx2
 
 import config
 from _async_utils import run_blocking_cancellable
@@ -21,6 +21,7 @@ from _mod_ops import (
 )
 from apps._config import ClientPackKubeJsScript, ModSide
 from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
+from apps._provider_http import HTTP_ERRORS, provider_message, provider_requests, provider_session
 
 _NO_EXCLUDED_KUBEJS_SCRIPTS: frozenset[str] = frozenset()
 _MODRINTH_PREFLIGHT_CONCURRENCY = 12
@@ -188,11 +189,12 @@ def _modrinth_env(entry: ModArchiveEntry, purpose: PackPurpose) -> dict[str, str
             return {"client": "required", "server": "required"}
 
 
-def _modrinth_entries(
-    entries: tuple[WritableArchiveEntry, ...], spec: MinecraftPackSpec
+async def _modrinth_entries(
+    entries: tuple[WritableArchiveEntry, ...], spec: MinecraftPackSpec, *, http: httpx2.AsyncClient | None,
 ) -> tuple[WritableArchiveEntry, ...]:
     manifest_files: list[dict[str, object]] = []
     archive_entries: list[WritableArchiveEntry] = []
+    downloads: dict[str, str] = {}
     bundled_override_root = "server-overrides" if spec.purpose is PackPurpose.SERVER else "overrides"
     for entry in entries:
         if not isinstance(entry, ModArchiveEntry):
@@ -221,6 +223,7 @@ def _modrinth_entries(
         assert metadata.sha1 is not None
         assert metadata.sha512 is not None
         assert metadata.size is not None
+        downloads.setdefault(metadata.download_url, entry.mod_name)
         manifest_files.append(
             {
                 "path": (PurePosixPath("mods") / metadata.filename).as_posix(),
@@ -230,6 +233,9 @@ def _modrinth_entries(
                 "fileSize": metadata.size,
             }
         )
+    if downloads:
+        async with provider_session(http) as client:
+            await _preflight_modrinth_downloads(downloads, http=client)
     manifest: dict[str, object] = {
         "formatVersion": 1,
         "game": "minecraft",
@@ -247,7 +253,7 @@ async def _preflight_remote_download(
     *,
     mod_name: str,
     download_url: str,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> None:
     try:
         async with http.stream(
@@ -255,37 +261,32 @@ async def _preflight_remote_download(
             download_url,
             headers={"range": "bytes=0-0"},
             follow_redirects=True,
-            timeout=30,
         ) as response:
             response.raise_for_status()
-    except httpx.HTTPError as xcp:
+    except HTTP_ERRORS as xcp:
         raise MinecraftPackExportError(
-            f"Remote download for {mod_name} is not reachable: {download_url} ({xcp})"
-        ) from xcp
+            f"Remote download for {mod_name} is not reachable. {provider_message(xcp)}"
+        ) from None
 
 
 async def _preflight_modrinth_downloads(
-    entries: tuple[WritableArchiveEntry, ...],
+    downloads: Mapping[str, str],
     *,
-    http: httpx.AsyncClient,
+    http: httpx2.AsyncClient,
 ) -> None:
-    remote_entries = tuple(
-        entry
-        for entry in entries
-        if isinstance(entry, ModArchiveEntry) and entry.platforms.modrinth is not None
-    )
-    semaphore = asyncio.Semaphore(_MODRINTH_PREFLIGHT_CONCURRENCY)
+    """Bound both task count and active connections for large packs."""
+    pending = iter(downloads.items())
 
-    async def preflight(entry: ModArchiveEntry) -> None:
-        assert entry.platforms.modrinth is not None
-        async with semaphore:
-            await _preflight_remote_download(
-                mod_name=entry.mod_name,
-                download_url=entry.platforms.modrinth.download_url,
-                http=http,
-            )
+    async def worker() -> None:
+        for url, name in pending:
+            await _preflight_remote_download(mod_name=name, download_url=url, http=http)
 
-    await asyncio.gather(*(preflight(entry) for entry in remote_entries))
+    async with provider_requests() as requests:
+        count = min(_MODRINTH_PREFLIGHT_CONCURRENCY, len(downloads))
+        workers = [requests.create_task(worker()) for _ in range(count)]
+    # A TaskGroup can exit normally when an individual request was cancelled.
+    for task in workers:
+        task.result()
 
 
 def _curseforge_loader_id(spec: MinecraftPackSpec) -> str | None:
@@ -372,7 +373,7 @@ async def _prepare_minecraft_pack_entries(
     entries: tuple[WritableArchiveEntry, ...],
     spec: MinecraftPackSpec,
     *,
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
     preflight: bool = False,
 ) -> tuple[WritableArchiveEntry, ...]:
     if not entries:
@@ -383,20 +384,7 @@ async def _prepare_minecraft_pack_entries(
         case PackFormat.GENERIC_ZIP:
             export_entries = entries
         case PackFormat.MODRINTH:
-            export_entries = _modrinth_entries(entries, spec)
-            remote_entries = tuple(
-                entry
-                for entry in entries
-                if isinstance(entry, ModArchiveEntry) and entry.platforms.modrinth is not None
-            )
-            if remote_entries:
-                owned_http = http is None
-                client = http or httpx.AsyncClient()
-                try:
-                    await _preflight_modrinth_downloads(remote_entries, http=client)
-                finally:
-                    if owned_http:
-                        await client.aclose()
+            export_entries = await _modrinth_entries(entries, spec, http=http)
         case PackFormat.CURSEFORGE:
             export_entries = _curseforge_entries(entries, spec, preflight=preflight)
     return export_entries
@@ -406,7 +394,7 @@ async def preflight_minecraft_pack(
     entries: tuple[WritableArchiveEntry, ...],
     spec: MinecraftPackSpec,
     *,
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
 ) -> None:
     """Validate a launcher export without building a throwaway archive."""
     export_entries = await _prepare_minecraft_pack_entries(entries, spec, http=http, preflight=True)
@@ -422,7 +410,7 @@ async def export_minecraft_pack(
     spec: MinecraftPackSpec,
     archive_name: str,
     *,
-    http: httpx.AsyncClient | None = None,
+    http: httpx2.AsyncClient | None = None,
     unique_output: bool = False,
 ) -> Path:
     export_entries = await _prepare_minecraft_pack_entries(entries, spec, http=http)

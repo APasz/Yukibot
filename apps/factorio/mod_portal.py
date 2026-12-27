@@ -18,10 +18,9 @@ from typing import Self, TypeGuard
 from urllib.parse import unquote
 
 import aiohttp
-import httpx
 from modmux import Muxer
 from modmux.models import ModID, Provider
-from modmux.modmux_errors import ModMuxError, NotFound, RateLimited
+from modmux.modmux_errors import NotFound, RateLimited
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 import config
@@ -61,7 +60,7 @@ from apps.factorio import (
     factorio_server_settings_path,
 )
 from apps.factorio.installation import read_factorio_install_credentials
-from apps.factorio.portal_http import BUSY_MESSAGE, USER_AGENT, portal_requests
+from apps.factorio.portal_http import BUSY_MESSAGE, LOOKUP_ERRORS, USER_AGENT, portal_requests
 from apps.factorio.releases import _parse_factorio_version_text
 
 log = logging.getLogger(__name__)
@@ -416,7 +415,7 @@ class ModPortal:
             return _Project(name=name, releases=())
         except RateLimited:
             raise PortalError(BUSY_MESSAGE) from None
-        except (ModMuxError, httpx.HTTPError, TimeoutError, ValueError) as error:
+        except LOOKUP_ERRORS as error:
             raise PortalError(f"Cannot read Mod Portal data for {name}.") from error
         if project.name != name:
             raise PortalError(f"The Mod Portal returned a different mod for {name}.")

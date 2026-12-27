@@ -21,7 +21,7 @@ import requests
 from fastapi import FastAPI, HTTPException, Request, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute, APIWebSocketRoute
-from httpx import ASGITransport, AsyncClient, Response
+from httpx2 import ASGITransport, AsyncClient, Response
 from pydantic import ValidationError
 
 import authority_service

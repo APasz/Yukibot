@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 from nicegui import ui
 from nicegui.elements.button import Button
 from nicegui.elements.textarea import Textarea

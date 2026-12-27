@@ -7,16 +7,18 @@ from email.utils import parsedate_to_datetime
 from threading import Lock
 from time import monotonic, time
 
-import httpx
-from modmux.modmux_errors import RateLimited
+import httpx2
+from modmux.modmux_errors import ModMuxError, RateLimited
+
+from apps._provider_http import PROVIDER_ERRORS
 
 log = logging.getLogger(__name__)
 
 USER_AGENT = "Yukibot (unofficial Factorio mod manager)"
 BUSY_MESSAGE = "The Mod Portal is busy. Try again later."
 MAX_CONCURRENT_LOOKUPS = 4
-_METADATA_TIMEOUT = httpx.Timeout(connect=30, read=300, write=30, pool=30)
-_DISABLED_TIMEOUT = httpx.Timeout(None).as_dict()
+LOOKUP_ERRORS = (ModMuxError, TimeoutError, *PROVIDER_ERRORS)
+_METADATA_TIMEOUT = httpx2.Timeout(connect=30, read=300, write=30, pool=30)
 _REQUEST_INTERVAL = 0.5
 _INITIAL_BACKOFF = 30.0
 _MAX_BACKOFF = 300.0
@@ -75,17 +77,14 @@ class PortalRequests:
                 if monotonic() >= self._blocked_until:
                     self._backoff = _INITIAL_BACKOFF
 
-    async def _request(self, request: httpx.Request) -> None:
-        # ModMux passes timeout=None, which overrides HTTPX's client defaults.
-        if request.extensions.get("timeout") == _DISABLED_TIMEOUT:
-            request.extensions["timeout"] = _METADATA_TIMEOUT.as_dict()
+    async def _request(self, _request: httpx2.Request) -> None:
         await self.acquire()
 
-    async def _response(self, response: httpx.Response) -> None:
+    async def _response(self, response: httpx2.Response) -> None:
         self.observe(response.status_code, response.headers.get("Retry-After"))
 
-    def client(self, *, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+    def client(self, *, transport: httpx2.AsyncBaseTransport | None = None) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(
             transport=transport,
             headers={"User-Agent": USER_AGENT},
             timeout=_METADATA_TIMEOUT,

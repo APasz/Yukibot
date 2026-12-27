@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import aiohttp
 import pytest
 from fastapi import FastAPI, HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 from starlette.responses import Response
 
 from _api_forms import MAX_JSON_FORM_BYTES

@@ -15,7 +15,7 @@ from threading import Event
 from unittest.mock import patch
 
 import config
-import httpx
+import httpx2
 from _async_utils import run_blocking
 from _mod_ops import (
     ArchiveDataEntry,
@@ -171,13 +171,13 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_exports_modrinth_pack_with_env_hashes_and_bundled_fallback(self) -> None:
         requested_urls: list[str] = []
 
-        async def handle_request(request: httpx.Request) -> httpx.Response:
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
             self.assertEqual(request.method, "GET")
             self.assertEqual(request.headers["range"], "bytes=0-0")
             requested_urls.append(str(request.url))
-            return httpx.Response(200)
+            return httpx2.Response(200)
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             with patch.object(config, "DIR_ZIPS", self.zips):
                 archive_path = await export_minecraft_pack(
                     self._entries(),
@@ -432,17 +432,19 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(archive.getinfo("bundled.jar").compress_type, zipfile.ZIP_STORED)
             self.assertEqual(archive.getinfo("overrides/options.txt").compress_type, zipfile.ZIP_DEFLATED)
 
-    async def test_modrinth_remote_preflights_run_concurrently(self) -> None:
+    async def test_modrinth_preflights_each_url_once_with_bounded_concurrency(self) -> None:
         active_requests = 0
         peak_active_requests = 0
+        requested: list[str] = []
 
-        async def handle_request(request: httpx.Request) -> httpx.Response:
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
             nonlocal active_requests, peak_active_requests
+            requested.append(request.url.path)
             active_requests += 1
             peak_active_requests = max(peak_active_requests, active_requests)
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0)
             active_requests -= 1
-            return httpx.Response(200, request=request)
+            return httpx2.Response(200, request=request)
 
         mods = tuple(
             self._mod(
@@ -452,19 +454,22 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                         page_url=f"https://modrinth.com/mod/remote-{index}/version/version-{index}",
                         project_id=f"project-{index}",
                         version_id=f"version-{index}",
-                        download_url=f"https://cdn.modrinth.com/data/remote-{index}.jar",
+                        download_url=f"https://cdn.modrinth.com/data/remote-{index % 3}.jar",
                         filename=f"remote-{index}.jar",
-                        sha1=str(index) * 40,
-                        sha512=str(index) * 128,
-                        size=100 + index,
+                        sha1=str(index % 3) * 40,
+                        sha512=str(index % 3) * 128,
+                        size=100 + index % 3,
                     )
                 ),
             )
-            for index in range(1, 4)
+            for index in range(4)
         )
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
-            with patch.object(config, "DIR_ZIPS", self.zips):
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
+            with (
+                patch.object(config, "DIR_ZIPS", self.zips),
+                patch("apps.minecraft.pack_export._MODRINTH_PREFLIGHT_CONCURRENCY", 2),
+            ):
                 await export_minecraft_pack(
                     tuple(ModArchiveEntry.from_mod(mod) for mod in mods),
                     self._spec(PackFormat.MODRINTH),
@@ -472,7 +477,9 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                     http=http,
                 )
 
-        self.assertEqual(peak_active_requests, len(mods))
+            self.assertFalse(http.is_closed)
+        self.assertEqual(peak_active_requests, 2)
+        self.assertCountEqual(requested, [f"/data/remote-{index}.jar" for index in range(3)])
 
     async def test_modrinth_export_rejects_incomplete_remote_metadata_before_preflight(self) -> None:
         incomplete = self._mod(
@@ -495,13 +502,18 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_modrinth_export_rejects_unreachable_remote_url_before_writing(self) -> None:
-        async def handle_request(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(404, request=request)
+        blocked = asyncio.Future[httpx2.Response]()
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/client.jar"):
+                return await blocked
+            await asyncio.sleep(0)
+            return httpx2.Response(404)
+
+        async with asyncio.timeout(2), httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             with (
                 patch.object(config, "DIR_ZIPS", self.zips),
-                self.assertRaisesRegex(MinecraftPackExportError, "not reachable"),
+                self.assertRaisesRegex(MinecraftPackExportError, r"shared\.jar .*not reachable.*HTTP 404") as raised,
             ):
                 await export_minecraft_pack(
                     self._entries(),
@@ -510,7 +522,20 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                     http=http,
                 )
 
+            self.assertTrue(blocked.cancelled())
+            self.assertNotIn("https://", str(raised.exception))
         self.assertFalse((self.zips / "unreachable.mrpack").exists())
+
+    async def test_cancelled_download_check_stops_export_before_writing(self) -> None:
+        async def cancel_request(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/client.jar"):
+                raise asyncio.CancelledError
+            return httpx2.Response(200)
+
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(cancel_request)) as http:
+            with patch.object(config, "DIR_ZIPS", self.zips), self.assertRaises(asyncio.CancelledError):
+                await export_minecraft_pack(self._entries(), self._spec(PackFormat.MODRINTH), "cancelled", http=http)
+        self.assertFalse((self.zips / "cancelled.mrpack").exists())
 
     async def test_curseforge_preflight_accepts_two_releases_only_as_mutually_exclusive_alternatives(self) -> None:
         entries = tuple(
@@ -741,10 +766,10 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        async def handle_request(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, request=request)
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, request=request)
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             with patch.object(config, "DIR_ZIPS", self.zips):
                 archive_path = await export_minecraft_pack(
                     (ModArchiveEntry.from_mod(server),),

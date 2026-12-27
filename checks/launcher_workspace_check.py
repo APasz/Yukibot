@@ -8,11 +8,10 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
 
-import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx2 import Response
 from modmux.models import Provider
 
 from _security import Power_Level
@@ -114,7 +113,7 @@ class Workspace:
         assert "download_url" not in response.text and "cdn.modrinth.com" not in response.text
         return LauncherPreview.model_validate_json(response.content)
 
-    def save(self, preview_id: str | None = None, **options: object) -> Response:
+    def save(self, preview_id: str | None = None, **options: object) -> httpx2.Response:
         change = ModPropertiesEdit(
             action=ModAction.UPDATE_PROPERTIES,
             mod_type=self.first.mod_type,
@@ -149,7 +148,7 @@ class Workspace:
         assert response.status_code == 200, response.text
         return MetadataJobStatus.model_validate_json(response.content).job_id
 
-    def apply(self, discovery_id: str, **options: object) -> Response:
+    def apply(self, discovery_id: str, **options: object) -> httpx2.Response:
         return self.client.post(
             f"{ROOT}/apply",
             json={
@@ -334,13 +333,13 @@ def test_partial_resolution_preserves_other_provider_and_requires_explicit_clear
         assert not current.curseforge_api_available
         with (
             patch.object(launcher, "_resolve_modrinth", return_value=(modrinth("alpha"), ModType.SERVER)) as resolve,
-            patch.object(launcher, "_resolve_curseforge_source", side_effect=httpx.ConnectError("offline")),
+            patch.object(launcher, "_resolve_curseforge_source", side_effect=httpx2.ConnectError("offline")),
         ):
             preview = w.preview(mode="fetch", launcher_urls=dict(modrinth=FILE, curseforge=CURSEFORGE))
             assert preview.preview_id and preview.expires_at
             assert preview.suggested_mod_type is ModType.SERVER
             assert preview.provider_errors[0].provider is Provider.CURSEFORGE
-            assert preview.provider_errors[0].message == "offline"
+            assert preview.provider_errors[0].message == "The provider is offline or unreachable."
             assert preview.proposed.modrinth == FILE
             assert preview.proposed.curseforge_reference == current.current.curseforge_reference
             assert w.manager.get(w.first.name).cfg.platforms.modrinth is None
@@ -362,17 +361,21 @@ def test_partial_resolution_preserves_other_provider_and_requires_explicit_clear
         )
 
 
-def test_direct_link_edits_report_partial_success_and_refuse_total_failure(workspace: Workspace) -> None:
+def test_direct_link_edits_report_partial_success_and_refuse_total_failure(
+    workspace: Workspace, caplog: pytest.LogCaptureFixture,
+) -> None:
     w = workspace
+    failure = httpx2.ConnectError("https://example.org/?token=private-token")
     with (
         patch.object(launcher, "_resolve_modrinth", return_value=(modrinth("alpha"), None)),
-        patch.object(launcher, "_resolve_curseforge_source", side_effect=httpx.ConnectError("offline")),
+        patch.object(launcher, "_resolve_curseforge_source", side_effect=failure),
     ):
         no_match = w.save(launcher_urls={"curseforge": CURSEFORGE})
         assert no_match.status_code == 409 and "offline" in no_match.text
         partial = w.save(launcher_urls={"modrinth": FILE, "curseforge": CURSEFORGE})
         assert partial.status_code == 200
-        assert "CurseForge unchanged. offline" in partial.json()["message"]
+        assert "CurseForge unchanged. The provider is offline or unreachable." in partial.json()["message"]
+        assert "private-token" not in no_match.text + partial.text + caplog.text
     assert w.manager.get(w.first.name).cfg.platforms.modrinth == modrinth("alpha")
 
 
@@ -384,7 +387,7 @@ def test_continue_preview_preserves_the_other_provider_and_retries_validation(wo
     ):
         first = w.preview(mode="fetch", launcher_urls={"modrinth": FILE})
         assert first.preview_id
-        resolve.side_effect = httpx.ConnectError("offline")
+        resolve.side_effect = httpx2.ConnectError("offline")
         combined = w.preview(
             mode="fetch", providers=[Provider.CURSEFORGE], base_preview_id=first.preview_id,
             launcher_urls={"curseforge_reference": {"project_id": 123, "file_id": 456}},
@@ -493,7 +496,7 @@ def test_clear_and_unavailable_provider_skip_all_file_and_network_work(workspace
     with (
         patch.object(launcher, "_curseforge_api_key", return_value=None),
         patch.object(launcher, "_local_file_identity", side_effect=AssertionError("Unexpected scan")),
-        patch.object(launcher.httpx, "AsyncClient", side_effect=AssertionError("Unexpected client")),
+        patch("apps._provider_http.AsyncClient", side_effect=AssertionError("Unexpected client")),
     ):
         cleared = workspace.preview(mode="fetch", clear=[Provider.MODRINTH])
         assert cleared.proposed == cleared.current and cleared.preview_id is None
@@ -521,18 +524,20 @@ def release(version_id: str, number: str) -> dict[str, object]:
 def test_file_lookup_and_resolution_share_the_same_release_list(workspace: Workspace) -> None:
     requests: list[str] = []
 
-    def provider(request: httpx.Request) -> httpx.Response:
+    def provider(request: httpx2.Request) -> httpx2.Response:
         requests.append(request.url.path)
         if request.url.path == "/v2/project/alpha/version":
-            return httpx.Response(200, json=[release("release", "1")])
+            return httpx2.Response(200, json=[release("release", "1")])
         assert request.url.path == "/v2/project/alpha"
-        return httpx.Response(200, json={"client_side": "required", "server_side": "optional"})
+        return httpx2.Response(200, json={"client_side": "required", "server_side": "optional"})
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
-    with patch.object(launcher.httpx, "AsyncClient", return_value=client):
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(provider))
+    with patch("apps._provider_http.AsyncClient", return_value=client) as create_client:
         preview = workspace.preview(mode="files", mod_pages=[{"name": "Alpha", "url": PROJECT}])
         assert preview.files and preview.preview_id and preview.proposed.modrinth == FILE
         assert workspace.save(preview.preview_id).status_code == 200
+    create_client.assert_called_once_with(timeout=30)
+    assert client.is_closed
     assert requests == ["/v2/project/alpha/version", "/v2/project/alpha"]
 
 
@@ -679,13 +684,13 @@ def test_bulk_skips_directories_and_does_not_apply_ambiguous_fingerprints(worksp
     )
     requested: list[str] = []
 
-    def provider(request: httpx.Request) -> httpx.Response:
+    def provider(request: httpx2.Request) -> httpx2.Response:
         requested.append(request.url.path)
         if request.url.path == "/v2/version_files":
-            return httpx.Response(200, json={})
+            return httpx2.Response(200, json={})
         if request.url.path == "/v1/fingerprints/432":
             fingerprint = launcher._curseforge_fingerprint(b"original")
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": {
@@ -697,14 +702,14 @@ def test_bulk_skips_directories_and_does_not_apply_ambiguous_fingerprints(worksp
                 },
             )
         assert request.url.path == "/v1/mods"
-        return httpx.Response(200, json={"data": [{"id": 10, "slug": "alpha"}]})
+        return httpx2.Response(200, json={"data": [{"id": 10, "slug": "alpha"}]})
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(provider))
     with (
         patch(
             "node_api.launcher_metadata.discover_bulk_launcher_metadata", new=launcher.discover_bulk_launcher_metadata
         ),
-        patch.object(launcher.httpx, "AsyncClient", return_value=client),
+        patch("apps._provider_http.AsyncClient", return_value=client),
         patch.object(launcher, "_curseforge_api_key", return_value="test"),
     ):
         scan = w.scan()
@@ -753,15 +758,15 @@ def test_replacement_while_staging_invalidates_the_whole_batch(workspace: Worksp
 
 @pytest.mark.parametrize("reference", ["2.0", "release"])
 def test_modrinth_version_id_has_priority_over_ambiguous_version_numbers(workspace: Workspace, reference: str) -> None:
-    def provider(request: httpx.Request) -> httpx.Response:
+    def provider(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith("/version"):
-            return httpx.Response(
+            return httpx2.Response(
                 200, json=[release("other", "release"), release("first", "2.0"), release("release", "2.0")]
             )
-        return httpx.Response(200, json={"client_side": "required", "server_side": "optional"})
+        return httpx2.Response(200, json={"client_side": "required", "server_side": "optional"})
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
-    with patch.object(launcher.httpx, "AsyncClient", return_value=client):
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(provider))
+    with patch("apps._provider_http.AsyncClient", return_value=client):
         preview = workspace.preview(mode="fetch", launcher_urls={"modrinth": f"{PROJECT}/version/{reference}?track=1"})
     if reference == "2.0":
         assert preview.provider_errors and preview.preview_id is None

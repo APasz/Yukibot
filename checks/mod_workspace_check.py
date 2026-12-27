@@ -14,7 +14,7 @@ from aiohttp import BodyPartReader, web
 from aiohttp.test_utils import TestServer as UploadServer
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 import config
 from _security import Power_Level

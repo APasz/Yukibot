@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2
 from modmux.models import Provider
 
 import config
@@ -86,13 +88,13 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             exact_fingerprint = _curseforge_fingerprint(b"mod-data")
             request_paths: list[str] = []
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 request_paths.append(request.url.path)
                 if request.url.path == "/v2/version_files":
                     request_payload = json.loads(request.content)
                     self.assertEqual(request_payload["algorithm"], "sha1")
                     self.assertEqual(len(request_payload["hashes"]), 2)
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             exact_sha1: {
@@ -114,7 +116,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 if request.url.path == "/v2/projects":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json=[
                             {
@@ -129,7 +131,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 if request.url.path == "/v1/fingerprints/432":
                     request_payload = json.loads(request.content)
                     self.assertEqual(len(request_payload["fingerprints"]), 2)
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": {
@@ -147,7 +149,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 if request.url.path == "/v1/mods":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": [
@@ -163,7 +165,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                             ]
                         },
                     )
-                return httpx.Response(404, request=request)
+                return httpx2.Response(404, request=request)
 
             targets = (
                 LauncherMetadataTarget(
@@ -181,7 +183,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     existing_platforms=ModPlatformMetadata(),
                 ),
             )
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 with patch.object(config, "env_opt", return_value="curseforge-test-key"):
                     discovery = await discover_bulk_launcher_metadata(
                         scope="minecraft",
@@ -235,10 +237,19 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        discovery = await discover_bulk_launcher_metadata(
-            scope="minecraft",
-            targets=(target,),
-        )
+        with (
+            patch("apps._launcher_metadata.provider_session", side_effect=AssertionError("Unexpected client")),
+            patch("apps._launcher_metadata._bulk_local_file_identities", side_effect=AssertionError("Unexpected scan")),
+            patch("apps._launcher_metadata._curseforge_api_key", return_value=None),
+        ):
+            discovery = await discover_bulk_launcher_metadata(scope="minecraft", targets=(target,))
+            modrinth_only = replace(target, existing_platforms=ModPlatformMetadata(
+                modrinth=target.existing_platforms.modrinth,
+            ))
+            partial = await discover_bulk_launcher_metadata(scope="minecraft", targets=(modrinth_only,))
+        self.assertFalse(discovery.provider_errors)
+        self.assertEqual(partial.provider_errors[0].provider, Provider.CURSEFORGE)
+        self.assertIn("CURSEFORGE_API_KEY", partial.provider_errors[0].message)
 
         entry = discovery.entries[0]
         self.assertIs(entry.status, BulkLauncherMetadataStatus.EXACT)
@@ -262,9 +273,10 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 existing_platforms=ModPlatformMetadata(),
             )
             modrinth_lookup = AsyncMock(return_value={})
-            curseforge_lookup = AsyncMock(side_effect=httpx.ConnectError("offline"))
+            curseforge_lookup = AsyncMock(side_effect=httpx2.ConnectError("offline"))
 
             with (
+                patch("apps._launcher_metadata._curseforge_api_key", return_value="test"),
                 patch(
                     "apps._launcher_metadata._bulk_modrinth_exact_matches",
                     new=modrinth_lookup,
@@ -289,10 +301,10 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path = Path(temp_dir) / "example.jar"
             local_path.write_bytes(b"mod-data")
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 self.assertEqual(request.url.path, "/v2/project/example/version")
                 self.assertEqual(request.url.params["include_changelog"], "false")
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json=[
                         {
@@ -328,7 +340,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 )
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 discovery = await discover_launcher_metadata(
                     scope="minecraft",
                     mod_pages=(
@@ -364,7 +376,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 match_reasons=(LauncherMetadataMatchReason.FILENAME,),
             )
             modrinth_lookup = AsyncMock(return_value=(modrinth_candidate,))
-            curseforge_lookup = AsyncMock(side_effect=httpx.ConnectError("offline"))
+            curseforge_lookup = AsyncMock(side_effect=httpx2.ConnectError("offline"))
 
             with (
                 patch(
@@ -393,7 +405,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         curseforge_lookup.assert_awaited_once()
         results = {result.provider: result for result in discovery.providers}
         self.assertEqual(results[Provider.MODRINTH].candidates, (modrinth_candidate,))
-        self.assertEqual(results[Provider.CURSEFORGE].error, "offline")
+        self.assertEqual(results[Provider.CURSEFORGE].error, "The provider is offline or unreachable.")
 
     async def test_file_page_discovery_can_limit_to_modrinth(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -438,9 +450,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path = Path(temp_dir) / f"{logical_filename}.client"
             local_path.write_bytes(b"locally-repacked-mouse-tweaks")
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 self.assertEqual(request.url.path, "/v2/project/mouse-tweaks/version")
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json=[
                         {
@@ -461,7 +473,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 )
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 with patch.object(config, "env_opt", return_value=None):
                     discovery = await discover_launcher_metadata(
                         scope="minecraft",
@@ -507,12 +519,12 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path = Path(temp_dir) / "example.jar"
             local_path.write_bytes(b"mod-data")
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 if request.url.path.startswith("/v2/version_file/"):
                     self.assertEqual(request.url.params["algorithm"], "sha1")
-                    return httpx.Response(200, json={"project_id": "project-id"})
+                    return httpx2.Response(200, json={"project_id": "project-id"})
                 if request.url.path == "/v2/project/project-id":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "slug": "example-mod",
@@ -523,9 +535,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                             "loaders": ["forge"],
                         },
                     )
-                return httpx.Response(404, request=request)
+                return httpx2.Response(404, request=request)
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 discovery = await discover_mod_pages(
                     scope="minecraft",
                     existing_mod_pages=(
@@ -553,16 +565,16 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path.write_bytes(b"locally-repacked")
             search_queries: list[str] = []
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 if request.url.path.startswith("/v2/version_file/"):
-                    return httpx.Response(404, request=request)
+                    return httpx2.Response(404, request=request)
                 if request.url.path == "/v2/search":
                     search_query = request.url.params["query"]
                     search_queries.append(search_query)
                     if search_query == "Unhelpful Display Name":
-                        return httpx.Response(200, json={"hits": []})
+                        return httpx2.Response(200, json={"hits": []})
                     self.assertEqual(search_query, "example mod")
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "hits": [
@@ -579,9 +591,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                             ]
                         },
                     )
-                return httpx.Response(404, request=request)
+                return httpx2.Response(404, request=request)
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 discovery = await discover_mod_pages(
                     scope="minecraft",
                     existing_mod_pages=(
@@ -623,7 +635,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 match_reasons=(ModPageMatchReason.FILE_HASH,),
             )
             modrinth_lookup = AsyncMock(return_value=modrinth_candidate)
-            curseforge_lookup = AsyncMock(side_effect=httpx.ConnectError("offline"))
+            curseforge_lookup = AsyncMock(side_effect=httpx2.ConnectError("offline"))
 
             with (
                 patch.object(config, "env_opt", return_value="curseforge-test-key"),
@@ -647,7 +659,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         curseforge_lookup.assert_awaited_once()
         results = {result.provider: result for result in discovery.providers}
         self.assertEqual(results[Provider.MODRINTH].candidates, (modrinth_candidate,))
-        self.assertEqual(results[Provider.CURSEFORGE].error, "offline")
+        self.assertEqual(results[Provider.CURSEFORGE].error, "The provider is offline or unreachable.")
 
     async def test_mod_page_discovery_can_limit_to_modrinth(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -692,15 +704,15 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path.write_bytes(b"locally-repacked")
             search_queries: list[str] = []
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 if request.url.path.startswith("/v2/version_file/"):
-                    return httpx.Response(404, request=request)
+                    return httpx2.Response(404, request=request)
                 if request.url.path != "/v2/search":
-                    return httpx.Response(404, request=request)
+                    return httpx2.Response(404, request=request)
                 search_query = request.url.params["query"]
                 search_queries.append(search_query)
                 if search_query == "Better village 3.2.0":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "hits": [
@@ -716,7 +728,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 self.assertEqual(search_query, "bettervillage")
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "hits": [
@@ -732,7 +744,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 discovery = await discover_mod_pages(
                     scope="minecraft",
                     existing_mod_pages=(
@@ -758,9 +770,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path = Path(temp_dir) / "example.jar"
             local_path.write_bytes(b"mod-data")
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 if request.url.path == "/v1/fingerprints":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": {
@@ -771,7 +783,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 if request.url.path == "/v1/mods/123":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": {
@@ -790,9 +802,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                             }
                         },
                     )
-                return httpx.Response(404, request=request)
+                return httpx2.Response(404, request=request)
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 with patch.object(config, "env_opt", return_value="curseforge-test-key"):
                     discovery = await discover_mod_pages(
                         scope="minecraft",
@@ -819,14 +831,14 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path = Path(temp_dir) / "example.jar"
             local_path.write_bytes(b"mod-data")
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 if request.url.path == "/v2/project/example":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={"client_side": "required", "server_side": "required"},
                     )
                 if request.url.path == "/v2/project/example/version":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json=[
                             {
@@ -855,9 +867,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                             }
                         ],
                     )
-                return httpx.Response(404, request=request)
+                return httpx2.Response(404, request=request)
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 resolution = await resolve_launcher_metadata(
                     scope="minecraft",
                     urls=LauncherProviderUrls(
@@ -894,9 +906,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             local_path = Path(temp_dir) / "example.jar"
             local_path.write_bytes(b"mod-data")
 
-            async def handle_request(request: httpx.Request) -> httpx.Response:
+            async def handle_request(request: httpx2.Request) -> httpx2.Response:
                 if request.url.path == "/v1/games":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": [{"id": 432, "slug": "minecraft"}],
@@ -904,9 +916,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 if request.url.path == "/v1/mods/search":
-                    return httpx.Response(200, json={"data": [{"id": 123}]})
+                    return httpx2.Response(200, json={"data": [{"id": 123}]})
                 if request.url.path == "/v1/mods/123":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": {
@@ -921,7 +933,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     )
                 if request.url.path == "/v1/mods/123/files":
                     self.assertEqual(request.url.params["pageSize"], "50")
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": [
@@ -946,9 +958,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                             },
                         },
                     )
-                return httpx.Response(404, request=request)
+                return httpx2.Response(404, request=request)
 
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
                 with patch.object(config, "env_opt", return_value="curseforge-test-key"):
                     discovery = await discover_launcher_metadata(
                         scope="minecraft",
@@ -986,14 +998,14 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         def env_value(key: str) -> str | None:
             return "curseforge-test-key" if key == "CURSEFORGE_API_KEY" else None
 
-        async def handle_request(request: httpx.Request) -> httpx.Response:
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/v2/project/journeymap":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={"client_side": "required", "server_side": "optional"},
                 )
             if request.url.path == "/v2/project/journeymap/version":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json=[
                         {
@@ -1021,7 +1033,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 )
             if request.url.host == "api.curseforge.com" and request.url.path == "/v1/games":
                 self.assertEqual(request.headers["x-api-key"], "curseforge-test-key")
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": 432, "slug": "minecraft"}],
@@ -1029,14 +1041,14 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             if request.url.host == "api.curseforge.com" and request.url.path == "/v1/mods/search":
-                return httpx.Response(200, json={"data": [{"id": 32274}]})
+                return httpx2.Response(200, json={"data": [{"id": 32274}]})
             if (
                 request.url.host == "api.curseforge.com"
                 and request.url.path == "/v1/mods/32274/files/5789363"
             ):
-                return httpx.Response(200, json={"data": {"modId": 32274, "id": 5789363}})
+                return httpx2.Response(200, json={"data": {"modId": 32274, "id": 5789363}})
             if request.url.host == "api.curseforge.com" and request.url.path == "/v1/mods/32274":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -1049,9 +1061,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         }
                     },
                 )
-            return httpx.Response(404, request=request)
+            return httpx2.Response(404, request=request)
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             with patch.object(
                 config,
                 "env_opt",
@@ -1109,12 +1121,12 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         for failed_provider in (Provider.MODRINTH, Provider.CURSEFORGE):
             with self.subTest(failed_provider=failed_provider):
                 modrinth_lookup = (
-                    AsyncMock(side_effect=httpx.ConnectError("modrinth offline"))
+                    AsyncMock(side_effect=httpx2.InvalidURL("https://example.org/?token=private-token"))
                     if failed_provider is Provider.MODRINTH
                     else AsyncMock(return_value=(modrinth_metadata, ModType.CLIENT))
                 )
                 curseforge_lookup = (
-                    AsyncMock(side_effect=httpx.ConnectError("curseforge offline"))
+                    AsyncMock(side_effect=httpx2.ConnectError("curseforge offline"))
                     if failed_provider is Provider.CURSEFORGE
                     else AsyncMock(return_value=curseforge_metadata)
                 )
@@ -1139,6 +1151,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(resolution.provider_errors), 1)
                 self.assertIs(resolution.provider_errors[0].provider, failed_provider)
                 if failed_provider is Provider.MODRINTH:
+                    self.assertEqual(resolution.provider_errors[0].message, "Invalid provider URL.")
                     self.assertIsNone(resolution.platforms.modrinth)
                     self.assertEqual(resolution.platforms.curseforge, curseforge_metadata)
                     self.assertIsNone(resolution.suggested_mod_type)
@@ -1181,17 +1194,59 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolution.platforms.modrinth, modrinth_metadata)
         self.assertIsNone(resolution.platforms.curseforge)
 
+    async def test_failed_modrinth_lookup_drains_related_requests_before_returning(self) -> None:
+        for failed_path in ("/v2/project/example", "/v2/project/example/version"):
+            with self.subTest(path=failed_path):
+                started = asyncio.Event()
+                finished = asyncio.Event()
+
+                async def handle_request(request: httpx2.Request) -> httpx2.Response:
+                    self.assertEqual(request.extensions["timeout"], http.timeout.as_dict())
+                    if request.url.path == failed_path:
+                        await started.wait()
+                        return httpx2.Response(404)
+                    started.set()
+                    try:
+                        return await asyncio.Future[httpx2.Response]()
+                    finally:
+                        finished.set()
+
+                async with (
+                    asyncio.timeout(2),
+                    httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request), timeout=7) as http,
+                ):
+                    result = await resolve_launcher_metadata(
+                        scope="minecraft",
+                        urls=LauncherProviderUrls(modrinth="https://modrinth.com/mod/example/version/v1"),
+                        local_filename="example.jar",
+                        http=http,
+                    )
+                    self.assertTrue(finished.is_set())
+                    self.assertFalse(http.is_closed)
+                    self.assertEqual(result.provider_errors[0].message, "Provider returned HTTP 404.")
+
+    async def test_cancelled_provider_cannot_return_an_empty_resolution(self) -> None:
+        with (
+            patch("apps._launcher_metadata._resolve_modrinth", side_effect=asyncio.CancelledError),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await resolve_launcher_metadata(
+                scope="minecraft",
+                urls=LauncherProviderUrls(modrinth="https://modrinth.com/mod/example/version/v1"),
+                local_filename="example.jar",
+            )
+
     async def test_modrinth_project_suggests_client_only_mod_type(self) -> None:
         page_url = "https://modrinth.com/mod/client-mod/version/client-version"
 
-        async def handle_request(request: httpx.Request) -> httpx.Response:
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/v2/project/client-mod":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={"client_side": "required", "server_side": "unsupported"},
                 )
             if request.url.path == "/v2/project/client-mod/version":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json=[
                         {
@@ -1210,9 +1265,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                         }
                     ],
                 )
-            return httpx.Response(404, request=request)
+            return httpx2.Response(404, request=request)
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             resolution = await resolve_launcher_metadata(
                 scope="minecraft",
                 urls=LauncherProviderUrls(modrinth=page_url),
@@ -1271,18 +1326,18 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
     async def test_curseforge_reference_is_validated_when_api_key_is_available(self) -> None:
         requested_paths: list[str] = []
 
-        async def handle_request(request: httpx.Request) -> httpx.Response:
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
             requested_paths.append(request.url.path)
             self.assertEqual(request.headers["x-api-key"], "curseforge-test-key")
             match request.url.path:
                 case "/v1/mods/32274/files/5789363":
-                    return httpx.Response(200, json={"data": {"modId": 32274, "id": 5789363}})
+                    return httpx2.Response(200, json={"data": {"modId": 32274, "id": 5789363}})
                 case "/v1/mods/32274":
-                    return httpx.Response(200, json={"data": {"summary": "JourneyMap"}})
+                    return httpx2.Response(200, json={"data": {"summary": "JourneyMap"}})
                 case unexpected_path:
                     self.fail(f"Unexpected CurseForge request: {unexpected_path}")
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             with patch.object(config, "env_opt", return_value="curseforge-test-key"):
                 resolution = await resolve_launcher_metadata(
                     scope="minecraft",
@@ -1308,10 +1363,10 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requested_paths, ["/v1/mods/32274/files/5789363", "/v1/mods/32274"])
 
     async def test_curseforge_reference_rejects_mismatched_api_response(self) -> None:
-        async def handle_request(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"data": {"modId": 999, "id": 5789363}})
+        async def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json={"data": {"modId": 999, "id": 5789363}})
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle_request)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
             with patch.object(config, "env_opt", return_value="curseforge-test-key"):
                 resolution = await resolve_launcher_metadata(
                     scope="minecraft",

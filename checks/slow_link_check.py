@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 from fastapi import FastAPI, HTTPException, Request
-import httpx
+import httpx2
 from nicegui.element import Element
 import pytest
 from starlette.responses import FileResponse, Response
@@ -72,7 +72,7 @@ def test_save_upload_authorizes_before_receiving_body(count: int, expired_at_sta
             yield b'--\r\n' if index + 1 == count else b'\r\n'
 
     async def exercise() -> None:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/node/apps/game/saves/upload",
                 content=content(), headers={"Content-Type": "multipart/form-data; boundary=test",
                                            "Authorization": f"Bearer {issue_node_token(secret=secret, grant=grant)}"})
@@ -146,7 +146,7 @@ def test_retained_archive_resumes_same_bytes_and_is_scoped_to_owner_and_query(tm
         return await store.response(request=request, context=context, build=build)
 
     async def exercise() -> None:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
             initial = await client.get("/download?selection=a")
             headers = {"Range": "bytes=5-", "If-Range": initial.headers["etag"]}
             resumed = await client.get("/download?selection=a", headers=headers)
@@ -281,7 +281,7 @@ def test_same_size_and_timestamp_archives_keep_distinct_validators(tmp_path: Pat
         return await store.response(request=request, context=NodeRequestContext(grant=None, web_user=_USER), build=build)
 
     async def exercise() -> None:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
             first = await client.get("/download")
             second = await client.get("/download")
             assert first.headers["etag"] != second.headers["etag"]
@@ -340,7 +340,7 @@ def test_ranges_work_through_a_real_upstream_http_connection(tmp_path: Path) -> 
 
             try:
                 with patch.object(service, "_remote_token", return_value="test"):
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
                         initial = await client.get(endpoint)
                         assert initial.status_code == 200 and initial.content == data
                         assert "Content-Encoding" not in initial.headers

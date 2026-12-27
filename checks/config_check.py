@@ -306,6 +306,11 @@ class ConfigLoggingTests(unittest.TestCase):
 
         initialise_process()
 
+    def test_http_clients_omit_request_urls_and_wire_traces(self) -> None:
+        for name in ("httpx2", "httpcore2.http11"):
+            with self.subTest(logger=name):
+                self.assertEqual(logging.getLogger(name).getEffectiveLevel(), logging.WARNING)
+
     def test_windows_runtime_is_rejected(self) -> None:
         with self.assertRaises(SystemExit) as raised:
             require_supported_runtime("nt")

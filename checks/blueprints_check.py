@@ -17,7 +17,7 @@ from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 import pytest
 import uvicorn
 from fastapi import FastAPI, HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from _file import InsufficientDiskSpaceError
