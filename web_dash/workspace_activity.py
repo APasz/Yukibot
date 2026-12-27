@@ -10,7 +10,7 @@ from apps._app import AppVersionSource
 from apps.sevendays.horde import HordeStatus
 from node_api.app_state import NodeAppActivityProviderEntry, NodeAppEntry, NodeAppRuntimeSummary, NodeAppTransitionState
 from web_api.theme import BadgeTone
-from web_api.workspace_shell import WorkspaceActivity, WorkspaceClock, WorkspaceControl
+from web_api.workspace_shell import AppState, PowerControl, WorkspaceActivity, WorkspaceClock
 
 
 class GameTime(NamedTuple):
@@ -73,20 +73,32 @@ def player_count_text(
     return f"{stats.player_count} / {capacity}"
 
 
-def runtime_status(stats: NodeAppRuntimeSummary | None) -> tuple[str, BadgeTone]:
-    if stats is None:
-        return "Unknown", "grey"
+class RuntimeStatus(NamedTuple):
+    state: AppState
+    label: str
+    tone: BadgeTone
+
+
+_STARTING = RuntimeStatus("starting", "Starting", "purple")
+_STOPPING = RuntimeStatus("stopping", "Stopping", "warn")
+_RUNNING = RuntimeStatus("running", "Running", "purple")
+_DISABLED = RuntimeStatus("disabled", "Disabled", "red")
+_STOPPED = RuntimeStatus("stopped", "Stopped", "warn")
+
+
+def runtime_status(stats: NodeAppEntry | NodeAppRuntimeSummary) -> RuntimeStatus:
+    """Keep Home, workspace and chat in sync even while the process is transitioning."""
     if stats.transition_state is NodeAppTransitionState.STOPPING:
-        return "Stopping", "warn"
+        return _STOPPING
     if stats.transition_state is NodeAppTransitionState.STARTING:
-        return "Starting", "purple"
+        return _STARTING
     if stats.running:
-        return "Running", "purple"
+        return _RUNNING
     if not stats.enabled:
-        return "Disabled", "red"
+        return _DISABLED
     if stats.runtime_fault is not None:
-        return stats.runtime_fault.status_label, "red"
-    return "Stopped", "warn"
+        return RuntimeStatus("crashed", stats.runtime_fault.status_label, "red")
+    return _STOPPED
 
 
 def version_tooltip(version_source: AppVersionSource) -> str:
@@ -95,18 +107,16 @@ def version_tooltip(version_source: AppVersionSource) -> str:
     return "Server startup"
 
 
-def start_stop_control(stats: NodeAppRuntimeSummary | None, *, start_blocked: bool) -> WorkspaceControl:
-    """Resolve action, label, colour and availability from the same runtime snapshot."""
-    if stats is not None:
-        if stats.transition_state is NodeAppTransitionState.STARTING:
-            return WorkspaceControl(action=None, label="Starting", disabled=True, tone="danger" if stats.running else "primary")
-        if stats.transition_state is NodeAppTransitionState.STOPPING:
-            return WorkspaceControl(action=None, label="Stopping", disabled=True, tone="danger")
-        if stats.running:
-            return WorkspaceControl(action="stop", label="Stop", disabled=False, tone="danger")
+def start_stop_control(status: RuntimeStatus | None, *, start_blocked: bool) -> PowerControl:
+    """Use the same transition and label as the app header, even if the process is already running."""
+    if status is not None:
+        if status.state in ("starting", "stopping"):
+            return PowerControl(action=None, label=status.label, disabled=True)
+        if status.state == "running":
+            return PowerControl(action="stop", label="Stop", disabled=False)
     if start_blocked:
-        return WorkspaceControl(action=None, label="Blocked", disabled=True, tone="primary")
-    return WorkspaceControl(action="start", label="Start", disabled=stats is None or not stats.enabled, tone="primary")
+        return PowerControl(action=None, label="Blocked", disabled=True)
+    return PowerControl(action="start", label="Start", disabled=status is None or status.state == "disabled")
 
 
 def kill_disabled(stats: NodeAppRuntimeSummary | None) -> bool:

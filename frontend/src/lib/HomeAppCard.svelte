@@ -14,6 +14,7 @@
 <script lang="ts">
   import UpdateProgress from './UpdateProgress.svelte';
   import AppIcon from './AppIcon.svelte';
+  import AppStateStrip from './AppStateStrip.svelte';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import { capabilityGroups, shortcutHref, type HomeApp, type HomeCapability } from './home';
@@ -55,10 +56,10 @@
   class="home-app"
   data-state={app.state}
   data-stale={stale}
-  style:--home-app-color={app.color ?? 'var(--mod-accent)'}
+  style:--app-color={app.color ?? 'var(--mod-accent)'}
   aria-label={app.title}
 >
-  <span class="home-state-strip" aria-hidden="true"></span>
+  <AppStateStrip state={app.state} {stale} orientation="vertical" />
   <div class="home-app-main">
     <div class="home-app-identity">
       <span class="home-art">

@@ -16,9 +16,17 @@ Choose **App header** under **Settings → Appearance**. The preference applies 
 
 All modes scroll the information strip and controls away. Auto crops a fixed-height banner so scrolling cannot change the height of the document. The icon follows the installation profile, and the instance retains its own title font and colour.
 
+The [app colour strip](src/lib/AppStateStrip.svelte) above the banner pulses while running, just like Home. Chevrons move out from the centre while starting and back in while stopping. The strip is solid when stopped, dashed when disabled and crosshatched after a crash or unexpected exit. A lost connection dims the strip and stops all motion. Reduced motion keeps the chevrons static and disables the pulse.
+
 Click or tap **Node**, **Version**, **Resources**, **Relay** or the live readings for details. Hover or focus shows a short hint. Version takes the remaining width after sizing the node, resource and relay cells within their limits. Long values truncate in the strip and remain available in the popovers. The strip uses a 32 px minimum height on desktop and 44 px for touch or small screens. Its left edge mixes 7% of the node colour into the surface, using the same role colour and cached fallback as Home. Without a node colour it stays neutral. CPU and RAM show startup costs in parentheses when they differ from running costs. Unknown data, unsupported capabilities and measured zeroes have distinct displays.
 
-Start or Stop, Properties and Kill stay inset within the control strip. The power control takes the remaining space beside fixed-width Properties and Kill buttons. Permissions come from the server. Kill requires confirmation in Svelte. Old `?tab=properties` links open the drawer over the default tab.
+The power button fills the space beside Properties and Kill. Start uses green, Stop uses amber and Kill uses red. Unavailable actions are grey. The server controls permissions and the workspace asks for confirmation before a kill. Old `?tab=properties` links open the drawer over the default tab.
+
+Start and Stop keep their icon and colour while a request is pending. Kill remains available whenever the node permits it, even during a normal shutdown. A confirmed Kill takes priority over any earlier request.
+
+After acceptance, the controls wait up to three seconds for the live state to change. This prevents duplicate clicks while the node catches up and allows a retry if no change arrives. A rejected request immediately restores the latest live state.
+
+A soft highlight moves outwards during startup and inwards during shutdown. Reduced motion disables the sweep and colour transitions. Set `--power-sweep-duration` and `--power-sweep-opacity` on the [workspace](src/WorkspaceShell.svelte) to tune the effect.
 
 ## Sections
 

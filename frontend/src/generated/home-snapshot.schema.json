@@ -8,6 +8,17 @@
       "title": "AppInstallProfile",
       "type": "string"
     },
+    "AppState": {
+      "enum": [
+        "running",
+        "starting",
+        "stopping",
+        "stopped",
+        "disabled",
+        "crashed"
+      ],
+      "type": "string"
+    },
     "HomeApp": {
       "additionalProperties": false,
       "properties": {
@@ -46,7 +57,7 @@
           "title": "Color"
         },
         "state": {
-          "$ref": "#/$defs/HomeAppState"
+          "$ref": "#/$defs/AppState"
         },
         "state_label": {
           "title": "State Label",
@@ -164,17 +175,6 @@
       ],
       "title": "HomeApp",
       "type": "object"
-    },
-    "HomeAppState": {
-      "enum": [
-        "running",
-        "starting",
-        "stopping",
-        "stopped",
-        "disabled",
-        "crashed"
-      ],
-      "type": "string"
     },
     "HomeAvailability": {
       "enum": [

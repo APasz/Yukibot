@@ -951,8 +951,6 @@ class NodeApiService:
             player_count = player_snapshot.player_count
             player_capacity = player_snapshot.player_capacity
             connected_player_names = player_snapshot.connected_player_names
-        transition_state = self._app_mutations.transition_state(app.name)
-
         storage_percent: int | None = None
         storage_free_bytes: int | None = None
         storage_total_bytes: int | None = None
@@ -1007,7 +1005,7 @@ class NodeApiService:
             running=app.check_running(),
             enabled=app.cfg.enabled,
             version=version,
-            transition_state=transition_state,
+            transition_state=self._app_mutations.transition_state(app.name),
             player_count=player_count,
             player_capacity=player_capacity,
             relay_support=app.chat_relay_support,

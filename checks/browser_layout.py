@@ -6,7 +6,7 @@ import os
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -86,6 +86,20 @@ def assert_connected(*controls: Locator, stacked: bool = False, divider: int = 0
         assert first[axis] + first[size] + divider == pytest.approx(second[axis], abs=0.5)
         assert first[cross] == pytest.approx(second[cross], abs=0.5)
         assert first[extent] == pytest.approx(second[extent], abs=0.5)
+
+
+def strip_directions(strip: Locator) -> list[int]:
+    """Read each chevron track's direction along the long axis, including any reflection."""
+    return cast(list[int], strip.evaluate("""strip => {
+        const vertical = strip.offsetHeight > strip.offsetWidth;
+        return [...strip.children].map(track => {
+            const [motion] = track.getAnimations({subtree: true});
+            const end = new DOMMatrix(motion.effect.getKeyframes().at(-1).transform);
+            const scale = getComputedStyle(track).scale;
+            const sign = scale === 'none' ? 1 : Number(scale.split(' ')[vertical ? 1 : 0]);
+            return Math.sign((vertical ? end.m42 : end.m41) * sign);
+        });
+    }"""))
 
 
 def error_toast(page: Page, title: str | None = None) -> Locator:

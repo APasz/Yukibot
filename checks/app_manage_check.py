@@ -1191,7 +1191,6 @@ class AppManageTests(unittest.TestCase):
             manager = object.__new__(App_Manager)
             manager.apps = {app.name: app}
             manager._lookup = {}
-            manager._managed_shutdown_names = set()
             manager._pending_start_names = set()
             manager._bot_configuration_path = configuration_path
             manager._register_lookup_aliases(app.name, app)
@@ -2888,6 +2887,41 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(relayed_message.relay_embed.description, "Uptime: `1h 2m 3s`")
         self.assertIsNone(app.lifecycle_started_at)
 
+    async def test_late_stop_after_kill_preserves_relaunch_uptime_and_notifies_once(self) -> None:
+        manager = object.__new__(App_Manager)
+        app = _build_dummy_app(join_port=25565)
+        app.process = cast(Any, _RunningProcess())
+        app.lifecycle_started_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        manager.apps = {app.name: app}
+        manager._lookup = {app.name: app.name}
+        stopping = asyncio.Event()
+        release = asyncio.Event()
+
+        async def stop() -> bool:
+            stopping.set()
+            await release.wait()
+            return True
+
+        async def kill() -> bool:
+            app.process = None
+            return True
+
+        with (
+            patch.object(app, "stop", side_effect=stop),
+            patch.object(app, "kill", side_effect=kill),
+            patch.object(manager, "_notify_app_lifecycle") as notify,
+        ):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                tasks.create_task(manager.end(app.name))
+                await stopping.wait()
+                await manager.kill(app.name)
+                restarted_at = datetime.now(timezone.utc)
+                app.lifecycle_started_at = restarted_at
+                app.process = cast(Any, _RunningProcess())
+                release.set()
+        self.assertEqual(app.lifecycle_started_at, restarted_at)
+        notify.assert_called_once()
+
     async def test_manager_stop_and_kill_do_not_emit_runtime_fault_notices(self) -> None:
         manager = object.__new__(App_Manager)
         app = _build_dummy_app(join_port=25565)
@@ -3120,17 +3154,24 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_handle_inactive_app_skips_duplicate_stop_embed_for_managed_shutdown(self) -> None:
         manager = object.__new__(App_Manager)
-        manager._managed_shutdown_names = {"dummy"}
         app = _build_dummy_app(join_port=25565)
+        manager.apps = {app.name: app}
+        manager._lookup = {app.name: app.name}
+        app.process = cast(Any, _RunningProcess())
         app.chat_channel = hikari.Snowflake(123)
         app.lifecycle_started_at = datetime.now(timezone.utc) - timedelta(hours=1, minutes=2, seconds=3)
         app.handle_unexpected_stop = AsyncMock(return_value=None)  # type: ignore[method-assign]
         app.diagnose_unexpected_stop = Mock()  # type: ignore[method-assign]
 
-        with patch("_manager.DC_Relay.add") as add_mock:
+        async def stop() -> bool:
+            app.process = None
             await manager._handle_inactive_app(app)
+            return True
 
-        add_mock.assert_not_called()
+        with patch.object(app, "stop", side_effect=stop), patch("_manager.DC_Relay.add") as add_mock:
+            await manager.end(app.name)
+
+        add_mock.assert_called_once()
         app.handle_unexpected_stop.assert_awaited_once()
         app.diagnose_unexpected_stop.assert_not_called()
         self.assertIsNone(app.runtime_fault)

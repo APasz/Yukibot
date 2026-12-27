@@ -12,12 +12,13 @@ import aiohttp
 import pytest
 from fastapi import FastAPI, Request, status
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 import config
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
-from apps._app import AppVersionSource, ChatRelaySupport
+from apps._app import AppRuntimeFault, AppRuntimeFaultKind, AppVersionSource, ChatRelaySupport
 from apps._config import App_Config, AppVersion, Mod_Config
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from apps.satisfactory import Satisfactory, Satisfactory_Config
@@ -44,6 +45,7 @@ from web_api.workspace_routes import create_workspace_router
 from web_api.workspace_shell import (
     ConsoleConnection,
     ConsoleOutput,
+    PowerControl,
     WorkspaceClock,
     WorkspaceRelay,
     WorkspaceSection,
@@ -89,39 +91,54 @@ def _workspace_acl(service: ModWebService) -> Access_Control:
     return acl
 
 
+def test_power_control_rejects_kill_without_confirmation() -> None:
+    with pytest.raises(ValidationError, match="action"):
+        PowerControl.model_validate({"action": "kill", "label": "Start", "disabled": False})
+
+
 def test_controls_respect_permissions_and_runtime_state() -> None:
     service = ModWebService()
     acl = _workspace_acl(service)
     stopped = runtime_summary()
-    state = service._workspace_runtime(stats=stopped, user=USER)
-    assert state.start_stop is None and state.kill is None
+    runtime = service._workspace_runtime(stats=stopped, user=USER)
+    assert runtime.state == "stopped"
+    assert runtime.start_stop is None and runtime.kill is None
     acl._roles[USER.discord_id] = Power_Level.user
-    state = service._workspace_runtime(stats=stopped, user=USER)
-    assert state.start_stop is not None and state.start_stop.label == "Start"
-    assert not state.start_stop.disabled and state.kill is None
+    runtime = service._workspace_runtime(stats=stopped, user=USER)
+    assert runtime.start_stop is not None and runtime.start_stop.label == "Start"
+    assert not runtime.start_stop.disabled and runtime.kill is None
     blocked = service._workspace_runtime(stats=stopped, start_blocked=True, user=USER)
     assert blocked.start_stop is not None and blocked.start_stop.label == "Blocked"
     assert blocked.start_stop.disabled
     acl._roles[USER.discord_id] = Power_Level.sudo
     unknown = service._workspace_runtime(stats=None, user=USER)
+    assert unknown.state is None
     assert unknown.start_stop is not None and unknown.start_stop.disabled
     assert unknown.kill is not None and unknown.kill.disabled
-    state = service._workspace_runtime(stats=replace(stopped, enabled=False), user=USER)
-    assert state.status == "Disabled"
-    assert state.start_stop is not None and state.start_stop.disabled
-    assert state.kill is not None and state.kill.disabled
+    runtime = service._workspace_runtime(stats=replace(stopped, enabled=False), user=USER)
+    assert runtime.state == "disabled" and runtime.status == "Disabled"
+    assert runtime.start_stop is not None and runtime.start_stop.disabled
+    assert runtime.kill is not None and runtime.kill.disabled
     running = replace(stopped, running=True)
-    state = service._workspace_runtime(stats=running, user=USER)
-    assert state.start_stop is not None and state.start_stop.label == "Stop" and not state.start_stop.disabled
-    assert state.kill is not None and not state.kill.disabled
-    for stats, transition, label in (
-        (stopped, NodeAppTransitionState.STARTING, "Starting"),
-        (running, NodeAppTransitionState.STOPPING, "Stopping"),
+    runtime = service._workspace_runtime(stats=running, user=USER)
+    assert runtime.state == "running" and runtime.console_ready
+    assert runtime.start_stop is not None and runtime.start_stop.label == "Stop" and not runtime.start_stop.disabled
+    assert runtime.kill is not None and not runtime.kill.disabled
+    for stats, transition, label, kill_disabled in (
+        (stopped, NodeAppTransitionState.STARTING, "Starting", False),
+        (running, NodeAppTransitionState.STARTING, "Starting", False),
+        (running, NodeAppTransitionState.STOPPING, "Stopping", False),
+        (stopped, NodeAppTransitionState.STOPPING, "Stopping", True),
     ):
-        state = service._workspace_runtime(stats=replace(stats, transition_state=transition), user=USER)
-        assert state.start_stop is not None and state.start_stop.label == state.status == label
-        assert state.start_stop.disabled and state.start_stop.action is None
-        assert state.kill is not None and not state.kill.disabled
+        runtime = service._workspace_runtime(stats=replace(stats, transition_state=transition), user=USER)
+        assert runtime.state == transition.value and not runtime.console_ready
+        assert runtime.start_stop is not None and runtime.start_stop.label == runtime.status == label
+        assert runtime.start_stop.disabled and runtime.start_stop.action is None
+        assert runtime.kill is not None and runtime.kill.disabled == kill_disabled
+
+    fault = AppRuntimeFault(kind=AppRuntimeFaultKind.UNEXPECTED_EXIT)
+    failed = service._workspace_runtime(stats=replace(stopped, runtime_fault=fault), user=USER)
+    assert failed.state == "crashed" and failed.status == "Stopped unexpectedly"
 
 
 def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:

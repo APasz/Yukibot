@@ -1,5 +1,78 @@
 {
   "$defs": {
+    "AppState": {
+      "enum": [
+        "running",
+        "starting",
+        "stopping",
+        "stopped",
+        "disabled",
+        "crashed"
+      ],
+      "type": "string"
+    },
+    "KillControl": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "disabled": {
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "action": {
+          "const": "kill",
+          "title": "Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "disabled",
+        "action"
+      ],
+      "title": "KillControl",
+      "type": "object"
+    },
+    "PowerAction": {
+      "enum": [
+        "start",
+        "stop"
+      ],
+      "type": "string"
+    },
+    "PowerControl": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "disabled": {
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "disabled",
+        "action"
+      ],
+      "title": "PowerControl",
+      "type": "object"
+    },
     "UpdateProgress": {
       "additionalProperties": false,
       "properties": {
@@ -27,14 +100,6 @@
       ],
       "title": "UpdateProgress",
       "type": "object"
-    },
-    "WorkspaceAction": {
-      "enum": [
-        "start",
-        "stop",
-        "kill"
-      ],
-      "type": "string"
     },
     "WorkspaceActivity": {
       "additionalProperties": false,
@@ -103,45 +168,6 @@
       "title": "WorkspaceClock",
       "type": "object"
     },
-    "WorkspaceControl": {
-      "additionalProperties": false,
-      "properties": {
-        "action": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WorkspaceAction"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "label": {
-          "title": "Label",
-          "type": "string"
-        },
-        "disabled": {
-          "title": "Disabled",
-          "type": "boolean"
-        },
-        "tone": {
-          "enum": [
-            "primary",
-            "danger"
-          ],
-          "title": "Tone",
-          "type": "string"
-        }
-      },
-      "required": [
-        "action",
-        "label",
-        "disabled",
-        "tone"
-      ],
-      "title": "WorkspaceControl",
-      "type": "object"
-    },
     "WorkspaceRelay": {
       "additionalProperties": false,
       "properties": {
@@ -169,6 +195,16 @@
     "WorkspaceRuntime": {
       "additionalProperties": false,
       "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "status": {
           "title": "Status",
           "type": "string"
@@ -270,7 +306,7 @@
         "start_stop": {
           "anyOf": [
             {
-              "$ref": "#/$defs/WorkspaceControl"
+              "$ref": "#/$defs/PowerControl"
             },
             {
               "type": "null"
@@ -280,7 +316,7 @@
         "kill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/WorkspaceControl"
+              "$ref": "#/$defs/KillControl"
             },
             {
               "type": "null"
@@ -289,6 +325,7 @@
         }
       },
       "required": [
+        "state",
         "status",
         "enabled",
         "running",

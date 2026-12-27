@@ -5,8 +5,10 @@ import inspect
 import logging
 import os
 from asyncio import StreamReader
+from collections import deque
 from collections.abc import Awaitable, Callable
 from io import BufferedIOBase, TextIOBase
+from itertools import islice
 from pathlib import Path
 from typing import IO
 
@@ -16,7 +18,8 @@ from _async_utils import run_blocking, run_blocking_owned
 log = logging.getLogger(__name__)
 
 type AppAliveResult = bool | asyncio.Event | Awaitable[bool | asyncio.Event]
-type TailPointer = Path | StreamReader | TextIOBase | BufferedIOBase | IO[str] | IO[bytes]
+type _Reader = StreamReader | TextIOBase | BufferedIOBase
+type TailPointer = Path | _Reader | IO[str] | IO[bytes]
 
 
 class TailReaderKind(enum.StrEnum):
@@ -28,6 +31,7 @@ class TailReaderKind(enum.StrEnum):
 
 class Tailer:
     _TASK_STOP_TIMEOUT_SECONDS = 1.0
+    _HISTORY_LIMIT = 5_000
 
     def __init__(
         self,
@@ -36,7 +40,7 @@ class Tailer:
         output: Path | None = None,
         *,
         event_stream: bool = False,
-    ):
+    ) -> None:
         if not callable(app_alive):
             raise TypeError("Tailer.app_alive must be a callable that returns a bool | Awaitable[bool] | Event")  # pyright: ignore[reportUnreachable]
         self.app_alive = app_alive
@@ -44,40 +48,24 @@ class Tailer:
             raise ValueError("Event streams require a file path and cannot be copied to a log.")
         self._event_stream = event_stream
 
-        self._pointer_path: Path | None = None
-        self._pointer_text: TextIOBase | None = None
-        self._pointer_binary: BufferedIOBase | None = None
-        self._pointer_stream: StreamReader | None = None
-
         if isinstance(pointer, Path):
             self._pointer_kind = TailReaderKind.PATH
-            self._pointer_path = pointer
         elif isinstance(pointer, StreamReader):
             self._pointer_kind = TailReaderKind.STREAM
-            self._pointer_stream = pointer
         elif isinstance(pointer, TextIOBase):
             self._pointer_kind = TailReaderKind.TEXT
-            self._pointer_text = pointer
         elif isinstance(pointer, BufferedIOBase):
             self._pointer_kind = TailReaderKind.BINARY
-            self._pointer_binary = pointer
         else:
             raise TypeError(f"Unsupported tail pointer: {type(pointer)!r}")
 
-        self._read_task: asyncio.Task[None] | None = None
-        self._log_clear_task: asyncio.Task[None] | None = None
-        self._matchers: dict[str, Callable[[str], Awaitable[None]]] = {}
-
-        self._log: dict[int, str] = {}
-        self._next_log_index: int = 0
-
+        self._pointer: Path | _Reader = pointer
         self.reader: TextIOBase | None = None
-        self.breader: BufferedIOBase | None = None
-        self.sreader: StreamReader | None = None
-
-        self.output = output if isinstance(output, Path) else None
-
-        self._running: bool = False
+        self.output = output
+        self._read_task: asyncio.Task[None] | None = None
+        self._matchers: dict[str, Callable[[str], Awaitable[None]]] = {}
+        self._log = deque[str](maxlen=self._HISTORY_LIMIT)
+        self._running = False
 
     async def _resolve_app_alive(self) -> bool | asyncio.Event:
         result = self.app_alive()
@@ -96,45 +84,30 @@ class Tailer:
             self.register_matcher(matcher)
         if self.is_running:
             return
-        self._prepare_for_start()
+        self._log.clear()
+        self._close_path_reader()
 
-        result = await self._resolve_app_alive()
-        if not wait_for_app and not (result.is_set() if isinstance(result, asyncio.Event) else result):
-            raise RuntimeError("Cannot start a tailer for an inactive app.")
-
-        if isinstance(result, asyncio.Event):
-            log.info(f"{__name__}.wait: Event")
-            await result.wait()
-        else:
-            while not result:
-                log.info(f"{__name__}.wait: Sync2")
-                await asyncio.sleep(1)
-                result = await self._resolve_app_alive()
-                if isinstance(result, asyncio.Event):
-                    await result.wait()
-                    break
+        while True:
+            ready = await self._resolve_app_alive()
+            if ready is True or (isinstance(ready, asyncio.Event) and ready.is_set()):
+                break
+            if not wait_for_app:
+                raise RuntimeError("Cannot start a tailer for an inactive app.")
+            if isinstance(ready, asyncio.Event):
+                await ready.wait()
+                break
+            await asyncio.sleep(1)
 
         if not self._read_task or self._read_task.done():
             self._read_task = asyncio.create_task(self._reader_loop())
-        if not self._event_stream and (not self._log_clear_task or self._log_clear_task.done()):
-            self._log_clear_task = asyncio.create_task(self._log_cleaner())
         self._running = True
 
     async def stop(self) -> None:
         log.info(f"{__name__}.stop")
-        current_loop = asyncio.get_running_loop()
-        tasks: tuple[tuple[str, asyncio.Task[None] | None], ...] = (
-            ("reader loop", self._read_task),
-            ("log cleaner", self._log_clear_task),
-        )
-        for _, task in tasks:
-            self._request_task_stop(task, current_loop=current_loop)
-        for label, task in tasks:
-            await self._wait_for_task_stop(task, current_loop=current_loop, label=label)
+        await self._stop_reader()
         self._read_task = None
-        self._log_clear_task = None
         self._running = False
-        self._close_readers()
+        self._close_path_reader()
 
     @property
     def is_running(self) -> bool:
@@ -144,60 +117,38 @@ class Tailer:
         """Rebind a stream tail without losing cached lines or truncating its output."""
         if self._pointer_kind is not TailReaderKind.STREAM:
             raise TypeError("Only stream tailers can replace their reader.")
-        if reader is self._pointer_stream and self.is_running:
+        if reader is self._pointer and self.is_running:
             return
-        current_loop = asyncio.get_running_loop()
-        self._request_task_stop(self._read_task, current_loop=current_loop)
-        await self._wait_for_task_stop(self._read_task, current_loop=current_loop, label="reader loop")
-        if self._read_task is not None and not self._read_task.done():
-            raise RuntimeError("Cannot replace a stream reader while its previous task is still running.")
-        self._pointer_stream = reader
-        self.sreader = reader
+        await self._stop_reader()
+        self._pointer = reader
         if self._running:
             self._read_task = asyncio.create_task(self._reader_loop(append_output=True))
 
     def recent_lines(self, count: int = 50) -> list[str]:
-        return [self._log[i] for i in sorted(self._log.keys())[-count:]]
+        latest = list(islice(reversed(self._log), count))
+        latest.reverse()
+        return latest
 
     def specific_lines(self, start: int = 0, end: int = 50) -> list[str]:
-        keys = sorted(self._log.keys())
-        start = max(0, start)
-        end = min(len(keys), end)
-        return [self._log[i] for i in keys[start:end]]
+        bounds = slice(max(0, start), end).indices(len(self._log))
+        return list(islice(self._log, *bounds))
 
-    def _prepare_for_start(self) -> None:
-        self._log.clear()
-        self._next_log_index = 0
-        if self._pointer_kind is TailReaderKind.PATH:
-            self._close_readers()
-        else:
-            self._discard_closed_readers()
-
-    def _close_readers(self) -> None:
+    def _close_path_reader(self) -> None:
+        # Only path readers belong to us. Cancelling a worker's readline does not
+        # release a borrowed pipe's lock, so closing it here can freeze the loop.
         if self.reader is not None:
             with contextlib.suppress(OSError, ValueError):
                 self.reader.close()
             self.reader = None
-        if self.breader is not None:
-            with contextlib.suppress(OSError, ValueError):
-                self.breader.close()
-            self.breader = None
-        self.sreader = None
-
-    def _discard_closed_readers(self) -> None:
-        if self.reader is not None and self.reader.closed:
-            self.reader = None
-        if self.breader is not None and self.breader.closed:
-            self.breader = None
 
     def _refresh_path_reader_if_needed(self) -> None:
-        if self._pointer_kind is not TailReaderKind.PATH or self._pointer_path is None or self.reader is None:
+        if self.reader is None or not isinstance(self._pointer, Path):
             return
         try:
-            path_stat = self._pointer_path.stat()
+            path_stat = self._pointer.stat()
             reader_stat = os.fstat(self.reader.fileno())
             reader_position = self.reader.tell()
-        except (FileNotFoundError, OSError, ValueError):
+        except (OSError, ValueError):
             return
 
         path_replaced = (reader_stat.st_dev, reader_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino)
@@ -207,87 +158,38 @@ class Tailer:
 
         log.info(
             "Tailer reopening path after file change: path=%s replaced=%s truncated=%s",
-            self._pointer_path,
+            self._pointer,
             path_replaced,
             path_truncated,
         )
-        with contextlib.suppress(OSError, ValueError):
-            self.reader.close()
-        self.reader = None
+        self._close_path_reader()
 
-    def _request_task_stop(
-        self,
-        task: asyncio.Task[None] | None,
-        *,
-        current_loop: asyncio.AbstractEventLoop,
-    ) -> None:
+    async def _stop_reader(self) -> None:
+        task = self._read_task
         if task is None or task.done():
             return
         task_loop = task.get_loop()
-        if task_loop is current_loop:
-            task.cancel()
-            return
         if task_loop.is_closed():
-            log.warning("Tailer task cancellation skipped because the owning event loop is already closed.")
+            log.warning("Tailer reader loop already closed before cancellation.")
             return
-        task_loop.call_soon_threadsafe(task.cancel)
+        async with asyncio.timeout(self._TASK_STOP_TIMEOUT_SECONDS):
+            if task_loop is asyncio.get_running_loop():
+                task.cancel()
+                await asyncio.wait((task,))
+            else:
+                task_loop.call_soon_threadsafe(task.cancel)
+                while not task.done():
+                    await asyncio.sleep(0.05)
 
-    async def _wait_for_task_stop(
-        self,
-        task: asyncio.Task[None] | None,
-        *,
-        current_loop: asyncio.AbstractEventLoop,
-        label: str,
-        timeout_seconds: float = _TASK_STOP_TIMEOUT_SECONDS,
-    ) -> None:
-        if task is None or task.done():
-            return
-        task_loop = task.get_loop()
-        if task_loop is not current_loop:
-            deadline = current_loop.time() + timeout_seconds
-            while not task.done():
-                if current_loop.time() >= deadline:
-                    log.warning("Tailer %s did not finish in time after cross-loop cancellation.", label)
-                    return
-                await asyncio.sleep(0.05)
-            return
-
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout_seconds)
-        except asyncio.TimeoutError:
-            log.warning("Tailer %s did not finish in time after cancellation.", label)
-        except asyncio.CancelledError:
-            pass
-
-    async def _get_reader(self) -> StreamReader | BufferedIOBase | TextIOBase | None:
-        if self.sreader or self.breader or self.reader:
-            return self.sreader or self.breader or self.reader
-        if self._pointer_stream is not None:
-            self.sreader = self._pointer_stream
-        elif self._pointer_binary is not None:
-            self.breader = self._pointer_binary
-        elif self._pointer_path is not None:
+    def _get_reader(self) -> _Reader | None:
+        if not isinstance(self._pointer, Path):
+            return self._pointer
+        if self.reader is None:
             try:
-                self.reader = self._pointer_path.open("r", encoding=config.STR_ENCODE, errors="replace")
-            except OSError as xcp:
-                log.debug("Tailer failed to open path %s: %s", self._pointer_path, xcp)
-                return None
-        elif self._pointer_text is not None:
-            self.reader = self._pointer_text
-        log.debug(f"Reader: {'R' if self.reader else 'B' if self.breader else 'S' if self.sreader else 'ERR'}")
-        return self.sreader or self.breader or self.reader
-
-    async def _log_cleaner(self) -> None:
-        MAX_LOG = 5000
-        PRUNE_CHUNK = 1000
-        while True:
-            await asyncio.sleep(60)
-            if len(self._log) < MAX_LOG:
-                continue
-            keys = sorted(self._log.keys())
-            to_delete = keys[:PRUNE_CHUNK]
-            for k in to_delete:
-                self._log.pop(k, None)
+                self.reader = self._pointer.open("r", encoding=config.STR_ENCODE, errors="replace")
+            except OSError as exc:
+                log.debug("Tailer failed to open path %s: %s", self._pointer, exc)
+        return self.reader
 
     @staticmethod
     def _read_event(reader: TextIOBase) -> str:
@@ -301,47 +203,29 @@ class Tailer:
 
     async def _reader_loop(self, *, append_output: bool = False) -> None:
         stdout: TextIOBase | None = None
-        if self.output:
+        if self.output is not None:
             self.output.parent.mkdir(parents=True, exist_ok=True)
             stdout = self.output.open("a" if append_output else "w", encoding=config.STR_ENCODE, buffering=1)
         try:
             while True:
-                # Event reads already yield to a worker and back off at EOF.
-                if not self._event_stream:
-                    await asyncio.sleep(0.01)
-                if not self.reader and not self.breader and not self.sreader:
+                reader = self._get_reader()
+                if reader is None:
                     await asyncio.sleep(0.1)
-                    await self._get_reader()
                     continue
+                if isinstance(reader, StreamReader):
+                    # Buffered asyncio streams can return many lines without yielding.
+                    await asyncio.sleep(0)
+                    line = (await reader.readline()).decode(config.STR_ENCODE, "replace")
+                elif isinstance(reader, BufferedIOBase):
+                    line = (await run_blocking(reader.readline)).decode(config.STR_ENCODE, "replace")
+                elif self._event_stream:
+                    line = await run_blocking_owned(self._read_event, reader)
+                elif reader is self.reader:
+                    line = await run_blocking_owned(reader.readline)
+                else:
+                    line = await run_blocking(reader.readline)
 
-                line: str | None = None
-
-                if self.sreader:
-                    raw_line = await self.sreader.readline()
-                    if raw_line:
-                        line = raw_line.decode(config.STR_ENCODE, "replace").rstrip("\r\n")
-                    else:
-                        line = ""
-
-                elif self.breader:
-                    raw = await run_blocking(self.breader.readline)
-                    if raw:
-                        line = raw.decode(config.STR_ENCODE, "replace")
-                    else:
-                        line = ""
-
-                elif self.reader:
-                    if self._event_stream:
-                        line = await run_blocking_owned(self._read_event, self.reader)
-                    else:
-                        line = await run_blocking(self.reader.readline)
-
-                if line is None:
-                    await asyncio.sleep(0.1)
-                    self._discard_closed_readers()
-                    continue
                 if not line:
-                    self._discard_closed_readers()
                     self._refresh_path_reader_if_needed()
                     await asyncio.sleep(0.1)
                     continue
@@ -349,17 +233,15 @@ class Tailer:
                 line = line.strip(" \r\n\t")
                 if not self._event_stream:
                     if not config.SILENT_DEBUG:
-                        log.debug(f"Tailer.{self._next_log_index}.{line=}")
-                    self._log[self._next_log_index] = line
-                    self._next_log_index += 1
+                        log.debug("Tailer line: %r", line)
+                    self._log.append(line)
 
-                if stdout and stdout.writable():
+                if stdout is not None:
                     stdout.write(f"{line}\n")
-                    stdout.flush()
 
                 for func, matcher in self._matchers.items():
                     if not config.SILENT_DEBUG:
-                        log.debug(f"Running Matcher: {func}")
+                        log.debug("Running matcher: %s", func)
                     try:
                         await matcher(line)
                     except Exception as exc:
@@ -371,7 +253,8 @@ class Tailer:
         except Exception:
             log.exception("Error in Tailer reader loop")
         finally:
-            if stdout:
+            self._close_path_reader()
+            if stdout is not None:
                 stdout.close()
 
     @property

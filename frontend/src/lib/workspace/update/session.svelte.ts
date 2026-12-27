@@ -3,7 +3,7 @@ import { api, ApiError, errorMessage, readSignal } from '../../api';
 import { randomId } from '../../id';
 import { notificationsFor, truncateMessage, useRecovery } from '../../notifications';
 import { updatePath, type InstancePath } from '../api';
-import type { Runtime, WorkspaceSnapshot } from '../model';
+import { offlineChangeBlock, type Runtime, type WorkspaceSnapshot } from '../model';
 import { result } from '../requests';
 import { attemptLabel, type Attempt, type Catalogue, type Command } from './model';
 
@@ -41,14 +41,15 @@ export function gameUpdate(context: Context) {
   const notice = useRecovery().load('Game update', retry);
   const streaming = $derived(!!context.progress);
   const failed = $derived(read === 'failed' || read === 'denied');
-  const running = $derived(context.runtime.running);
-  const blocked = $derived(running === false && context.runtime.start_stop?.action === null);
+  const serverBlock = $derived(offlineChangeBlock(context.runtime.state));
+  const idle = $derived(serverBlock === undefined);
+  const blocked = $derived(idle && context.runtime.start_stop?.action === null);
   const busy = $derived(submitting || phase === 'tracking' || streaming);
   const canReview = $derived(
     context.enabled &&
       context.open &&
       !context.unavailable &&
-      running === false &&
+      idle &&
       phase === 'releases' &&
       !busy &&
       read === 'idle' &&
@@ -148,7 +149,7 @@ export function gameUpdate(context: Context) {
     const checkGuard = blocked;
     const logs = followingOutput;
     // Re-read local blockers when the server starts or stops, never on percentage changes.
-    running;
+    idle;
     request;
     if (!context.enabled || submitting) return;
     if (context.unavailable) {
@@ -255,6 +256,9 @@ export function gameUpdate(context: Context) {
     },
     get busy() {
       return busy;
+    },
+    get serverBlock() {
+      return serverBlock;
     },
     get canReview() {
       return canReview;

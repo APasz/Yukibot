@@ -18,9 +18,10 @@ import pytest
 from fastapi import Request
 
 from _json_data import decode_json
-from checks.browser_layout import assert_connected, error_toast, swipe
+from checks.browser_layout import assert_connected, error_toast, strip_directions, swipe
 from checks.browser_layout import browser as browser
 from checks.browser_layout import page as page
+from node_api.app_state import NodeAppTransitionState
 
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, FilePayload, FloatRect, Locator, Page, Route
@@ -2935,6 +2936,10 @@ def test_workspace_mods_zip_install(workspace_preview: str, page: Page, width: i
     uploads: list[str] = []
     page.on("request", lambda request: uploads.append(request.url) if "/mods/upload?" in request.url else None)
     review = dialog.get_by_role("button", name="Review changes")
+    assert page.request.post(f"{workspace_preview}/running?app_name=space_age&running=false&transition=starting").ok
+    expect(dialog.get_by_text("Starting", exact=True)).to_be_visible()
+    expect(review).to_be_disabled()
+    assert page.request.post(f"{workspace_preview}/running?app_name=space_age&running=false").ok
     review.click()
     skip = dialog.get_by_role("button", name="Skip Unavailable")
     expect(skip).to_be_enabled()
@@ -4216,11 +4221,13 @@ def test_console_popout_and_persistent_favourite(
     popup.close()
 
 
-def test_pending_power_action_keeps_the_latest_runtime_after_failure(workspace_preview: str, page: Page) -> None:
+def test_pending_power_action_handles_either_order_of_response_and_runtime(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(workspace_preview)
     start = page.get_by_role("button", name="Start", exact=True)
+    start_icon = start.locator("path").get_attribute("d")
+    assert start_icon
     actions = "**/api/workspace/*/*/actions"
     pending = _hold_request(page, actions, start.click)
     assert pending.request.post_data_json == {"action": "start"}
@@ -4229,18 +4236,147 @@ def test_pending_power_action_keeps_the_latest_runtime_after_failure(workspace_p
     assert page.request.post(f"{workspace_preview}/running").ok
     expect(page.get_by_role("button", name="Kill", exact=True)).to_be_enabled()
     expect(starting).to_be_disabled()
+    expect(starting).to_have_attribute("aria-busy", "true")
+    expect(starting.locator("path")).to_have_attribute("d", start_icon)
 
     pending.fulfill(status=409, json={"detail": "Action rejected."})
     notice = page.locator(".notification-stack article").filter(has_text="Action rejected.")
     expect(notice).to_have_attribute("data-tone", "negative")
     stop = page.get_by_role("button", name="Stop", exact=True)
     expect(stop).to_be_enabled()
+    expect(stop).to_have_attribute("aria-busy", "false")
+    expect(stop.locator("path")).not_to_have_attribute("d", start_icon)
     retry = _hold_request(page, actions, stop.click)
     assert retry.request.post_data_json == {"action": "stop"}
+    expect(page.get_by_role("button", name="Stopping…")).to_be_disabled()
     retry.fulfill(json={"message": "Stop requested."})
     expect(page.locator(".notification-stack article").filter(has_text="Stop requested.")).to_have_attribute(
         "data-tone", "positive",
     )
+    expect(page.get_by_role("button", name="Stopping…")).to_be_disabled()
+    assert page.request.post(f"{workspace_preview}/running?running=false").ok
+    expect(start).to_be_enabled()
+
+
+@pytest.mark.parametrize("late_stop", [False, True])
+def test_confirmed_kill_takes_priority_over_a_pending_power_action(
+    workspace_preview: str, page: Page, late_stop: bool,
+) -> None:
+    from playwright.sync_api import expect
+
+    pending: list[Route] = []
+
+    def respond(route: Route) -> None:
+        if route.request.post_data_json == {"action": "kill"}:
+            route.fulfill(json={"message": "Kill requested."})
+        else:
+            pending.append(route)
+
+    def finish_stop() -> None:
+        stop = pending.pop(0)
+        assert stop.request.post_data_json == {"action": "stop"}
+        stop.fulfill(json={"message": "Stop requested."})
+        expect(notices).to_contain_text("Stop requested.")
+
+    page.route("**/api/workspace/*/*/actions", respond)
+    page.goto(workspace_preview)
+    power = page.locator(".controls .power")
+    expect(power).to_have_text("Start")
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(power).to_have_text("Stop")
+    power.click()
+    expect(power).to_have_text("Stopping…")
+    kill = page.locator(".controls .kill")
+    kill.click()
+    page.get_by_role("button", name="Kill server", exact=True).click()
+    notices = page.locator(".notification-stack")
+    expect(notices).to_contain_text("Kill requested.")
+    if not late_stop:
+        finish_stop()
+    expect(kill).to_have_text("Killing…")
+    expect(kill).to_be_disabled()
+    expect(power).to_be_disabled()
+    assert page.request.post(f"{workspace_preview}/running?running=false").ok
+    expect(power).to_have_text("Start")
+    expect(power).to_be_enabled()
+    expect(kill).to_have_text("Kill")
+    expect(kill).to_be_disabled()
+    if late_stop:
+        power.click()
+        expect(power).to_have_text("Starting…")
+        finish_stop()
+        expect(power).to_have_text("Starting…")
+        expect(power).to_be_disabled()
+        (start,) = pending
+        assert start.request.post_data_json == {"action": "start"}
+        start.fulfill(json={"message": "Start requested."})
+        assert page.request.post(f"{workspace_preview}/running").ok
+        expect(power).to_have_text("Stop")
+
+
+def test_accepted_power_action_recovers_without_a_runtime_change(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.clock.install()
+    page.goto(workspace_preview)
+    start = page.get_by_role("button", name="Start", exact=True)
+    start.click()
+    expect(page.locator(".notification-stack article")).to_have_attribute("data-tone", "positive")
+    expect(page.get_by_role("button", name="Starting…")).to_be_disabled()
+    page.clock.fast_forward(5_000)
+    expect(start).to_be_enabled()
+
+
+def test_power_control_sweeps_only_during_live_transitions(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    reads: list[str] = []
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.on("request", lambda req: reads.append(req.url) if "/update/catalogue?" in req.url else None)
+    page.goto(workspace_preview)
+    status = page.get_by_role("region", name="App status").get_by_role("status")
+    activity = page.get_by_role("button", name="Live activity")
+    power = page.locator(".controls .power")
+    expect(power).to_have_text("Start")
+
+    def sweeps() -> list[str]:
+        return cast(list[str], power.evaluate("""button => button.getAnimations({subtree: true})
+            .filter(animation => animation instanceof CSSAnimation)
+            .map(animation => animation.effect.getTiming().direction)"""))
+
+    assert sweeps() == []
+    for transition, action, direction in (("starting", "start", "normal"), ("stopping", "stop", "reverse")):
+        icon = power.locator("path").get_attribute("d")
+        assert icon
+        running = action == "start"
+        url = f"{workspace_preview}/running?transition={transition}"
+        assert page.request.post(url, params={"running": not running}).ok
+        expect(status).to_have_text(transition.title())
+        colour = cast(str, status.evaluate("el => getComputedStyle(el).color"))
+        assert page.request.post(url, params={"running": running}).ok
+        expect(activity).to_have_count(int(running))
+        expect(status).to_have_css("color", colour)
+        expect(power).to_have_text(f"{transition.title()}…")
+        expect(power).to_be_disabled()
+        expect(power).to_have_attribute("data-action", action)
+        expect(power.locator("path")).to_have_attribute("d", icon)
+        assert sweeps() == [direction, direction]
+        assert power.evaluate("el => getComputedStyle(el, '::before').scale === '-1 1'")
+        page.emulate_media(reduced_motion="reduce")
+        assert sweeps() == []
+        page.emulate_media(reduced_motion="no-preference")
+        assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
+        expect(power).to_have_attribute("aria-busy", "false")
+        expect(power).to_be_disabled()
+        assert sweeps() == []
+        assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+        expect(power).to_have_attribute("aria-busy", "true")
+        assert sweeps() == [direction, direction]
+        assert page.request.post(f"{workspace_preview}/running", params={"running": running}).ok
+        expect(power).to_have_text("Stop" if running else "Start")
+        expect(power).to_be_enabled()
+        assert sweeps() == []
+    assert not reads
 
 
 def test_clipped_status_hint_follows_runtime_updates(workspace_preview: str, page: Page) -> None:
@@ -4365,6 +4501,9 @@ def test_game_update_factorio_running(workspace_preview: str, page: Page) -> Non
     review = drawer.get_by_role("button", name="Review update")
     expect(review).to_be_disabled()
     drawer.get_by_text("Experimental", exact=True).click()
+    assert page.request.post(f"{workspace_preview}/running?running=false&transition=stopping").ok
+    expect(drawer.get_by_text("Stopping", exact=True)).to_be_visible()
+    expect(review).to_be_disabled()
     assert page.request.post(f"{workspace_preview}/running?running=false").ok
     review.click()
     expect(drawer.get_by_role("cell", name="2.0.56")).to_be_visible()
@@ -5083,6 +5222,43 @@ def test_undead_legacy_strip_keeps_base_version_in_details(
     }""")
 
 
+def test_workspace_colour_strip_follows_runtime(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    strip = page.locator(".app-state-strip")
+    expect(strip).to_have_attribute("data-state", "stopped")
+
+    def animations() -> int:
+        return cast(int, strip.evaluate("el => el.getAnimations({subtree: true}).length"))
+
+    assert animations() == 0
+    for transition, directions in (("starting", [-1, 1]), ("stopping", [1, -1])):
+        assert page.request.post(f"{workspace_preview}/running?transition={transition}").ok
+        expect(strip).to_have_attribute("data-state", transition)
+        assert animations() == 2
+        assert strip.evaluate("""el => [...el.children].every(half =>
+            half.getBoundingClientRect().width === el.getBoundingClientRect().width / 2)""")
+        assert strip_directions(strip) == directions
+        page.emulate_media(reduced_motion="reduce")
+        assert animations() == 0
+        expect(strip.locator(".flow")).to_have_count(2)
+        page.emulate_media(reduced_motion="no-preference")
+
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(strip).to_have_attribute("data-state", "running")
+    assert animations() == 1
+    assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
+    expect(strip).to_have_class(re.compile(r"\bstale\b"))
+    assert animations() == 0
+    assert strip.evaluate("el => parseFloat(getComputedStyle(el, '::before').opacity)") < 1
+    assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+    expect(strip).not_to_have_class(re.compile(r"\bstale\b"))
+    assert animations() == 1
+    page.emulate_media(reduced_motion="reduce")
+    assert animations() == 0
+
+
 def test_mobile_header_keeps_the_strip_pinned_and_status_clear_during_partial_scroll(
     workspace_preview: str, page: Page
 ) -> None:
@@ -5111,9 +5287,9 @@ def test_mobile_header_keeps_the_strip_pinned_and_status_clear_during_partial_sc
         expect(hero).to_have_css("--progress", "1")
         page.wait_for_function("""() => {
             const hero = document.querySelector('[data-pinned-header]');
-            const edge = getComputedStyle(hero, '::after');
-            return Math.abs(hero.getBoundingClientRect().top + parseFloat(edge.top)) < 1
-                && hero.querySelector('[role="status"]').getBoundingClientRect().top >= parseFloat(edge.borderTopWidth);
+            const edge = hero.querySelector('.app-state-strip').getBoundingClientRect();
+            return Math.abs(edge.top) < 1
+                && hero.querySelector('[role="status"]').getBoundingClientRect().top >= edge.bottom;
         }""")
     page.emulate_media(reduced_motion="no-preference")
     expect(hero).not_to_have_css("--progress", "1")
@@ -5195,12 +5371,9 @@ def test_workspace_scroll_and_details(
     assert page.url == original_url
 
     edge = 6
-    assert (
-        hero.evaluate(
-            "el => parseFloat(getComputedStyle(el, '::after').borderTopWidth)"
-        )
-        == edge
-    )
+    strip = hero.locator(".app-state-strip")
+    expect(strip).to_have_css("height", f"{edge}px")
+    assert strip.evaluate("el => el.offsetWidth === el.parentElement.offsetWidth && el.offsetTop === 0")
     controls = page.locator(".app-workspace > .controls")
     assert_connected(page.locator(".site-header"), hero, facts, controls, tabs, page.get_by_role("tabpanel"), stacked=True)
     assert controls.evaluate("""row => {
@@ -5230,6 +5403,7 @@ def test_workspace_scroll_and_details(
     if mode == "library":
         expect(hero).not_to_be_in_viewport()
     else:
+        expect(strip).to_be_in_viewport(ratio=1)
         expect(page.get_by_role("heading", name="Example server")).to_be_in_viewport()
         expect(page.get_by_role("button", name="Live activity")).to_be_in_viewport()
     page.evaluate("window.scrollTo(0,0)")
@@ -7384,9 +7558,11 @@ def _serve_preview(port: int) -> None:
         running: bool = True,
         players: bool = False,
         outbound_only: bool = False,
+        transition: NodeAppTransitionState = NodeAppTransitionState.NONE,
     ) -> None:
         stats = NodeAppRuntimeSummary(
             running=running,
+            transition_state=transition,
             enabled=True,
             version=version,
             player_count=int(players),

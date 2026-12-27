@@ -5966,7 +5966,7 @@ class NodeApiTests(unittest.TestCase):
                 await release_lifecycle_task.wait()
 
             lifecycle_task = asyncio.create_task(_wait_for_lifecycle_change())
-            service._app_mutations._tasks[app.name.casefold()] = lifecycle_task
+            service._app_mutations._tasks[app.name.casefold()] = {lifecycle_task: NodeAppMutationAction.START}
             try:
                 with self.assertRaises(HTTPException) as raised:
                     await service.mutate_app(
@@ -6015,7 +6015,7 @@ class NodeApiTests(unittest.TestCase):
             )
             await permission_started.wait()
             lifecycle_task = asyncio.create_task(_wait_for_lifecycle_change())
-            service._app_mutations._tasks[app.name.casefold()] = lifecycle_task
+            service._app_mutations._tasks[app.name.casefold()] = {lifecycle_task: NodeAppMutationAction.START}
             release_permission.set()
             try:
                 with self.assertRaises(HTTPException) as raised:
@@ -6632,11 +6632,8 @@ class NodeApiTests(unittest.TestCase):
             self.assertFalse(allow_launch_finish.is_set())
             self.assertEqual(result.message, "Start requested for Minecraft Alpha.")
             self.assertEqual(result.app_stats, runtime_summary)
-            pending_task = service._app_mutations._tasks.get(app.name.casefold())
-            self.assertIsNotNone(pending_task)
             allow_launch_finish.set()
-            if pending_task is not None:
-                await pending_task
+            await asyncio.gather(*service._app_mutations._tasks[app.name.casefold()])
             return result
 
         result = asyncio.run(_run_test())
@@ -6682,10 +6679,7 @@ class NodeApiTests(unittest.TestCase):
                     mutation=NodeAppActionRequest(action=NodeAppMutationAction.STOP),
                     actor_user_id=42,
                 )
-                pending_task = service._app_mutations._tasks.get(app.name.casefold())
-                self.assertIsNotNone(pending_task)
-                if pending_task is not None:
-                    await pending_task
+                await asyncio.gather(*service._app_mutations._tasks[app.name.casefold()])
                 return result
 
             result = asyncio.run(_run_test())
@@ -6730,10 +6724,7 @@ class NodeApiTests(unittest.TestCase):
                     mutation=NodeAppActionRequest(action=NodeAppMutationAction.KILL),
                     actor_user_id=42,
                 )
-                pending_task = service._app_mutations._tasks.get(app.name.casefold())
-                self.assertIsNotNone(pending_task)
-                if pending_task is not None:
-                    await pending_task
+                await asyncio.gather(*service._app_mutations._tasks[app.name.casefold()])
                 return result
 
             result = asyncio.run(_run_test())
@@ -6772,6 +6763,47 @@ class NodeApiTests(unittest.TestCase):
             scope=app.scope,
         )
 
+    def test_kill_supersedes_stop_without_losing_the_pending_cleanup(self) -> None:
+        async def check() -> None:
+            app = _build_app(Mock())
+            stopping = asyncio.Event()
+            killed = asyncio.Event()
+
+            async def stop(_: str) -> None:
+                await stopping.wait()
+
+            async def kill(_: str) -> None:
+                killed.set()
+
+            manager = Mock(end=AsyncMock(side_effect=stop), kill=AsyncMock(side_effect=kill))
+            service = NodeApiService()
+            service.set_manager(manager)
+            _allow_permissions(service)
+            mutations = service._app_mutations
+            with patch.object(service, "build_live_app_runtime_summary", return_value=None):
+                for action in (NodeAppMutationAction.STOP, NodeAppMutationAction.KILL, NodeAppMutationAction.KILL):
+                    await service.mutate_app(app=app, mutation=NodeAppActionRequest(action=action), actor_user_id=42)
+            self.assertEqual(mutations.transition_state(app.name), NodeAppTransitionState.STOPPING)
+            # The waiter runs before the done callback. Reading must not revive a cached transition.
+            await asyncio.wait_for(killed.wait(), 1)
+            self.assertEqual(mutations.transition_state(app.name), NodeAppTransitionState.NONE)
+            await asyncio.sleep(0)
+            self.assertEqual(mutations.transition_state(app.name), NodeAppTransitionState.NONE)
+            manager.kill.assert_awaited_once_with(app.name)
+            self.assertTrue(mutations._has_active_lifecycle_task(app.name))
+            # A subsequent launch may already need its own Stop while the first one drains.
+            with patch.object(service, "build_live_app_runtime_summary", return_value=None):
+                await service.mutate_app(
+                    app=app, mutation=NodeAppActionRequest(action=NodeAppMutationAction.STOP), actor_user_id=42,
+                )
+            self.assertEqual(mutations.transition_state(app.name), NodeAppTransitionState.STOPPING)
+            stopping.set()
+            await asyncio.gather(*mutations._tasks[app.name.casefold()])
+            self.assertEqual(manager.end.await_count, 2)
+            self.assertFalse(mutations._has_active_lifecycle_task(app.name))
+
+        asyncio.run(check())
+
     def test_mutate_app_delete_rejects_pending_runtime_mutation(self) -> None:
         app = _build_app(Mock())
         manager = Mock()
@@ -6782,7 +6814,7 @@ class NodeApiTests(unittest.TestCase):
 
         async def _run_test() -> HTTPException:
             pending_task = asyncio.create_task(asyncio.sleep(60))
-            service._app_mutations._tasks[app.name.casefold()] = pending_task
+            service._app_mutations._tasks[app.name.casefold()] = {pending_task: NodeAppMutationAction.START}
             try:
                 with self.assertRaises(HTTPException) as raised:
                     await service.mutate_app(

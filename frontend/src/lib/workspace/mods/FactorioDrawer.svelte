@@ -8,7 +8,7 @@
   import { useNotificationBar } from '../../notifications';
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
-  import type { Runtime } from '../model';
+  import { offlineChangeBlock, type Runtime } from '../model';
   import { quantity } from '../files';
   import { result } from '../requests';
   import ReleaseSteps from '../update/ReleaseSteps.svelte';
@@ -79,13 +79,16 @@
   const notificationBar = useNotificationBar();
   const step = $derived(receipt ? 2 : reviewing ? 1 : 0);
   const disabled = $derived(blocked || stale || !!pending);
+  const serverBlock = $derived(offlineChangeBlock(runtime.state));
+  const idle = $derived(serverBlock === undefined);
+  const canUpload = $derived(idle && !!limits && !uploadError);
   const changedVersion = $derived(!!releases && version !== defaultRelease(releases)?.version);
   const selection = $derived(releases?.versions.find((item) => item.version === version));
   const plan = $derived(preview?.plan);
   const info = $derived(reviewing ? (archives.length ? undefined : plan?.root) : releases);
   const files = $derived(plan ? fileChangeCount(plan) : 0);
   const command = $derived(
-    preview && !expired && !error && !runtime.running
+    preview && !expired && !error && idle
       ? applyRequest(revision, preview, acceptedSkip, acceptedConflict)
       : undefined,
   );
@@ -180,7 +183,7 @@
   }
 
   async function inspect(omit: string[] = []) {
-    if (disabled || uploadError || (archives.length && (!limits || runtime.running))) return;
+    if (disabled || (archives.length && !canUpload)) return;
     reset();
     try {
       if (upload && Date.parse(upload.expires_at) <= Date.now()) discard();
@@ -260,8 +263,7 @@
   busy={pending === 'apply'}
   closeLabel={row ? 'Close Mod Portal' : 'Close installer'}
 >
-  {#snippet headerActions()}<strong class="state" class:running={runtime.running}
-      >{runtime.status}</strong
+  {#snippet headerActions()}<strong class="state" class:warn={!idle}>{runtime.status}</strong
     >{/snippet}
   <div
     class="portal"
@@ -277,10 +279,8 @@
         </div>
       {:else if blocked}
         <div class="notice" role="status">Waiting for the mod catalogue…</div>
-      {:else if runtime.running && !plan?.blocked}
-        <div class="notice warning">
-          <Icon name="alert" />Stop the server before changing mod files.
-        </div>
+      {:else if serverBlock && !plan?.blocked}
+        <div class="notice warning"><Icon name="alert" />{serverBlock}</div>
       {/if}
     {/if}
     {#if !row && !reviewing}
@@ -333,7 +333,7 @@
                 multiple
                 accept=".zip"
                 aria-label="Choose ZIP files"
-                disabled={disabled || !!url.trim() || runtime.running}
+                disabled={disabled || !!url.trim() || !idle}
                 onchange={(event) => chooseFiles(event.currentTarget.files)}
               />
             </label>
@@ -485,8 +485,7 @@
           {:else}
             <button
               class="primary"
-              disabled={disabled ||
-                (archives.length ? !!uploadError || runtime.running : !selection)}
+              disabled={disabled || (archives.length ? !canUpload : !selection)}
               onclick={() => inspect()}
               >{error && archives.length && !upload ? 'Retry upload' : 'Review changes'}<Icon
                 name="arrow-right"
@@ -577,7 +576,6 @@
   .state {
     padding-inline: 12px;
   }
-  .state.running,
   .warn {
     color: var(--mod-warning-text);
   }

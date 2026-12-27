@@ -12,6 +12,23 @@ from apps._tailer import Tailer
 
 
 class TailerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_only_closes_readers_opened_by_the_tailer(self) -> None:
+        for stream in (io.StringIO(), io.BytesIO()):
+            with self.subTest(stream=type(stream)), stream:
+                tailer = Tailer(lambda: True, stream)
+                self.assertIs(tailer._get_reader(), stream)
+                await tailer.stop()
+                self.assertFalse(stream.closed)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "server.log"
+            path.touch()
+            tailer = Tailer(lambda: True, path)
+            reader = tailer._get_reader()
+            assert isinstance(reader, io.TextIOBase)
+            await tailer.stop()
+            self.assertTrue(reader.closed)
+
     async def test_start_can_reject_an_inactive_app_without_waiting(self) -> None:
         for alive in (False, asyncio.Event()):
             with self.subTest(alive=alive):
@@ -19,7 +36,6 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(RuntimeError, "inactive app"):
                     await asyncio.wait_for(tailer.start(set(), wait_for_app=False), timeout=1)
                 self.assertIsNone(tailer._read_task)
-                self.assertIsNone(tailer._log_clear_task)
 
     async def test_default_start_still_waits_for_the_app_ready_event(self) -> None:
         ready = asyncio.Event()
@@ -35,6 +51,27 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
             start.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await start
+            await tailer.stop()
+
+    async def test_burst_keeps_only_the_latest_lines_in_order(self) -> None:
+        reader = asyncio.StreamReader()
+        tailer = Tailer(lambda: True, reader)
+        total = tailer._HISTORY_LIMIT + 2
+        done = asyncio.Event()
+
+        async def match(line: str) -> None:
+            if line == str(total - 1):
+                done.set()
+
+        reader.feed_data("".join(f"{index}\n" for index in range(total)).encode())
+        await tailer.start({match})
+        try:
+            await asyncio.wait_for(done.wait(), timeout=5)
+            self.assertEqual(tailer.specific_lines(0, 2), ["2", "3"])
+            self.assertEqual(tailer.recent_lines(2), [str(total - 2), str(total - 1)])
+            self.assertEqual(tailer.recent_lines(0), [])
+            self.assertEqual(len(tailer.specific_lines(0, -1)), tailer._HISTORY_LIMIT - 1)
+        finally:
             await tailer.stop()
 
     async def test_replacing_stream_reader_preserves_output_and_cached_lines(self) -> None:
@@ -98,7 +135,6 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
                 await self._wait_for_lines(lines, expected_count=2)
                 self.assertEqual(lines, ["{}", record])
                 self.assertEqual(tailer.recent_lines(), [])
-                self.assertIsNone(tailer._log_clear_task)
             finally:
                 await tailer.stop()
 
@@ -125,6 +161,28 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
                     stream.write("three\n")
                 await self._wait_for_lines(lines, expected_count=3)
                 self.assertEqual(lines, ["first one", "rest two", "rest three"])
+            finally:
+                await tailer.stop()
+
+    async def test_live_path_reader_follows_rotation_and_truncation(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "server.log"
+            path.write_text("before rotation\n", encoding="utf-8")
+            tailer = Tailer(lambda: True, path)
+            lines: list[str] = []
+
+            async def match(line: str) -> None:
+                lines.append(line)
+
+            await tailer.start({match})
+            try:
+                await self._wait_for_lines(lines, expected_count=1)
+                path.rename(path.with_suffix(".old"))
+                path.write_text("after rotation\n", encoding="utf-8")
+                await self._wait_for_lines(lines, expected_count=2)
+                path.write_text("short\n", encoding="utf-8")
+                await self._wait_for_lines(lines, expected_count=3)
+                self.assertEqual(lines, ["before rotation", "after rotation", "short"])
             finally:
                 await tailer.stop()
 
@@ -198,10 +256,10 @@ class TailerTests(unittest.IsolatedAsyncioTestCase):
                     tailer = Tailer(lambda: True, log_path)
                     tailer_holder["tailer"] = tailer
                     await tailer.start(set())
-                    reader, cleaner = tailer._read_task, tailer._log_clear_task
-                    assert reader is not None and cleaner is not None
+                    reader = tailer._read_task
+                    assert reader is not None
                     tailer_ready.set()
-                    await asyncio.gather(reader, cleaner)
+                    await reader
 
                 try:
                     loop.run_until_complete(run_tailer())

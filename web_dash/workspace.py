@@ -69,7 +69,6 @@ from node_api.app_state import (
     NodeAppMutationAction,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
-    NodeAppTransitionState,
     NodeAppUpdateRequest,
     required_app_mutation_level,
 )
@@ -88,9 +87,9 @@ from web_api.workspace_shell import (
     ConsoleConfiguration,
     ConsoleOutput,
     ConsoleResult,
+    KillControl,
     SettingReveal,
     WorkspaceActivity,
-    WorkspaceControl,
     WorkspacePoints,
     WorkspaceRelay,
     WorkspaceRuntime,
@@ -429,7 +428,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         user: ModWebUser,
         start_blocked: bool = False,
     ) -> WorkspaceRuntime:
-        status, tone = runtime_status(stats)
+        status = runtime_status(stats) if stats else None
         activity: list[WorkspaceActivity] = []
         if stats is not None and stats.running:
             players = player_count_text(stats)
@@ -443,20 +442,21 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 activity.append(workspace_activity(provider))
         start_stop = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
-            start_stop = start_stop_control(stats, start_blocked=start_blocked)
+            start_stop = start_stop_control(status, start_blocked=start_blocked)
         kill = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
-            kill = WorkspaceControl(action="kill", label="Kill", disabled=kill_disabled(stats), tone="danger")
+            kill = KillControl(action="kill", label="Kill", disabled=kill_disabled(stats))
         return WorkspaceRuntime(
             enabled=stats.enabled if stats else None,
-            status=status,
+            state=status.state if status else None,
+            status=status.label if status else "Unknown",
             running=stats.running if stats else None,
             player_count=stats.player_count if stats and stats.running else None,
-            tone=tone,
+            tone=status.tone if status else "grey",
             version=stats.version if stats else None,
             version_source=version_tooltip(stats.version_source) if stats else None,
             players=stats.connected_player_names if stats and stats.running else (),
-            console_ready=bool(stats and stats.running and stats.transition_state is NodeAppTransitionState.NONE),
+            console_ready=status is not None and status.state == "running",
             relay=WorkspaceRelay(
                 label=stats.relay_support.display_value.replace("<->", "↔").replace("->", "→"),
                 inbound=stats.relay_support.supports_inbound,

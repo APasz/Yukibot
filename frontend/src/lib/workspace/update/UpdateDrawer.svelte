@@ -56,9 +56,9 @@
       {#if data.info.recovery_required}
         <div class="message warning"><Icon name="alert" />{recoveryMessage}</div>
       {/if}
-      {#if runtime.running}
+      {#if session.serverBlock}
         <div class="message warning">
-          <Icon name="alert" /><span>Stop the server before updating or verifying.</span>
+          <Icon name="alert" /><span>{session.serverBlock}</span>
           {#if runtime.start_stop?.action === 'stop'}
             <button
               disabled={pending || unavailable || runtime.start_stop.disabled || session.submitting}
@@ -110,7 +110,7 @@
     {/if}
     <strong
       class="status"
-      class:running={runtime.running}
+      class:running={runtime.state === 'running'}
       class:warning={unavailable}
       class:negative={runtime.tone === 'red'}
     >

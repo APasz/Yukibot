@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import subprocess
 import threading
 import unittest
@@ -10,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import psutil
 from pydantic import ValidationError
@@ -22,6 +24,7 @@ from apps._config import AppVersion
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._setting_metadata import ApplyTiming
 from apps._settings import Setting, SettingsConflictError
+from apps._tailer import Tailer
 from apps.satisfactory import (
     Satisfactory,
     SatisfactoryAdvancedGameSettingsSnapshot,
@@ -994,6 +997,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         app.name = "satisfactory_alpha"
         app.friendly = "Satisfactory"
         app._runtime_api_task = None
+        app._process_lock = asyncio.Lock()
         app._player_session_matcher = SimpleNamespace(reset=Mock())
         app._std_launch = AsyncMock()
         app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
@@ -1018,8 +1022,189 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result)
         self.assertTrue(app._running)
         app._std_launch.assert_awaited_once_with()
-        tailer.start.assert_awaited_once_with(app._tail_matchers)
+        tailer.start.assert_awaited_once_with(app._tail_matchers, wait_for_app=False)
         await app._cancel_runtime_api_task()
+
+    def _shutdown_app(self) -> Satisfactory:
+        with patch("apps.satisfactory.config.DIR_LOG", self.temp_path / "logs"):
+            app = Satisfactory(Mock(), Mock(), self.cfg)
+        self.enterContext(patch.object(app, "_bridge", self.bridge))
+        app.process = Mock(spec=subprocess.Popen, pid=123, poll=Mock(return_value=None), stdout=Mock())
+        app._tail = Mock(spec=Tailer)
+        self.enterContext(patch("apps._process.os.killpg", create=True))
+        self.enterContext(patch("apps._app.psutil.process_iter", return_value=()))
+        return app
+
+    async def test_launch_does_not_wait_forever_for_an_exited_launcher(self) -> None:
+        app = self._shutdown_app()
+        assert app.process is not None
+        with patch.object(app, "_std_launch"), patch.object(app.process, "poll", return_value=1):
+            with self.assertRaisesRegex(RuntimeError, "exited during launch"):
+                await asyncio.wait_for(app.start(), timeout=1)
+
+    async def test_kill_during_launch_reaps_the_new_process(self) -> None:
+        app = self._shutdown_app()
+        process, tail = app.process, app._tail
+        assert isinstance(tail, Mock)
+        app.process = None
+        launching = asyncio.Event()
+        release = asyncio.Event()
+
+        async def launch() -> None:
+            launching.set()
+            await release.wait()
+            app.process = process
+
+        async def terminate() -> None:
+            app.process = None
+
+        with (
+            patch.object(app, "_std_launch", side_effect=launch),
+            patch.object(app, "_wait_for_runtime_api"),
+            patch.object(app, "_terminate", side_effect=terminate) as reap,
+            patch("apps.satisfactory.Tailer", return_value=tail),
+        ):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                tasks.create_task(app.start())
+                await launching.wait()
+                tasks.create_task(app.kill())
+                await asyncio.sleep(0)
+                release.set()
+        reap.assert_awaited_once()
+        tail.stop.assert_awaited_once()
+        self.assertFalse(app._running)
+        self.assertIsNone(app.process)
+        self.assertIsNone(app._runtime_api_task)
+
+    async def test_failed_reader_setup_reaps_the_launcher(self) -> None:
+        app = self._shutdown_app()
+        tail = app._tail
+        assert isinstance(tail, Mock)
+        tail.start.side_effect = RuntimeError("inactive app")
+        with (
+            patch.object(app, "_std_launch"),
+            patch.object(app, "_terminate") as terminate,
+            patch("apps.satisfactory.Tailer", return_value=tail),
+            self.assertRaisesRegex(RuntimeError, "inactive app"),
+        ):
+            await app.start()
+        terminate.assert_awaited_once()
+        tail.stop.assert_awaited_once()
+        self.assertIsNone(app._tail)
+
+    async def test_delayed_save_cannot_shutdown_a_replacement_process(self) -> None:
+        app = self._shutdown_app()
+        app._players._state = self.bridge.state
+        replacement = Mock(spec=subprocess.Popen, poll=Mock(return_value=None))
+
+        async def replace_process(_save_name: str) -> None:
+            app.process = replacement
+
+        with (
+            patch.object(self.bridge, "save_game", side_effect=replace_process),
+            patch.object(app, "_terminate") as terminate,
+            patch("apps.satisfactory.os.killpg", create=True) as interrupt,
+        ):
+            await app.stop()
+        self.assertIs(app.process, replacement)
+        self.assertEqual(self.bridge.shutdown_count, 0)
+        interrupt.assert_not_called()
+        terminate.assert_not_awaited()
+
+    async def test_monitor_finishes_cleanup_if_it_observes_exit_during_stop(self) -> None:
+        app = self._shutdown_app()
+        assert app.process is not None and isinstance(app._tail, Mock)
+        process, tail = app.process, app._tail
+
+        async def observe_exit(_timeout: float) -> None:
+            with patch.object(process, "poll", return_value=0):
+                await app.handle_unexpected_stop()
+
+        with (
+            patch.object(app, "_wait_for_exit", side_effect=observe_exit),
+            patch.object(app, "_terminate") as terminate,
+        ):
+            await app.stop()
+        self.assertIsNone(app.process)
+        self.assertEqual(app.consume_unexpected_stop_exit_code(), 0)
+        tail.stop.assert_awaited_once()
+        terminate.assert_not_awaited()
+
+    async def test_shutdown_saves_and_drains_before_releasing_the_process(self) -> None:
+        app = self._shutdown_app()
+        app._players._state = self.bridge.state
+        tail = app._tail
+        with (
+            patch.object(app, "check_running", side_effect=lambda: not self.bridge.shutdown_count),
+            patch.object(app, "_drain_stderr_task") as drain,
+            patch.object(app, "_terminate") as terminate,
+        ):
+            self.assertTrue(await app.stop())
+        self.assertEqual(len(self.bridge.saved_games), 1)
+        self.assertEqual(self.bridge.shutdown_count, 1)
+        terminate.assert_not_awaited()
+        drain.assert_awaited_once()
+        self.assertIsNone(app.process)
+        self.assertIsNone(app._tail)
+        assert isinstance(tail, Mock)
+        tail.stop.assert_awaited_once()
+
+    @unittest.skipUnless(os.name == "posix", "FactoryServer.sh uses a POSIX process group.")
+    async def test_failed_api_shutdown_signals_the_game_group_before_closing_stdout(self) -> None:
+        app = self._shutdown_app()
+        assert app.process is not None and isinstance(app._tail, Mock)
+        pid = app.process.pid
+        events = Mock()
+        events.attach_mock(app._tail.stop, "close")
+        with (
+            patch.object(app, "request_api_shutdown_with_save", side_effect=OSError("offline")),
+            patch.object(app, "_wait_for_exit"),
+            patch("apps.satisfactory.os.killpg", events.signal),
+            patch.object(app.process, "poll", side_effect=[None, None, 0]),
+        ):
+            self.assertTrue(await app.stop())
+        self.assertEqual(events.mock_calls, [
+            call.signal(pid, signal.SIGINT), call.signal(pid, signal.SIGTERM), call.close(),
+        ])
+
+    async def test_kill_can_interrupt_stop_and_reaps_the_launcher_once(self) -> None:
+        app = self._shutdown_app()
+        waiting = asyncio.Event()
+        release = asyncio.Event()
+
+        async def wait_for_exit(_timeout: float) -> None:
+            waiting.set()
+            await release.wait()
+
+        async def terminate() -> None:
+            await asyncio.sleep(0)
+            app.process = None
+
+        with (
+            patch.object(app, "_wait_for_exit", side_effect=wait_for_exit),
+            patch.object(app, "_terminate", side_effect=terminate) as reap,
+        ):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                tasks.create_task(app.stop())
+                await waiting.wait()
+                await asyncio.gather(app.kill(), app.kill())
+                release.set()
+        reap.assert_awaited_once()
+        self.assertIsNone(app.process)
+        self.assertEqual(self.bridge.shutdown_count, 1)
+
+    def test_leftover_factory_servers_must_match_installation_and_exact_port(self) -> None:
+        app = self._shutdown_app()
+        binary = app.proc_name.casefold()
+        cwd = app.directory / "Engine/Binaries/Linux"
+        for directory, port, matches in (
+            (cwd, 7777, True), (cwd, 77770, False), (self.temp_path / "other", 7777, False),
+        ):
+            with self.subTest(directory=directory, port=port):
+                self.assertEqual(app._matches_leftover_process(
+                    command_line=(binary, "factorygame", f"-port={port}"),
+                    expected_command_parts=(binary,), process_cwd=str(directory),
+                ), matches)
 
     async def test_players_stop_cancels_cross_loop_poll_task(self) -> None:
         app = object.__new__(Satisfactory)

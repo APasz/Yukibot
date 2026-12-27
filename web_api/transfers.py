@@ -1,7 +1,7 @@
 """Account-scoped file transfers owned by the Portal event loop."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import contextmanager
 from functools import partial
 from typing import Annotated, Final, Literal
@@ -148,7 +148,7 @@ class Transfer:
             self._changed()
 
     @contextmanager
-    def interruptible(self) -> Iterator[None]:
+    def interruptible(self) -> Generator[None]:
         """Cancel only the transfer work, leaving the caller's cleanup outside the scope."""
         with CancelScope() as scope:
             self._scope = scope
@@ -268,7 +268,7 @@ class TransferRegistry:
     def upload(
         self, request: Request, owner: int, *, node: str | None = None, app: str | None = None,
         filename: str | None = None, review: bool = False, max_bytes: int | None = None,
-    ) -> Iterator[tuple[Transfer, AsyncIterator[bytes]]]:
+    ) -> Generator[tuple[Transfer, AsyncIterator[bytes]]]:
         total = _upload_length(request)
         if max_bytes is not None and total is not None and total > max_bytes:
             raise HTTPException(413, f"Uploads must not exceed {max_bytes} bytes.")
@@ -307,7 +307,7 @@ class TransferRegistry:
         )
 
     @contextmanager
-    def subscribe(self, owner: int) -> Iterator[asyncio.Event]:
+    def subscribe(self, owner: int) -> Generator[asyncio.Event]:
         changed = asyncio.Event()
         listeners = self._listeners.setdefault(owner, set())
         listeners.add(changed)

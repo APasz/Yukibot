@@ -1,6 +1,6 @@
 .home-overview {
   --home-node-min-width: 28rem;
-  --home-strip-width: 0.65rem;
+  --strip-size: 0.65rem;
   --home-tile-size: 48px;
   --home-feature-width: 64px;
   --home-divider: 1px solid var(--mod-border);
@@ -239,71 +239,13 @@ a.home-summary {
   position: relative;
   min-width: 0;
   background: var(--mod-card);
-  padding-inline-start: var(--home-strip-width);
+  padding-inline-start: var(--strip-size);
 }
 .home-app + .home-app {
   border-top: 1px solid var(--mod-border-hot);
 }
 .home-app a {
   scroll-margin-block-start: calc(var(--home-heading-height) + 4px);
-}
-.home-state-strip {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--home-strip-width);
-  overflow: hidden;
-  pointer-events: none;
-}
-.home-state-strip::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--home-app-color);
-}
-.home-app[data-state='running'] .home-state-strip::before {
-  animation: home-strip-running 2.4s ease-in-out infinite;
-}
-.home-app:is([data-state='starting'], [data-state='stopping']) .home-state-strip::after {
-  content: '';
-  position: absolute;
-  top: -20px;
-  bottom: 0;
-  left: calc((var(--home-strip-width) - 32px) / 2);
-  width: 32px;
-  background:
-    linear-gradient(-45deg, transparent 0 40%, var(--mod-card) 40% 56%, transparent 56% 100%) left
-      top / 16px 20px repeat-y,
-    linear-gradient(45deg, transparent 0 40%, var(--mod-card) 40% 56%, transparent 56% 100%) right
-      top / 16px 20px repeat-y;
-  animation: home-strip-starting 900ms linear infinite;
-}
-.home-app[data-state='stopping'] .home-state-strip::after {
-  background:
-    linear-gradient(45deg, transparent 0 40%, var(--mod-card) 40% 56%, transparent 56% 100%) left
-      top / 16px 20px repeat-y,
-    linear-gradient(-45deg, transparent 0 40%, var(--mod-card) 40% 56%, transparent 56% 100%) right
-      top / 16px 20px repeat-y;
-  animation-direction: reverse;
-}
-.home-app[data-state='disabled'] .home-state-strip::before {
-  background: repeating-linear-gradient(
-    180deg,
-    var(--home-app-color) 0 10px,
-    transparent 10px 16px
-  );
-}
-.home-app[data-state='crashed'] .home-state-strip::before {
-  background:
-    repeating-linear-gradient(45deg, var(--mod-card) 0 2px, transparent 2px 5px),
-    repeating-linear-gradient(-45deg, var(--mod-card) 0 2px, transparent 2px 5px),
-    var(--home-app-color);
-}
-.home-app[data-stale='true'] .home-state-strip::before {
-  opacity: 0.42;
-  animation: none;
-}
-.home-app[data-stale='true'] .home-state-strip::after {
-  display: none;
 }
 .home-app-main,
 .home-app-identity,
@@ -322,7 +264,7 @@ a.home-summary {
   content: '';
   position: absolute;
   inset: 0;
-  inset-inline-start: calc(-1 * var(--home-strip-width));
+  inset-inline-start: calc(-1 * var(--strip-size));
 }
 .home-app-identity :is(.home-runtime, .home-players) {
   position: relative;
@@ -594,30 +536,5 @@ a.home-summary {
 @media (pointer: coarse) {
   .home-capabilities > a {
     min-height: 44px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .home-state-strip::before,
-  .home-state-strip::after {
-    animation: none !important;
-  }
-}
-@keyframes home-strip-running {
-  0%,
-  100% {
-    opacity: 0.78;
-    filter: saturate(0.92) brightness(0.92);
-  }
-  50% {
-    opacity: 1;
-    filter: saturate(1.16) brightness(1.18);
-  }
-}
-@keyframes home-strip-starting {
-  from {
-    transform: translateY(20px);
-  }
-  to {
-    transform: translateY(0);
   }
 }

@@ -6,7 +6,25 @@ export type Configuration = Schemas['WorkspaceShell'];
 export type Runtime = Schemas['WorkspaceRuntime'];
 export type Section = Schemas['WorkspaceSection'];
 export type WorkspaceSnapshot = Schemas['WorkspaceSnapshot'];
-export type Action = Schemas['WorkspaceAction'];
+export type Action = Schemas['PowerAction'] | Schemas['KillControl']['action'];
+
+/** A process can be absent while the node is still starting or stopping it. */
+export function offlineChangeBlock(state: Runtime['state']): string | undefined {
+  switch (state) {
+    case 'stopped':
+    case 'disabled':
+    case 'crashed':
+      return;
+    case 'running':
+      return 'Stop the server before making changes.';
+    case 'starting':
+      return 'Wait for startup to finish, then stop the server.';
+    case 'stopping':
+      return 'Waiting for the server to stop…';
+    case null:
+      return 'App status unavailable.';
+  }
+}
 
 export const sectionInfo = {
   mods: { icon: 'package', tooltip: 'View installed mods.' },

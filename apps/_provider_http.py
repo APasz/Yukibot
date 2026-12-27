@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 
 from httpx2 import AsyncClient, DecodingError, HTTPError, HTTPStatusError, InvalidURL, TimeoutException
@@ -18,7 +18,7 @@ def provider_session(http: AsyncClient | None = None) -> AbstractAsyncContextMan
 
 
 @asynccontextmanager
-async def provider_requests() -> AsyncIterator[asyncio.TaskGroup]:
+async def provider_requests() -> AsyncGenerator[asyncio.TaskGroup]:
     """Cancel and drain related requests before reporting one failure for the provider."""
     try:
         async with asyncio.TaskGroup() as requests:

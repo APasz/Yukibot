@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { workspaceArtwork, type ArtworkState } from './artwork';
-import { fitItems } from './model';
+import { fitItems, offlineChangeBlock } from './model';
+
+it('only allows offline changes after the server has settled', () => {
+  for (const state of ['stopped', 'disabled', 'crashed'] as const)
+    expect(offlineChangeBlock(state)).toBeUndefined();
+  for (const state of ['starting', 'running', 'stopping', null] as const)
+    expect(offlineChangeBlock(state)).toBeTruthy();
+});
 
 describe('fitting toolbar actions and live activity', () => {
   const regular = { width: 90, priority: false };

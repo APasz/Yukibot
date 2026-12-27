@@ -233,7 +233,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             messages=tuple(messages),
             endpoint_count=snapshot.endpoint_count,
             endpoints=tuple(endpoint.label for endpoint in snapshot.endpoint_summaries),
-            status=runtime_status(stats)[0] if stats is not None else "Status unknown",
+            status=runtime_status(stats).label if stats is not None else "Status unknown",
             players=player_count_text(stats, require_capacity=True),
             revision=snapshot.revision,
         )

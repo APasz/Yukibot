@@ -48,17 +48,28 @@ class WorkspaceRelay(WorkspaceModel):
     outbound: bool
 
 
-type WorkspaceAction = Literal["start", "stop", "kill"]
+type PowerAction = Literal["start", "stop"]
+type WorkspaceAction = Literal[PowerAction, "kill"]
 
 
 class WorkspaceControl(WorkspaceModel):
-    action: WorkspaceAction | None
     label: str
     disabled: bool
-    tone: Literal["primary", "danger"]
+
+
+class PowerControl(WorkspaceControl):
+    action: PowerAction | None
+
+
+class KillControl(WorkspaceControl):
+    action: Literal["kill"]
+
+
+type AppState = Literal["running", "starting", "stopping", "stopped", "disabled", "crashed"]
 
 
 class WorkspaceRuntime(WorkspaceModel):
+    state: AppState | None
     status: str
     enabled: bool | None
     running: bool | None
@@ -70,8 +81,8 @@ class WorkspaceRuntime(WorkspaceModel):
     players: tuple[str, ...]
     relay: WorkspaceRelay | None
     activity: tuple[WorkspaceActivity, ...]
-    start_stop: WorkspaceControl | None
-    kill: WorkspaceControl | None
+    start_stop: PowerControl | None
+    kill: KillControl | None
 
 
 class WorkspaceSection(StrEnum):

@@ -1,7 +1,6 @@
 """Presentation contracts for the standalone dashboard overview."""
 
 from enum import Enum
-from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
@@ -9,18 +8,13 @@ from apps._install_types import AppInstallProfile
 from apps._update_models import UpdateProgress as UpdateProgress
 
 from .browser_contracts import BrowserIdentity, Percent
-from .workspace_shell import WorkspaceTab
+from .workspace_shell import AppState, WorkspaceTab
 
 HOME_HEARTBEAT_SECONDS = 15.0
 
 
 class HomeModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
-type HomeAppState = Literal[
-    "running", "starting", "stopping", "stopped", "disabled", "crashed"
-]
 
 
 class HomeAvailability(Enum):
@@ -42,7 +36,7 @@ class HomeApp(HomeModel):
     title: str
     href: str
     color: str | None
-    state: HomeAppState
+    state: AppState
     state_label: str
     fault: str | None = None
     scope: str | None = None

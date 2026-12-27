@@ -140,6 +140,13 @@ class NodeAppMutationAction(StrEnum):
     CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN = "clear_steam_game_server_login_token"
 
 
+_LIFECYCLE_ACTIONS = {
+    NodeAppMutationAction.START: NodeAppTransitionState.STARTING,
+    NodeAppMutationAction.STOP: NodeAppTransitionState.STOPPING,
+    NodeAppMutationAction.KILL: NodeAppTransitionState.STOPPING,
+}
+
+
 def required_app_mutation_level(action: NodeAppMutationAction) -> Power_Level:
     if action in {NodeAppMutationAction.START, NodeAppMutationAction.STOP}:
         return Power_Level.user
@@ -566,6 +573,7 @@ def _app_transition_state(
 class NodeAppTransitionSnapshot:
     state: NodeAppTransitionState
     requested_at_seconds: float
+    task: asyncio.Task[None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -744,12 +752,12 @@ class NodeAppMutationService:
         self._build_live_runtime_summary = build_live_runtime_summary
         self._transition_ttl_seconds = transition_ttl_seconds
         self._transitions: dict[str, NodeAppTransitionSnapshot] = {}
-        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._tasks: dict[str, dict[asyncio.Task[None], NodeAppMutationAction]] = {}
         self._deleting_app_keys: set[str] = set()
         self._log = logging.getLogger(__name__)
 
     def cancel_pending(self) -> None:
-        tasks = tuple(self._tasks.values())
+        tasks = tuple(task for group in self._tasks.values() for task in group)
         self._tasks.clear()
         self._transitions.clear()
         for task in tasks:
@@ -760,18 +768,18 @@ class NodeAppMutationService:
         snapshot = self._transitions.get(key)
         if snapshot is None:
             return NodeAppTransitionState.NONE
-        task = self._tasks.get(key)
-        if task is not None and task.done():
-            self._tasks.pop(key, None)
-            task = None
-        if task is not None:
-            return snapshot.state
+        # A read may run between task completion and its callback. Leave cleanup
+        # to the callback so a completed transition never falls back to the TTL.
+        if snapshot.task is not None:
+            return NodeAppTransitionState.NONE if snapshot.task.done() else snapshot.state
         if time.monotonic() - snapshot.requested_at_seconds >= self._transition_ttl_seconds:
             self._transitions.pop(key, None)
             return NodeAppTransitionState.NONE
         return snapshot.state
 
-    def remember_transition_state(self, app_name: str, state: NodeAppTransitionState) -> None:
+    def remember_transition_state(
+        self, app_name: str, state: NodeAppTransitionState, *, task: asyncio.Task[None] | None = None,
+    ) -> None:
         key = app_name.casefold()
         if state is NodeAppTransitionState.NONE:
             self._transitions.pop(key, None)
@@ -779,6 +787,7 @@ class NodeAppMutationService:
         self._transitions[key] = NodeAppTransitionSnapshot(
             state=state,
             requested_at_seconds=time.monotonic(),
+            task=task,
         )
 
     def _require_current_updater(self, app: App, updater: Update_Manager) -> None:
@@ -821,34 +830,14 @@ class NodeAppMutationService:
         app_key = app.name.casefold()
         if action is not NodeAppMutationAction.DELETE and app_key in self._deleting_app_keys:
             raise http_exception(409, f"Cannot change {app.friendly}; deletion is in progress.")
-        if action is NodeAppMutationAction.START:
-            self._require_update_idle(app, "start")
-            blocker = manager.start_blocker(app)
-            if blocker is not None:
-                raise http_exception(409, blocker.message)
-            self._track_task(
-                app_name=app.name,
-                action=action,
-                state=NodeAppTransitionState.STARTING,
-                task=asyncio.create_task(self._run_task(manager=manager, app=app, action=action)),
-            )
-            message = f"Start requested for {app.friendly}."
-        elif action is NodeAppMutationAction.STOP:
-            self._track_task(
-                app_name=app.name,
-                action=action,
-                state=NodeAppTransitionState.STOPPING,
-                task=asyncio.create_task(self._run_task(manager=manager, app=app, action=action)),
-            )
-            message = f"Stop requested for {app.friendly}."
-        elif action is NodeAppMutationAction.KILL:
-            self._track_task(
-                app_name=app.name,
-                action=action,
-                state=NodeAppTransitionState.STOPPING,
-                task=asyncio.create_task(self._run_task(manager=manager, app=app, action=action)),
-            )
-            message = f"Kill requested for {app.friendly}."
+        if action in _LIFECYCLE_ACTIONS:
+            if action is NodeAppMutationAction.START:
+                self._require_update_idle(app, "start")
+                blocker = manager.start_blocker(app)
+                if blocker is not None:
+                    raise http_exception(409, blocker.message)
+            self._track_task(manager=manager, app=app, action=action)
+            message = f"{action.value.capitalize()} requested for {app.friendly}."
         elif action is NodeAppMutationAction.DELETE:
             self._require_update_idle(app, "delete")
             if self._has_active_lifecycle_task(app.name):
@@ -953,11 +942,7 @@ class NodeAppMutationService:
         elif isinstance(mutation, NodeAppUpdateRequest):
             # A stats failure must not turn an accepted background job into a failed submission.
             app_stats = None
-        elif action in {
-            NodeAppMutationAction.START,
-            NodeAppMutationAction.STOP,
-            NodeAppMutationAction.KILL,
-        }:
+        elif action in _LIFECYCLE_ACTIONS:
             app_stats = await self._build_live_runtime_summary(app)
         else:
             app_stats = await self._build_runtime_summary(app)
@@ -1010,20 +995,21 @@ class NodeAppMutationService:
         raise self._http_exception(409, f"Cannot {action} {app.friendly} while it is updating or verifying.")
 
     def _has_active_lifecycle_task(self, app_name: str) -> bool:
-        task = self._tasks.get(app_name.casefold())
-        return task is not None and not task.done()
+        tasks = self._tasks.get(app_name.casefold())
+        return tasks is not None and any(not task.done() for task in tasks)
 
-    def _track_task(
-        self,
-        *,
-        app_name: str,
-        action: NodeAppMutationAction,
-        state: NodeAppTransitionState,
-        task: asyncio.Task[None],
-    ) -> None:
+    def _track_task(self, *, manager: App_Manager, app: App, action: NodeAppMutationAction) -> None:
+        """Coalesce retries while allowing Kill to interrupt a pending Start or Stop."""
+        app_name = app.name
         key = app_name.casefold()
-        self.remember_transition_state(app_name, state)
-        self._tasks[key] = task
+        tasks = self._tasks.setdefault(key, {})
+        snapshot = self._transitions.get(key)
+        current = snapshot.task if snapshot is not None else None
+        if current is not None and not current.done() and tasks.get(current) is action:
+            return
+        task = asyncio.create_task(self._run_task(manager=manager, app=app, action=action))
+        tasks[task] = action
+        self.remember_transition_state(app_name, _LIFECYCLE_ACTIONS[action], task=task)
         task.add_done_callback(
             lambda completed_task: self._finish_task(app_name=app_name, action=action, task=completed_task)
         )
@@ -1036,9 +1022,14 @@ class NodeAppMutationService:
         task: asyncio.Task[None],
     ) -> None:
         key = app_name.casefold()
-        if self._tasks.get(key) is task:
-            self._tasks.pop(key, None)
-            self.remember_transition_state(app_name, NodeAppTransitionState.NONE)
+        tasks = self._tasks.get(key)
+        if tasks is not None:
+            tasks.pop(task, None)
+            if not tasks:
+                del self._tasks[key]
+        snapshot = self._transitions.get(key)
+        if snapshot is not None and snapshot.task is task:
+            del self._transitions[key]
         try:
             task.result()
         except asyncio.CancelledError:

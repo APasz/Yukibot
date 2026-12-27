@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -21,20 +22,20 @@ from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Browser, Locator, Route, expect, sync_playwright
 
+from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from apps._install_types import AppInstallProfile
+from checks.browser_layout import strip_directions
 from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
 from checks.home_frontend_check import home as home
+from node_api.app_state import NodeAppTransitionState
 from node_api.route_contracts import (
     NODE_LATENCY_WARNING_MS,
     PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
 )
 from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BrowserIdentity
-from web_api.home_models import HOME_HEARTBEAT_SECONDS
-from web_dash.remote_node_monitor import (
-    RemoteNodeAvailability,
-    RemoteNodeMonitorSnapshot,
-)
+from web_api.home_models import HOME_HEARTBEAT_SECONDS, HomeAvailability as RemoteNodeAvailability
+from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
 
@@ -196,6 +197,9 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(first.locator(".home-node-status")).to_contain_text("-- ms")
         expect(first.locator(".home-ping .inactive")).to_have_count(4)
         expect(first.locator(".home-running")).to_have_text("Survival")
+        strip = card.locator(".app-state-strip")
+        expect(strip).to_have_attribute("data-state", "running")
+        assert strip.evaluate("el => el.getAnimations({subtree: true}).length") == 1
         expect(first.locator(".home-measure")).to_have_text(["10%", "20%", "—"])
         expect(card.locator(".home-runtime")).to_have_text("")
         expect(card.locator(".home-app-meta")).to_contain_text("2 / 20")
@@ -256,7 +260,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             if width <= 390:
                 assert features[0]["width"] == pytest.approx(features[1]["width"], abs=1)
             geometry = page.locator(".home-app").first.evaluate(
-                "card => {const strip=card.querySelector('.home-state-strip').getBoundingClientRect(), rail=card.querySelector('.home-capabilities').getBoundingClientRect(); return {strip:strip.bottom, rail:rail.bottom, left:rail.left, edge:strip.right};}"
+                "card => {const strip=card.querySelector('.app-state-strip').getBoundingClientRect(), rail=card.querySelector('.home-capabilities').getBoundingClientRect(); return {strip:strip.bottom, rail:rail.bottom, left:rail.left, edge:strip.right};}"
             )
             assert abs(geometry["strip"] - geometry["rail"]) < 1
             assert abs(geometry["left"] - geometry["edge"]) < 1
@@ -300,6 +304,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         page.mouse.move(0, 0)
         expect(page.locator(".home-summary")).to_contain_text("1 alert")
         expect(first.locator(".home-app")).to_have_attribute("data-stale", "true")
+        assert strip.evaluate("el => el.getAnimations({subtree: true}).length") == 0
         expect(
             first.get_by_role("heading", name="Survival", exact=True)
         ).to_be_visible()
@@ -379,6 +384,40 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
                 callback(SNAPSHOT)
             page.wait_for_url("**/auth/signin?**")
             assert "next_path=%2Fmod-web" in page.url
+
+
+def test_home_strips_distinguish_transitions_and_inactive_states(
+    home_server: tuple[str, ModWebService], browser: Browser
+) -> None:
+    base_url, service = home_server
+    stopped = replace(ENTRY, running=False)
+    fault = AppRuntimeFault(kind=AppRuntimeFaultKind.UNEXPECTED_EXIT)
+    snapshot = replace(
+        SNAPSHOT,
+        availability=RemoteNodeAvailability.ONLINE,
+        app_entries=(
+            replace(stopped, name="up", transition_state=NodeAppTransitionState.STARTING),
+            replace(ENTRY, name="down", transition_state=NodeAppTransitionState.STOPPING),
+            replace(stopped, name="disabled", enabled=False),
+            replace(stopped, name="failed", runtime_fault=fault),
+        ),
+    )
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+    ):
+        page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
+        page.goto(base_url)
+        strips = page.locator(".app-state-strip")
+        expect(strips).to_have_count(4)
+        for state, direction in (("starting", -1), ("stopping", 1)):
+            assert strip_directions(page.locator(f".app-state-strip[data-state='{state}']")) == [direction]
+        for state, layers in (("disabled", 1), ("crashed", 2)):
+            strip = page.locator(f".app-state-strip[data-state='{state}']")
+            pattern = cast(str, strip.evaluate("el => getComputedStyle(el, '::before').backgroundImage"))
+            assert pattern.count("repeating-linear-gradient") == layers
+        page.emulate_media(reduced_motion="reduce")
+        assert strips.evaluate_all("els => els.every(el => !el.getAnimations({subtree: true}).length)")
 
 
 def test_dashboard_distinguishes_vanilla_and_overhaul_servers(

@@ -4,6 +4,7 @@ import asyncio
 import enum
 import json
 import logging
+import os
 import re
 import signal
 import ssl
@@ -17,7 +18,7 @@ from logging import Logger
 from pathlib import Path
 from re import Pattern
 from ssl import SSLContext
-from typing import Final, Protocol, Self, TypeVar, cast
+from typing import Final, Literal, Protocol, Self, TypeVar, cast
 from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
@@ -175,16 +176,19 @@ def _satisfactory_game_port(join_port: int | None) -> int:
     return _DEFAULT_API_PORT if join_port is None else join_port
 
 
+def _game_port_argument(join_port: int | None) -> str:
+    return f"-Port={_satisfactory_game_port(join_port)}"
+
+
 def _satisfactory_start_command(
     join_port: int | None,
     *,
     reliable_messaging_port: int = _DEFAULT_RELIABLE_MESSAGING_PORT,
 ) -> list[str]:
-    port = _satisfactory_game_port(join_port)
     return [
         "bash",
         "FactoryServer.sh",
-        f"-Port={port}",
+        _game_port_argument(join_port),
         f"-ReliablePort={reliable_messaging_port}",
     ]
 
@@ -1752,9 +1756,13 @@ class SatisfactoryPlayerSessionMatcher:
         )
 
 
+type _ShutdownMode = Literal["stop", "kill", "exited"]
+
+
 class Satisfactory(App[Satisfactory_Config]):
     game_log_patterns = (_FACTORY_LOG, _FACTORY_BACKUPS)
     cfg_cls: type[Satisfactory_Config] = Satisfactory_Config
+    uses_process_group_termination = True
     relay_notice_player_session_supported = True
     name_platforms: tuple[str, ...] = ("steam", "egs")
     preferred_name_platform: str | None = "steam"
@@ -1807,6 +1815,7 @@ class Satisfactory(App[Satisfactory_Config]):
             persist=False,
         )
 
+        self._process_lock = asyncio.Lock()
         self._tail: Tailer | None = None
         self._tail_matchers: set[Callable[[str], Awaitable[None]]] = set()
         self._tail_matchers.add(self._match_version)
@@ -1819,6 +1828,25 @@ class Satisfactory(App[Satisfactory_Config]):
 
     def detect_installed_version(self) -> AppVersion | None:
         return detect_satisfactory_version(directory=self.cfg.directory, server_log=self.cfg.server_log_file)
+
+    def _matches_leftover_process(
+        self,
+        *,
+        command_line: tuple[str, ...],
+        expected_command_parts: tuple[str, ...],
+        process_cwd: str | None,
+    ) -> bool:
+        """Match this installation and the exact game port, even when servers share binaries."""
+        if process_cwd is None or _game_port_argument(self.cfg.join_port).casefold() not in command_line:
+            return False
+        if not super()._matches_leftover_process(
+            command_line=command_line, expected_command_parts=expected_command_parts, process_cwd=process_cwd,
+        ):
+            return False
+        try:
+            return Path(process_cwd).resolve().is_relative_to(self.directory.resolve())
+        except OSError:
+            return False
 
     @property
     def listening_port_claims(self) -> tuple[AppPortClaim, ...]:
@@ -1882,17 +1910,16 @@ class Satisfactory(App[Satisfactory_Config]):
 
     async def request_api_shutdown_with_save(self) -> tuple[str | None, str | None]:
         self._require_live_runtime_api()
+        process = self.process
         save_name = self._build_stop_save_name()
         if save_name is not None:
             await self._call_live_api(
                 lambda: self._bridge.save_game(save_name),
                 unavailable_detail=f"{self.friendly} API is unavailable.",
             )
-        response_text = await self._call_live_api(
-            self._bridge.shutdown,
-            unavailable_detail=f"{self.friendly} API is unavailable.",
-        )
-        return (save_name, response_text)
+            if self.process is not process:
+                raise RuntimeError(f"{self.friendly} process changed during save.")
+        return save_name, await self.request_api_shutdown()
 
     async def list_save_files_async(self) -> tuple[AppSaveEntry, ...]:
         if not self.check_running():
@@ -2057,12 +2084,26 @@ class Satisfactory(App[Satisfactory_Config]):
 
     async def start(self) -> bool:
         log.info(f"{__name__}.start")
-        await self._cancel_runtime_api_task()
-        self._player_session_matcher.reset()
-        await self._std_launch()
-        while not self.check_running():
-            await asyncio.sleep(1)
+        async with self._process_lock:
+            await self._cancel_runtime_api_task()
+            self._player_session_matcher.reset()
+            await self._std_launch()
+            if not self.check_running():
+                raise RuntimeError(f"{self.friendly} exited during launch.")
+            try:
+                await self._start_tailer()
+            except (Exception, asyncio.CancelledError):
+                await self._finish_shutdown("kill" if self.check_running() else "exited")
+                raise
+            self._running = True
+            self._api_claim_pending = False
+            self._runtime_api_task = asyncio.create_task(
+                self._wait_for_runtime_api(),
+                name=f"{self.name}-api-ready",
+            )
+            return True
 
+    async def _start_tailer(self) -> None:
         if self.server_log and self.server_log.exists():
             File_Utils.link(self.server_log, self.file_stdout.with_name(self.server_log.name))
 
@@ -2072,21 +2113,14 @@ class Satisfactory(App[Satisfactory_Config]):
             self._tail = Tailer(self.check_running, self.server_log, self.file_stdout)
         else:
             raise SystemError("No log source available for Satisfactory tailing")
-        await self._tail.start(self._tail_matchers)
+        await self._tail.start(self._tail_matchers, wait_for_app=False)
 
-        self._running = True
-        self._api_claim_pending = False
-        self._runtime_api_task = asyncio.create_task(
-            self._wait_for_runtime_api(),
-            name=f"{self.name}-api-ready",
-        )
-        return True
-
-    async def _wait_for_exit(self, timeout_seconds: float) -> bool:
-        deadline: float = asyncio.get_running_loop().time() + timeout_seconds
-        while self.check_running() and asyncio.get_running_loop().time() < deadline:
+    async def _wait_for_exit(self, timeout_seconds: float) -> None:
+        process = self.process
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        while self.process is process and self.check_running() and loop.time() < deadline:
             await asyncio.sleep(0.5)
-        return not self.check_running()
 
     def _build_session_save_name(self, *, reason: str) -> str | None:
         state: SatisfactoryServerState | None = self._players.state
@@ -2101,16 +2135,21 @@ class Satisfactory(App[Satisfactory_Config]):
         return self._build_session_save_name(reason="stop")
 
     async def _graceful_shutdown(self) -> bool:
+        process = self.process
         try:
             await self.request_api_shutdown_with_save()
-            return True
+            return self.process is process
         except Exception as xcp:
-            log.warning(f"{self.friendly} API shutdown failed, falling back to SIGINT: {xcp}")
+            if process is None or self.process is not process or process.poll() is not None:
+                return False
+            log.warning("%s API shutdown failed, falling back to SIGINT: %s", self.friendly, xcp)
 
-        if self.process is None:
-            return False
         try:
-            self.process.send_signal(signal.SIGINT)
+            # FactoryServer.sh waits for the game and does not forward signals.
+            if self.uses_process_group_termination and os.name == "posix":
+                os.killpg(process.pid, signal.SIGINT)
+            else:
+                process.send_signal(signal.SIGINT)
         except Exception as xcp:
             log.warning(f"{self.friendly} SIGINT fallback failed: {xcp}")
             return False
@@ -2118,36 +2157,54 @@ class Satisfactory(App[Satisfactory_Config]):
 
     async def stop(self) -> bool:
         log.info(f"{__name__}.stop")
-        self._running = False
-        await self._cancel_runtime_api_task()
-        await self._players.stop()
-        self.deregister_activity_providers()
-
-        graceful_stop_started = await self._graceful_shutdown()
-        if graceful_stop_started:
-            await self._wait_for_exit(_STOP_WAIT_SECONDS)
-
-        if self._tail:
-            await self._tail.stop()
-
-        if self.check_running():
-            await self._terminate()
-        else:
-            self.process = None
-        self._player_session_matcher.reset()
+        await self._shutdown("stop")
         return True
 
     async def kill(self) -> bool:
         log.info(f"{__name__}.kill")
-        self._running = False
-        await self._cancel_runtime_api_task()
-        await self._players.stop()
-        self.deregister_activity_providers()
-        if self._tail:
-            await self._tail.stop()
-        await self._terminate()
-        self._player_session_matcher.reset()
+        await self._shutdown("kill")
         return True
+
+    async def handle_unexpected_stop(self) -> None:
+        await self._shutdown("exited")
+
+    async def _shutdown(self, mode: _ShutdownMode) -> None:
+        requested = self.process
+        async with self._process_lock:
+            if requested is not None and self.process is not requested:
+                return
+            if mode == "exited" and self.check_running():
+                return
+            process = self.process
+            self._running = False
+            await self._cancel_runtime_api_task()
+            await self._players.stop()
+            self.deregister_activity_providers()
+            if mode != "stop":
+                await self._finish_shutdown(mode)
+                return
+
+        # Allow Kill during the save and exit wait, without reaping a later launch.
+        if await self._graceful_shutdown():
+            await self._wait_for_exit(_STOP_WAIT_SECONDS)
+        async with self._process_lock:
+            if self.process is process:
+                await self._finish_shutdown(mode)
+
+    async def _finish_shutdown(self, mode: _ShutdownMode) -> None:
+        tail, self._tail = self._tail, None
+        try:
+            if mode == "exited":
+                await super().handle_unexpected_stop()
+            elif mode == "kill" or self.check_running():
+                await self._terminate()
+            else:
+                await self._drain_stderr_task()
+                self.process = None
+        finally:
+            if tail is not None:
+                await tail.stop()
+            self._player_session_matcher.reset()
 
     async def player_count(self) -> tuple[int, int] | None:
         return await self._players.count()

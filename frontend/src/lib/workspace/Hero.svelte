@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import AppIcon from '../AppIcon.svelte';
+  import AppStateStrip from '../AppStateStrip.svelte';
   import Icon from '../Icon.svelte';
   import Activity from './Activity.svelte';
   import { workspaceArtwork } from './artwork';
@@ -11,7 +12,9 @@
     config,
     runtime,
     nodeDown,
-  }: { config: Configuration; runtime: Runtime; nodeDown: boolean } = $props();
+    unavailable,
+  }: { config: Configuration; runtime: Runtime; nodeDown: boolean; unavailable: boolean } =
+    $props();
   const mode = $derived(config.mode);
   const art = $derived(workspaceArtwork(config, runtime, nodeDown));
   let scroll = $state(0);
@@ -78,6 +81,7 @@
   style:--position={art?.position}
   {@attach mode === 'auto' ? followScroll : undefined}
 >
+  <AppStateStrip state={runtime.state} stale={unavailable} orientation="horizontal" />
   <div class="identity">
     <div class="icon">
       <AppIcon scope={config.scope} profile={config.install_profile} size="fill" />
@@ -95,7 +99,7 @@
       bind:offsetWidth={statusWidth}
       role="status"
       class="status tone-{runtime.tone}"
-      class:running={runtime.running}>{runtime.status}</strong
+      class:running={runtime.state === 'running'}>{runtime.status}</strong
     >
     {#if config.address}
       <button aria-label={copied ? 'Address copied' : 'Copy join address'} onclick={copyAddress}>
@@ -115,10 +119,11 @@
     --slide: min(1, 2.65 * var(--progress));
     --status-scale: calc(1 - 0.2 * var(--progress));
     --travel: calc(var(--full-height) - var(--short-height));
+    --strip-top: calc(var(--scroll) * var(--travel));
     --pad: clamp(14px, 2vw, 24px);
     position: sticky;
     top: calc(-1 * var(--travel));
-    height: calc(var(--full-height) + var(--edge));
+    height: calc(var(--full-height) + var(--strip-size));
     overflow: clip;
     isolation: isolate;
     background: var(--mod-card);
@@ -162,12 +167,11 @@
         #07060bf5
       ),
       linear-gradient(0deg, #0a0710a3, transparent 36%), rgb(9 7 13 / calc(0.58 * var(--progress)));
-    top: calc(var(--scroll) * var(--travel));
-    border-top: var(--edge) solid var(--app-color);
+    top: calc(var(--strip-top) + var(--strip-size));
   }
   .identity {
     position: absolute;
-    inset: var(--edge) 39% 0 var(--pad);
+    inset: var(--strip-size) 39% 0 var(--pad);
     min-width: 0;
   }
   .icon {
@@ -222,7 +226,7 @@
   .connection {
     position: absolute;
     right: var(--pad);
-    top: calc(50% + (var(--edge) + var(--progress) * var(--travel)) / 2);
+    top: calc(50% + (var(--strip-size) + var(--progress) * var(--travel)) / 2);
     transform: translateY(-50%);
     display: grid;
     justify-items: end;
@@ -350,7 +354,7 @@
     .status {
       position: absolute;
       right: var(--pad);
-      top: calc(var(--edge) + 13px + var(--travel) * var(--progress));
+      top: calc(var(--strip-size) + 13px + var(--travel) * var(--progress));
       font-size: 14px;
       background: #0c0711bd;
       padding: 5px 7px;

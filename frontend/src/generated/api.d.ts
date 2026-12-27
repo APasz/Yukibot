@@ -2815,6 +2815,8 @@ export interface components {
         };
         /** @enum {unknown} */
         AppSettingsPageSize: 8 | 16 | 32 | "all";
+        /** @enum {string} */
+        AppState: "running" | "starting" | "stopping" | "stopped" | "disabled" | "crashed";
         /** AppUpdateBranchState */
         AppUpdateBranchState: {
             /** Branch Id */
@@ -4355,7 +4357,7 @@ export interface components {
             href: string;
             /** Color */
             color: string | null;
-            state: components["schemas"]["HomeAppState"];
+            state: components["schemas"]["AppState"];
             /** State Label */
             state_label: string;
             /** Fault */
@@ -4379,8 +4381,6 @@ export interface components {
             /** Api Links */
             api_links: components["schemas"]["HomeCapability"][];
         };
-        /** @enum {string} */
-        HomeAppState: "running" | "starting" | "stopping" | "stopped" | "disabled" | "crashed";
         /**
          * HomeAvailability
          * @enum {string}
@@ -4598,6 +4598,18 @@ export interface components {
             /** App Name */
             app_name: string;
             snapshot: components["schemas"]["ItemRegistry"] | null;
+        };
+        /** KillControl */
+        KillControl: {
+            /** Label */
+            label: string;
+            /** Disabled */
+            disabled: boolean;
+            /**
+             * Action
+             * @constant
+             */
+            action: "kill";
         };
         /**
          * LauncherLookup
@@ -7224,6 +7236,16 @@ export interface components {
          * @enum {string}
          */
         PlayerSessionAction: "joined" | "left";
+        /** @enum {string} */
+        PowerAction: "start" | "stop";
+        /** PowerControl */
+        PowerControl: {
+            /** Label */
+            label: string;
+            /** Disabled */
+            disabled: boolean;
+            action: components["schemas"]["PowerAction"] | null;
+        };
         /** PreviewApp */
         PreviewApp: {
             /**
@@ -8961,8 +8983,6 @@ export interface components {
             /** Client Content Ids */
             client_content_ids: string[];
         };
-        /** @enum {string} */
-        WorkspaceAction: "start" | "stop" | "kill";
         /** WorkspaceActivity */
         WorkspaceActivity: {
             /** Id */
@@ -8985,19 +9005,6 @@ export interface components {
             day: number;
             /** Hour */
             hour: number;
-        };
-        /** WorkspaceControl */
-        WorkspaceControl: {
-            action: components["schemas"]["WorkspaceAction"] | null;
-            /** Label */
-            label: string;
-            /** Disabled */
-            disabled: boolean;
-            /**
-             * Tone
-             * @enum {string}
-             */
-            tone: "primary" | "danger";
         };
         /**
          * WorkspaceMode
@@ -9032,6 +9039,7 @@ export interface components {
         };
         /** WorkspaceRuntime */
         WorkspaceRuntime: {
+            state: components["schemas"]["AppState"] | null;
             /** Status */
             status: string;
             /** Enabled */
@@ -9056,8 +9064,8 @@ export interface components {
             relay: components["schemas"]["WorkspaceRelay"] | null;
             /** Activity */
             activity: components["schemas"]["WorkspaceActivity"][];
-            start_stop: components["schemas"]["WorkspaceControl"] | null;
-            kill: components["schemas"]["WorkspaceControl"] | null;
+            start_stop: components["schemas"]["PowerControl"] | null;
+            kill: components["schemas"]["KillControl"] | null;
         };
         /** WorkspaceSandbox */
         WorkspaceSandbox: {

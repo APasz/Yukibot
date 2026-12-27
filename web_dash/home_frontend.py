@@ -12,13 +12,12 @@ from fastapi import HTTPException, Request
 from _async_utils import run_blocking
 from _security import Power_Level
 from mod_web_auth import ModWebUser
-from node_api.app_state import NodeAppEntry, NodeAppTransitionState
+from node_api.app_state import NodeAppEntry
 from node_api.route_contracts import high_node_latency
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
     HomeApp,
-    HomeAppState,
     HomeAvailability,
     HomeCapability,
     HomeConfiguration,
@@ -43,7 +42,7 @@ from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 from .utils import _app_display_name, _format_uptime_seconds
 from .workspace import workspace_tabs
-from .workspace_activity import player_count_text
+from .workspace_activity import player_count_text, runtime_status
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
 _API_SECTIONS = (WorkspaceSection.MODS, WorkspaceSection.CONFIGS, WorkspaceSection.SAVES, WorkspaceSection.SETTINGS)
@@ -157,18 +156,6 @@ def _same_view(previous: HomeSnapshot, current: HomeSnapshot) -> bool:
     return True
 
 
-def _app_state(entry: NodeAppEntry) -> HomeAppState:
-    if entry.transition_state is NodeAppTransitionState.STARTING:
-        return "starting"
-    if entry.transition_state is NodeAppTransitionState.STOPPING:
-        return "stopping"
-    if entry.running:
-        return "running"
-    if not entry.enabled:
-        return "disabled"
-    return "crashed" if entry.runtime_fault is not None else "stopped"
-
-
 def _points(available: int | None, capacity: int | None) -> HomePoints | None:
     if available is None or capacity is None or capacity <= 0:
         return None
@@ -221,7 +208,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             )
             for tab in tabs
         )
-        state = _app_state(entry)
+        status = runtime_status(entry)
         fault = entry.runtime_fault
         return HomeApp(
             update=entry.update_progress,
@@ -231,10 +218,8 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             color=self._resolved_app_color_hex(
                 app_name=entry.name, scope=entry.scope, color_hex=entry.color_hex
             ),
-            state=state,
-            state_label=fault.status_label
-            if state == "crashed" and fault is not None
-            else state.title(),
+            state=status.state,
+            state_label=status.label,
             fault=None
             if fault is None
             else "\n".join(part for part in (fault.summary, fault.remediation) if part),

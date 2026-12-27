@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, 
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from functools import partial
+from functools import cached_property, partial
 from itertools import chain
 from pathlib import Path
 from threading import Lock
@@ -80,6 +80,14 @@ type ManagedApp = App[App_Config]
 type ManagedAppType = type[ManagedApp]
 
 
+@dataclass(slots=True)
+class _ManagedShutdown:
+    """Stop and Kill share one lifecycle notification until the first succeeds."""
+
+    started_at: datetime | None
+    pending: int = 0
+
+
 @dataclass(frozen=True, slots=True)
 class StartupDisabledAppNotice:
     app_name: str
@@ -139,7 +147,6 @@ class App_Manager(metaclass=config.Singleton):
         self._app_instance_installer = None
         self._changing_instance_names = set()
         self._lookup: dict[str, str] = {}
-        self._managed_shutdown_names: set[str] = set()
         self._notified_runtime_fault_names: set[str] = set()
         self.startup_disabled_instances: list[StartupDisabledAppNotice] = []
         self._update_task: asyncio.Task[None] | None = None
@@ -231,12 +238,9 @@ class App_Manager(metaclass=config.Singleton):
         except Exception:
             log.exception("Failed to release bindings after app setup failed: %s", app.name)
 
-    def _managed_shutdown_name_keys(self) -> set[str]:
-        try:
-            return self._managed_shutdown_names
-        except AttributeError:
-            self._managed_shutdown_names = set()
-            return self._managed_shutdown_names
+    @cached_property
+    def _managed_shutdowns(self) -> dict[str, _ManagedShutdown]:
+        return {}
 
     def _notified_runtime_fault_name_keys(self) -> set[str]:
         try:
@@ -356,7 +360,7 @@ class App_Manager(metaclass=config.Singleton):
     async def _handle_inactive_app(self, app: ManagedApp, *, start_attempted: bool = False) -> None:
         started_at = app.lifecycle_started_at
         uptime = datetime.now(timezone.utc) - started_at if started_at is not None else None
-        was_manager_initiated_shutdown = app.name.casefold() in self._managed_shutdown_name_keys()
+        was_manager_initiated_shutdown = app.name.casefold() in self._managed_shutdowns
         process = app.process
         has_stop_context = start_attempted or started_at is not None or process is not None
         exit_code: int | None = None
@@ -369,6 +373,8 @@ class App_Manager(metaclass=config.Singleton):
             await app.handle_unexpected_stop()
         except Exception:
             log.exception("Failed to finalise inactive app: %s", app.name)
+        if app.lifecycle_started_at is not started_at and app.lifecycle_started_at is not None:
+            return
         captured_exit_code = app.consume_unexpected_stop_exit_code()
         if exit_code is None:
             exit_code = captured_exit_code
@@ -562,6 +568,7 @@ class App_Manager(metaclass=config.Singleton):
         start_attempted = False
         try:
             self._claim_listening_ports(app)
+            self._managed_shutdowns.pop(app.name.casefold(), None)
             self._notified_runtime_fault_name_keys().discard(app.name.casefold())
             app.clear_unexpected_stop_exit_code()
             app.clear_runtime_fault()
@@ -595,15 +602,18 @@ class App_Manager(metaclass=config.Singleton):
                     log.info(f"{app.name} not running; skipping.")
                     return (app.name, 0.0, "Skipped", "Not running", None)
             t0 = time.perf_counter()
-            started_at = app.lifecycle_started_at
-            managed_shutdown_names = self._managed_shutdown_name_keys()
-            managed_shutdown_names.add(app.name.casefold())
+            key = app.name.casefold()
+            requests = self._managed_shutdowns.setdefault(key, _ManagedShutdown(app.lifecycle_started_at))
+            requests.pending += 1
             try:
                 result = await shutdown(app) or None
                 elapsed = time.perf_counter() - t0
+                if self._managed_shutdowns.get(key) is not requests:
+                    return (app.name, elapsed, "Skipped", "Superseded", None)
+                del self._managed_shutdowns[key]
                 uptime = None
-                if started_at is not None:
-                    uptime = datetime.now(timezone.utc) - started_at
+                if requests.started_at is not None:
+                    uptime = datetime.now(timezone.utc) - requests.started_at
                 app.lifecycle_started_at = None
                 return (app.name, elapsed, "Success", result, uptime)
             except Exception as xcp:
@@ -611,8 +621,10 @@ class App_Manager(metaclass=config.Singleton):
                 log.exception(f"Failed to {action_label} {app.name}: {xcp}")
                 return (app.name, elapsed, "Error", str(xcp), None)
             finally:
-                managed_shutdown_names.discard(app.name.casefold())
-                if not app.check_running():
+                requests.pending -= 1
+                if not requests.pending and self._managed_shutdowns.get(key) is requests:
+                    del self._managed_shutdowns[key]
+                if not app.check_running() and key not in self._pending_start_name_keys():
                     self._release_listening_ports(app)
 
         if name:
@@ -1320,7 +1332,7 @@ class App_Manager(metaclass=config.Singleton):
                 self._release_instance_bindings(app)
             finally:
                 self._unregister_lookup_aliases(app)
-                self._managed_shutdown_name_keys().discard(app.name.casefold())
+                self._managed_shutdowns.pop(app.name.casefold(), None)
                 self._pending_start_name_keys().discard(app.name.casefold())
                 self._notified_runtime_fault_name_keys().discard(app.name.casefold())
                 self._release_listening_ports(app)

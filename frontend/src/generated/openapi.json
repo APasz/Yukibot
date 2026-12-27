@@ -9132,6 +9132,17 @@
           "all"
         ]
       },
+      "AppState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "starting",
+          "stopping",
+          "stopped",
+          "disabled",
+          "crashed"
+        ]
+      },
       "AppUpdateBranchState": {
         "properties": {
           "branch_id": {
@@ -13624,7 +13635,7 @@
             "title": "Color"
           },
           "state": {
-            "$ref": "#/components/schemas/HomeAppState"
+            "$ref": "#/components/schemas/AppState"
           },
           "state_label": {
             "type": "string",
@@ -13737,17 +13748,6 @@
           "api_links"
         ],
         "title": "HomeApp"
-      },
-      "HomeAppState": {
-        "type": "string",
-        "enum": [
-          "running",
-          "starting",
-          "stopping",
-          "stopped",
-          "disabled",
-          "crashed"
-        ]
       },
       "HomeAvailability": {
         "type": "string",
@@ -14466,6 +14466,31 @@
           "snapshot"
         ],
         "title": "ItemRegistryState"
+      },
+      "KillControl": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "action": {
+            "type": "string",
+            "const": "kill",
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "disabled",
+          "action"
+        ],
+        "title": "KillControl"
       },
       "LauncherLookup": {
         "properties": {
@@ -22283,6 +22308,43 @@
         ],
         "title": "PlayerSessionAction"
       },
+      "PowerAction": {
+        "type": "string",
+        "enum": [
+          "start",
+          "stop"
+        ]
+      },
+      "PowerControl": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PowerAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "disabled",
+          "action"
+        ],
+        "title": "PowerControl"
+      },
       "PreviewApp": {
         "properties": {
           "with_embed": {
@@ -27502,14 +27564,6 @@
         "title": "WorkshopState",
         "description": "Persisted client delivery and the resolved membership of this collection only."
       },
-      "WorkspaceAction": {
-        "type": "string",
-        "enum": [
-          "start",
-          "stop",
-          "kill"
-        ]
-      },
       "WorkspaceActivity": {
         "properties": {
           "id": {
@@ -27575,45 +27629,6 @@
           "hour"
         ],
         "title": "WorkspaceClock"
-      },
-      "WorkspaceControl": {
-        "properties": {
-          "action": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WorkspaceAction"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "disabled": {
-            "type": "boolean",
-            "title": "Disabled"
-          },
-          "tone": {
-            "type": "string",
-            "enum": [
-              "primary",
-              "danger"
-            ],
-            "title": "Tone"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "action",
-          "label",
-          "disabled",
-          "tone"
-        ],
-        "title": "WorkspaceControl"
       },
       "WorkspaceMode": {
         "type": "string",
@@ -27706,6 +27721,16 @@
       },
       "WorkspaceRuntime": {
         "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "type": "string",
             "title": "Status"
@@ -27807,7 +27832,7 @@
           "start_stop": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/WorkspaceControl"
+                "$ref": "#/components/schemas/PowerControl"
               },
               {
                 "type": "null"
@@ -27817,7 +27842,7 @@
           "kill": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/WorkspaceControl"
+                "$ref": "#/components/schemas/KillControl"
               },
               {
                 "type": "null"
@@ -27828,6 +27853,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "state",
           "status",
           "enabled",
           "running",

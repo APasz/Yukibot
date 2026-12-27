@@ -22,6 +22,7 @@
     sectionInfo,
     type Action,
     type Configuration,
+    type Runtime,
     type Section,
     type WorkspaceSnapshot,
   } from './lib/workspace/model';
@@ -150,54 +151,92 @@
   });
 
   let confirmKill = $state(false);
-  let pending = $state<Exclude<Action, 'kill'>>();
-  let killing = $state(false);
+  type PowerRequest = { action: Action; from: Runtime['state'] };
+  let submitting = $state.raw<PowerRequest>();
+  let submittingKill = $state(false);
+  let accepted = $state.raw<PowerRequest>();
+  const pending = $derived(submitting?.action ?? accepted?.action);
+  const killing = $derived(submittingKill || accepted?.action === 'kill');
+  const liveState = $derived(runtime.state);
+  const liveAction = $derived(
+    runtime.start_stop?.disabled ? undefined : runtime.start_stop?.action,
+  );
+  const canKill = $derived(runtime.kill?.disabled === false);
+
+  // Cover a fallback refresh without locking the button if a short-lived task leaves no event.
+  const actionSyncMs = 3_000;
+  $effect(() => {
+    if (!accepted) return;
+    const stillOffered = accepted.action === 'kill' ? canKill : liveAction === accepted.action;
+    if (unavailable || liveState !== accepted.from || !stillOffered) {
+      accepted = undefined;
+      return;
+    }
+    const timer = setTimeout(() => (accepted = undefined), actionSyncMs);
+    return () => clearTimeout(timer);
+  });
+
   const powerBusy = 'Wait for the current action to finish.';
   const powerUnavailable = $derived(
     unavailable ? 'Node unavailable.' : killing ? powerBusy : undefined,
   );
+  const powerTransition = $derived.by(() => {
+    // The live snapshot can change before the action request has settled.
+    if (pending && pending !== 'kill') return pending;
+    if (liveState === 'starting') return 'start';
+    if (liveState === 'stopping') return 'stop';
+  });
   const powerBlock = $derived.by(() => {
     const control = runtime.start_stop;
     if (!control) return;
     if (powerUnavailable) return powerUnavailable;
     if (update.busy) return 'Wait for the game update to finish.';
     if (update.recovery && control.action === 'start') return recoveryMessage;
-    if (pending) return powerBusy;
-    if (!control.disabled && control.action) return;
+    if (powerTransition || liveAction) return;
     if (runtime.enabled === null) return 'App status unavailable.';
     if (!runtime.enabled) return 'This app is disabled.';
-    if (control.label === runtime.status) return powerBusy;
     return update.recovery ? recoveryMessage : 'Check app requirements and node capacity.';
   });
   const killBlock = $derived(
     powerUnavailable ??
-      (runtime.kill?.disabled
-        ? runtime.running === null
+      (canKill
+        ? undefined
+        : liveState === null
           ? 'App status unavailable.'
-          : 'No running process.'
-        : undefined),
+          : 'No running process.'),
   );
   const notifications = $derived(notificationsFor(userId));
   $effect(() => {
-    if (unavailable || !runtime.kill || runtime.kill.disabled) confirmKill = false;
+    if (killBlock) confirmKill = false;
   });
 
   async function run(action: Action | null) {
-    if (unavailable || !action || (action === 'kill' ? killing : pending)) return;
-    if (action === 'kill') killing = true;
-    else pending = action;
+    if (!action) return;
+    const request = { action, from: liveState };
+    if (action === 'kill') {
+      if (killBlock) return;
+      submittingKill = true;
+    } else {
+      if (action !== liveAction || powerBlock || powerTransition) return;
+      submitting = request;
+    }
     try {
       const result = validatedData(
         await api.POST(`${workspacePath}/actions`, { params: { path }, body: { action } }),
         validationMessages,
       );
+      // Kill supersedes an in-flight request, even if that response arrives after the next launch.
+      if (action === 'kill' || submitting === request) {
+        submitting = undefined;
+        accepted = request;
+      }
       notifications.notify({ message: truncateMessage(result.message), tone: 'positive' });
     } catch (reason) {
       if (sessionExpired(reason)) return redirectToSignIn();
       notifications.notify({ message: truncateMessage(errorMessage(reason)), tone: 'negative' });
     } finally {
-      if (action === 'kill') killing = false;
-      else pending = undefined;
+      if (action === 'kill') submittingKill = false;
+      else if (submitting === request) submitting = undefined;
     }
   }
 </script>
@@ -371,7 +410,7 @@
   style:--tabs-height={`${tabsHeight}px`}
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
-  <Hero {config} {runtime} {nodeDown} />
+  <Hero {config} {runtime} {nodeDown} {unavailable} />
   <InstanceInfo
     {config}
     {runtime}
@@ -383,15 +422,22 @@
     <div class="controls">
       {#if runtime.start_stop}
         {@const control = runtime.start_stop}
+        {@const action = powerTransition ?? control.action}
+        {@const busy = !!powerTransition && powerBlock === undefined}
         <button
           class="power"
-          class:stop={control.tone === 'danger'}
-          disabled={powerBlock !== undefined}
-          data-tooltip={powerBlock}
+          data-action={action}
+          aria-busy={busy}
+          disabled={busy || powerBlock !== undefined}
+          data-tooltip={busy ? powerBusy : powerBlock}
           onclick={() => run(control.action)}
         >
-          <Icon name={control.tone === 'danger' ? 'stop' : 'power'} />
-          {pending === 'start' ? 'Starting…' : pending === 'stop' ? 'Stopping…' : control.label}
+          <Icon name={action === 'stop' ? 'stop' : 'power'} />
+          {powerTransition === 'start'
+            ? 'Starting…'
+            : powerTransition === 'stop'
+              ? 'Stopping…'
+              : control.label}
         </button>
       {/if}
       {#if initial.properties}
@@ -401,7 +447,9 @@
       {/if}
       {#if runtime.kill}
         <button
-          class="kill danger"
+          class="kill"
+          data-action={runtime.kill.action}
+          aria-busy={killing && !unavailable}
           disabled={killBlock !== undefined}
           data-tooltip={killBlock ?? 'Stop immediately. Unsaved changes can be lost.'}
           onclick={() => (confirmKill = true)}
@@ -501,8 +549,8 @@
     min-width: 0;
     --full-height: 176px;
     --short-height: 70px;
-    --edge: 6px;
-    --pinned: calc(var(--short-height) + var(--edge));
+    --strip-size: 6px;
+    --pinned: calc(var(--short-height) + var(--strip-size));
     --below-tabs: calc(var(--pinned) + var(--tabs-height));
     --panel-scroll-margin: calc(var(--below-tabs) + var(--layout-gap));
   }
@@ -553,36 +601,92 @@
   }
   .power {
     flex: 1;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
   }
-  .power:not(.stop) {
-    background: var(--mod-accent);
-    border-color: var(--mod-accent);
-    color: var(--mod-control-foreground);
+  [data-action='start'] {
+    --signal: var(--mod-positive);
+    --surface: var(--mod-positive-surface);
+    --hover: var(--mod-positive-dark);
+    --border: var(--mod-positive-border);
+    --label: var(--mod-positive-text);
   }
-  .power:not(.stop):hover:enabled {
-    background: color-mix(in srgb, var(--mod-accent) 88%, white);
+  [data-action='stop'] {
+    --signal: var(--mod-warning);
+    --surface: var(--mod-warning-surface);
+    --hover: var(--mod-warning-dark);
+    --border: var(--mod-warning-border);
+    --label: var(--mod-warning-text);
+    --sweep-direction: reverse;
   }
-  .power.stop {
-    background: var(--mod-accent-surface);
-    border-color: var(--mod-accent-border);
-    color: var(--mod-accent-text);
+  [data-action='kill'] {
+    --signal: var(--mod-negative);
+    --surface: var(--mod-negative-surface);
+    --hover: var(--mod-negative-dark);
+    --border: var(--mod-negative-border);
+    --label: var(--mod-negative-text);
   }
-  .power.stop:hover:enabled {
-    border-color: var(--mod-accent);
+  .controls [data-action]:is(:enabled, [aria-busy='true']) {
+    background-color: var(--surface);
+    border-color: var(--border);
+    color: var(--label);
+    opacity: 1;
+  }
+  .controls [data-action]:is(:enabled, [aria-busy='true']) :global(.icon) {
+    color: var(--signal);
+  }
+  .controls [data-action]:enabled:is(:hover, :focus-visible) {
+    background-color: var(--hover);
+    border-color: var(--signal);
+  }
+  .controls [data-action]:enabled:active {
+    box-shadow: inset 0 0 0 1px var(--signal);
+  }
+  .controls button[aria-busy='false']:disabled {
+    color: var(--mod-muted);
+    border-color: var(--mod-border);
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .controls button[aria-busy] {
+      transition-property: background-color, color, border-color, box-shadow;
+      transition-duration: var(--mod-motion-fast);
+      transition-timing-function: var(--mod-motion-ease);
+    }
+    .power[aria-busy='true']::before,
+    .power[aria-busy='true']::after {
+      content: '';
+      position: absolute;
+      inset: 0 25%;
+      z-index: -1;
+      background: linear-gradient(90deg, transparent, var(--signal), transparent);
+      animation: power-sweep var(--power-sweep-duration, 2.4s) ease-in-out infinite
+        var(--sweep-direction, normal);
+    }
+    .power::before {
+      scale: -1 1;
+    }
+  }
+  @keyframes power-sweep {
+    0% {
+      opacity: 0;
+      transform: translateX(0);
+    }
+    25%,
+    65% {
+      opacity: var(--power-sweep-opacity, 0.12);
+    }
+    100% {
+      opacity: 0;
+      transform: translateX(150%);
+    }
   }
   .properties {
     width: 148px;
   }
   .kill {
     width: 96px;
-  }
-  .kill:enabled {
-    background: var(--mod-negative-surface);
-    color: var(--mod-negative);
-    border-color: var(--mod-negative-border);
-  }
-  .kill:hover:enabled {
-    background: var(--mod-negative-dark);
   }
   .sections {
     container: sections / inline-size;
