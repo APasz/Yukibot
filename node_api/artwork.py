@@ -1,6 +1,7 @@
 """Revision-checked instance artwork, stored only inside the installation."""
 
 import hashlib
+import json
 import os
 import stat
 from functools import lru_cache
@@ -11,19 +12,23 @@ from fastapi import HTTPException
 
 import ykart
 from _file import FileStamp, atomic_write_bytes, has_linked_component
-from apps._artwork import ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, Bindings, Revision, validate_artwork
+from apps._artwork import (
+    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, BannerImage, Bindings, ImageVersion, RenderedArtwork, Revision,
+    channel_values, render_artwork, validate_artwork,
+)
 
 _MAX_MAPPING_BYTES = 64 * 1024
 _CHANGED = "Artwork changed. Reload before editing."
 
 
 def _stamp(directory: Path, path: Path) -> FileStamp | None:
-    if has_linked_component(directory, path):
+    if has_linked_component(directory, path.parent):
         raise RuntimeError("Artwork cannot use linked paths.")
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
+    # lstat checks the last component without following it.
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise RuntimeError("Artwork must be a regular, unlinked file.")
     return FileStamp.from_stat(info)
@@ -50,26 +55,51 @@ def _canvas(path: Path, slot: ArtworkSlot, stamp: FileStamp) -> ykart.Canvas | N
         return None
 
 
-@lru_cache(maxsize=64)
-def _mapping(path: Path, stamp: FileStamp) -> ArtworkMapping | None:
-    try:
-        return ArtworkMapping.model_validate_json(_read(path, stamp, _MAX_MAPPING_BYTES))
-    except ValueError:
-        return None
-
-
 def _invalid_revision(identity: str, stamp: FileStamp) -> str:
     """A damaged file can still be replaced conditionally without exposing its contents."""
     return hashlib.sha256(f"invalid:{identity}:{stamp}".encode()).hexdigest()
 
 
-def _known_channels(bindings: Bindings, canvas: ykart.Canvas) -> bool:
-    return {binding.channel for binding in bindings}.issubset(canvas.channels)
+def _known_channels(bindings: Bindings, channels: tuple[str, ...]) -> bool:
+    return {binding.channel for binding in bindings}.issubset(channels)
+
+
+def image_version(revision: ImageVersion, values: dict[str, float]) -> ImageVersion:
+    if not values:
+        return revision
+    return hashlib.sha256(revision.encode() + json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _unbound(slot: ArtworkSlot, canvas: ykart.Canvas) -> ArtworkState:
+    return ArtworkState(
+        slot=slot, revision=canvas.identity, manifest=canvas.manifest, channels=canvas.channels, bindings=(),
+    )
+
+
+@lru_cache(maxsize=64)
+def _metadata(path: Path, slot: ArtworkSlot, stamp: FileStamp) -> ArtworkState | None:
+    """Live status should not cycle through the much smaller decoded image cache."""
+    canvas = _canvas(path, slot, stamp)
+    return _unbound(slot, canvas) if canvas else None
+
+
+@lru_cache(maxsize=64)
+def _mapping(path: Path, stamp: FileStamp, identity: ImageVersion, channels: tuple[str, ...]) -> ArtworkMapping | None:
+    """Validate and fingerprint a binding file once per canvas and file change."""
+    try:
+        mapping = ArtworkMapping.model_validate_json(_read(path, stamp, _MAX_MAPPING_BYTES))
+    except ValueError:
+        return None
+    if mapping.revision != identity or not _known_channels(mapping.bindings, channels):
+        return None
+    revision = hashlib.sha256(mapping.model_dump_json().encode()).hexdigest()
+    return mapping.model_copy(update={"revision": revision})
 
 
 class ArtworkSnapshot(NamedTuple):
     state: ArtworkState
-    canvas: ykart.Canvas | None
+    source: ArtworkState | None
+    stamp: FileStamp | None
 
 
 class InstanceArtwork:
@@ -78,27 +108,22 @@ class InstanceArtwork:
         self.slot = slot
         self.path = directory / ".yukibot" / f"{slot.value}.ykart"
 
-    def _mapping_path(self, canvas: ykart.Canvas) -> Path:
-        return self.path.parent / "banner.channels" / f"{canvas.identity}.json"
+    def _mapping_path(self, identity: str) -> Path:
+        return self.path.parent / "banner.channels" / f"{identity}.json"
 
-    def _state(self, canvas: ykart.Canvas) -> ArtworkState:
-        bindings: Bindings = ()
-        revision = canvas.identity
-        problem = None
-        if self.slot is ArtworkSlot.BANNER and canvas.channels:
-            path = self._mapping_path(canvas)
-            if stamp := _stamp(self.directory, path):
-                mapping = _mapping(path, stamp)
-                if mapping is None or mapping.revision != canvas.identity or not _known_channels(mapping.bindings, canvas):
-                    revision = _invalid_revision(canvas.identity, stamp)
-                    problem = "invalid_mapping"
-                else:
-                    revision = hashlib.sha256(mapping.model_dump_json().encode()).hexdigest()
-                    bindings = mapping.bindings
-        return ArtworkState(
-            slot=self.slot, revision=revision, manifest=canvas.manifest, channels=canvas.channels,
-            bindings=bindings, problem=problem,
-        )
+    def _bound(self, state: ArtworkState) -> ArtworkState:
+        if self.slot is not ArtworkSlot.BANNER or not state.channels:
+            return state
+        path = self._mapping_path(state.revision)
+        stamp = _stamp(self.directory, path)
+        if stamp is None:
+            return state
+        mapping = _mapping(path, stamp, state.revision, state.channels)
+        if mapping is None:
+            return state.model_copy(update={
+                "revision": _invalid_revision(state.revision, stamp), "problem": "invalid_mapping",
+            })
+        return state.model_copy(update={"revision": mapping.revision, "bindings": mapping.bindings})
 
     def _empty(self, *, damaged: FileStamp | None = None) -> ArtworkState:
         return ArtworkState(
@@ -106,14 +131,32 @@ class InstanceArtwork:
             manifest=None, channels=(), bindings=(), problem="invalid_package" if damaged else None,
         )
 
-    def read(self) -> ArtworkSnapshot:
+    def _installed(self) -> ArtworkSnapshot | None:
         stamp = _stamp(self.directory, self.path)
         if stamp is None:
-            return ArtworkSnapshot(self._empty(), None)
+            return None
+        source = _metadata(self.path, self.slot, stamp)
+        state = self._bound(source) if source else self._empty(damaged=stamp)
+        return ArtworkSnapshot(state, source, stamp)
+
+    def read(self) -> ArtworkSnapshot:
+        return self._installed() or ArtworkSnapshot(self._empty(), None, None)
+
+    def display_state(self) -> ArtworkState | None:
+        """A missing or damaged override must never prevent an app status update."""
+        try:
+            snapshot = self._installed()
+        except (OSError, RuntimeError, HTTPException):
+            # The management endpoints report storage and revision errors directly.
+            return None
+        return snapshot.state if snapshot and not snapshot.state.problem else None
+
+    def render(self, stamp: FileStamp, values: dict[str, float]) -> RenderedArtwork:
+        """Load the exact file used to derive the ETag, only if a response body is needed."""
         canvas = _canvas(self.path, self.slot, stamp)
         if canvas is None:
-            return ArtworkSnapshot(self._empty(damaged=stamp), None)
-        return ArtworkSnapshot(self._state(canvas), canvas)
+            raise HTTPException(412, _CHANGED)
+        return render_artwork(canvas, values)
 
     def change(self, revision: Revision, change: ArtworkUpload | ArtworkMapping | None) -> ArtworkState:
         """Publish inside the manager's instance reservation. Reset keeps saved bindings."""
@@ -131,22 +174,40 @@ class InstanceArtwork:
             self.path.unlink(missing_ok=True)
             return self._empty()
         if isinstance(change, ArtworkUpload):
-            next_state = self._state(change.canvas)
+            next_state = self._bound(_unbound(self.slot, change.canvas))
             self.path.parent.mkdir(exist_ok=True)
             atomic_write_bytes(self.path, change.package, before_replace=recheck)
             return next_state
 
-        canvas = current.canvas
-        if canvas is None or self.slot is not ArtworkSlot.BANNER:
+        source = current.source
+        if source is None or self.slot is not ArtworkSlot.BANNER:
             raise ValueError("Channel mappings require a custom banner.")
-        if not _known_channels(change.bindings, canvas):
+        if not _known_channels(change.bindings, source.channels):
             raise ValueError("Select channels declared by this banner.")
-        path = self._mapping_path(canvas)
+        path = self._mapping_path(source.revision)
         _stamp(self.directory, path)
         if change.bindings:
-            mapping = ArtworkMapping(revision=canvas.identity, bindings=change.bindings)
+            mapping = ArtworkMapping(revision=source.revision, bindings=change.bindings)
             path.parent.mkdir(exist_ok=True)
             atomic_write_bytes(path, mapping.model_dump_json().encode(), before_replace=recheck)
         else:
             path.unlink(missing_ok=True)
-        return self._state(canvas)
+        return self._bound(source)
+
+
+def icon_version(directory: Path) -> ImageVersion | None:
+    state = InstanceArtwork(directory, ArtworkSlot.ICON).display_state()
+    return state.revision if state else None
+
+
+def workspace_images(
+    directory: Path, running: bool, player_count: int | None,
+) -> tuple[ImageVersion | None, BannerImage | None]:
+    icon = icon_version(directory)
+    state = InstanceArtwork(directory, ArtworkSlot.BANNER).display_state()
+    if not state or not state.manifest:
+        return icon, None
+    values = channel_values(state.bindings, running=running, player_count=player_count) if state.bindings else {}
+    return icon, BannerImage(
+        revision=state.revision, version=image_version(state.revision, values), focus=state.manifest.focus,
+    )

@@ -19,8 +19,14 @@
   import TooltipControl from './TooltipControl.svelte';
   import { capabilityGroups, shortcutHref, type HomeApp, type HomeCapability } from './home';
   import { sectionInfo } from './workspace/model';
+  import { artworkImage } from './workspace/api';
 
-  let { app, stale }: { app: HomeApp; stale: boolean } = $props();
+  let { app, node, stale }: { app: HomeApp; node: string; stale: boolean } = $props();
+  const icon = $derived(
+    app.icon_version && !stale
+      ? artworkImage({ node_name: node, app_name: app.name }, 'icon', app.icon_version)
+      : undefined,
+  );
   const groups = $derived(capabilityGroups(app.capabilities));
   const status = $derived(stale ? `Last known · ${app.state_label}` : app.state_label);
 
@@ -63,7 +69,7 @@
   <div class="home-app-main">
     <div class="home-app-identity">
       <span class="home-art">
-        <AppIcon scope={app.scope} profile={app.install_profile} size="fill" />
+        <AppIcon scope={app.scope} profile={app.install_profile} override={icon} size="fill" />
         {#if app.scope_label}<span class="sr-only">{app.scope_label}</span>{/if}
       </span>
       <TooltipControl

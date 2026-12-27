@@ -9,6 +9,7 @@ export type StandalonePageName =
   | 'monitor'
   | 'chat'
   | 'workspace'
+  | 'artwork'
   | 'home'
   | 'about'
   | 'aliases'
@@ -30,13 +31,13 @@ export function monitorNodeSegment(pathname: string) {
 }
 
 export function appSegments(pathname: string) {
-  const match = pathname.match(/^\/mod-web\/nodes\/([^/]+)\/(mods|chat)\/([^/]+)\/*$/);
+  const match = pathname.match(/^\/mod-web\/nodes\/([^/]+)\/(mods|chat|artwork)\/([^/]+)\/*$/);
   if (!match?.[1] || !match[3]) return;
   return {
-    page: match[2] === 'chat' ? ('chat' as const) : ('workspace' as const),
+    page: match[2] === 'chat' || match[2] === 'artwork' ? match[2] : 'workspace',
     node_name: decodeURIComponent(match[1]),
     app_name: decodeURIComponent(match[3]),
-  };
+  } as const;
 }
 
 export function resolvePage(pathname: string, search: string): PageName {

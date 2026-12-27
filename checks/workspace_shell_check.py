@@ -16,9 +16,11 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 import config
+import ykart
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind, AppVersionSource, ChatRelaySupport
+from apps._artwork import BannerImage
 from apps._config import App_Config, AppVersion, Mod_Config
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from apps.satisfactory import Satisfactory, Satisfactory_Config
@@ -194,28 +196,44 @@ def _snapshot(event: str) -> WorkspaceSnapshot:
     return WorkspaceSnapshot.model_validate_json(event.split("data: ", 1)[1])
 
 
-def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
+def _runtime_snapshots(initial: NodeAppRuntimeSummary, *updates: NodeAppRuntimeSummary) -> list[WorkspaceSnapshot]:
     service = ModWebService()
-    clock = NodeAppActivityProviderEntry("time", "Game time", False)
-    initial = replace(runtime_summary(), running=True, activity_providers=(clock,))
-    updated = replace(initial, activity_providers=(replace(clock, enabled=True, current_value="!D42/H21"),))
 
-    async def exercise() -> None:
+    async def collect() -> list[WorkspaceSnapshot]:
         with (
             _workspace_stream(service, initial) as request,
             patch.object(service, "_create_remote_app_state_subscription") as subscribe,
         ):
             async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
-                first = _snapshot(await anext(events))
-                assert all(item.id != "time" for item in first.runtime.activity)
-                subscribe.call_args.kwargs["on_update"](
-                    NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=updated)
-                )
-                second = _snapshot(await anext(events))
-                time, = (item for item in second.runtime.activity if item.id == "time")
-                assert time.urgent and time.value == WorkspaceClock(day=42, hour=21)
+                snapshots = [_snapshot(await anext(events))]
+                for stats in updates:
+                    subscribe.call_args.kwargs["on_update"](
+                        NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=stats)
+                    )
+                    snapshots.append(_snapshot(await anext(events)))
+                return snapshots
 
-    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
+    return asyncio.run(asyncio.wait_for(collect(), timeout=3))
+
+
+def test_workspace_stream_publishes_artwork_only_changes() -> None:
+    initial = runtime_summary()
+    banner = BannerImage(revision="a" * 64, version="b" * 64, focus=ykart.Focus(x=0.2))
+    installed = replace(initial, banner=banner, icon_version="c" * 64)
+    updates = (initial, installed, replace(installed, banner=None), initial)
+    for snapshot, stats in zip(_runtime_snapshots(*updates), updates, strict=True):
+        assert snapshot.runtime.banner == stats.banner
+        assert snapshot.runtime.icon_version == stats.icon_version
+
+
+def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
+    clock = NodeAppActivityProviderEntry("time", "Game time", False)
+    initial = replace(runtime_summary(), running=True, activity_providers=(clock,))
+    updated = replace(initial, activity_providers=(replace(clock, enabled=True, current_value="!D42/H21"),))
+    first, second = _runtime_snapshots(initial, updated)
+    assert all(item.id != "time" for item in first.runtime.activity)
+    time, = (item for item in second.runtime.activity if item.id == "time")
+    assert time.urgent and time.value == WorkspaceClock(day=42, hour=21)
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -436,10 +454,13 @@ def test_home_and_workspace_share_tabs_from_real_node_responses(tmp_path: Path) 
                 assert workspace_tabs(brief, Power_Level.user)[0].id == "settings"
 
 
-def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
+def test_workspace_and_console_authorize_the_current_viewer_and_app(tmp_path: Path) -> None:
     service = ModWebService()
     app = FastAPI()
-    app.include_router(create_workspace_router(service))
+    index = '<div id="app"></div>'
+    (tmp_path / "index.html").write_text(index, encoding="utf-8")
+    app.include_router(create_workspace_router(service, frontend_root=tmp_path))
+    artwork = "/mod-web/nodes/erin/artwork/example"
     app.include_router(create_update_router(service))
     entry = NodeAppEntry(
         name="example",
@@ -473,6 +494,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         patch.object(service, "browser_identity_for", return_value=identity),
         patch.object(service, "_node_role_color_hex", return_value=None),
     ):
+        assert client.get(artwork, follow_redirects=False).status_code == 303
         for suffix in ("/config", "/events", "/console", "/console/events", "/logs", "/settings"):
             assert client.get(BASE + suffix).status_code == 401
         current_user.return_value = USER
@@ -493,14 +515,19 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         read.assert_awaited_once_with(NODE, "example", USER, properties_only=True)
         assert [tab.id for tab in visitor.tabs] == ["mods", "chat"]
         assert visitor.chat_url == "/mod-web/nodes/erin/chat/example"
-        assert not visitor.properties and not visitor.logs and not visitor.updates
+        assert not visitor.properties and not visitor.logs and not visitor.updates and not visitor.artwork
+        assert client.get(artwork).status_code == 403
         read.return_value = replace(entry, config_read_level=Power_Level.visitor)
         assert [tab.id for tab in config().tabs] == ["mods", "configs", "chat"]
         read.return_value = entry
         acl._roles[USER.discord_id] = Power_Level.user
+        assert not config().artwork
+        assert client.get(artwork).status_code == 403
         assert [tab.id for tab in config().tabs] == ["mods", "settings", "saves", "console", "chat"]
         acl._roles[USER.discord_id] = Power_Level.admin
-        assert not config().updates
+        admin = config()
+        assert admin.artwork and not admin.properties and not admin.updates
+        assert client.get(artwork).raise_for_status().text == index
         assert client.get(BASE + "/update/catalogue").status_code == 403
         assert client.post(BASE + "/update/start", json={
             "action": "update", "expected_branch_id": "public", "update_branch_id": "public", "revision": "a" * 64,
@@ -512,7 +539,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         acl._roles[USER.discord_id] = Power_Level.sudo
         operator = config()
         assert [tab.id for tab in operator.tabs] == ["mods", "settings", "saves", "configs", "console", "chat"]
-        assert operator.properties and operator.logs and operator.updates
+        assert operator.properties and operator.logs and operator.updates and operator.artwork
         assert operator.cpu and operator.cpu.running == 0 and operator.cpu.startup == 3
         assert operator.ram and operator.ram.running == operator.ram.startup == 6
         response = client.post(BASE + "/console", json=command, headers={"Origin": "https://other.test"})

@@ -1,0 +1,9 @@
+{
+  "accept": ".ykart,.svg,.jpg,.jpeg,.png,.webp",
+  "maxBindings": 128,
+  "maxBytes": 16777216,
+  "requirements": {
+    "banner": "Banners must be exactly 5:1 and at least 1280 \u00d7 256 px.",
+    "icon": "Icons must be exactly 256 \u00d7 256 px."
+  }
+}

@@ -127,7 +127,7 @@
     {/if}
   </header>
   {#each node.apps as app (app.name)}
-    <HomeAppCard {app} stale={view.stale} />
+    <HomeAppCard {app} node={node.name} stale={view.stale} />
   {:else}
     <p class="home-empty muted">
       {node.availability === 'online'

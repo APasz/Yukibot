@@ -420,6 +420,43 @@ def test_home_strips_distinguish_transitions_and_inactive_states(
         assert strips.evaluate_all("els => els.every(el => !el.getAnimations({subtree: true}).length)")
 
 
+def test_dashboard_loads_only_overridden_icons_and_recovers_from_an_error(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    snapshot = replace(
+        SNAPSHOT, availability=RemoteNodeAvailability.ONLINE,
+        app_entries=(
+            replace(ENTRY, scope="sevendays", icon_version="a" * 64),
+            replace(ENTRY, scope="sevendays", name="broken", icon_version="b" * 64),
+            replace(ENTRY, scope="sevendays", name="default"),
+        ),
+    )
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        requests: list[str] = []
+
+        def icon(route: Route) -> None:
+            requests.append(route.request.url)
+            if "/broken/" in route.request.url:
+                route.fulfill(status=404)
+            else:
+                route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"/>')
+
+        page.route("**/api/workspace/*/*/artwork/**", icon)
+        page.goto(base_url)
+        images = page.locator(".home-art img")
+        expect(images.first).to_have_js_property("naturalWidth", 256)
+        expect(images).to_have_count(3)
+        default = images.nth(2).get_attribute("src")
+        assert default
+        expect(images.nth(1)).to_have_attribute("src", default)
+        assert len(requests) == 2 and all("/artwork/icon/image?" in url for url in requests)
+
+
 def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
     home_server: tuple[str, ModWebService], browser: Browser
 ) -> None:

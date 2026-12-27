@@ -1,8 +1,6 @@
 """Actor-scoped, per-instance banner and icon access."""
 
 import errno
-import hashlib
-import json
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -19,12 +17,12 @@ from _security import ARTWORK_WRITE_ACCESS, Power_Level
 from apps._app import App
 from apps._artwork import (
     ARTWORK_BINDINGS, ARTWORK_IMAGE, ARTWORK_IMAGE_POLICY, ARTWORK_ROUTE, ARTWORK_UPLOAD,
-    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, Revision, channel_values, prepare_artwork, render_artwork,
+    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, Revision, channel_values, prepare_artwork,
 )
 from apps._node_api import matches_etag
 from node_auth import NodeApiScope
 from .app_state import NodeAppRuntimeSummary
-from .artwork import InstanceArtwork
+from .artwork import InstanceArtwork, image_version
 from .route_contracts import NodeAuthenticatedRouteService
 
 if TYPE_CHECKING:
@@ -48,6 +46,7 @@ def _errors() -> Generator[None]:
 def register_artwork_routes(
     api: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
     manager: Callable[[], "App_Manager"], runtime: Callable[[App], Awaitable[NodeAppRuntimeSummary]], api_prefix: str,
+    invalidate: Callable[[str], None],
 ) -> None:
     prefix = f"{api_prefix}/apps/{{app_name}}{ARTWORK_ROUTE}"
     router = APIRouter(prefix=prefix, route_class=PrivateFormRoute)
@@ -62,7 +61,7 @@ def register_artwork_routes(
         return resolve_app(app_name), actor.require_actor_user_id()
 
     def commit(
-        app: App, actor: int, slot: ArtworkSlot, revision: str, change: ArtworkUpload | ArtworkMapping | None,
+        app: App, actor: int, slot: ArtworkSlot, revision: Revision, change: ArtworkUpload | ArtworkMapping | None,
     ) -> ArtworkState:
         with manager().instance_maintenance(app):
             saved = InstanceArtwork(app.directory, slot).change(revision, change)
@@ -71,6 +70,13 @@ def register_artwork_routes(
             required_level=ARTWORK_WRITE_ACCESS.name, slot=slot.value,
             action="reset" if change is None else "upload" if isinstance(change, ArtworkUpload) else "channels",
         )
+        return saved
+
+    async def publish(
+        app: App, actor: int, slot: ArtworkSlot, revision: Revision, change: ArtworkUpload | ArtworkMapping | None,
+    ) -> ArtworkState:
+        saved = await run_blocking_owned(commit, app, actor, slot, revision, change)
+        invalidate(app.name)
         return saved
 
     @router.get("/{slot}")
@@ -92,43 +98,43 @@ def register_artwork_routes(
                 raise HTTPException(413, "Artwork exceeds the upload limit.")
             with _errors():
                 package = await run_blocking_owned(prepare_artwork, slot, file.filename, data)
-                return await run_blocking_owned(commit, app, actor, slot, revision, package)
+                return await publish(app, actor, slot, revision, package)
 
     @router.put(ARTWORK_BINDINGS)
     async def bind(request: Request, app_name: str, payload: ArtworkMapping) -> ArtworkState:
         app, actor = await access(request, app_name, write=True)
         with _errors():
-            return await run_blocking_owned(commit, app, actor, ArtworkSlot.BANNER, payload.revision, payload)
+            return await publish(app, actor, ArtworkSlot.BANNER, payload.revision, payload)
 
     @router.delete("/{slot}")
     async def reset(request: Request, app_name: str, slot: ArtworkSlot, revision: Revision) -> ArtworkState:
         app, actor = await access(request, app_name, write=True)
         with _errors():
-            return await run_blocking_owned(commit, app, actor, slot, revision, None)
+            return await publish(app, actor, slot, revision, None)
 
     @assets.get(ARTWORK_IMAGE)
     async def image(request: Request, app_name: str, slot: ArtworkSlot) -> Response:
         app, _ = await access(request, app_name, write=False)
         with _errors():
-            state, canvas = await run_blocking(InstanceArtwork(app.directory, slot).read)
+            artwork = InstanceArtwork(app.directory, slot)
+            snapshot = await run_blocking(artwork.read)
+            state = snapshot.state
             if state.problem:
                 raise HTTPException(409, "Stored artwork is damaged. Ask an Admin to repair it.")
-            if canvas is None:
+            if snapshot.stamp is None:
                 raise HTTPException(404, "No custom artwork for this slot.")
             values: dict[str, float] = {}
             if state.bindings:
                 live = await runtime(app)
                 values = channel_values(state.bindings, running=live.running, player_count=live.player_count)
-            key = state.revision
-            if values:
-                key = hashlib.sha256(key.encode() + json.dumps(values, sort_keys=True).encode()).hexdigest()
+            key = image_version(state.revision, values)
             headers = {
                 "Cache-Control": "private, no-cache", "ETag": f'W/"{key}"', "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": ARTWORK_IMAGE_POLICY,
             }
             if matches_etag(request.headers.get("if-none-match"), headers["ETag"]):
                 return Response(status_code=304, headers=headers)
-            content, media = await run_blocking(render_artwork, canvas, values)
+            content, media = await run_blocking(artwork.render, snapshot.stamp, values)
             return Response(content, media_type=media, headers=headers)
 
     api.include_router(router)

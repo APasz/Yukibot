@@ -119,6 +119,7 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
     register_artwork_routes(
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, api_prefix="/api/node",
         manager=lambda: manager, runtime=node.build_live_app_runtime_summary,
+        invalidate=lambda name: node._invalidate_state_caches(app_name=name),
     )
     register_blueprint_routes(
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, blueprints=node.blueprints,

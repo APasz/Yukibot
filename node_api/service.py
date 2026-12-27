@@ -32,6 +32,7 @@ from _manager import App_Manager, app_scope_from_name
 from _security import Access_Control, Power_Level
 from _sys import Stats_System
 from apps._app import App, AppActivityProviderEntry, ConfigT
+from apps._artwork import ImageVersion
 from apps._config import (
     AppTitleFont,
     ModPlacement,
@@ -53,6 +54,7 @@ from . import (
     app_installer,
     app_operations,
     app_state,
+    artwork,
     chat_service,
     client_pack,
     map_service,
@@ -648,6 +650,7 @@ class NodeApiService:
         register_artwork_routes(
             app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
             manager=self._require_manager, runtime=self.build_live_app_runtime_summary,
+            invalidate=lambda name: self._invalidate_state_caches(app_name=name),
         )
         register_blueprint_routes(
             app, auth=self.request_auth, resolve_app=self._resolve_app, blueprints=self.blueprints,
@@ -746,6 +749,7 @@ class NodeApiService:
         player_snapshot = await self._app_player_snapshot(app)
         return self.build_app_entry(
             app,
+            icon_version=await run_blocking(artwork.icon_version, app.directory),
             transition_state=self._app_mutations.transition_state(app.name),
             player_count=None
             if player_snapshot is None
@@ -838,6 +842,7 @@ class NodeApiService:
         self,
         app: App[ConfigT],
         *,
+        icon_version: ImageVersion | None = None,
         transition_state: NodeAppTransitionState | None = None,
         player_count: int | None = None,
         player_capacity: int | None = None,
@@ -845,6 +850,7 @@ class NodeApiService:
     ) -> NodeAppEntry:
         return replace(
             self.build_property_entry(app),
+            icon_version=icon_version,
             transition_state=(
                 self._app_mutations.transition_state(app.name)
                 if transition_state is None
@@ -1006,8 +1012,12 @@ class NodeApiService:
         if version == "none":
             version = None
 
+        running = app.check_running()
+        icon, banner = await run_blocking(artwork.workspace_images, app.directory, running, player_count)
         return NodeAppRuntimeSummary(
-            running=app.check_running(),
+            running=running,
+            icon_version=icon,
+            banner=banner,
             enabled=app.cfg.enabled,
             version=version,
             transition_state=self._app_mutations.transition_state(app.name),

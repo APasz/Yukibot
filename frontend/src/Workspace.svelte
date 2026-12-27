@@ -13,12 +13,14 @@
   import MapTab from './map/MapTab.svelte';
   import ConsoleTab from './lib/workspace/ConsoleTab.svelte';
   import WorkspaceShell from './WorkspaceShell.svelte';
+  import DeferredPanel from './lib/workspace/DeferredPanel.svelte';
 
   const requested = new URLSearchParams(location.search).get('popout');
   const popout = requested === 'console' || requested === 'map' ? requested : null;
   const popoutLabel = popout === 'map' ? 'Map' : 'Console';
   const segments = appSegments(location.pathname);
-  if (segments?.page !== 'workspace') throw new Error('The app address is invalid.');
+  if (!segments || segments.page === 'chat') throw new Error('The app address is invalid.');
+  const artwork = segments.page === 'artwork';
   const path = { node_name: segments.node_name, app_name: segments.app_name };
   let config = $state.raw<Configuration>();
   let snapshot = $state.raw<WorkspaceSnapshot>();
@@ -41,7 +43,8 @@
           validationMessages,
         );
         signal.throwIfAborted();
-        if (popout && !data.tabs.some((tab) => tab.id === popout))
+        if (artwork && !data.artwork) throw new ApiError(403, 'Artwork requires Admin access.');
+        if (!artwork && popout && !data.tabs.some((tab) => tab.id === popout))
           throw new ApiError(403, `${popoutLabel} is unavailable for this app.`);
         if (config?.identity.user_id !== data.identity.user_id) snapshot = undefined;
         config = data;
@@ -75,18 +78,39 @@
   });
 </script>
 
-<svelte:head><title>{pageError?.title ?? config?.title ?? 'App'} · Yukibot</title></svelte:head>
+<svelte:head>
+  <title>{artwork ? 'Artwork · ' : ''}{pageError?.title ?? config?.title ?? 'App'} · Yukibot</title>
+</svelte:head>
 
 <AppShell
   identity={config?.identity ?? null}
-  pageTitle={pageError ? undefined : popout ? (config?.title ?? popoutLabel) : 'App'}
+  pageTitle={pageError
+    ? undefined
+    : artwork
+      ? 'Artwork'
+      : popout
+        ? (config?.title ?? popoutLabel)
+        : 'App'}
   currentPage={location.pathname}
 >
   {#if pageError}
     <StatusPage configuration={pageError} recovery={failure?.retrying ? 'waiting' : undefined} />
   {:else if config && snapshot}
     {#key config.identity.user_id}
-      {#if popout === 'map'}
+      {#if artwork}
+        {@const instance = config}
+        {@const live = snapshot}
+        <DeferredPanel active label="Artwork" load={() => import('./lib/workspace/Artwork.svelte')}>
+          {#snippet children(Artwork)}
+            <Artwork
+              {path}
+              config={instance}
+              runtime={live.runtime}
+              unavailable={!connected || live.node_down}
+            />
+          {/snippet}
+        </DeferredPanel>
+      {:else if popout === 'map'}
         <MapTab
           {path}
           unavailable={snapshot.node_down || !connected}

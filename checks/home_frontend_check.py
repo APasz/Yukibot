@@ -269,9 +269,11 @@ def test_home_app_preserves_scope_color_player_count_and_chat_link(
 ) -> None:
     _, service = home
     app = service._home_app_view(
-        replace(ENTRY, scope=scope, color_hex=None), level=Power_Level.user, node_name=NODE.node_name, api=False
+        replace(ENTRY, scope=scope, color_hex=None, icon_version="a" * 64),
+        level=Power_Level.user, node_name=NODE.node_name, api=False,
     )
     assert app.color == color
+    assert app.icon_version == "a" * 64
     assert (app.player_count, app.player_capacity) == (2, 20)
     chat = next(tab for tab in app.capabilities if tab.id == "chat")
     assert chat.popout_href == "/mod-web/nodes/erin/chat/survival"

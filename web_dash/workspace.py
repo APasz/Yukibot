@@ -238,6 +238,9 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     def authorize_workspace(self, request: Request) -> ModWebUser:
         return self._require_http_user(request=request, required_level=Power_Level.visitor)
 
+    def authorize_artwork(self, request: Request) -> ModWebUser:
+        return self._require_http_user(request=request, required_level=ARTWORK_WRITE_ACCESS)
+
     def workspace_path(self, app_name: str) -> str:
         return mod_web_node_app_path(self._default_mod_web_node_name(), app_name)
 
@@ -445,6 +448,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             node_color=self._node_role_color_hex(node_name=entry.node),
             app_name=entry.name,
             logs=self._user_has_level(user, LOG_ACCESS),
+            artwork=self._user_has_level(user, ARTWORK_WRITE_ACCESS),
             updates=entry.supports_updates and self._user_has_level(user, _UPDATE_LEVEL),
             properties=self._user_has_level(
                 user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS)
@@ -500,6 +504,8 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
             kill = KillControl(action="kill", label="Kill", disabled=kill_disabled(stats))
         return WorkspaceRuntime(
+            icon_version=stats.icon_version if stats else None,
+            banner=stats.banner if stats else None,
             enabled=stats.enabled if stats else None,
             state=status.state if status else None,
             status=status.label if status else "Unknown",

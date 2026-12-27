@@ -3050,6 +3050,15 @@ export interface components {
          * @description Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched.
          */
         AttributionURL: string;
+        /**
+         * BannerImage
+         * @description An edit changes the revision. A live signal can change only the rendered version.
+         */
+        BannerImage: {
+            revision: components["schemas"]["ImageVersion"];
+            version: components["schemas"]["ImageVersion"];
+            focus: components["schemas"]["Focus"];
+        };
         /** BeverageInput */
         BeverageInput: {
             /**
@@ -4480,6 +4489,7 @@ export interface components {
         };
         /** HomeApp */
         HomeApp: {
+            icon_version?: components["schemas"]["ImageVersion"] | null;
             update?: components["schemas"]["UpdateProgress"] | null;
             /** Name */
             name: string;
@@ -4616,6 +4626,7 @@ export interface components {
             [key: string]: components["schemas"]["HomeMetrics"];
         };
         Identifier: string;
+        ImageVersion: string;
         /** IndeterminateNotificationProgress */
         IndeterminateNotificationProgress: {
             /**
@@ -7864,7 +7875,7 @@ export interface components {
          * @enum {string}
          */
         RestartTarget: "bot" | "voice" | "system";
-        Revision: string;
+        Revision: "none" | components["schemas"]["ImageVersion"];
         /**
          * RoundingUnit
          * @enum {string}
@@ -9205,6 +9216,8 @@ export interface components {
         };
         /** WorkspaceRuntime */
         WorkspaceRuntime: {
+            icon_version?: components["schemas"]["ImageVersion"] | null;
+            banner?: components["schemas"]["BannerImage"] | null;
             state: components["schemas"]["AppState"] | null;
             /** Status */
             status: string;
@@ -9276,6 +9289,8 @@ export interface components {
             app_name: string;
             /** Properties */
             properties: boolean;
+            /** Artwork */
+            artwork: boolean;
             /** Updates */
             updates: boolean;
             /** Logs */
@@ -13551,7 +13566,7 @@ export interface operations {
     workspace_reset_artwork: {
         parameters: {
             query: {
-                revision: string;
+                revision: "none" | components["schemas"]["ImageVersion"];
             };
             header?: never;
             path: {
@@ -13586,7 +13601,7 @@ export interface operations {
     workspace_upload_artwork: {
         parameters: {
             query: {
-                revision: string;
+                revision: "none" | components["schemas"]["ImageVersion"];
             };
             header?: never;
             path: {

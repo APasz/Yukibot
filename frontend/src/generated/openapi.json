@@ -6782,8 +6782,15 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string",
-              "pattern": "^(none|[0-9a-f]{64})$",
+              "anyOf": [
+                {
+                  "const": "none",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/ImageVersion"
+                }
+              ],
               "title": "Revision"
             }
           }
@@ -6851,8 +6858,15 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string",
-              "pattern": "^(none|[0-9a-f]{64})$",
+              "anyOf": [
+                {
+                  "const": "none",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/ImageVersion"
+                }
+              ],
               "title": "Revision"
             }
           }
@@ -10008,6 +10022,28 @@
         "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\s\\\\]+(?:[/?#][^\\s\\\\]*)?$",
         "format": "uri",
         "description": "Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched."
+      },
+      "BannerImage": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/ImageVersion"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ImageVersion"
+          },
+          "focus": {
+            "$ref": "#/components/schemas/Focus"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "version",
+          "focus"
+        ],
+        "title": "BannerImage",
+        "description": "An edit changes the revision. A live signal can change only the rendered version."
       },
       "BeverageInput": {
         "properties": {
@@ -14191,6 +14227,16 @@
       },
       "HomeApp": {
         "properties": {
+          "icon_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "update": {
             "anyOf": [
               {
@@ -14685,6 +14731,10 @@
         "type": "string",
         "maxLength": 128,
         "pattern": "(?:^[A-Za-z0-9][A-Za-z0-9._:/-]*$)(?![\\s\\S])"
+      },
+      "ImageVersion": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
       },
       "IndeterminateNotificationProgress": {
         "properties": {
@@ -24462,8 +24512,15 @@
         "title": "RestartTarget"
       },
       "Revision": {
-        "type": "string",
-        "pattern": "^(none|[0-9a-f]{64})$"
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "$ref": "#/components/schemas/ImageVersion"
+          }
+        ]
       },
       "RoundingUnit": {
         "type": "string",
@@ -28467,6 +28524,26 @@
       },
       "WorkspaceRuntime": {
         "properties": {
+          "icon_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "banner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BannerImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "anyOf": [
               {
@@ -28780,6 +28857,10 @@
             "type": "boolean",
             "title": "Properties"
           },
+          "artwork": {
+            "type": "boolean",
+            "title": "Artwork"
+          },
           "updates": {
             "type": "boolean",
             "title": "Updates"
@@ -28844,6 +28925,7 @@
           "tabs",
           "app_name",
           "properties",
+          "artwork",
           "updates",
           "logs",
           "chat_url",

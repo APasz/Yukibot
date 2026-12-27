@@ -22,6 +22,17 @@
     "HomeApp": {
       "additionalProperties": false,
       "properties": {
+        "icon_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "update": {
           "anyOf": [
             {
@@ -474,6 +485,10 @@
       "description": "Small, independently replaceable set of readings keyed by node name.",
       "title": "HomeUsage",
       "type": "object"
+    },
+    "ImageVersion": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
     },
     "Percent": {
       "maximum": 100,

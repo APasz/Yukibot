@@ -89,6 +89,16 @@ Convert text to paths. Remove editor metadata and stylesheets. No DTD, processin
 
 ## Yukibot profile
 
+### Managing artwork
+
+Open **Properties → Artwork** in the instance workspace as Admin, Sudo or Root. The page opens in a new tab. Admins below Sudo see only the Artwork button in Properties.
+
+Choose **Upload** or **Replace** and confirm **Install**. The browser checks the 16 MiB file limit before starting the transfer. Home shows the icon on the existing app card. The workspace shows both the banner and icon. **Reset** restores the selected slot's default for everyone on the instance. Expand **Credits** to read any canvas and layer attribution. URLs are plain text.
+
+For a banner with named channels, choose an unbound channel and select **Bind**. Pick **Running** or **Occupied**, set the off and on opacities, then choose **Save channels**. Unbind all channels and choose **Clear bindings** to forget this banner's mappings. If another Admin saves first, discard and reload to review the current version.
+
+### Import requirements
+
 | Slot | Required dimensions for packages and direct imports |
 | --- | --- |
 | Banner | Exactly 5:1, minimum 1280 × 256, ideal 2560 × 512. |
@@ -121,6 +131,8 @@ Portal uses `/api/workspace/{node_name}/{app_name}/artwork`. The node uses `/api
 | `DELETE /{slot}?revision=…` | Remove the selected override. |
 
 Use the exact revision from the latest read or successful write. A 412 means the slot changed. Reload and review before retrying. Revisions cover authored content and bindings. The rendered image ETag also accounts for the current signal values.
+
+Home receives `icon_version`. The workspace also receives `banner.revision`, `banner.version` and `banner.focus` for a custom banner. The revision identifies the installed canvas and its bindings. The image version also accounts for resolved signal values. The browser uses the version in `/{slot}/image?v=…` to refresh the node-rendered image when it changes. This endpoint always serves the current image. The version does not select a historical file.
 
 An unreadable package or mapping returns a slot with `problem` set to `invalid_package` or `invalid_mapping`. Image requests return 409 until repaired. An Admin can use the reported revision to replace or reset damaged artwork, or replace or clear damaged bindings. Linked paths are rejected.
 

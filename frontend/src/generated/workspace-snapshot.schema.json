@@ -11,6 +11,52 @@
       ],
       "type": "string"
     },
+    "BannerImage": {
+      "additionalProperties": false,
+      "description": "An edit changes the revision. A live signal can change only the rendered version.",
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "version": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "focus": {
+          "$ref": "#/$defs/Focus"
+        }
+      },
+      "required": [
+        "revision",
+        "version",
+        "focus"
+      ],
+      "title": "BannerImage",
+      "type": "object"
+    },
+    "Focus": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/Fraction",
+          "default": 0.5
+        },
+        "y": {
+          "$ref": "#/$defs/Fraction",
+          "default": 0.5
+        }
+      },
+      "title": "Focus",
+      "type": "object"
+    },
+    "Fraction": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
+    "ImageVersion": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
     "KillControl": {
       "additionalProperties": false,
       "properties": {
@@ -195,6 +241,28 @@
     "WorkspaceRuntime": {
       "additionalProperties": false,
       "properties": {
+        "icon_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "banner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BannerImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "state": {
           "anyOf": [
             {

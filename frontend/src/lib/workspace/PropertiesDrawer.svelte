@@ -8,7 +8,7 @@
   import PropertyFields from './PropertyFields.svelte';
   import InstanceActions from './InstanceActions.svelte';
   import type { Runtime } from './model';
-  import { propertiesPath, validationMessages, type InstancePath } from './api';
+  import { appPage, propertiesPath, validationMessages, type InstancePath } from './api';
   import {
     changes,
     controls,
@@ -21,6 +21,8 @@
   const notificationBar = useNotificationBar();
   let {
     open,
+    canEdit,
+    artwork,
     onclose,
     onupdate,
     updateHint,
@@ -29,6 +31,8 @@
     onsync,
   }: {
     open: boolean;
+    canEdit: boolean;
+    artwork: boolean;
     onclose: () => void;
     onupdate?: () => void;
     updateHint: string | null;
@@ -49,7 +53,7 @@
   const edits = $derived(config && draft ? changes(config, draft, groups) : []);
 
   $effect(() => {
-    if (!open) return;
+    if (!open || !canEdit) return;
     lifetime = getAbortSignal();
     untrack(() => {
       if (!edits.length && !pending) void load();
@@ -73,7 +77,7 @@
   syncStatus('running');
 
   async function load() {
-    if (!open || pending) return;
+    if (!open || !canEdit || pending) return;
     const signal = lifetime;
     const atRequest = runtime;
     pending = 'load';
@@ -153,34 +157,43 @@
     busy={pending === 'action' || pending === 'save'}
     {onclose}
   >
-    {#if pending === 'load'}
-      <p class="feedback" role="status">Loading properties…</p>
-    {:else if config && draft && groups}
-      <div class="body">
-        {#if onupdate}
-          <button class="game-update" disabled={!!pending} onclick={onupdate}>
-            <Icon name="download" />
-            <span
-              >Game update{#if updateHint}<small>{updateHint}</small>{/if}</span
-            >
-            <Icon name="right" />
-          </button>
+    <div class="body">
+      {#if artwork}
+        <a class="shortcut" href={appPage(path, 'artwork')} target="_blank" rel="noopener">
+          <Icon name="artwork" />
+          <span>Artwork<small>Banner, icon and live channels</small></span>
+          <Icon name="external" />
+        </a>
+      {/if}
+      {#if canEdit}
+        {#if pending === 'load'}
+          <p class="feedback" role="status">Loading properties…</p>
+        {:else if config && draft && groups}
+          {#if onupdate}
+            <button class="shortcut" disabled={!!pending} onclick={onupdate}>
+              <Icon name="download" />
+              <span
+                >Game update{#if updateHint}<small>{updateHint}</small>{/if}</span
+              >
+              <Icon name="right" />
+            </button>
+          {/if}
+          <form id={formId} onsubmit={save} data-dialog-draft={edits.length > 0}>
+            <PropertyFields {config} {groups} bind:draft />
+          </form>
+          <InstanceActions
+            bind:config
+            {path}
+            disabled={!!pending}
+            onbusy={(busy) => (pending = busy ? 'action' : null)}
+          />
+        {:else}
+          <p class="feedback muted" role="status">Properties unavailable.</p>
         {/if}
-        <form id={formId} onsubmit={save} data-dialog-draft={edits.length > 0}>
-          <PropertyFields {config} {groups} bind:draft />
-        </form>
-        <InstanceActions
-          bind:config
-          {path}
-          disabled={!!pending}
-          onbusy={(busy) => (pending = busy ? 'action' : null)}
-        />
-      </div>
-    {:else}
-      <p class="feedback muted" role="status">Properties unavailable.</p>
-    {/if}
+      {/if}
+    </div>
     {#snippet footer()}
-      {#if config && draft && pending !== 'load'}
+      {#if canEdit && config && draft && pending !== 'load'}
         {#if error}<ErrorToast title="Properties" message={error} />{/if}
         {#if review && edits.length}
           <div class="review">
@@ -231,7 +244,7 @@
 {/if}
 
 <style>
-  .game-update {
+  .shortcut {
     width: 100%;
     text-align: left;
     border-width: 0 0 1px;
@@ -239,14 +252,24 @@
     gap: 12px;
     color: var(--mod-accent-text);
   }
-  .game-update span {
+  a.shortcut {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid var(--mod-border);
+    background: var(--mod-card);
+    font-weight: 600;
+  }
+  a.shortcut:hover {
+    background: var(--mod-accent-wash);
+  }
+  .shortcut span {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
     white-space: normal;
     color: var(--mod-text);
   }
-  .game-update small {
+  .shortcut small {
     display: block;
     color: var(--mod-muted);
     font-weight: 500;

@@ -9,6 +9,7 @@ const pageLoaders = {
   monitor: () => import('./Monitor.svelte'),
   chat: () => import('./Chat.svelte'),
   workspace: () => import('./Workspace.svelte'),
+  artwork: () => import('./Workspace.svelte'),
   home: () => import('./Home.svelte'),
   previews: () => import('./NoticePreviews.svelte'),
   'dev-previews': () => import('./DevPreviews.svelte'),

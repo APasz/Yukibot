@@ -582,6 +582,8 @@ The [workspace session](src/lib/workspace/update/session.svelte.ts) uses shared 
 
 ## Properties
 
+Admins see only **Artwork** in the drawer. Sudo and Root also have the full settings and instance controls. The workspace checks these permissions separately and only requests the Properties API when settings are available.
+
 [PropertiesDrawer](src/lib/workspace/PropertiesDrawer.svelte) loads settings on demand. It retains unsaved changes when closed. The two columns stack on small screens. [PropertyFields](src/lib/workspace/PropertyFields.svelte) uses the shared field grid and selection rows. Add game-specific relay flags to [the control definitions](src/lib/workspace/properties.ts). The server indicates unsupported controls with null.
 
 The [workspace API](../web_api/properties_routes.py) reads current settings and permissions for each operation. The node skips player polling and client-pack scans for these reads. It checks the revision again immediately before writing. A stale edit returns HTTP 412. Discard and reload to use the newer values. A successful save updates the title and points in place. Token changes, instance commands and 7D2D profile migration run independently. Migration requires a reviewed selection and its node revision. Changing the destination, deselecting a save or profile, or starting the server clears the affected replacement consent.
@@ -602,7 +604,11 @@ The [workspace contract](../web_api/workspace_shell.py) keeps the four named fie
 
 The [YKArt v1 guide](../resources/artwork/apps/README.md) covers the package, SVG channels, image importer and per-instance API. The frontend build exports static WebP fallbacks and focal positions from the bundled packages. [artwork.ts](src/lib/workspace/artwork.ts) tries `scope/install_profile`, then `scope`, then a subtle instance-colour gradient.
 
-The current shell still uses bundled artwork. Admins and higher can manage shared instance overrides through the API. Uploads must match the slot dimensions after EXIF orientation. Standalone images use centred focus. Packaged banners keep the author's focus for cover alignment. The standalone editor will own cropping, resizing and focal-point selection. Canvas and layer credits are plain metadata. Never request their URLs.
+Home cards show the instance icon. The workspace header shows both the icon and banner. Live snapshots carry image versions and banner focus. The browser requests a rendered image only for an active override, with a new URL when its version changes. Missing or failed images fall back to the bundled defaults. Standalone images use centred focus. Packaged banners keep the author's focus for cover alignment.
+
+**Properties → Artwork** opens the [artwork manager](src/lib/workspace/Artwork.svelte) in a new tab at `/mod-web/nodes/{node_name}/artwork/{app_name}` so the workspace keeps its drafts. Admins and higher can replace or reset each slot independently and bind banner channels to live signals. Each write checks the slot revision. Changes from other Admins refresh idle slots. If you have a draft, the manager keeps it visible and blocks saving until you discard and reload. A signal change refreshes just the preview.
+
+The browser checks the upload limit from [the generated import rules](src/generated/artwork-import.json). The node validates dimensions after EXIF orientation. The standalone editor will own cropping, resizing and focal-point selection. Canvas and layer credits are plain metadata. Never request their URLs.
 
 The rendered image endpoint currently supports conditional requests. The [planned client renderer](../resources/artwork/apps/README.md#planned-client-side-rendering) would cache immutable layers and update channel values independently of the assets. Yukibot would still resolve bindings. Unknown readings stay distinct from zero players.
 
@@ -614,7 +620,6 @@ The rendered image endpoint currently supports conditional requests. The [planne
 
 ## Ideas to revisit
 
-- **Artwork sources.** Prefer instance overrides, then installation profile art, then game art. Fall back to a colour treatment.
 - **Atlas.** Reserve map-driven artwork for adapters with meaningful world data and appropriate map access. An image and coordinates alone are insufficient. Explore cached world views independently of the optional desktop side navigation.
 - **Instance switcher.** Use the app icon to open accessible instances with their current status.
 - **Personal navigation.** Let users pin or reorder their own tabs. On small screens, keep an all-sections menu next to the scrolling tabs.

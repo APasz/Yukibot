@@ -83,6 +83,12 @@ def create_workspace_router(
             frontend_root=frontend_root,
         )
 
+    @router.get("/mod-web/nodes/{node_name}/artwork/{app_name}", include_in_schema=False, response_model=None)
+    def artwork_page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
+        return frontend_page(
+            request, authorize=service().authorize_artwork, title="Artwork", frontend_root=frontend_root,
+        )
+
     prefix = "/api/workspace/{node_name}/{app_name}"
 
     @router.get(prefix + "/config", operation_id="workspace_configuration")

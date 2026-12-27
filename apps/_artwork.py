@@ -20,25 +20,34 @@ ARTWORK_IMAGE_POLICY: Final = "default-src 'none'; img-src data:; sandbox"
 _BANNER_RATIO = 5
 _MIN_BANNER_HEIGHT = 256
 _ICON_SIZE = 256
-_MAX_BINDINGS = 128
+MAX_BINDINGS = 128
 _WEBP_QUALITY = 92
 _MAX_GREY_16 = 0xFFFF
-type Revision = Annotated[str, Field(pattern=r"^(none|[0-9a-f]{64})$")]
+type RenderedArtwork = tuple[bytes, Literal["image/webp", "image/svg+xml"]]
+type ImageVersion = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+type Revision = Literal["none"] | ImageVersion
 
 
 class ArtworkSlot(StrEnum):
     BANNER = "banner"
     ICON = "icon"
 
-    def validate_size(self, width: int, height: int) -> None:
+    @property
+    def requirement(self) -> str:
         if self is ArtworkSlot.ICON:
-            if width != _ICON_SIZE or height != _ICON_SIZE:
-                raise ValueError(f"Icons must be exactly {_ICON_SIZE} × {_ICON_SIZE} px. Received {width} × {height} px.")
-        elif width != height * _BANNER_RATIO or height < _MIN_BANNER_HEIGHT:
-            raise ValueError(
-                f"Banners must be exactly {_BANNER_RATIO}:1 and at least "
-                f"{_MIN_BANNER_HEIGHT * _BANNER_RATIO} × {_MIN_BANNER_HEIGHT} px. Received {width} × {height} px."
-            )
+            return f"Icons must be exactly {_ICON_SIZE} × {_ICON_SIZE} px."
+        return (
+            f"Banners must be exactly {_BANNER_RATIO}:1 and at least "
+            f"{_MIN_BANNER_HEIGHT * _BANNER_RATIO} × {_MIN_BANNER_HEIGHT} px."
+        )
+
+    def validate_size(self, width: int, height: int) -> None:
+        valid = (
+            width == height == _ICON_SIZE if self is ArtworkSlot.ICON
+            else width == height * _BANNER_RATIO and height >= _MIN_BANNER_HEIGHT
+        )
+        if not valid:
+            raise ValueError(f"{self.requirement} Received {width} × {height} px.")
 
 
 class ArtworkSignal(StrEnum):
@@ -57,7 +66,7 @@ class ArtworkBinding(_Model):
     on: ykart.Fraction = 1.0
 
 
-type Bindings = Annotated[tuple[ArtworkBinding, ...], Field(max_length=_MAX_BINDINGS)]
+type Bindings = Annotated[tuple[ArtworkBinding, ...], Field(max_length=MAX_BINDINGS)]
 
 
 class ArtworkMapping(_Model):
@@ -76,6 +85,14 @@ class ArtworkState(ArtworkMapping):
     manifest: ykart.Manifest | None
     channels: tuple[ykart.Channel, ...]
     problem: Literal["invalid_package", "invalid_mapping"] | None = None
+
+
+class BannerImage(_Model):
+    """An edit changes the revision. A live signal can change only the rendered version."""
+
+    revision: ImageVersion
+    version: ImageVersion
+    focus: ykart.Focus
 
 
 class ArtworkUpload(NamedTuple):
@@ -98,6 +115,7 @@ def _check_slot(slot: ArtworkSlot, canvas: ykart.Canvas) -> ykart.Canvas:
 
 type RasterFormat = Literal["JPEG", "PNG", "WEBP"]
 _RASTER_FORMATS: Final[dict[str, RasterFormat]] = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+ARTWORK_EXTENSIONS: Final = (".ykart", ".svg", *_RASTER_FORMATS)
 
 
 def _webp_pixels(source: Image.Image) -> Image.Image:
@@ -175,9 +193,7 @@ def channel_values(bindings: Bindings, *, running: bool, player_count: int | Non
     }
 
 
-def render_artwork(
-    canvas: ykart.Canvas, values: Mapping[str, float],
-) -> tuple[bytes, Literal["image/webp", "image/svg+xml"]]:
+def render_artwork(canvas: ykart.Canvas, values: Mapping[str, float]) -> RenderedArtwork:
     """Serve a single image directly, or composite isolated layers inside a self-contained SVG."""
     manifest = canvas.manifest
     output = BytesIO()

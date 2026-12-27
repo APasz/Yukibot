@@ -76,9 +76,10 @@
   const hasSettings = $derived(tabs.some((tab) => tab.id === 'settings'));
   const userId = $derived(initial.identity.user_id);
   let requested = $state(readTab());
+  const hasProperties = $derived(initial.properties || initial.artwork);
   type Drawer = 'properties' | 'update' | 'update-from-properties';
   function requestedDrawer(): Drawer | undefined {
-    if (initial.properties && requested === 'properties') return 'properties';
+    if (hasProperties && requested === 'properties') return 'properties';
     if (initial.updates && requested === 'update') return 'update';
   }
   let drawer = $state(untrack(requestedDrawer));
@@ -418,7 +419,7 @@
     onupdate={initial.updates ? showUpdate : undefined}
     {updateOpen}
   />
-  {#if runtime.start_stop || initial.properties || runtime.kill}
+  {#if runtime.start_stop || hasProperties || runtime.kill}
     <div class="controls">
       {#if runtime.start_stop}
         {@const control = runtime.start_stop}
@@ -440,7 +441,7 @@
               : control.label}
         </button>
       {/if}
-      {#if initial.properties}
+      {#if hasProperties}
         <button class="properties" onclick={() => (drawer = 'properties')}
           ><Icon name="settings" />Properties</button
         >
@@ -491,8 +492,10 @@
     <p class="panel muted">No sections are available for this app.</p>
   {/if}
 
-  {#if initial.properties}
+  {#if hasProperties}
     <PropertiesDrawer
+      canEdit={initial.properties}
+      artwork={initial.artwork}
       open={drawer === 'properties'}
       onclose={() => (drawer = undefined)}
       onupdate={initial.updates ? showUpdate : undefined}

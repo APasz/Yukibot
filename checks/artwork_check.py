@@ -30,6 +30,7 @@ from apps.factorio import Factorio
 from checks.browser_layout import browser as browser, page as page
 from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, workspace
 from checks.workspace_shell_check import BASE, NODE, USER, runtime_summary
+from node_api.artwork import InstanceArtwork, workspace_images
 from node_api.service import NodeApiService
 from node_auth import NodeApiScope
 from web_api.artwork_routes import create_artwork_router
@@ -386,6 +387,72 @@ def test_paths_and_changes_during_publish(tmp_path: Path) -> None:
         with concurrent_edit(package, b"competing change"):
             response = client.post(f"{root}/upload?revision=none", files={"upload": ("art.svg", svg())})
             assert response.status_code == 412
+
+
+def test_display_versions_follow_only_changes_to_rendered_artwork(tmp_path: Path) -> None:
+    directory = tmp_path / ".yukibot"
+    directory.mkdir()
+    assert workspace_images(tmp_path, False, None) == (None, None)
+    with workspace(game(Factorio, tmp_path)) as (client, *_):
+        root = f"{_NODE}/banner"
+        document = manifest(focus={"x": 0.2, "y": 0.8}, author="Artist")
+        response = client.post(f"{root}/upload?revision=none", files={"upload": ("banner.ykart", archive(document, svg()))})
+        saved = ArtworkState.model_validate_json(response.raise_for_status().content)
+        icon = client.post(f"{_NODE}/icon/upload?revision=none", files={"upload": ("icon.svg", svg("", "256 256"))})
+        version, banner = workspace_images(tmp_path, False, None)
+        assert version == icon.raise_for_status().json()["revision"]
+        assert banner and banner.version == saved.revision and banner.focus == ykart.Focus(x=0.2, y=0.8)
+        assert workspace_images(tmp_path, True, 1) == (version, banner)
+        summary = replace(runtime_summary(), icon_version=version, banner=banner)
+        assert type(summary).from_mapping(summary.to_mapping()) == summary
+        payload = {"revision": saved.revision, "bindings": [{"channel": "lights", "signal": "occupied"}]}
+        bound = client.put(f"{root}/channels", json=payload).raise_for_status().json()
+        dark = workspace_images(tmp_path, True, 0)
+        lit = workspace_images(tmp_path, True, 1)
+        assert dark[1] and lit[1] and dark[1].revision == lit[1].revision == bound["revision"]
+        assert dark != lit and lit == workspace_images(tmp_path, True, 5)
+        assert dark == workspace_images(tmp_path, False, None)
+        assert workspace_images(tmp_path, True, None) not in (dark, lit)
+        (directory / "banner.ykart").write_bytes(b"damaged")
+        assert workspace_images(tmp_path, True, 1) == (version, None)
+
+
+def test_metadata_and_etags_survive_canvas_eviction(tmp_path: Path) -> None:
+    root = f"{_NODE}/banner"
+    live = AsyncMock(return_value=replace(runtime_summary(), running=True, player_count=1))
+    with patch.object(NodeApiService, "build_live_app_runtime_summary", live), workspace(game(Factorio, tmp_path)) as (client, *_):
+        saved = client.post(f"{root}/upload?revision=none", files={"upload": ("art.svg", svg())}).raise_for_status()
+        payload = {"revision": saved.json()["revision"], "bindings": [{"channel": "lights", "signal": "occupied"}]}
+        bound = client.put(f"{root}/channels", json=payload).raise_for_status().json()
+        _, banner = workspace_images(tmp_path, True, 1)
+        assert banner
+        headers = {"If-None-Match": f'W/"{banner.version}"'}
+        with (
+            patch("node_api.artwork._canvas", side_effect=AssertionError("Unexpected image read")),
+            patch.object(ArtworkMapping, "model_dump_json", side_effect=AssertionError("Unchanged bindings")),
+        ):
+            assert workspace_images(tmp_path, True, 4) == (None, banner)
+            assert client.get(root).raise_for_status().json() == bound
+            assert client.get(f"{root}/image", headers=headers).status_code == 304
+        live.return_value = runtime_summary()
+        assert client.get(f"{root}/image", headers=headers).status_code == 200
+
+
+def test_metadata_does_not_pin_large_canvases_or_hide_file_changes(tmp_path: Path) -> None:
+    instances = [InstanceArtwork(tmp_path / str(i), _BANNER) for i in range(8)]
+    package = import_artwork(_BANNER, "art.svg", svg())
+    for instance in instances:
+        instance.path.parent.mkdir(parents=True)
+        instance.path.write_bytes(package)
+    with patch.object(ykart, "unpack", wraps=ykart.unpack) as unpack:
+        for _ in range(2):
+            for instance in instances:
+                assert instance.display_state() is not None
+        assert unpack.call_count == len(instances)
+        instances[0].path.write_bytes(b"invalid")
+        assert instances[0].display_state() is None
+        assert instances[0].read().state.problem == "invalid_package"
+        assert unpack.call_count == len(instances) + 1
 
 
 def test_instance_remembers_each_banner_across_repacking_and_reset(tmp_path: Path) -> None:

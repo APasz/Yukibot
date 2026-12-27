@@ -1,8 +1,10 @@
-import type { paths } from '../../generated/api';
+import type { components, paths } from '../../generated/api';
 
 export const workspacePath = '/api/workspace/{node_name}/{app_name}';
 export const updatePath = `${workspacePath}/update` as const;
 export const propertiesPath = `${workspacePath}/properties` as const;
+export const artworkPath = `${workspacePath}/artwork` as const;
+export type ArtworkSlot = components['schemas']['ArtworkSlot'];
 export const settingsPath = `${workspacePath}/settings` as const;
 export const sandboxPath = `${workspacePath}/sandbox` as const;
 export const namesPath = `${workspacePath}/names` as const;
@@ -26,6 +28,14 @@ export function workspaceUrl(path: InstancePath) {
 
 export function workspaceEvents(path: InstancePath, section: '' | '/console' | '/mods' = '') {
   return new URL(`${workspaceUrl(path)}${section}/events`, location.origin);
+}
+
+export function artworkImage(path: InstancePath, slot: ArtworkSlot, version: string) {
+  return `${workspaceUrl(path)}/artwork/${slot}/image?v=${encodeURIComponent(version)}`;
+}
+
+export function appPage(path: InstancePath, section: 'mods' | 'artwork') {
+  return `/mod-web/nodes/${encodeURIComponent(path.node_name)}/${section}/${encodeURIComponent(path.app_name)}`;
 }
 
 export const validationMessages = {

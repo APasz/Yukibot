@@ -5196,10 +5196,213 @@ def test_properties_deep_link_opens_drawer_over_default_tab(
 
     page.goto(f"{workspace_preview}/?tab=properties&dev_api=1")
     expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name=re.compile("^Artwork"))).to_have_attribute(
+        "href", "/mod-web/nodes/erin/artwork/example",
+    )
     page.get_by_label("Close properties").click()
     expect(page.get_by_role("tabpanel", name="Mods")).to_be_visible()
     expect(page).to_have_url(re.compile(r"[?&]tab=mods(?:&|$)"))
     assert "dev_api=1" in page.url
+
+
+def test_admin_artwork_page_and_channel_edits(workspace_preview: str, page: Page, tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+    from urllib.parse import urlsplit
+
+    from playwright.sync_api import expect
+
+    import ykart
+    from apps.factorio import Factorio
+    from checks.artwork_check import archive, manifest, svg
+    from checks.storage_helpers import game, workspace
+    from checks.workspace_shell_check import runtime_summary
+    from node_api.service import NodeApiService
+
+    def admin(route: Route) -> None:
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "properties": False, "updates": False})
+
+    context = page.context
+    context.route("**/api/workspace/*/*/config", admin)
+    properties: list[str] = []
+    page.on("request", lambda request: properties.append(request.url) if request.url.endswith("/properties") else None)
+    page.goto(f"{workspace_preview}/?tab=properties")
+    dialog = page.get_by_role("dialog", name="Properties")
+    link = dialog.get_by_role("link", name=re.compile("^Artwork"))
+    expect(link).to_be_visible()
+    expect(dialog.get_by_label("Friendly name")).to_have_count(0)
+    assert not properties
+    with (
+        patch.object(NodeApiService, "build_live_app_runtime_summary", AsyncMock(return_value=runtime_summary())),
+        workspace(game(Factorio, tmp_path)) as (node, *_),
+    ):
+        def artwork(route: Route) -> None:
+            request = route.request
+            url = urlsplit(request.url)
+            target = url.path.replace("/api/workspace/erin/", "/api/node/apps/")
+            response = node.request(
+                request.method, target + "?" + url.query, content=request.post_data_buffer,
+                headers={"content-type": request.headers.get("content-type", "")},
+            )
+            route.fulfill(status=response.status_code, content_type=response.headers["content-type"], body=response.content)
+
+        context.route("**/api/workspace/*/*/artwork/**", artwork)
+        with page.expect_popup() as opened:
+            link.click()
+        editor = opened.value
+        expect(editor.get_by_role("heading", name="Example server")).to_be_visible()
+        banner = editor.get_by_role("region", name="Banner")
+        icon = editor.get_by_role("region", name="Icon")
+        expect(icon.get_by_text("Default", exact=True)).to_be_visible()
+        assert icon.locator(".preview").evaluate("el => el.clientWidth === el.clientHeight && el.clientWidth > 0")
+        oversized = tmp_path / "large.ykart"
+        with oversized.open("wb") as file:
+            file.truncate(ykart.MAX_PACKAGE_BYTES + 1)
+        banner.get_by_label("Choose banner").set_input_files(oversized)
+        expect(banner.get_by_role("alert")).to_contain_text("upload limit")
+        expect(editor.get_by_role("dialog")).to_have_count(0)
+        source = "https://example.invalid/artwork"
+        package = archive(manifest(
+            author="Canvas artist", source_url=source,
+            layers=[{"source": "layers/main.svg", "attribution": {"author": "Layer artist"}}],
+        ), svg())
+        for panel, name, filename, data in (
+            (banner, "banner", "banner.ykart", package), (icon, "icon", "icon.svg", svg("", "256 256")),
+        ):
+            panel.get_by_label(f"Choose {name}").set_input_files({"name": filename, "mimeType": "", "buffer": data})
+            editor.get_by_role("button", name="Install", exact=True).click()
+            expect(panel.get_by_text("Custom", exact=True)).to_be_visible()
+            expect(panel.get_by_alt_text(f"Current {name}")).to_be_visible()
+        assert icon.get_by_alt_text("Current icon").evaluate("el => el.clientWidth === el.clientHeight")
+        banner.get_by_text("Credits", exact=True).click()
+        expect(banner.get_by_text("By Canvas artist")).to_be_visible()
+        expect(banner.get_by_text("By Layer artist")).to_be_visible()
+        expect(banner.get_by_text(source)).to_be_visible()
+        expect(banner.locator("details a")).to_have_count(0)
+        banner.get_by_label("Choose banner").set_input_files(
+            {"name": "wrong-size.svg", "mimeType": "image/svg+xml", "buffer": svg(box="1920 1080")}
+        )
+        editor.get_by_role("button", name="Install", exact=True).click()
+        expect(banner.get_by_role("alert")).to_contain_text("Received 1920 × 1080 px")
+        expect(banner.get_by_alt_text("Current banner")).to_be_visible()
+        banner.get_by_role("button", name="Bind", exact=True).click()
+        banner.get_by_label("Signal").select_option("occupied")
+        banner.get_by_label("Off", exact=True).fill("0.25")
+        banner.get_by_role("button", name="Save channels").click()
+        expect(banner.get_by_text("Channels saved.")).to_be_visible()
+        editor.set_viewport_size({"width": 320, "height": 720})
+        assert editor.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        banner.get_by_role("button", name="Unbind lights").click()
+        banner.get_by_role("button", name="Clear bindings").click()
+        expect(banner.get_by_text("Bindings cleared.")).to_be_visible()
+        target = "/api/node/apps/example/artwork/banner"
+        revision = node.get(target).json()["revision"]
+        assert node.put(f"{target}/channels", json={
+            "revision": revision, "bindings": [{"channel": "lights", "signal": "occupied"}],
+        }).is_success
+        banner.get_by_role("button", name="Bind", exact=True).click()
+        banner.get_by_role("button", name="Save channels").click()
+        expect(banner.get_by_role("alert")).to_contain_text("Artwork changed")
+        banner.get_by_role("button", name="Discard & reload").click()
+        expect(banner.get_by_label("Signal")).to_have_value("occupied")
+        banner.get_by_role("button", name="Reset").click()
+        editor.get_by_role("button", name="Restore default").click()
+        expect(banner.get_by_text("Default", exact=True)).to_be_visible()
+        expect(icon.get_by_text("Custom", exact=True)).to_be_visible()
+        editor.close()
+
+
+def test_artwork_manager_follows_replacements_without_discarding_edits(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    import ykart
+    from apps._artwork import ArtworkBinding, ArtworkSignal, ArtworkSlot, ArtworkState
+    from checks.artwork_check import svg
+
+    sources = {ArtworkSlot.BANNER: svg(), ArtworkSlot.ICON: svg("", "256 256")}
+    current = "none"
+    reads: list[ArtworkSlot] = []
+    previews: list[str] = []
+
+    def serve(route: Route) -> None:
+        url = route.request.url
+        path, _, query = url.partition("?")
+        slot = ArtworkSlot(path.removesuffix("/image").rsplit("/", 1)[1])
+        if query:
+            previews.append(url)
+            route.fulfill(body=sources[slot], content_type="image/svg+xml")
+            return
+        reads.append(slot)
+        canvas = ykart.from_svg(sources[slot]) if current != "none" else None
+        image = ArtworkState(
+            slot=slot, revision=current,
+            manifest=canvas.manifest if canvas else None,
+            channels=canvas.channels if canvas else (),
+            bindings=(ArtworkBinding(channel="lights", signal=ArtworkSignal.OCCUPIED),) if canvas and canvas.channels else (),
+        )
+        route.fulfill(json=image.model_dump(mode="json"))
+
+    page.route("**/api/workspace/*/*/artwork/**", serve)
+    page.goto(f"{workspace_preview}/mod-web/nodes/erin/artwork/example")
+    banner = page.get_by_role("region", name="Banner")
+    icon = page.get_by_role("region", name="Icon")
+    expect(banner.get_by_text("Default", exact=True)).to_be_visible()
+    expect(icon.get_by_text("Default", exact=True)).to_be_visible()
+    current = "a" * 64
+    assert page.request.post(f"{workspace_preview}/running?art=a").ok
+    expect(icon.get_by_text("Custom", exact=True)).to_be_visible()
+    expect(banner.get_by_label("Signal")).to_have_value("occupied")
+    off = banner.get_by_label("Off", exact=True)
+    off.fill("0.3")
+    assert page.request.post(f"{workspace_preview}/running?art=a&lit=true").ok
+    expect(banner.get_by_alt_text("Current banner")).to_have_attribute("src", re.compile(r"\?v=c+"))
+    expect(off).to_have_value("0.3")
+    assert reads.count(ArtworkSlot.BANNER) == 2
+    current = "none"
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(icon.get_by_text("Default", exact=True)).to_be_visible()
+    expect(banner.get_by_role("alert")).to_contain_text("Artwork changed")
+    expect(off).to_have_value("0.3")
+    expect(banner.get_by_role("button", name="Save channels")).to_be_disabled()
+    banner.get_by_role("button", name="Discard & reload").click()
+    expect(banner.get_by_text("Default", exact=True)).to_be_visible()
+    assert reads.count(ArtworkSlot.BANNER) == 3
+    assert len(previews) == 3
+
+
+def test_workspace_switches_live_art_and_falls_back_on_failure(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+    from checks.artwork_check import svg
+
+    requests: list[str] = []
+
+    def image(route: Route) -> None:
+        url = route.request.url
+        requests.append(url)
+        if "?v=b" in url:
+            route.fulfill(status=409)
+        else:
+            route.fulfill(content_type="image/svg+xml", body=svg("", "256 256" if "/icon/" in url else "1280 256"))
+
+    page.route("**/api/workspace/*/*/artwork/**", image)
+    page.goto(workspace_preview)
+    hero = page.get_by_role("region", name="App status")
+    icon = hero.locator(".app-icon img")
+    expect(icon).to_be_visible()
+    default = icon.get_attribute("src")
+    assert default and not requests
+    banner = hero.locator(".override")
+    assert page.request.post(f"{workspace_preview}/running?art=a").ok
+    expect(icon).to_have_attribute("src", re.compile("/artwork/icon/image"))
+    expect(banner).to_have_css("object-position", "25% 75%")
+    expect(banner).to_have_js_property("naturalWidth", 300)
+    assert page.request.post(f"{workspace_preview}/running?art=a&players=true").ok
+    expect(page.get_by_role("button", name="Live activity")).to_contain_text("1 / 8")
+    assert len(requests) == 2
+    assert page.request.post(f"{workspace_preview}/running?art=b").ok
+    expect(banner).to_have_count(0)
+    expect(icon).to_have_attribute("src", default)
+    assert hero.evaluate("el => getComputedStyle(el, '::before').backgroundImage.includes('sevendays')")
 
 
 def test_information_strip_reserves_spare_width_for_version(
@@ -7141,6 +7344,7 @@ def _serve_preview(port: int) -> None:
     from unittest.mock import AsyncMock, Mock, patch
 
     import config
+    import ykart
     import uvicorn
     from fastapi import FastAPI
     from fastapi.responses import RedirectResponse, StreamingResponse
@@ -7150,6 +7354,7 @@ def _serve_preview(port: int) -> None:
     from _security import Power_Level
     from apps import _console_hints as hints, _launcher_metadata as launcher
     from apps._app import ChatRelaySupport
+    from apps._artwork import BannerImage
     from apps._console import ConsoleResponseSource
     from apps._launcher_models import LauncherMetadataMatchReason, ModPageMatchConfidence
     from apps._mod_models import ModType
@@ -7640,6 +7845,8 @@ def _serve_preview(port: int) -> None:
     @app.post("/running")
     def running(
         app_name: str = entry.name,
+        art: Literal["a", "b"] | None = None,
+        lit: bool = False,
         extended: bool = False,
         version: str = "1.0",
         running: bool = True,
@@ -7648,6 +7855,10 @@ def _serve_preview(port: int) -> None:
         transition: NodeAppTransitionState = NodeAppTransitionState.NONE,
     ) -> None:
         stats = NodeAppRuntimeSummary(
+            icon_version=art * 64 if art else None,
+            banner=BannerImage(
+                revision=art * 64, version=("c" if lit else art) * 64, focus=ykart.Focus(x=0.25, y=0.75),
+            ) if art else None,
             running=running,
             transition_state=transition,
             enabled=True,

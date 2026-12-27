@@ -6,6 +6,7 @@
   import Icon from '../Icon.svelte';
   import Activity from './Activity.svelte';
   import { workspaceArtwork } from './artwork';
+  import { artworkImage } from './api';
   import type { Configuration, Runtime } from './model';
 
   let {
@@ -17,6 +18,16 @@
     $props();
   const mode = $derived(config.mode);
   const art = $derived(workspaceArtwork(config, runtime, nodeDown));
+  const path = $derived({ node_name: config.node, app_name: config.app_name });
+  const icon = $derived(
+    runtime.icon_version && !nodeDown
+      ? artworkImage(path, 'icon', runtime.icon_version)
+      : undefined,
+  );
+  const banner = $derived(
+    runtime.banner && !nodeDown ? artworkImage(path, 'banner', runtime.banner.version) : undefined,
+  );
+  let custom = $derived(banner);
   let scroll = $state(0);
   let statusWidth = $state(0);
   // The strip follows the viewport even when the content snaps to its compact layout.
@@ -77,14 +88,27 @@
   style:--scroll={scroll}
   style:--progress={progress}
   style:--status-width={`${statusWidth}px`}
-  style:--art={art ? `url("${art.src}")` : undefined}
+  style:--art={art && !custom ? `url("${art.src}")` : undefined}
   style:--position={art?.position}
   {@attach mode === 'auto' ? followScroll : undefined}
 >
+  {#if custom && runtime.banner}
+    {@const focus = runtime.banner.focus}
+    <img
+      class="override"
+      src={custom}
+      alt=""
+      decoding="async"
+      style:object-position={`${focus.x * 100}% ${focus.y * 100}%`}
+      onerror={(event) => {
+        if (event.currentTarget.getAttribute('src') === custom) custom = undefined;
+      }}
+    />
+  {/if}
   <AppStateStrip state={runtime.state} stale={unavailable} orientation="horizontal" />
   <div class="identity">
     <div class="icon">
-      <AppIcon scope={config.scope} profile={config.install_profile} size="fill" />
+      <AppIcon scope={config.scope} profile={config.install_profile} override={icon} size="fill" />
     </div>
     <div class="game">{config.game}</div>
     <h2 class:raised={progress > 0} style={config.title_style ?? undefined}>
@@ -143,6 +167,14 @@
     content: '';
     position: absolute;
     inset: 0;
+    z-index: -1;
+  }
+  .override {
+    position: absolute;
+    inset: var(--strip-size) 0 0;
+    width: 100%;
+    height: calc(100% - var(--strip-size));
+    object-fit: cover;
     z-index: -1;
   }
   .hero::before {

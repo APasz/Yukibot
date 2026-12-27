@@ -11,13 +11,16 @@
   let {
     scope,
     profile,
+    override,
     size = 'medium',
   }: {
     scope: string | null | undefined;
     profile?: InstallProfile;
+    override?: string;
     size?: AppIconSize;
   } = $props();
-  const source = $derived(scope ? appIconSource(scope, profile) : null);
+  const fallback = $derived(scope ? appIconSource(scope, profile) : null);
+  const source = $derived(override ?? fallback);
   // Keep a failed image hidden across recipe refreshes until its URL changes.
   let visibleSource = $derived(source);
   const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
@@ -38,7 +41,8 @@
         height={pixels}
         decoding="async"
         onerror={(event) => {
-          if (event.currentTarget.getAttribute('src') === source) visibleSource = null;
+          if (event.currentTarget.getAttribute('src') === visibleSource)
+            visibleSource = visibleSource === override ? fallback : null;
         }}
       />
     {:else}
