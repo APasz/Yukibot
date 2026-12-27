@@ -16,7 +16,7 @@ from node_auth import NodeApiScope
 
 
 def register_core_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     list_apps: Callable[[], Awaitable[Sequence[MappingResponse]]],
@@ -31,13 +31,13 @@ def register_core_routes(
 ) -> None:
     """Register app discovery, presence, node-state, and relay endpoints."""
 
-    @nicegui_app.get(f"{api_prefix}/apps")
+    @api.get(f"{api_prefix}/apps")
     async def _list_apps(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API apps request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APPS_READ,))
         return {"node": auth.node_name, "apps": [entry.to_mapping() for entry in await list_apps()]}
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}")
+    @api.get(f"{api_prefix}/apps/{{app_name}}")
     async def _app_summary(
         app_name: str,
         request: Request,
@@ -50,16 +50,16 @@ def register_core_routes(
         entry = build_property_entry(app) if properties_only else await build_live_app_entry(app)
         return entry.to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/ping")
+    @api.get(f"{api_prefix}/ping")
     async def _ping() -> Response:
         return Response(status_code=status.HTTP_204_NO_CONTENT, headers=node_ping_headers())
 
-    @nicegui_app.websocket(f"{api_prefix}/presence/stream")
+    @api.websocket(f"{api_prefix}/presence/stream")
     async def _presence_stream(websocket: WebSocket) -> None:
         traffic_log.info("Node API presence stream request: node=%s", auth.node_name)
         await realtime.serve_presence_stream(websocket)
 
-    @nicegui_app.websocket(f"{api_prefix}/state/stream")
+    @api.websocket(f"{api_prefix}/state/stream")
     async def _node_state_stream(
         websocket: WebSocket,
         access_token: str | None = None,
@@ -73,7 +73,7 @@ def register_core_routes(
         )
         await realtime.serve_node_state_stream(websocket)
 
-    @nicegui_app.post(f"{api_prefix}/relay/tts")
+    @api.post(f"{api_prefix}/relay/tts")
     async def _queue_relay_tts(
         payload: dict[str, object],
         request: Request,

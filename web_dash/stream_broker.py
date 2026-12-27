@@ -68,8 +68,9 @@ class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
         key: StreamKey,
         callback: Callable[[StreamEvent], None],
         listener_factory: StreamListenerFactory[StreamEvent],
-        replay_latest: bool = False,
+        on_replay: Callable[[StreamEvent], None] | None = None,
     ) -> Callable[[], None]:
+        """Deliver cached state synchronously, separately from new events."""
         subscription_id = uuid.uuid4().hex
         latest_event: StreamEvent | None = None
         has_latest_event = False
@@ -81,7 +82,7 @@ class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
                 entry = _SharedStreamEntry[StreamEvent]()
                 self._entries[key] = entry
             entry.callbacks[subscription_id] = callback
-            if replay_latest and entry.has_latest_event:
+            if on_replay is not None and entry.has_latest_event:
                 latest_event = entry.latest_event
                 has_latest_event = True
             if entry.task is None or entry.task.done():
@@ -90,8 +91,8 @@ class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
                     name=f"shared-stream:{key!r}",
                 )
 
-        if has_latest_event:
-            self._invoke_callback(key=key, callback=callback, event=cast(StreamEvent, latest_event))
+        if has_latest_event and on_replay is not None:
+            self._invoke_callback(key=key, callback=on_replay, event=cast(StreamEvent, latest_event))
 
         def _unsubscribe() -> None:
             self._unsubscribe(key=key, subscription_id=subscription_id)

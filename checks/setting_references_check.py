@@ -36,7 +36,7 @@ from node_api.settings import NodeSettingList
 from node_api.settings_routes import register_settings_routes
 from node_auth import NodeApiScope
 from web_api.workspace_routes import create_workspace_router
-from checks.legacy_dashboard import LegacyDashboard as ModWebService
+from web_dash.service import ModWebService
 
 
 def _reference(key: str, *, strict: bool = True, level: Power_Level = Power_Level.user) -> Setting[str]:
@@ -245,11 +245,8 @@ def test_stored_reference_ids_are_not_display_labels() -> None:
     node, app = settings_fixture()
     _attach_settings(app, _DummySettingsApp(Path(__file__), [setting]))
     entry, = node.build_setting_list(app=app, actor_user_id=USER.discord_id).settings
-    assert ModWebService._setting_choice_options(entry, "retired") == {
-        "new": "retired", "retired": "retired (unavailable)",
-    }
-    assert ModWebService._setting_dependency_value(entry, {}) == "retired"
-    assert ModWebService._setting_dependency_value(entry, {"map": "new"}) == "new"
+    assert entry.current_input_value == "retired"
+    assert [(choice.raw_value, choice.label) for choice in entry.choices] == [("new", "retired")]
 
 
 def test_dependency_rules_do_not_retarget_retired_reference_ids_to_a_matching_label() -> None:
@@ -314,7 +311,6 @@ def test_reference_writes_preserve_exact_ids_across_drafts_and_batches() -> None
     edit = SettingsEdit(revision=app.settings.revision(actor), action="save", values={item.key: "id "})
     result = asyncio.run(operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
     assert item.value == "id " and result.settings[0].current_input_value == "id "
-    assert ModWebService._setting_control_value_to_submit(result.settings[0], "id ") == "id "
 
 
 def test_read_only_world_rules_never_enumerate_other_installed_worlds(tmp_path: Path) -> None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
 from collections.abc import AsyncIterator
 from dataclasses import replace
 import logging
@@ -15,7 +14,6 @@ from unittest.mock import AsyncMock, Mock, patch
 import aiohttp
 from fastapi import FastAPI, HTTPException, Request
 import httpx2
-from nicegui.element import Element
 import pytest
 from starlette.responses import FileResponse, Response
 
@@ -29,10 +27,8 @@ from node_api.save_routes import register_save_routes
 from apps._save_models import SavePreview, FileImport
 from datetime import datetime, timezone
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
-from web_dash.live_updates import CoalescedUiUpdate
 from web_dash.download_progress import DownloadStreamingResponse
 from web_api.transfers import TransferRegistry
-from web_dash.nicegui_protocols import ModWebUi
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
 from checks.download_progress_check import _NODE, _USER, _chunks, _receive, _scope, _start_download
@@ -355,79 +351,4 @@ def test_ranges_work_through_a_real_upstream_http_connection(tmp_path: Path) -> 
                         assert invalid.headers["Content-Range"] == f"bytes */{len(data)}"
             finally:
                 await service._close_remote_http_client()
-    asyncio.run(exercise())
-
-
-def test_ui_updates_coalesce_wait_for_ack_and_pause_when_hidden_or_disconnected() -> None:
-    async def exercise() -> None:
-        client = SimpleNamespace(has_socket_connection=True, run_javascript=Mock(), layout=nullcontext())
-        target = cast(Element, Mock(spec=Element, id=1, client=client))
-        bridge = Mock(id=2)
-        bridge.classes.return_value = bridge
-        ui = Mock(spec=ModWebUi)
-        ui.element.return_value = bridge
-        apply = Mock()
-        updates = CoalescedUiUpdate[int](ui=ui, target=target, apply=apply, interval=0.01)
-        callbacks = {call.args[0]: call.args[1] for call in bridge.on.call_args_list}
-        visible = callbacks["mod-web-visibility"]
-        ack = callbacks["mod-web-update-ack"]
-        updates.submit(1)
-        await asyncio.sleep(0.02)
-        apply.assert_not_called()
-        visible(SimpleNamespace(args=True))
-        updates.submit(2)
-        updates.submit(3)
-        await asyncio.sleep(0.02)
-        apply.assert_called_once_with(3, True)
-        updates.submit(4)
-        await asyncio.sleep(0.02)
-        apply.assert_called_once()
-        ack(SimpleNamespace(args=1))
-        await asyncio.sleep(0.02)
-        assert apply.call_args.args == (4, False)
-        ack(SimpleNamespace(args=2))
-        visible(SimpleNamespace(args=False))
-        updates.submit(5)
-        await asyncio.sleep(0.02)
-        assert apply.call_count == 2
-        client.has_socket_connection = False
-        visible(SimpleNamespace(args=True))
-        await asyncio.sleep(0.02)
-        assert apply.call_count == 2
-        client.has_socket_connection = True
-        visible(SimpleNamespace(args=True))
-        await asyncio.sleep(0.02)
-        assert apply.call_args.args == (5, True)
-        updates.close()
-        updates.close()
-        updates.submit(6)
-        await asyncio.sleep(0.02)
-        assert apply.call_count == 3
-        bridge.delete.assert_called_once()
-    asyncio.run(exercise())
-
-
-def test_visible_surface_replays_latest_value_after_a_missed_browser_update() -> None:
-    async def exercise() -> None:
-        client = SimpleNamespace(has_socket_connection=True, run_javascript=Mock(), layout=nullcontext())
-        target = cast(Element, Mock(spec=Element, id=1, client=client))
-        bridge = Mock(id=2)
-        bridge.classes.return_value = bridge
-        ui = Mock(spec=ModWebUi)
-        ui.element.return_value = bridge
-        apply = Mock()
-        updates = CoalescedUiUpdate[int](ui=ui, target=target, apply=apply, interval=0.01)
-        callbacks = {call.args[0]: call.args[1] for call in bridge.on.call_args_list}
-        visible = callbacks["mod-web-visibility"]
-        visible(SimpleNamespace(args=True))
-        updates.submit(1)
-        await asyncio.sleep(0.02)
-        callbacks["mod-web-update-ack"](SimpleNamespace(args=1))
-        # A target can be detached after the server queues its JavaScript, losing its delta.
-        visible(SimpleNamespace(args=False))
-        visible(SimpleNamespace(args=True))
-        await asyncio.sleep(0.02)
-        assert apply.call_count == 2
-        assert apply.call_args.args == (1, True)
-        updates.close()
     asyncio.run(exercise())

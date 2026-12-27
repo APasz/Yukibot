@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import cast
+from urllib.parse import quote, urlsplit, urlunsplit
 
+import aiohttp
+
+import config
 from apps._update_models import UpdateProgress
-from _async_utils import run_blocking
+from mod_web_auth import ModWebUser
+from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary, NodeAppStateStreamEvent, NodeStateStreamEvent
+from node_api.console import NodeConsoleStdoutSnapshot, NodeConsoleStdoutStreamEvent
+from node_api.system import NodeSystemSummary
+from node_auth import NodeApiScope
+from web_api.workspace_shell import ConsoleConnection
 
 from .constants import (
     _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
@@ -12,74 +24,24 @@ from .constants import (
     log,
 )
 from .json_helpers import _json_object_from_text
-from .runtime_imports import (
-    App,
-    Awaitable,
-    Callable,
-    ModWebUser,
-    NodeApiScope,
-    NodeAppEntry,
-    NodeAppRuntimeSummary,
-    NodeAppStateStreamEvent,
-    NodeConsoleStdoutSnapshot,
-    NodeConsoleStdoutStreamEvent,
-    NodeStateStreamEvent,
-    NodeStateTopic,
-    NodeSystemSummary,
-    aiohttp,
-    asyncio,
-    cast,
-    config,
-    quote,
-    urlsplit,
-    urlunsplit,
-)
-from .service_base import ModWebServiceSupport
-from .stream_broker import (
-    ConsoleStreamKey,
-    RemoteAppStreamKey,
-)
 from .remote_node_monitor import (
     RemoteNodeMonitor,
     RemoteNodeMonitorSnapshot,
     RemoteNodeStateStore,
     node_state_source,
 )
-from .types import ModWebConsoleConnectionState, ModWebConsoleStdoutUpdate, ModWebNodeLink
-
-_LOCAL_CONSOLE_STDOUT_SUBSCRIPTION_INTERVAL_SECONDS = 0.5
+from .service_base import ModWebServiceSupport
+from .stream_broker import (
+    ConsoleStreamKey,
+    RemoteAppStreamKey,
+)
+from .types import ModWebConsoleStdoutUpdate, ModWebNodeLink
 
 
 class ModWebStreamsMixin(ModWebServiceSupport):
     @staticmethod
     def _remote_websocket_stream_is_unsupported(xcp: Exception) -> bool:
         return isinstance(xcp, aiohttp.WSServerHandshakeError) and xcp.status in {400, 404, 405, 426}
-
-    def _subscribe_local_app_state(
-        self,
-        *,
-        app: App,
-        on_update: Callable[[NodeAppStateStreamEvent], None],
-    ) -> Callable[[], None]:
-        unsubscribe_runtime = self._node_api.subscribe_local_app_runtime(
-            app.name,
-            lambda event: on_update(event) if not event.is_initial else None,
-            include_update_state=True,
-        )
-        unsubscribe_node = self._node_api.subscribe_local_node_state(
-            lambda event: (
-                on_update(NodeAppStateStreamEvent.system(app_name=app.name, system_summary=event.system_summary))
-                if (not event.is_initial and event.system_summary is not None)
-                else None
-            ),
-            topics=frozenset({NodeStateTopic.SYSTEM}),
-        )
-
-        def _unsubscribe() -> None:
-            unsubscribe_runtime()
-            unsubscribe_node()
-
-        return _unsubscribe
 
     def _create_remote_app_state_subscription(
         self,
@@ -88,12 +50,13 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
         on_update: Callable[[NodeAppStateStreamEvent], None],
+        on_replay: Callable[[NodeAppStateStreamEvent], None] | None = None,
     ) -> Callable[[], None]:
-        key = RemoteAppStreamKey(node=node, app_name=app_name.casefold())
+        key = RemoteAppStreamKey(node=node, app_name=app_name)
         return self._remote_app_state_broker.subscribe(
             key=key,
             callback=on_update,
-            replay_latest=True,
+            on_replay=on_replay,
             listener_factory=lambda publish: self._remote_app_state_stream_listener(
                 node=node,
                 app_name=app_name,
@@ -134,25 +97,6 @@ class ModWebStreamsMixin(ModWebServiceSupport):
             monitor.start()
             return monitor
 
-    def _subscribe_local_app_console_stdout(
-        self,
-        *,
-        app: App,
-        max_lines: int,
-        on_update: Callable[[ModWebConsoleStdoutUpdate], None],
-    ) -> Callable[[], None]:
-        key = ConsoleStreamKey(node=None, app_name=app.name.casefold(), max_lines=max_lines)
-        return self._console_stdout_broker.subscribe(
-            key=key,
-            callback=on_update,
-            replay_latest=True,
-            listener_factory=lambda publish: self._local_app_console_stdout_listener(
-                app=app,
-                max_lines=max_lines,
-                on_update=publish,
-            ),
-        )
-
     def _create_remote_console_stdout_subscription(
         self,
         *,
@@ -162,11 +106,11 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         user: ModWebUser,
         on_update: Callable[[ModWebConsoleStdoutUpdate], None],
     ) -> Callable[[], None]:
-        key = ConsoleStreamKey(node=node, app_name=app_name.casefold(), max_lines=max_lines)
+        key = ConsoleStreamKey(node=node, app_name=app_name, max_lines=max_lines)
         return self._console_stdout_broker.subscribe(
             key=key,
             callback=on_update,
-            replay_latest=True,
+            on_replay=on_update,
             listener_factory=lambda publish: self._remote_console_stdout_stream_listener(
                 node=node,
                 app_name=app_name,
@@ -206,7 +150,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                                 context="Remote app state stream message",
                             )
                             event = NodeAppStateStreamEvent.from_mapping(payload)
-                            if event.app_name.casefold() != app_name.casefold():
+                            if event.app_name != app_name:
                                 raise RuntimeError(
                                     "Remote app state stream app mismatch: "
                                     f"expected={app_name!r} got={event.app_name!r}"
@@ -245,24 +189,6 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                 )
             await asyncio.sleep(_REMOTE_CHAT_STREAM_RECONNECT_DELAY_SECONDS)
 
-    async def _local_app_console_stdout_listener(
-        self,
-        *,
-        app: App,
-        max_lines: int,
-        on_update: Callable[[ModWebConsoleStdoutUpdate], None],
-    ) -> None:
-        async def read_snapshot() -> NodeConsoleStdoutSnapshot:
-            return await run_blocking(self._node_api.build_console_stdout_snapshot, app=app, max_lines=max_lines)
-
-        await self._console_stdout_polling_listener(
-            read_snapshot=read_snapshot,
-            on_update=on_update,
-            interval_seconds=_LOCAL_CONSOLE_STDOUT_SUBSCRIPTION_INTERVAL_SECONDS,
-            node_name=config.NODE_NAME,
-            app_name=app.name,
-        )
-
     async def _remote_console_stdout_stream_listener(
         self,
         *,
@@ -273,7 +199,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         on_update: Callable[[ModWebConsoleStdoutUpdate], None],
     ) -> None:
         latest_snapshot: NodeConsoleStdoutSnapshot | None = None
-        on_update(ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.CONNECTING, None))
+        on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.CONNECTING, None))
         try:
             latest_snapshot = await self._remote_console_stdout_async(
                 node,
@@ -281,9 +207,9 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                 max_lines=max_lines,
                 user=user,
             )
-            on_update(ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.LIVE, latest_snapshot))
+            on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.LIVE, latest_snapshot))
         except Exception as xcp:
-            on_update(ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.DISCONNECTED, latest_snapshot))
+            on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.DISCONNECTED, latest_snapshot))
             log.warning(
                 "Remote console stdout initial snapshot failed: node=%s app=%s error=%s",
                 node.node_name,
@@ -317,14 +243,14 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                                 snapshot = stream_event.apply(current_snapshot, max_lines=max_lines)
                             else:
                                 snapshot = NodeConsoleStdoutSnapshot.from_mapping(payload)
-                            if snapshot.app_name.casefold() != app_name.casefold():
+                            if snapshot.app_name != app_name:
                                 raise RuntimeError(
                                     "Remote console stdout stream app mismatch: "
                                     f"expected={app_name!r} got={snapshot.app_name!r}"
                                 )
                             current_snapshot = snapshot
                             latest_snapshot = snapshot
-                            on_update(ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.LIVE, latest_snapshot))
+                            on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.LIVE, latest_snapshot))
                             continue
                         if message.type in {
                             aiohttp.WSMsgType.CLOSE,
@@ -334,7 +260,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                             break
                         if message.type == aiohttp.WSMsgType.ERROR:
                             raise RuntimeError(f"Remote console stdout websocket error: {websocket.exception()}")
-                on_update(ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.RECONNECTING, latest_snapshot))
+                on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.RECONNECTING, latest_snapshot))
             except asyncio.CancelledError:
                 raise
             except Exception as xcp:
@@ -353,7 +279,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                         on_update=on_update,
                         initial_snapshot=latest_snapshot,
                     )
-                on_update(ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.DISCONNECTED, latest_snapshot))
+                on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.DISCONNECTED, latest_snapshot))
                 log.warning(
                     "Remote console stdout stream failed: node=%s app=%s error=%s",
                     node.node_name,
@@ -399,13 +325,13 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         while True:
             try:
                 latest_snapshot = await read_snapshot()
-                update = ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.LIVE, latest_snapshot)
+                update = ModWebConsoleStdoutUpdate(ConsoleConnection.LIVE, latest_snapshot)
             except asyncio.CancelledError:
                 raise
             except Exception as xcp:
-                if previous_update is None or previous_update.connection is not ModWebConsoleConnectionState.DISCONNECTED:
+                if previous_update is None or previous_update.connection is not ConsoleConnection.DISCONNECTED:
                     log.warning("Console stdout polling failed: node=%s app=%s error=%s", node_name, app_name, xcp)
-                update = ModWebConsoleStdoutUpdate(ModWebConsoleConnectionState.DISCONNECTED, latest_snapshot)
+                update = ModWebConsoleStdoutUpdate(ConsoleConnection.DISCONNECTED, latest_snapshot)
             if update != previous_update:
                 on_update(update)
                 previous_update = update

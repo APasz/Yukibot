@@ -1,17 +1,16 @@
-"""Render game activity as plain values shared by both app page renderers."""
+"""Project game activity and runtime status for the app workspace."""
 
 from __future__ import annotations
 
 import re
 from typing import NamedTuple
 
+from _utils import format_player_capacity
 from apps._app import AppVersionSource
 from apps.sevendays.horde import HordeStatus
-from node_api.app_state import NodeAppActivityProviderEntry, NodeAppRuntimeSummary, NodeAppTransitionState
+from node_api.app_state import NodeAppActivityProviderEntry, NodeAppEntry, NodeAppRuntimeSummary, NodeAppTransitionState
 from web_api.theme import BadgeTone
-from web_api.workspace_shell import WorkspaceActivity, WorkspaceClock
-
-from .app_control_contracts import RuntimeModel
+from web_api.workspace_shell import WorkspaceActivity, WorkspaceClock, WorkspaceControl
 
 
 class GameTime(NamedTuple):
@@ -62,6 +61,18 @@ def workspace_activity(provider: NodeAppActivityProviderEntry) -> WorkspaceActiv
     )
 
 
+def player_count_text(
+    stats: NodeAppEntry | NodeAppRuntimeSummary | None, *, require_capacity: bool = False,
+) -> str | None:
+    """Chat shows only complete counts. Home and the workspace also display a count on its own."""
+    if stats is None or stats.player_count is None:
+        return None
+    capacity = format_player_capacity(stats.player_capacity)
+    if capacity is None:
+        return None if require_capacity else str(stats.player_count)
+    return f"{stats.player_count} / {capacity}"
+
+
 def runtime_status(stats: NodeAppRuntimeSummary | None) -> tuple[str, BadgeTone]:
     if stats is None:
         return "Unknown", "grey"
@@ -84,25 +95,19 @@ def version_tooltip(version_source: AppVersionSource) -> str:
     return "Game version updated upon start"
 
 
-def enabled_activity_providers(model: RuntimeModel) -> tuple[NodeAppActivityProviderEntry, ...]:
-    return tuple(provider for provider in model.activity_providers if provider.enabled)
+def start_stop_control(stats: NodeAppRuntimeSummary | None, *, start_blocked: bool) -> WorkspaceControl:
+    """Resolve action, label, colour and availability from the same runtime snapshot."""
+    if stats is not None:
+        if stats.transition_state is NodeAppTransitionState.STARTING:
+            return WorkspaceControl(action=None, label="Starting", disabled=True, tone="danger" if stats.running else "primary")
+        if stats.transition_state is NodeAppTransitionState.STOPPING:
+            return WorkspaceControl(action=None, label="Stopping", disabled=True, tone="danger")
+        if stats.running:
+            return WorkspaceControl(action="stop", label="Stop", disabled=False, tone="danger")
+    if start_blocked:
+        return WorkspaceControl(action=None, label="Blocked", disabled=True, tone="primary")
+    return WorkspaceControl(action="start", label="Start", disabled=stats is None or not stats.enabled, tone="primary")
 
 
-def visible_activity_providers(
-    *,
-    app_stats: NodeAppRuntimeSummary | None,
-    activity_providers: tuple[NodeAppActivityProviderEntry, ...],
-) -> tuple[NodeAppActivityProviderEntry, ...]:
-    if app_stats is None or not app_stats.running:
-        return ()
-    if activity_providers is app_stats.activity_providers:
-        return tuple(provider for provider in activity_providers if provider.enabled and provider.current_value is not None)
-    live = {
-        provider.provider_id.casefold(): provider
-        for provider in app_stats.activity_providers
-        if provider.enabled and provider.current_value is not None
-    }
-    return tuple(
-        current for provider in activity_providers
-        if provider.enabled and (current := live.get(provider.provider_id.casefold())) is not None
-    )
+def kill_disabled(stats: NodeAppRuntimeSummary | None) -> bool:
+    return stats is None or (not stats.running and stats.transition_state is not NodeAppTransitionState.STARTING)

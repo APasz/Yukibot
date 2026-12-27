@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from .runtime_imports import Path, Power_Level, base64, escape, lru_cache, quote
+import base64
+from functools import lru_cache
+from html import escape
+from pathlib import Path
+from urllib.parse import quote
+
+from _security import Power_Level
 
 _DISCORD_AVATAR_SIZE_PIXELS = 128
 

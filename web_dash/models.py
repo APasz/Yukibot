@@ -1,108 +1,52 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
-from urllib.parse import parse_qsl, unquote
+import asyncio
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+
+from fastapi import Request
+from fastapi.responses import RedirectResponse
 
 import authority_service
+import config
+from _authority import AuthorityResource, read_json_object
 from _json_data import decode_json
-from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection
+from _manager import app_scope_from_name
+from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection, NodeBlueprintList, NodeBlueprintMutationResult
+from apps._config_models import ConfigCatalogue
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps.gmod import GMOD_MANAGE_EMBED_COLOR
+from apps.minecraft.pack_export import PackFormat, PackPurpose
+from config import AuthorityEndpoint, BotMetadataModWeb, BotMetadataSnapshot
+from mod_web_auth import ModWebUser
+from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
+from node_api.console import NodeConsoleActionExecutionResult, NodeConsoleActionList, NodeConsoleStdoutSnapshot
+from node_api.files import NodeSaveList
+from node_api.mod import NodeModList
+from node_api.settings import NodeSettingList, NodeSettingMutationResult, NodeSettingsActionResult
+from node_api.system import NodeSystemHistory, NodeSystemLogCatalog, NodeSystemLogTail, NodeSystemSummary
+from node_auth import NodeApiScope
 from web_api.browser import SIGN_IN_PATH, safe_next_path
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 
 from .constants import (
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
-    _PORTAL_HEALTH_PATH,
-    _PORTAL_NODE_LATENCIES_PATH,
-    _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
     log,
 )
-from .home import ModWebHomeMixin
-from .json_helpers import _json_object
 from .links import mod_web_node_path, mod_web_node_system_path, node_proxy_apps_path
 from .node_access import (
     HttpNodeAppAccess,
-    LocalNodeAppAccess,
     NodeAppAccess,
     node_app_entries,
 )
-from .page_data import AppPageData
-from .runtime_imports import (
-    App,
-    App_Manager,
-    AuthorityEndpoint,
-    AuthorityResource,
-    Awaitable,
-    BadgeTone,
-    BotMetadataModWeb,
-    BotMetadataSnapshot,
-    Callable,
-    ConfigCatalogue,
-    Mapping,
-    ModPlacement,
-    ModWebUser,
-    NodeApiScope,
-    NodeAppEntry,
-    NodeAppRuntimeSummary,
-    NodeAppTransitionState,
-    NodeBlueprintList,
-    NodeBlueprintMutationResult,
-    NodeConsoleActionExecutionResult,
-    NodeConsoleActionList,
-    NodeConsoleStdoutSnapshot,
-    NodeFactorioModSettings,
-    NodeModList,
-    NodeModUploadBatchResult,
-    NodeSaveList,
-    NodeSettingList,
-    NodeSettingMutationResult,
-    NodeSettingsActionResult,
-    NodeSystemHistory,
-    NodeSystemLogCatalog,
-    NodeSystemLogTail,
-    NodeSystemSummary,
-    PackFormat,
-    PackPurpose,
-    Path,
-    Power_Level,
-    RedirectResponse,
-    Request,
-    Response,
-    Utilities,
-    aiohttp,
-    app_scope_from_name,
-    asyncio,
-    cast,
-    config,
-    quote,
-    read_json_object,
-    replace,
-    requests,
-    tempfile,
-    time,
-    urlencode,
-    urlsplit,
-    urlunsplit,
-)
 from .service_base import ModWebServiceSupport
-from .types import (
-    ModWebBasePageModel,
-    ModWebDirectUploadTarget,
-    ModWebNodeLink,
-    ModWebPageLoadWarning,
-    ModWebTitleStat,
-)
-from .utils import _http_exception, _is_executor_shutdown_error
-
-if TYPE_CHECKING:
-    from nicegui.elements.upload_files import FileUpload
-
-    from .nicegui_protocols import AsyncRefresh, RefreshableValue
+from .types import ModWebNodeLink
+from .utils import _http_exception
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +162,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     api_url=node_proxy_apps_path(node_name),
                     is_current=False,
                     latency_probe_url=f"{node_api_base_url.rstrip('/')}/ping",
-                    presence_stream_url=f"{node_api_base_url.rstrip('/')}/presence/stream",
                 )
             )
         return tuple(links)
@@ -306,154 +249,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             api_url=node_proxy_apps_path(node_name),
             is_current=True,
             latency_probe_url=self._node_api.ping_url(base_url=api_base_url),
-            presence_stream_url=(
-                None if is_portal else self._node_api.presence_stream_url(base_url=api_base_url)
-            ),
-            presence_health_url=_PORTAL_HEALTH_PATH if is_portal else None,
-            portal_node_latencies_url=_PORTAL_NODE_LATENCIES_PATH if is_portal else None,
-        )
-
-    @staticmethod
-    def _node_app_api_url(node: ModWebNodeLink, app_name: str) -> str:
-        return f"{node.api_url.rstrip('/')}/{quote(app_name, safe='')}"
-
-    @staticmethod
-    def _page_load_warning(*, section_label: str, error: BaseException) -> ModWebPageLoadWarning:
-        detail: str = str(error).strip() or type(error).__name__
-        return ModWebPageLoadWarning(
-            title=f"{section_label} unavailable",
-            detail=detail,
-        )
-
-    def _warn_page_section_load_failure(
-        self,
-        *,
-        context: str,
-        section_label: str,
-        error: BaseException,
-        load_warnings: list[ModWebPageLoadWarning],
-    ) -> None:
-        if not (self._shutting_down or config.IS_SHUTTINGDOWN):
-            log.warning("%s section load failed: %s", context, error)
-        load_warnings.append(self._page_load_warning(section_label=section_label, error=error))
-
-    async def _build_local_app_page_data(self, app: App, *, user: ModWebUser) -> AppPageData:
-        can_manage_app: bool = self._user_has_level(user, Power_Level.user)
-        access: NodeAppAccess = LocalNodeAppAccess(api=self._node_api, app=app, actor_user_id=user.discord_id)
-        app_entry = await access.entry()
-        supports_configs: bool = app_entry.supports_configs
-        config_read_level: Power_Level = app_entry.config_read_level
-        load_warnings: list[ModWebPageLoadWarning] = []
-        empty_configs = self._empty_config_list(
-            app_name=app_entry.name,
-            app_friendly=app_entry.friendly,
-            node_name=app_entry.node,
-        )
-        context: str = f"Local mod web app page: app={app_entry.name}"
-        if supports_configs and self._user_has_level(user, config_read_level):
-            try:
-                configs = await access.configs()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Configs",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
-                configs = empty_configs
-        else:
-            configs = empty_configs
-        if app_entry.supports_saves and can_manage_app:
-            try:
-                saves = await access.saves()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Saves",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
-                saves = self._node_api.storage.build_empty_save_list(app)
-        else:
-            saves = None
-        if self._can_use_blueprints(user, app_entry):
-            try:
-                blueprints = await access.blueprints()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Blueprints",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
-                blueprints = self._node_api.build_empty_blueprint_list(app)
-        else:
-            blueprints = None
-        if app_entry.supports_settings and can_manage_app:
-            try:
-                settings = await access.settings()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Settings",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
-                settings = None
-        else:
-            settings = None
-        if app_entry.supports_console_actions and can_manage_app:
-            try:
-                console_actions = await access.console_actions()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Console",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
-                console_actions = None
-        else:
-            console_actions = None
-        app_start_blocked: bool = self._app_start_blocked_local(app)
-        if app_entry.supports_mods:
-            mods: NodeModList | None = await access.mods()
-            app_stats: NodeAppRuntimeSummary | None = None
-        else:
-            mods = None
-            app_stats = await access.runtime()
-        name_groups = () if app_entry.supports_names else None
-        if app_entry.supports_names and self._user_has_level(user, config_read_level):
-            try:
-                name_groups = await access.names()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context, section_label="Names", error=xcp, load_warnings=load_warnings
-                )
-        factorio_mod_settings: NodeFactorioModSettings | None = None
-        if configs.can_manage_mod_settings:
-            try:
-                factorio_mod_settings = await access.factorio_mod_settings()
-            except Exception as xcp:
-                self._warn_page_section_load_failure(
-                    context=context,
-                    section_label="Factorio mod settings",
-                    error=xcp,
-                    load_warnings=load_warnings,
-                )
-        return AppPageData(
-            app_entry=app_entry,
-            configs=configs,
-            saves=saves,
-            blueprints=blueprints,
-            settings=settings,
-            console_actions=console_actions,
-            app_start_blocked=app_start_blocked,
-            mods=mods,
-            runtime_summary=app_stats,
-            name_groups=name_groups,
-            factorio_mod_settings=factorio_mod_settings,
-            load_warnings=tuple(load_warnings),
         )
 
     def _node_links(self) -> tuple[ModWebNodeLink, ...]:
@@ -491,7 +286,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 api_url=node_proxy_apps_path(node_name),
                 is_current=False,
                 latency_probe_url=self._node_api.ping_url(base_url=mod_web.node_api_base_url),
-                presence_stream_url=self._node_api.presence_stream_url(base_url=mod_web.node_api_base_url),
             )
 
         portal_node = self._portal_node_link()
@@ -525,27 +319,11 @@ class ModWebModelsMixin(ModWebServiceSupport):
             return snapshot
         return None
 
-    def _node_is_yuki(self, node: ModWebNodeLink) -> bool:
-        if node.is_current and config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.YUKI:
-            return True
-        snapshot = self._known_bot_snapshot_for_node(node_name=node.node_name)
-        return snapshot is not None and snapshot.profile.bot_profile is config.BotProfileName.YUKI
-
     def _node_is_portal(self, node: ModWebNodeLink) -> bool:
         if node.is_current and config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL:
             return True
         snapshot = self._known_bot_snapshot_for_node(node_name=node.node_name)
         return snapshot is not None and snapshot.profile.bot_profile is config.BotProfileName.PORTAL
-
-    def _node_has_discord_bot(self, node: ModWebNodeLink) -> bool:
-        if node.is_current:
-            return config.ACTIVE_BOT_PROFILE.name.has_discord_bot
-        snapshot = self._known_bot_snapshot_for_node(node_name=node.node_name)
-        return (
-            snapshot is not None
-            and snapshot.profile.bot_profile is not None
-            and snapshot.profile.bot_profile.has_discord_bot
-        )
 
     def _portal_node_link(self) -> ModWebNodeLink | None:
         for snapshot in self._known_bot_snapshots():
@@ -562,7 +340,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 api_url=node_proxy_apps_path(mod_web.node_name),
                 is_current=False,
                 latency_probe_url=self._node_api.ping_url(base_url=mod_web.node_api_base_url),
-                presence_stream_url=self._node_api.presence_stream_url(base_url=mod_web.node_api_base_url),
             )
         if config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL:
             return self._current_node_link()
@@ -613,90 +390,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
     ) -> NodeModList:
         return await self._http_app_access(node, app_name, user).mods()
 
-    async def _remote_mod_uploads_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        upload_files: tuple[tuple[str, Path], ...],
-        user: ModWebUser,
-    ) -> NodeModUploadBatchResult:
-        payload = await self._post_uploads(
-            node, app_name, user, upload_files, route="/mods", scope=NodeApiScope.MODS_WRITE,
-            form=aiohttp.FormData(), include_filename=True,
-        )
-        return NodeModUploadBatchResult.from_mapping(payload)
-
-    async def _post_uploads(
-        self, node: ModWebNodeLink, app_name: str, user: ModWebUser, files: tuple[tuple[str, Path], ...],
-        *, route: str, scope: NodeApiScope, form: aiohttp.FormData, include_filename: bool = False,
-    ) -> dict[str, object]:
-        """Stream staged files to the node and close every handle on failure or cancellation."""
-        token = self._remote_token(node=node, app_name=app_name, scopes=(scope,), user=user)
-        base = self._absolute_node_api_base_url(node.api_base_url).rstrip("/")
-        url = f"{base}/apps/{quote(app_name, safe='')}{route}/upload"
-        session = await self._remote_http_client()
-        with ExitStack() as stack:
-            for name, path in files:
-                if include_filename:
-                    form.add_field("filename", name)
-                handle = stack.enter_context(path.open("rb"))
-                form.add_field("upload", handle, filename=name, content_type="application/octet-stream")
-            try:
-                async with session.post(
-                    url, data=form, headers={"Authorization": f"Bearer {token}"}, allow_redirects=False,
-                    timeout=self._aiohttp_client_timeout(_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, streaming=True),
-                ) as response:
-                    if response.status >= 400:
-                        raise RuntimeError(
-                            f"Remote node rejected the request: url={url} status={response.status} "
-                            f"detail={await self._aiohttp_response_detail(response)}"
-                        )
-                    try:
-                        payload: object = cast(object, await response.json())
-                    except (ValueError, aiohttp.ContentTypeError) as xcp:
-                        raise RuntimeError("Remote node returned invalid JSON.") from xcp
-            except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-                raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        return _json_object(payload, context="Remote node response")
-
-    def _direct_mod_upload_target(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        placement: ModPlacement = ModPlacement.SERVER_ENABLED,
-    ) -> ModWebDirectUploadTarget:
-        return self._direct_upload_target(
-            model=model,
-            user=user,
-            scope=NodeApiScope.MODS_WRITE,
-            path=(
-                f"/apps/{quote(model.app_name, safe='')}/mods/upload"
-                f"?{urlencode({'placement': placement.value})}"
-            ),
-        )
-
-    def _direct_upload_target(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        scope: NodeApiScope,
-        path: str,
-    ) -> ModWebDirectUploadTarget:
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        token: str = self._remote_token(
-            node=node,
-            app_name=model.app_name,
-            scopes=(scope,),
-            user=user,
-        )
-        node_api_base_url: str = self._absolute_node_api_base_url(node.api_base_url)
-        return ModWebDirectUploadTarget(
-            url=f"{node_api_base_url.rstrip('/')}/{path.lstrip('/')}",
-            authorization_header=f"Bearer {token}",
-        )
-
     async def _remote_config_list_async(
         self,
         node: ModWebNodeLink,
@@ -704,68 +397,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         user: ModWebUser,
     ) -> ConfigCatalogue:
         return await self._http_app_access(node, app_name, user).configs()
-
-    async def _remote_factorio_mod_settings_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-    ) -> NodeFactorioModSettings:
-        return await self._http_app_access(node, app_name, user).factorio_mod_settings()
-
-    def _remote_factorio_mod_settings_upload(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        upload_path: Path,
-        upload_name: str,
-        user: ModWebUser,
-    ) -> NodeFactorioModSettings:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-        )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/factorio/mod-settings/upload"
-        try:
-            with upload_path.open("rb") as handle:
-                response: Response = self._remote_sync_http_client().post(
-                    url,
-                    data={"filename": upload_name},
-                    files={"upload": (upload_name, handle, "application/octet-stream")},
-                    headers={"Authorization": f"Bearer {token}"},
-                    timeout=_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-                )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeFactorioModSettings.model_validate(_json_object(payload, context="Remote node response"))
-
-    async def _remote_factorio_mod_settings_delete_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        user: ModWebUser,
-    ) -> NodeFactorioModSettings:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/mod-settings",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="DELETE",
-        )
-        return NodeFactorioModSettings.model_validate(payload)
 
     async def _remote_save_list_async(
         self,
@@ -782,18 +413,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         user: ModWebUser,
     ) -> NodeBlueprintList:
         return await self._http_app_access(node, app_name, user).blueprints()
-
-    async def _remote_blueprint_upload_async(
-        self, node: ModWebNodeLink, app_name: str, session_name: str,
-        upload_files: tuple[tuple[str, Path], ...], user: ModWebUser,
-    ) -> NodeBlueprintMutationResult:
-        # Starlette uses the multipart filename literally, including any percent escapes.
-        form = aiohttp.FormData(quote_fields=False)
-        form.add_field("session_name", session_name)
-        payload = await self._post_uploads(
-            node, app_name, user, upload_files, route=BLUEPRINTS_ROUTE, scope=NodeApiScope.BLUEPRINTS_WRITE, form=form,
-        )
-        return NodeBlueprintMutationResult.model_validate(payload)
 
     async def _remote_blueprint_delete_async(
         self,
@@ -891,17 +510,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             if not (self._shutting_down or config.IS_SHUTTINGDOWN):
                 log.warning("%s: node=%s error=%s", error_context, node.node_name, xcp)
             return None
-
-    @staticmethod
-    def _app_start_blocked_remote(
-        *,
-        app_name: str,
-        app_stats: NodeAppRuntimeSummary | None,
-        start_blocked_app_ids: tuple[str, ...],
-    ) -> bool:
-        if app_stats is not None and app_stats.running:
-            return False
-        return app_name in start_blocked_app_ids
 
     async def _remote_node_monitor_snapshot_async(
         self,
@@ -1022,18 +630,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         return NodeConsoleActionExecutionResult.from_mapping(payload)
 
     @staticmethod
-    async def _persist_uploaded_file(upload_file: "FileUpload") -> Path:
-        suffix: str = Path(upload_file.name).suffix
-        with tempfile.NamedTemporaryFile(prefix="yukibot-save-web-", suffix=suffix, delete=False) as handle:
-            temp_path: Path = Path(handle.name)
-        try:
-            await upload_file.save(temp_path)
-        except BaseException:
-            temp_path.unlink(missing_ok=True)
-            raise
-        return temp_path
-
-    @staticmethod
     def _download_query(
         *,
         enabled_only: bool,
@@ -1111,8 +707,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
 
     def _remote_portal_path(self, path: str, *, target_node_name: str) -> str | None:
         if path.startswith("/api/node"):
-            return None
-        if path.startswith("/_nicegui") or path.startswith("/static"):
             return None
         is_portal_profile: bool = config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
         if path.startswith(self._NODE_SCOPED_PATH_PREFIX):
@@ -1230,279 +824,3 @@ class ModWebModelsMixin(ModWebServiceSupport):
             snapshots=resolved,
         )
         return resolved
-
-    def _app_start_blocked_local(self, app: App) -> bool:
-        manager: App_Manager | None = self._manager
-        if manager is None:
-            return False
-        return manager.start_blocker(app, include_current_activity=False) is not None
-
-    @staticmethod
-    def _percent_tone(percent: int) -> BadgeTone:
-        if percent >= 90:
-            return "red"
-        if percent >= 75:
-            return "warn"
-        if percent >= 40:
-            return "purple"
-        return "grey"
-
-    @staticmethod
-    def _storage_value(*, percent: int, free_bytes: int, total_bytes: int) -> str:
-        free_text: str = Utilities.humanise_bytes(free_bytes, precision=1)
-        total_text: str = Utilities.humanise_bytes(total_bytes, precision=1)
-        return f"{percent}% · {free_text} / {total_text}"
-
-    @staticmethod
-    def _app_footprint_value(size_bytes: int) -> str:
-        return f"{Utilities.humanise_bytes(size_bytes, precision=1)}"
-
-    @staticmethod
-    def _ram_value(*, percent: int, used_bytes: int, total_bytes: int) -> str:
-        used_text: str = Utilities.humanise_bytes(used_bytes, precision=1)
-        total_text: str = Utilities.humanise_bytes(total_bytes, precision=1)
-        return f"{percent}% · {used_text} / {total_text}"
-
-    @classmethod
-    def _system_percent_entry(
-        cls,
-        *,
-        system_summary: NodeSystemSummary | None,
-        percent: int | None,
-    ) -> tuple[str, BadgeTone]:
-        if system_summary is None:
-            return ("Unavailable", "red")
-        if percent is None:
-            return ("Unavailable", "grey")
-        return (f"{percent}%", cls._percent_tone(percent))
-
-    @classmethod
-    def _system_cpu_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        percent: int | None = None if system_summary is None else system_summary.cpu_percent
-        return cls._system_percent_entry(system_summary=system_summary, percent=percent)
-
-    @classmethod
-    def _system_ram_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        if system_summary is None:
-            return ("Unavailable", "red")
-        if (
-            system_summary.ram_percent is None
-            or system_summary.ram_used_bytes is None
-            or system_summary.ram_total_bytes is None
-        ):
-            return ("Unavailable", "grey")
-        return (
-            cls._ram_value(
-                percent=system_summary.ram_percent,
-                used_bytes=system_summary.ram_used_bytes,
-                total_bytes=system_summary.ram_total_bytes,
-            ),
-            cls._percent_tone(system_summary.ram_percent),
-        )
-
-    @classmethod
-    def _system_storage_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        if system_summary is None:
-            return ("Unavailable", "red")
-        if (
-            system_summary.storage_percent is None
-            or system_summary.storage_free_bytes is None
-            or system_summary.storage_total_bytes is None
-        ):
-            return ("Unavailable", "grey")
-        return (
-            cls._storage_value(
-                percent=system_summary.storage_percent,
-                free_bytes=system_summary.storage_free_bytes,
-                total_bytes=system_summary.storage_total_bytes,
-            ),
-            cls._percent_tone(system_summary.storage_percent),
-        )
-
-    @classmethod
-    def _build_system_title_stats(cls, system_summary: NodeSystemSummary | None) -> tuple[ModWebTitleStat, ...]:
-        cpu_value, cpu_tone = cls._system_cpu_entry(system_summary)
-        ram_value, ram_tone = cls._system_ram_entry(system_summary)
-        storage_value, storage_tone = cls._system_storage_entry(system_summary)
-
-        return (
-            ModWebTitleStat(label="CPU", value=cpu_value, tone=cpu_tone),
-            ModWebTitleStat(label="RAM", value=ram_value, tone=ram_tone),
-            ModWebTitleStat(label="Storage", value=storage_value, tone=storage_tone),
-        )
-
-    @classmethod
-    def _build_app_title_stats(cls, app_stats: NodeAppRuntimeSummary | None) -> tuple[ModWebTitleStat, ...]:
-        if app_stats is None:
-            status_value = "Unknown"
-            status_tone: BadgeTone = "grey"
-            relay_value = "Unknown"
-            relay_tone: BadgeTone = "grey"
-            version_value = "Unknown"
-            storage_value = "Unavailable"
-            storage_tone: BadgeTone = "grey"
-        else:
-            if app_stats.running:
-                status_value = "Running"
-                status_tone = "purple"
-            elif not app_stats.enabled:
-                status_value = "Disabled"
-                status_tone = "red"
-            elif app_stats.runtime_fault is not None:
-                status_value = app_stats.runtime_fault.status_label
-                status_tone = "red"
-            else:
-                status_value = "Stopped"
-                status_tone = "warn"
-
-            relay_value = app_stats.relay_support.display_value
-            relay_tone = "grey"
-            version_value = app_stats.version or "Unknown"
-            if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-                status_value = "Stopping"
-                status_tone = "warn"
-            else:
-                player_snapshot_text: str | None = ModWebHomeMixin._player_count_snapshot_text(
-                    player_count=app_stats.player_count,
-                    player_capacity=app_stats.player_capacity,
-                )
-                if app_stats.running and player_snapshot_text is not None:
-                    if app_stats.player_count is None:
-                        raise RuntimeError("Player count unexpectedly missing for running app snapshot.")
-                    status_value: str = player_snapshot_text
-                    status_tone = "purple" if app_stats.player_count > 0 else "grey"
-            if app_stats.transition_state is NodeAppTransitionState.STARTING:
-                status_value = "Starting"
-                status_tone = "purple"
-            if app_stats.footprint_bytes is not None:
-                storage_value: str = cls._app_footprint_value(app_stats.footprint_bytes)
-                storage_tone = "grey"
-            else:
-                storage_value = "Unavailable"
-                storage_tone = "grey"
-
-        return (
-            ModWebTitleStat(label="Status", value=status_value, tone=status_tone),
-            ModWebTitleStat(label="Relay", value=relay_value, tone=relay_tone),
-            ModWebTitleStat(label="Version", value=version_value, tone="black"),
-            ModWebTitleStat(label="Storage", value=storage_value, tone=storage_tone),
-        )
-
-    def _build_async_refreshable_updater(
-        self,
-        *,
-        refresh_async_value: Callable[[], Awaitable[RefreshableValue]],
-        apply_value: Callable[[RefreshableValue], None],
-        error_context: str,
-    ) -> AsyncRefresh:
-        refresh_in_flight = False
-
-        async def _refresh_async() -> None:
-            nonlocal refresh_in_flight
-            if self._shutting_down or config.IS_SHUTTINGDOWN:
-                return
-            if refresh_in_flight:
-                return
-            refresh_in_flight = True
-            try:
-                apply_value(await refresh_async_value())
-            except Exception as xcp:
-                if self._shutting_down or config.IS_SHUTTINGDOWN:
-                    return
-                if _is_executor_shutdown_error(xcp):
-                    return
-                log.warning("%s refresh failed: %s", error_context, xcp)
-            finally:
-                refresh_in_flight = False
-
-        return _refresh_async
-
-    @staticmethod
-    def _build_async_title_stats_refresher(
-        *,
-        refresh_async_stats: Callable[[], Awaitable[tuple[ModWebTitleStat, ...]]],
-        apply_stats: Callable[[tuple[ModWebTitleStat, ...]], None],
-    ) -> AsyncRefresh:
-        refresh_in_flight = False
-
-        async def _refresh_async() -> None:
-            nonlocal refresh_in_flight
-            if refresh_in_flight:
-                return
-            refresh_in_flight = True
-            try:
-                apply_stats(await refresh_async_stats())
-            except Exception as xcp:
-                log.warning("Mod web title stats refresh failed: %s", xcp)
-            finally:
-                refresh_in_flight = False
-
-        return _refresh_async
-
-    @staticmethod
-    def _hero_card_classes() -> str:
-        return "mod-card mod-card-hero w-full"
-
-    @staticmethod
-    def _app_runtime_state_class(
-        *,
-        running: bool,
-        transition_state: NodeAppTransitionState,
-        class_prefix: str,
-    ) -> str | None:
-        state_suffix: Literal["starting", "running", "stopping"] | None = None
-        if transition_state is NodeAppTransitionState.STARTING:
-            state_suffix = "starting"
-        elif transition_state is NodeAppTransitionState.STOPPING:
-            state_suffix = "stopping"
-        elif running:
-            state_suffix = "running"
-        if state_suffix is None:
-            return None
-        return f"{class_prefix}-{state_suffix}"
-
-    @staticmethod
-    def _hero_shell_classes() -> str:
-        return "mod-hero-shell gap-2 px-2 pb-2 pt-2 md:px-5 md:pb-5 md:pt-4"
-
-    @staticmethod
-    def _app_page_classes() -> str:
-        return "mod-page mod-page-app w-full gap-5 px-3 py-6 md:px-5"
-
-    @staticmethod
-    def _app_page_hero_shell_classes() -> str:
-        return "mod-hero-shell gap-2 px-2 pb-2 pt-2 md:px-4 md:pb-4 md:pt-3"
-
-    @staticmethod
-    def _hero_header_classes() -> str:
-        return "mod-hero-header w-full items-start justify-between gap-3"
-
-    @staticmethod
-    def _hero_header_main_classes() -> str:
-        return "mod-hero-header-main gap-1 mod-hero-app-title-block"
-
-    @staticmethod
-    def _hero_badges_classes(*, wide: bool = False) -> str:
-        classes = "mod-corner-badges"
-        if wide:
-            return f"{classes} mod-corner-badges-wide"
-        return classes
-
-    @staticmethod
-    def _hero_badge_row_classes(*, fill: bool = False) -> str:
-        classes = "mod-corner-badge-row"
-        if fill:
-            return f"{classes} mod-corner-badge-row-fill"
-        return classes
-
-    @staticmethod
-    def _hero_title_classes() -> str:
-        return "mod-title text-3xl md:text-5xl font-black tracking-tight"
-
-    @staticmethod
-    def _hero_support_classes() -> str:
-        return "mod-hero-support text-base mod-subtitle"
-
-    @staticmethod
-    def _hero_action_row_classes() -> str:
-        return "mod-hero-actions"

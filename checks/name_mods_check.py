@@ -17,9 +17,6 @@ from zipfile import ZipFile
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from httpx2 import ASGITransport, AsyncClient
-from nicegui import ui
-from nicegui.elements.button import Button
-from nicegui.elements.textarea import Textarea
 
 import config
 from _security import Access_Control, Power_Level
@@ -30,21 +27,13 @@ from apps._mod import Mod, Mod_Manager
 from apps._name_files import build_name_list_archive, load_name_groups, save_name_group, supports_name_groups
 from apps._names import NameGroup, NameGroupError, NodeNameGroups, NodeNameGroupUpdate
 from apps.sevendays import Mod_7D2D
-from checks.mod_page_helpers import native_ui_client, page_context
 from checks.storage_helpers import concurrent_edit, during_staging, manager_for, name_group
-from node_api.app_state import NodeAppEntry
 from node_api.downloads import NodeDownloadStore
 from node_api.name_routes import register_name_routes
-from node_api.names import NodeNameService
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_api.route_contracts import NodeAuthenticatedRouteService
 from node_api.service import NodeApiService
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
-from web_dash.app_page_names import render_names_editor
-from web_dash.names import NameGroupEditorState, format_names, parse_names
-from web_dash.nicegui_protocols import _cast_mod_web_route_ui
-from web_dash.node_access import LocalNodeAppAccess
-from web_dash.service import ModWebService
 
 
 def _app(directory: Path, scope: str, mod_id: str, *, mod_name: str = "renamed-mod-folder") -> App:
@@ -116,31 +105,6 @@ def _names_api(
         api, auth=auth, resolve_app=lambda _name: app, names=service.names, api_prefix="/api/node", downloads=downloads,
     )
     return api
-
-
-def test_quoted_raw_names_round_trip_and_preserve_occurrences() -> None:
-    text = 'Jane, Amy, "Smith, Michael, Alex", Tom, "Harry, Doe", Yuki'
-    names = ("Jane", "Amy", "Smith, Michael, Alex", "Tom", "Harry, Doe", "Yuki")
-    assert parse_names(text) == names
-    assert parse_names('"Harry ""Doc"" Doe",O\'Connor') == ('Harry "Doc" Doe', "O'Connor")
-    assert parse_names(format_names((*names, names[2]))) == (*names, names[2])
-    state = NameGroupEditorState(name_group("custom", "Custom", names))
-    state.add_name("Literal, comma")
-    assert parse_names(state.raw_text) == (*names, "Literal, comma")
-    for invalid in ('"Incomplete', '"Name"junk,Other', '"Multiple\nlines"'):
-        with pytest.raises(ValueError):
-            parse_names(invalid)
-
-
-def test_quoted_names_accept_surrounding_whitespace_without_splitting_literal_commas() -> None:
-    assert parse_names('Alice,\t"Smith, Alex" , \tBob\n\t"Harry ""Doc"" Doe"\t') == (
-        "Alice", "Smith, Alex", "Bob", 'Harry "Doc" Doe'
-    )
-    long_name = "雪" * 140_000
-    assert parse_names(format_names((long_name,))) == (long_name,)
-    for invalid in ('"Alice\n"', '"\rAlice"', '"\n"', '"Alice" "Bob"'):
-        with pytest.raises(ValueError):
-            parse_names(invalid)
 
 
 def test_eko_preserves_comments_encoding_duplicates_permissions_and_literal_commas(tmp_path: Path) -> None:
@@ -562,6 +526,12 @@ def test_detection_uses_enabled_mod_identity_and_contains_paths(tmp_path: Path) 
     assert outside.read_text() == "Unchanged"
 
 
+@pytest.mark.parametrize("names", [("",), (" Bob",), ("Alice\nBob",)])
+def test_group_rejects_invalid_names(names: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError):
+        name_group("tier-1", "Tier 1", names)
+
+
 def test_name_contract_round_trips_and_rejects_invalid_transport() -> None:
     group = name_group("eko:custom", "Names", ("Smith, Alex", "雪"), revision="a" * 64)
     payload = group.model_dump(mode="json")
@@ -843,111 +813,3 @@ def test_names_download_verifies_real_token_scopes(
 
     with patch.object(config, "MOD_WEB_SERVER", replace(config.MOD_WEB_SERVER, token_secret=secret)):
         asyncio.run(exercise())
-
-
-def test_editor_preserves_failed_draft_and_uses_actual_saved_names() -> None:
-    async def exercise() -> None:
-        with native_ui_client() as client:
-            group = name_group(
-                "villagernames:custom", "Custom names", ("Old",), revision="a" * 64, supports_commas=False
-            )
-            save = AsyncMock(side_effect=RuntimeError("Conflict"))
-            render_names_editor(ui=_cast_mod_web_route_ui(ui), groups=(group,), can_write=True, on_save=save)
-            raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
-            button = next(
-                element
-                for element in client.elements.values()
-                if isinstance(element, Button) and element.text == "Save group"
-            )
-            handler = next(
-                listener.handler for listener in button._event_listeners.values() if listener.type == "click"
-            )
-            assert handler is not None
-            raw.set_value('"Smith, Alex"')
-            with patch.object(ui, "notify"):
-                handler(None)
-                await asyncio.sleep(0)
-            assert raw.value == '"Smith, Alex"' and button.enabled
-            save.side_effect = None
-            save.return_value = group.model_copy(update={
-                "names": ("Smith Alex",), "revision": "b" * 64, "warning": "Check the pack.",
-            })
-            with patch.object(ui, "notify") as notify:
-                handler(None)
-                await asyncio.sleep(0)
-            assert notify.call_args.kwargs["type"] == "warning" and "Check the pack." in notify.call_args.args[0]
-            assert raw.value == "Smith Alex" and not button.enabled
-            assert save.call_args.args == (group, ("Smith, Alex",))
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("can_read", [False, True])
-def test_local_page_loads_supported_names_only_with_read_access(tmp_path: Path, can_read: bool) -> None:
-    app, _path = _eko(tmp_path)
-    groups = load_name_groups(app)
-    service = ModWebService()
-    context = page_context(_cast_mod_web_route_ui(ui))
-    entry = NodeAppEntry(
-        name=app.name,
-        friendly="Test",
-        node="test-node",
-        scope="sevendays",
-        running=False,
-        enabled=True,
-        supports_mods=False,
-        supports_configs=False,
-        supports_names=True,
-    )
-    with (
-        patch.object(LocalNodeAppAccess, "entry", new=AsyncMock(return_value=entry)),
-        patch.object(LocalNodeAppAccess, "runtime", new=AsyncMock(return_value=None)),
-        patch.object(NodeNameService, "groups", new=AsyncMock(return_value=groups)) as load,
-        patch.object(service, "_user_has_level", return_value=can_read),
-        patch.object(service, "_app_start_blocked_local", return_value=False),
-    ):
-        data = asyncio.run(service._build_local_app_page_data(app, user=context.user))
-    assert data.name_groups == (groups if can_read else ())
-    if can_read:
-        load.assert_awaited_once_with(app)
-    else:
-        load.assert_not_awaited()
-
-
-def test_editor_locks_the_draft_and_prevents_duplicate_saves_while_waiting() -> None:
-    async def exercise() -> None:
-        with native_ui_client() as client:
-            started, release = asyncio.Event(), asyncio.Event()
-            calls: list[tuple[str, ...]] = []
-            group = name_group("eko:custom", "Names", ("Old",))
-
-            async def save(current: NameGroup, names: tuple[str, ...]) -> NameGroup:
-                calls.append(names)
-                started.set()
-                await release.wait()
-                return current.model_copy(update={"names": names})
-
-            render_names_editor(ui=_cast_mod_web_route_ui(ui), groups=(group,), can_write=True, on_save=save)
-            raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
-            button = next(
-                element
-                for element in client.elements.values()
-                if isinstance(element, Button) and element.text == "Save group"
-            )
-            handler = next(
-                listener.handler for listener in button._event_listeners.values() if listener.type == "click"
-            )
-            assert handler is not None
-            raw.set_value("New")
-            handler(None)
-            await started.wait()
-            assert not raw.enabled and not button.enabled
-            handler(None)
-            raw.set_value("Arrived while saving")
-            with patch.object(ui, "notify"):
-                release.set()
-                await asyncio.sleep(0)
-            assert calls == [("New",)]
-            assert raw.value == "New" and not button.enabled
-
-    asyncio.run(exercise())

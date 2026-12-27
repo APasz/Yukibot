@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from _utils import format_player_capacity as _format_player_capacity
 from apps._install_types import AppInstallProfile
 from config import AppScopes
 
@@ -36,10 +35,6 @@ def _format_uptime_seconds(total_seconds: int) -> str:
     return " ".join(parts)
 
 
-def _is_executor_shutdown_error(error: BaseException) -> bool:
-    return isinstance(error, RuntimeError) and "cannot schedule new futures after shutdown" in str(error)
-
-
 def _http_exception(status_code: int, detail: str) -> Exception:
     from fastapi import HTTPException
 
@@ -48,9 +43,7 @@ def _http_exception(status_code: int, detail: str) -> Exception:
 
 __all__: tuple[str, ...] = (
     "_app_display_name",
-    "_format_player_capacity",
     "_format_uptime_seconds",
     "_http_exception",
-    "_is_executor_shutdown_error",
     "_resolve_app_scope",
 )

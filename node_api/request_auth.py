@@ -20,6 +20,9 @@ from node_auth import (
     verify_node_token,
 )
 
+CANONICAL_APP_HEADER = "X-Yukibot-Canonical-App"
+UNKNOWN_APP_ID = "Unknown app ID. Open the app from Home."
+
 
 NodeHttpExceptionFactory = Callable[[int, str], Exception]
 
@@ -50,10 +53,12 @@ class NodeRequestAuth:
         node_name: Callable[[], str],
         http_exception: NodeHttpExceptionFactory,
         logger: logging.Logger,
+        is_app_id: Callable[[str], bool] | None = None,
     ) -> None:
         self._node_name = node_name
         self._http_exception = http_exception
         self._logger = logger
+        self._is_app_id = is_app_id
         self._acl: Access_Control | None = None
         self._web_auth: ModWebAuthService | None = None
 
@@ -105,6 +110,15 @@ class NodeRequestAuth:
             ),
         )
 
+    def _check_app_id(self, request: Request | WebSocket, app_name: str | None) -> None:
+        """Portal links must never follow a reassigned friendly name or directory."""
+        if app_name is None or CANONICAL_APP_HEADER not in request.headers:
+            return
+        if self._is_app_id is None:
+            raise self._http_exception(503, "App registry unavailable.")
+        if not self._is_app_id(app_name):
+            raise self._http_exception(404, UNKNOWN_APP_ID)
+
     def require_access(
         self,
         request: Request,
@@ -115,7 +129,18 @@ class NodeRequestAuth:
         token_node_names: Sequence[str] | None = None,
     ) -> NodeRequestContext:
         """Verify a token or authorised browser session for an HTTP request."""
+        context = self._authenticate(request, access_token, app_name, scopes, token_node_names)
+        self._check_app_id(request, app_name)
+        return context
 
+    def _authenticate(
+        self,
+        request: Request,
+        access_token: str | None,
+        app_name: str | None,
+        scopes: tuple[NodeApiScope, ...],
+        token_node_names: Sequence[str] | None,
+    ) -> NodeRequestContext:
         secret = config.MOD_WEB_SERVER.token_secret
         token_error: NodeTokenError | None = None
         if secret is not None:
@@ -266,6 +291,10 @@ class NodeRequestAuth:
                 code=status.WS_1008_POLICY_VIOLATION,
                 reason=str(xcp),
             ) from xcp
+        try:
+            self._check_app_id(websocket, app_name)
+        except HTTPException as error:
+            raise self.websocket_exception_from_http(error) from error
         self._logger.debug(
             "Node API websocket token access accepted: node=%s app=%s scopes=%s",
             self.node_name,

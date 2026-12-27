@@ -11,6 +11,7 @@ from typing import assert_never
 import aiofiles
 from fastapi import HTTPException, Request
 
+import config
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Power_Level
 from computercraft_mirror import (
@@ -42,7 +43,6 @@ from web_api.mirrors_models import (
     MirrorView,
 )
 
-from .runtime_imports import config
 from .service_base import ModWebServiceSupport
 
 

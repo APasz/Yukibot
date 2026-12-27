@@ -38,8 +38,10 @@ from web_api.signin_routes import (
 from web_api.status_content import exception_detail_text, http_error_configuration
 from web_api.status_content import status_svg_markup as _status_svg_markup
 from web_api.status_models import (
+    StatusPageConfiguration,
     StatusPageDocument,
     StatusPageError,
+    StatusPageLink,
     StatusRecoveryState,
 )
 from web_api.status_pages import status_page_response
@@ -57,9 +59,7 @@ from .types import (
     ModWebNodeLink,
     ModWebNodeStatus,
     RemoteNodeCircuitOpenError,
-    _ModWebLinkSpec,
     _ModWebLoginAdministrator,
-    _ModWebStatusPageConfig,
 )
 from .utils import _app_display_name
 
@@ -126,9 +126,8 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
             discord_service_state=discord_service_state,
         )
 
-
-    def _error_page_config(self, *, title: str, detail: str, app_name: str | None = None) -> _ModWebStatusPageConfig:
-        return _ModWebStatusPageConfig(
+    def _error_page_config(self, *, title: str, detail: str, app_name: str | None = None) -> StatusPageConfiguration:
+        return StatusPageConfiguration(
             title=title,
             support_text="We could not open this view. Try again in a moment, or return home to continue.",
             badge_text="Unavailable",
@@ -137,13 +136,13 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
             detail_text=detail,
             detail_label="Details",
             context_label=app_name,
-            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+            actions=(StatusPageLink(label="Home", url=self.index_path()),),
         )
 
     def _remote_node_error_config(
         self, *, node_name: str, exception: Exception, retry_url: str | None = None
-    ) -> _ModWebStatusPageConfig:
-        return _ModWebStatusPageConfig(
+    ) -> StatusPageConfiguration:
+        return StatusPageConfiguration(
             title="Node reconnecting" if retry_url is not None else "Node unavailable",
             support_text=(
                 "The node is restarting or temporarily offline. This page will reconnect automatically."
@@ -153,7 +152,7 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
             badge_tone="warn" if retry_url is not None else "red",
             icon_markup=self._remote_node_unavailable_icon_markup(),
             context_label=node_name,
-            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+            actions=(StatusPageLink(label="Home", url=self.index_path()),),
             retry_url=retry_url,
         )
 
@@ -189,14 +188,14 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
             headers=exception.headers if isinstance(exception, StarletteHTTPException) else None,
         )
 
-    def _framework_http_error_config(self, *, status_code: int, exception: Exception) -> _ModWebStatusPageConfig:
+    def _framework_http_error_config(self, *, status_code: int, exception: Exception) -> StatusPageConfiguration:
         return http_error_configuration(status_code=status_code, exception=exception, home_url=self.index_path())
 
     @staticmethod
     def _should_render_framework_error_page(*, method: str, path: str, accept_header: str | None) -> bool:
         if method != "GET":
             return False
-        if path.startswith(("/_nicegui", "/static", "/api/", "/mod-web/frontend/assets/", "/mod-web/assets/")):
+        if path.startswith(("/static", "/api/", "/mod-web/frontend/assets/", "/mod-web/assets/")):
             return False
         if accept_header is None:
             return False
@@ -386,15 +385,15 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
         )
 
     @staticmethod
-    def _login_information_actions() -> tuple[_ModWebLinkSpec, ...]:
-        actions: list[_ModWebLinkSpec] = [
-            _ModWebLinkSpec(label="About", url="/auth/about"),
-            _ModWebLinkSpec(label="GitHub", url=_MOD_WEB_REPOSITORY_URL, new_tab=True),
+    def _login_information_actions() -> tuple[StatusPageLink, ...]:
+        actions: list[StatusPageLink] = [
+            StatusPageLink(label="About", url="/auth/about"),
+            StatusPageLink(label="GitHub", url=_MOD_WEB_REPOSITORY_URL, new_tab=True),
         ]
         build_sha: str | None = config.MOD_WEB_BUILD_SHA
         if build_sha is not None:
             actions.append(
-                _ModWebLinkSpec(
+                StatusPageLink(
                     label=f"Build {build_sha[:7]}",
                     url=f"{_MOD_WEB_REPOSITORY_URL}/commit/{build_sha}",
                     new_tab=True,
@@ -425,7 +424,7 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
             if profile.base_scope is None or profile.base_scope == scope
         )
 
-    def dev_error_page(self, preview_id: str) -> _ModWebStatusPageConfig:
+    def dev_error_page(self, preview_id: str) -> StatusPageConfiguration:
         for status in HTTP_ERROR_PREVIEW_STATUSES:
             if preview_id == f"framework-{status.value}":
                 exception = HTTPException(status.value, f"Development preview: HTTP {status.value} ({status.phrase}).")
@@ -477,8 +476,8 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
 
     def _forbidden_page_config(
         self, *, current_level: Power_Level, required_level: Power_Level
-    ) -> _ModWebStatusPageConfig:
-        return _ModWebStatusPageConfig(
+    ) -> StatusPageConfiguration:
+        return StatusPageConfiguration(
             title="Access denied",
             support_text="Your current sign-in level does not allow access to this page.",
             badge_text="Restricted",
@@ -486,5 +485,5 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
             icon_markup=self._access_denied_icon_markup(),
             detail_text=f"{current_level.name.title()} access is below {required_level.name.title()}.",
             detail_label="Required Access",
-            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+            actions=(StatusPageLink(label="Home", url=self.index_path()),),
         )

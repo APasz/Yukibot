@@ -639,14 +639,12 @@ def test_portal_streams_pairs_and_preserves_scopes_and_errors(tmp_path: Path) ->
                     assert (await client.get(_PORTAL)).status_code == 503
                     index.write_bytes(saved)
                     assert (await client.get(_PORTAL)).is_success
-                    source = tmp_path / "工場 #2 (100%).sbp"
-                    source.write_bytes(module)
-                    legacy = await backend._remote_blueprint_upload_async(
-                        link, "example", "Shared", ((source.name, source),), USER,
-                    )
-                    assert legacy.blueprint.label == source.name
-                    assert (game.blueprints.shared / source.name).read_bytes() == module
-                    assert (await client.post(f"{_PORTAL}/delete", json={"id": legacy.blueprint.id})).is_success
+                    filename = "工場 #2 (100%).sbp"
+                    result = await client.post(f"{_PORTAL}/upload", files={"upload": (filename, module)})
+                    uploaded = NodeBlueprintMutationResult.model_validate(result.raise_for_status().json()).blueprint
+                    assert uploaded.label == filename
+                    assert (game.blueprints.shared / filename).read_bytes() == module
+                    assert (await client.post(f"{_PORTAL}/delete", json={"id": uploaded.id})).is_success
                     assert all(call.kwargs["level"] == Power_Level.user for call in access.await_args_list)
                     access.side_effect = HTTPException(403)
                     assert (await client.get(_PORTAL)).status_code == 403

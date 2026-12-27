@@ -13,8 +13,9 @@ from .chat_service import NodeChatService
 from .route_contracts import NodeAuthenticatedRouteService
 from node_auth import NodeApiScope
 
+
 def register_chat_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
@@ -25,7 +26,7 @@ def register_chat_routes(
 ) -> None:
     """Register chat snapshots, publishing, and streaming endpoints."""
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/chat")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/chat")
     async def _chat_snapshot(
         app_name: str,
         request: Request,
@@ -37,7 +38,7 @@ def register_chat_routes(
         app = resolve_app(app_name)
         return chat.build_room_snapshot(app, limit=limit).to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/chat")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/chat")
     async def _publish_chat(
         app_name: str,
         payload: dict[str, object],
@@ -62,7 +63,7 @@ def register_chat_routes(
             )
         ).to_mapping()
 
-    @nicegui_app.websocket(f"{api_prefix}/apps/{{app_name}}/chat/stream")
+    @api.websocket(f"{api_prefix}/apps/{{app_name}}/chat/stream")
     async def _chat_stream(
         websocket: WebSocket,
         app_name: str,

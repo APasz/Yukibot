@@ -14,6 +14,7 @@ from _security import Power_Level
 from apps._config import ClientPackRelease
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
+from node_api.request_auth import CANONICAL_APP_HEADER, UNKNOWN_APP_ID
 from node_auth import NodeApiScope
 from web_dash.node_access import HttpNodeAppAccess, node_app_entries
 from web_dash.node_transport import NodeHttpError
@@ -145,7 +146,7 @@ def test_http_entry_falls_back_only_for_older_nodes(
     reader = AsyncMock(side_effect=[missing_endpoint, {"apps": [legacy_entry]}])
     with patch.object(service, "_remote_json_async", reader):
         access = HttpNodeAppAccess(
-            reader=service, node=node, app_name="MINECRAFT_ALPHA", user=user
+            reader=service, node=node, app_name="minecraft_alpha", user=user
         )
         entry = asyncio.run(access.entry())
     assert entry.name == "minecraft_alpha"
@@ -173,6 +174,23 @@ def test_http_entry_falls_back_only_for_older_nodes(
             ).entry()
         )
     assert reader.await_count == 1
+
+
+def test_http_entry_rejects_aliases_even_on_older_nodes(
+    node: ModWebNodeLink, user: ModWebUser, legacy_entry: dict[str, object],
+) -> None:
+    service = ModWebService()
+    alias = HttpNodeAppAccess(reader=service, node=node, app_name="MINECRAFT_ALPHA", user=user)
+    missing = NodeHttpError(url="node", status_code=404, detail="Missing route")
+    rejected = NodeHttpError(url="node", status_code=404, detail=UNKNOWN_APP_ID)
+    for replies in ([legacy_entry], [missing, {"apps": [legacy_entry]}], [rejected]):
+        with (
+            patch.object(service, "_remote_json_async", side_effect=replies) as read,
+            pytest.raises(NodeHttpError) as error,
+        ):
+            asyncio.run(alias.entry())
+        assert error.value.status_code == 404 and error.value.detail == UNKNOWN_APP_ID
+        assert read.await_count == len(replies)
 
 
 def test_http_entry_quotes_names_and_keeps_transport_metadata(
@@ -231,6 +249,7 @@ def test_transport_reuses_and_closes_separate_http_and_websocket_pools() -> None
             assert http is await service._remote_http_client()
             assert websocket is await service._remote_websocket_client()
             assert http is not websocket
+            assert CANONICAL_APP_HEADER in http.headers and CANONICAL_APP_HEADER in websocket.headers
         finally:
             await service._close_remote_http_client()
         assert http.closed and websocket.closed
@@ -245,7 +264,7 @@ def test_transport_does_not_retry_mutations_or_block_them_on_read_circuits(
 ) -> None:
     async def exercise() -> None:
         service = ModWebService()
-        service._record_remote_node_failure(node)
+        service._node_transport.record_failure(node)
         failed = AsyncMock(__aenter__=AsyncMock(side_effect=aiohttp.SocketTimeoutError("timeout")))
         request = Mock(return_value=failed)
         get = Mock()

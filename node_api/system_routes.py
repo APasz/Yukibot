@@ -17,7 +17,7 @@ from .system_service import NodeSystemMonitoringService
 
 
 def register_system_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     monitoring: NodeSystemMonitoringService,
@@ -29,19 +29,19 @@ def register_system_routes(
 ) -> None:
     """Register the core node-system endpoints against a service implementation."""
 
-    @nicegui_app.get(f"{api_prefix}/system")
+    @api.get(f"{api_prefix}/system")
     async def _system_summary(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API system summary request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APPS_READ,))
         return (await run_blocking(monitoring.build_summary)).to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/system/history")
+    @api.get(f"{api_prefix}/system/history")
     async def _system_history(request: Request, access_token: str | None = None) -> NodeSystemHistory:
         traffic_log.info("Node API system history request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APPS_READ,))
         return monitoring.build_history()
 
-    @nicegui_app.post(f"{api_prefix}/system/thresholds")
+    @api.post(f"{api_prefix}/system/thresholds")
     async def _thresholds(payload: NodeThresholds, request: Request, access_token: str | None = None) -> NodeThresholds:
         context = auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_MANAGE,))
         return await management.mutate_thresholds(
@@ -49,13 +49,13 @@ def register_system_routes(
             actor_user_id=auth.require_actor(context).require_actor_user_id(),
         )
 
-    @nicegui_app.get(f"{api_prefix}/system/logs")
+    @api.get(f"{api_prefix}/system/logs")
     async def _system_logs(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API system log catalog request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_OPERATE,))
         return (await run_blocking(monitoring.build_log_catalog)).to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/system/logs/{{log_path:path}}")
+    @api.get(f"{api_prefix}/system/logs/{{log_path:path}}")
     async def _system_log_tail(
         log_path: str,
         request: Request,
@@ -69,25 +69,25 @@ def register_system_routes(
         tail = await run_blocking(monitoring.build_log_tail, log_path=log_path, max_lines=max_lines)
         return tail.to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/system/capabilities")
+    @api.get(f"{api_prefix}/system/capabilities")
     async def _system_capabilities(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API system capabilities request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_OPERATE,))
         return management.system_capabilities().to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/system/restart-state")
+    @api.get(f"{api_prefix}/system/restart-state")
     async def _restart_state(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API restart state request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_OPERATE,))
         return management.read_restart_state().to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/system/restart-schedules")
+    @api.get(f"{api_prefix}/system/restart-schedules")
     async def _restart_schedules(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API restart schedule request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_OPERATE,))
         return management.read_restart_schedules().to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/system/restart-schedules")
+    @api.post(f"{api_prefix}/system/restart-schedules")
     async def _update_restart_schedule(
         payload: dict[str, object],
         request: Request,
@@ -120,7 +120,7 @@ def register_system_routes(
         )
         return result.to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/system/restart-schedules/{{target_name}}/skip")
+    @api.post(f"{api_prefix}/system/restart-schedules/{{target_name}}/skip")
     async def _skip_restart_schedule(
         target_name: str,
         request: Request,
@@ -141,7 +141,7 @@ def register_system_routes(
         target = _restart_target(target_name, http_exception=http_exception)
         return (await management.skip_restart_schedule(target=target, actor_user_id=actor_user_id)).to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/system/actions")
+    @api.post(f"{api_prefix}/system/actions")
     async def _system_action(
         payload: dict[str, object],
         request: Request,

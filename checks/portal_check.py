@@ -50,14 +50,19 @@ def portal() -> Iterator[Portal]:
     auth.close.assert_called_once_with()
 
 
-def test_server_apps_do_not_load_widget_code() -> None:
+def test_dashboard_helpers_load_independently_and_servers_do_not_import_widgets() -> None:
     subprocess.run(
         [sys.executable, "-c", """
 import sys
+import web_dash.json_helpers
+for name in ("web_dash.service", "node_api.service", "node_api.chat_service", "apps.minecraft.pack_export"):
+    assert name not in sys.modules, name
 import config
 config.public_ip = lambda: "127.0.0.1"
-from web_dash.service import ModWebService
+from web_dash import ModWebService, WebChatRelayPublisher
+from node_api.chat_service import WebChatRelayPublisher as Publisher
 from node_api.http import NodeApiHttpService
+assert WebChatRelayPublisher is Publisher
 ModWebService().create_app()
 NodeApiHttpService().create_app()
 for name in ("nicegui", "mod_web_theme", "mod_web_toasts", "web_dash.app_page", "web_dash.nicegui_protocols"):
@@ -175,8 +180,8 @@ def test_pack_proxy_preserves_selection_and_elevated_scopes(portal: Portal, purp
             scopes += (NodeApiScope.MODS_WRITE,)
         send.assert_not_awaited()
         assert client.get(path).content == b"archive"
-        send.assert_awaited_once()
-        upstream = send.await_args.kwargs
+        call, = send.await_args_list
+        upstream = call.kwargs
         assert upstream["node"] == _NODE and upstream["user"] == _USER
         assert upstream["path"] == "/apps/test%20app/mods/download"
         assert upstream["scopes"] == scopes

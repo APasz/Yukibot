@@ -9,15 +9,16 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
-from fastapi import FastAPI, Request
+import pytest
+from fastapi import FastAPI, Request, status
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 import config
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
-from apps._app import ChatRelaySupport
+from apps._app import AppVersionSource, ChatRelaySupport
 from apps._config import App_Config, AppVersion, Mod_Config
-from apps._config_models import ConfigCatalogue
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from apps.satisfactory import Satisfactory, Satisfactory_Config
 from apps.sevendays import Mod_7D2D, SevenDays
@@ -32,7 +33,9 @@ from node_api.app_state import (
     NodeAppTransitionState,
 )
 from node_api.console import NodeConsoleStdoutSnapshot
+from node_api.request_auth import CANONICAL_APP_HEADER, UNKNOWN_APP_ID
 from node_api.service import NodeApiService
+from node_api.system import NodeSystemSummary
 from node_auth import NodeApiScope
 from user_preferences import ModWebUserSettings, RecipeGridSettings
 from web_api.browser_contracts import BrowserIdentity
@@ -53,18 +56,18 @@ from web_dash.service import ModWebService
 from web_dash.types import (
     ModWebConsoleStdoutUpdate,
     ModWebNodeLink,
-    ModWebOverviewPageModel,
     RemoteNodeCircuitOpenError,
 )
 from web_dash.workspace import _TAB_RULES, workspace_tabs
 
 USER = ModWebUser(42, "Tester", None, None)
 NODE = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
-BASE = "/api/workspace/erin/example"
+APP_NAME = "example"
+BASE = f"/api/workspace/{NODE.node_name}/{APP_NAME}"
 
 
-def model() -> ModWebOverviewPageModel:
-    stats = NodeAppRuntimeSummary(
+def runtime_summary() -> NodeAppRuntimeSummary:
+    return NodeAppRuntimeSummary(
         running=False,
         enabled=True,
         version="1.0",
@@ -74,20 +77,6 @@ def model() -> ModWebOverviewPageModel:
         storage_percent=None,
         storage_free_bytes=None,
         storage_total_bytes=None,
-    )
-    return ModWebOverviewPageModel(
-        node_name="erin",
-        app_name="example",
-        app_friendly="Example",
-        app_color_hex=None,
-        supports_configs=False,
-        config_read_level=Power_Level.user,
-        config_write_level=Power_Level.sudo,
-        configs=ConfigCatalogue(app_name="example", app_friendly="Example", node="erin", configs=()),
-        saves=None,
-        app_stats=stats,
-        app_start_blocked=False,
-        settings=None,
     )
 
 
@@ -103,87 +92,95 @@ def _workspace_acl(service: ModWebService) -> Access_Control:
 def test_controls_respect_permissions_and_runtime_state() -> None:
     service = ModWebService()
     acl = _workspace_acl(service)
-    stopped = model()
-    state = service._workspace_runtime(model=stopped, user=USER)
+    stopped = runtime_summary()
+    state = service._workspace_runtime(stats=stopped, user=USER)
     assert state.start_stop is None and state.kill is None
     acl._roles[USER.discord_id] = Power_Level.user
-    state = service._workspace_runtime(model=stopped, user=USER)
+    state = service._workspace_runtime(stats=stopped, user=USER)
     assert state.start_stop is not None and state.start_stop.label == "Start"
     assert not state.start_stop.disabled and state.kill is None
-    blocked = service._workspace_runtime(model=replace(stopped, app_start_blocked=True), user=USER)
+    blocked = service._workspace_runtime(stats=stopped, start_blocked=True, user=USER)
     assert blocked.start_stop is not None and blocked.start_stop.label == "Blocked"
     assert blocked.start_stop.disabled
-    assert stopped.app_stats is not None
-    running = replace(stopped, app_stats=replace(stopped.app_stats, running=True))
-    starting = replace(
-        stopped,
-        app_stats=replace(stopped.app_stats, transition_state=NodeAppTransitionState.STARTING),
-    )
-    with patch.object(service, "_user_has_level", return_value=True):
-        state = service._workspace_runtime(model=running, user=USER)
-        assert (
-            state.start_stop is not None
-            and state.start_stop.label == "Stop"
-            and not state.start_stop.disabled
-        )
-        assert state.kill is not None and not state.kill.disabled
-        state = service._workspace_runtime(model=starting, user=USER)
-        assert state.start_stop is not None and state.start_stop.disabled
+    acl._roles[USER.discord_id] = Power_Level.sudo
+    unknown = service._workspace_runtime(stats=None, user=USER)
+    assert unknown.start_stop is not None and unknown.start_stop.disabled
+    assert unknown.kill is not None and unknown.kill.disabled
+    state = service._workspace_runtime(stats=replace(stopped, enabled=False), user=USER)
+    assert state.status == "Disabled"
+    assert state.start_stop is not None and state.start_stop.disabled
+    assert state.kill is not None and state.kill.disabled
+    running = replace(stopped, running=True)
+    state = service._workspace_runtime(stats=running, user=USER)
+    assert state.start_stop is not None and state.start_stop.label == "Stop" and not state.start_stop.disabled
+    assert state.kill is not None and not state.kill.disabled
+    for stats, transition, label in (
+        (stopped, NodeAppTransitionState.STARTING, "Starting"),
+        (running, NodeAppTransitionState.STOPPING, "Stopping"),
+    ):
+        state = service._workspace_runtime(stats=replace(stats, transition_state=transition), user=USER)
+        assert state.start_stop is not None and state.start_stop.label == state.status == label
+        assert state.start_stop.disabled and state.start_stop.action is None
         assert state.kill is not None and not state.kill.disabled
 
 
 def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     service = ModWebService()
-    stopped = model()
-    assert stopped.app_stats is not None
-    providers = (
-        NodeAppActivityProviderEntry("time", "Game time", True, "!D42/H21", "Warning"),
-        NodeAppActivityProviderEntry("day", "Day", True, "D42"),
-        NodeAppActivityProviderEntry("players", "Connected", True, "0"),
-    )
+    stopped = runtime_summary()
     running = replace(
         stopped,
-        app_stats=replace(stopped.app_stats, running=True, activity_providers=providers),
+        running=True,
+        version_source=AppVersionSource.INSTALLED_FILES,
         activity_providers=(
-            providers[0],
-            replace(providers[1], enabled=False),
-            providers[2],
+            NodeAppActivityProviderEntry("time", "Game time", True, "!D42/H21", "Warning"),
+            NodeAppActivityProviderEntry("day", "Day", False, "D42"),
+            NodeAppActivityProviderEntry("players", "Connected", True, "0"),
+            NodeAppActivityProviderEntry("stage", "Stage", True, "T2: Logistics"),
+            NodeAppActivityProviderEntry("map_age", "Map age", True, "3 days"),
         ),
     )
     with patch.object(service, "_user_has_level", return_value=False):
-        missing = service._workspace_runtime(model=replace(stopped, app_stats=None), user=USER)
-        idle = service._workspace_runtime(model=stopped, user=USER)
-        live = service._workspace_runtime(model=running, user=USER)
+        missing = service._workspace_runtime(stats=None, user=USER)
+        idle = service._workspace_runtime(stats=stopped, user=USER)
+        live = service._workspace_runtime(stats=running, user=USER)
     assert missing.running is None and missing.relay is None
     assert missing.player_count is None and not missing.activity
     assert idle.running is False and idle.player_count is None and not idle.activity
     assert live.running is True and live.player_count == 0
+    assert live.version_source == "Game version updated live"
     assert live.relay == WorkspaceRelay(label="Game ↔ Chat", inbound=True, outbound=True)
-    assert [item.id for item in live.activity] == ["players", "time"]
-    players, clock = live.activity
+    assert [item.id for item in live.activity] == ["players", "time", "stage", "map_age"]
+    players, clock, stage, age = live.activity
     assert players.value == "0 / 8"
     assert clock.value == WorkspaceClock(day=42, hour=21)
     assert clock.urgent and clock.detail == "Warning"
+    assert stage.value == "Tier 2: Logistics" and age.value == "3 days"
 
 
 @contextmanager
-def _workspace_stream(service: ModWebService, stats: NodeAppRuntimeSummary) -> Iterator[Request]:
+def _workspace_stream(
+    service: ModWebService, stats: NodeAppRuntimeSummary, system: NodeSystemSummary | None = None,
+) -> Iterator[Request]:
+    acl = _workspace_acl(service)
+    acl._roles[USER.discord_id] = Power_Level.user
     with (
         patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
         patch.object(service, "_remote_app_runtime_summary_async", return_value=stats),
-        patch.object(service, "_remote_node_system_summary_or_none_async", return_value=None),
+        patch.object(service, "_remote_node_system_summary_or_none_async", return_value=system),
         patch.object(service, "_require_http_user", return_value=USER),
-        patch.object(service, "_user_level", return_value=Power_Level.user),
     ):
         yield Request({"type": "http", "method": "GET", "headers": []})
 
 
+def _snapshot(event: str) -> WorkspaceSnapshot:
+    assert event.startswith("event: snapshot\ndata: ")
+    return WorkspaceSnapshot.model_validate_json(event.split("data: ", 1)[1])
+
+
 def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
     service = ModWebService()
-    app = model()
-    assert app.app_stats is not None
     clock = NodeAppActivityProviderEntry("time", "Game time", False)
-    initial = replace(app.app_stats, running=True, activity_providers=(clock,))
+    initial = replace(runtime_summary(), running=True, activity_providers=(clock,))
     updated = replace(initial, activity_providers=(replace(clock, enabled=True, current_value="!D42/H21"),))
 
     async def exercise() -> None:
@@ -191,24 +188,56 @@ def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
             _workspace_stream(service, initial) as request,
             patch.object(service, "_create_remote_app_state_subscription") as subscribe,
         ):
-            async with aclosing(service.workspace_events(request, USER, NODE, app.app_name)) as events:
-                first = WorkspaceSnapshot.model_validate_json((await anext(events)).split("data: ", 1)[1])
+            async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
+                first = _snapshot(await anext(events))
                 assert all(item.id != "time" for item in first.runtime.activity)
                 subscribe.call_args.kwargs["on_update"](
-                    NodeAppStateStreamEvent.runtime(app_name=app.app_name, app_stats=updated)
+                    NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=updated)
                 )
-                second = WorkspaceSnapshot.model_validate_json((await anext(events)).split("data: ", 1)[1])
+                second = _snapshot(await anext(events))
                 time, = (item for item in second.runtime.activity if item.id == "time")
                 assert time.urgent and time.value == WorkspaceClock(day=42, hour=21)
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=3))
 
 
-def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_completion() -> None:
+@pytest.mark.parametrize("available", [True, False])
+def test_workspace_start_block_prefers_fresh_data_and_tracks_only_this_app(available: bool) -> None:
     service = ModWebService()
-    app = model()
-    stats = app.app_stats
-    assert stats is not None
+    blocked = NodeSystemSummary.from_mapping({"start_blocked_app_ids": [APP_NAME]})
+    other = replace(blocked, start_blocked_app_ids=("other",))
+
+    async def exercise() -> None:
+        with (
+            _workspace_stream(service, runtime_summary(), other if available else None) as request,
+            patch.object(service, "_create_remote_app_state_subscription") as subscribe,
+        ):
+            def register(*, on_replay: Callable[[NodeAppStateStreamEvent], None], **_: object) -> Callable[[], None]:
+                on_replay(NodeAppStateStreamEvent.system(app_name=APP_NAME, system_summary=blocked))
+                return Mock()
+
+            subscribe.side_effect = register
+            async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
+                initial = _snapshot(await anext(events))
+                control = initial.runtime.start_stop
+                assert control is not None and control.disabled == (not available)
+                update = subscribe.call_args.kwargs["on_update"]
+                update(NodeAppStateStreamEvent.system(app_name=APP_NAME, system_summary=blocked if available else other))
+                changed = _snapshot(await anext(events))
+                control = changed.runtime.start_stop
+                assert control is not None and control.disabled == available
+                update(NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=replace(runtime_summary(), running=True)))
+                live = _snapshot(await anext(events))
+                control = live.runtime.start_stop
+                assert control is not None and control.action == "stop" and not control.disabled
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
+
+
+def test_workspace_replays_progress_without_overriding_a_fresh_runtime_read() -> None:
+    service = ModWebService()
+    stats = runtime_summary()
+    live = replace(stats, running=True, player_count=3)
     running = AppUpdateStatus(
         state=AppUpdateState.RUNNING, operation_kind=AppUpdateOperationKind.UPDATE,
         summary="Downloading", progress_percent=32.5, log_lines=("private output",),
@@ -219,32 +248,33 @@ def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_c
         finish = asyncio.Event()
 
         async def listen(*, on_update: Callable[[NodeAppStateStreamEvent], None], **_: object) -> None:
-            on_update(NodeAppStateStreamEvent.initial(app_name=app.app_name, app_stats=stats, update_progress=UpdateProgress.current(running)))
-            on_update(NodeAppStateStreamEvent.runtime(app_name=app.app_name, app_stats=stats))
+            on_update(NodeAppStateStreamEvent.initial(app_name=APP_NAME, app_stats=stats, update_progress=UpdateProgress.current(running)))
+            on_update(NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=stats))
             sent.set()
             await finish.wait()
             on_update(NodeAppStateStreamEvent.update(
-                app_name=app.app_name, update_progress=None
+                app_name=APP_NAME, update_progress=None
             ))
             await asyncio.Future[None]()
 
         with (
-            _workspace_stream(service, stats) as request,
+            _workspace_stream(service, live) as request,
             patch.object(service, "_remote_app_state_stream_listener", side_effect=listen) as listener,
         ):
             unsubscribe = service._create_remote_app_state_subscription(
-                node=NODE, user=USER, app_name=app.app_name, on_update=Mock()
+                node=NODE, user=USER, app_name=APP_NAME, on_update=Mock()
             )
             try:
                 await sent.wait()
-                async with aclosing(service.workspace_events(request, USER, NODE, app.app_name)) as events:
+                async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
                     initial = await anext(events)
                     assert "private output" not in initial
-                    snapshot = WorkspaceSnapshot.model_validate_json(initial.split("data: ", 1)[1])
+                    snapshot = _snapshot(initial)
                     assert snapshot.update and snapshot.update.percent == 32.5
+                    assert snapshot.runtime.running and snapshot.runtime.player_count == 3
                     finish.set()
                     completed = await anext(events)
-                    assert WorkspaceSnapshot.model_validate_json(completed.split("data: ", 1)[1]).update is None
+                    assert _snapshot(completed).update is None
                 listener.assert_awaited_once()
             finally:
                 unsubscribe()
@@ -297,6 +327,47 @@ def workspace_map_app(root: Path) -> SevenDays:
     )
     with patch.object(config, "DIR_LOG", root / "logs"):
         return SevenDays(Mock(), Mock(), cfg)
+
+
+def test_portal_requests_use_exact_ids_without_changing_direct_node_lookups(tmp_path: Path) -> None:
+    game = workspace_map_app(tmp_path)
+    manager = Mock(spec=App_Manager, apps={game.name: game})
+    manager.get.return_value = game
+    node = NodeApiService()
+    node.set_manager(manager)
+    api = FastAPI()
+    node.register_routes(api)
+    server = replace(config.MOD_WEB_SERVER, token_secret="test-secret")
+    with patch.object(config, "MOD_WEB_SERVER", server), TestClient(api) as client:
+        def access(name: str) -> dict[str, str]:
+            token = node.request_auth.issue_access_token(
+                subject=f"web:{USER.discord_id}", app_name=name,
+                scopes=(NodeApiScope.APPS_READ, NodeApiScope.MODS_READ, NodeApiScope.APP_CONTROL), ttl_seconds=60,
+            )
+            assert token is not None
+            return {"Authorization": f"Bearer {token}"}
+
+        exact = {CANONICAL_APP_HEADER: "1"}
+        path = f"/api/node/apps/{game.name}"
+        canonical = client.get(f"{path}?properties_only=true", headers=access(game.name) | exact)
+        assert canonical.raise_for_status().json()["name"] == game.name
+        for alias in ("Friendly", game.name.upper()):
+            path = f"/api/node/apps/{alias}"
+            direct = access(alias)
+            by_alias = client.get(f"{path}?properties_only=true", headers=direct)
+            assert by_alias.raise_for_status().json()["name"] == game.name
+            manager.get.reset_mock()
+            headers = direct | exact
+            read = client.get(path, headers=headers)
+            assert read.status_code == 404 and read.json()["detail"] == UNKNOWN_APP_ID
+            assert client.post(f"{path}/mutate", headers=headers, json={"action": "start"}).status_code == 404
+            with (
+                pytest.raises(WebSocketDisconnect) as closed,
+                client.websocket_connect(f"{path}/state/stream", headers=headers),
+            ):
+                pytest.fail("An alias must not open a workspace stream.")
+            assert closed.value.code == status.WS_1008_POLICY_VIOLATION and closed.value.reason == UNKNOWN_APP_ID
+            manager.get.assert_not_called()
 
 
 def test_home_and_workspace_share_tabs_from_real_node_responses(tmp_path: Path) -> None:

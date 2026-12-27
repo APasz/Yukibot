@@ -22,7 +22,7 @@ from node_auth import NodeApiScope
 
 
 def register_console_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
@@ -40,25 +40,25 @@ def register_console_routes(
         actor = auth.require_actor(context).require_actor_user_id()
         return actor, await operations.list_logs(resolve_app(app_name), actor)
 
-    @nicegui_app.get(log_path)
+    @api.get(log_path)
     async def list_logs(request: Request, app_name: str) -> LogListing:
         _, files = await logs(request, app_name)
         return LogListing(files=tuple(item.info for item in files))
 
-    @nicegui_app.get(log_path + "/{log_id}/preview")
+    @api.get(log_path + "/{log_id}/preview")
     async def preview(request: Request, app_name: str, log_id: LogId, expanded: bool = False) -> LogPreview:
         _, files = await logs(request, app_name)
         item = select_logs(files, [log_id])[0]
         return await run_blocking(preview_log, item, 500 if expanded else 100)
 
-    @nicegui_app.get(log_path + "/{log_id}/download")
+    @api.get(log_path + "/{log_id}/download")
     async def download(request: Request, app_name: str, log_id: LogId) -> StreamingResponse:
         actor, files = await logs(request, app_name)
         item = select_logs(files, [log_id])[0]
         audit_log("app.log_download", actor_user_id=actor, node_name=auth.node_name, app_name=app_name, log_id=log_id)
         return await run_blocking(download_log, item)
 
-    @nicegui_app.post(log_path + "/archive")
+    @api.post(log_path + "/archive")
     async def archive(request: Request, app_name: str, payload: LogArchive) -> StreamingResponse:
         actor, files = await logs(request, app_name)
         selected = select_logs(files, payload.ids)
@@ -67,7 +67,7 @@ def register_console_routes(
         )
         return download_archive(app_name, selected)
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/console-actions")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/console-actions")
     async def _list_console_actions(
         app_name: str,
         request: Request,
@@ -81,7 +81,7 @@ def register_console_routes(
         app = resolve_app(app_name)
         return operations.build_console_action_list(app=app, actor_user_id=actor_user_id).to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/console-actions/{{action_key}}")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/console-actions/{{action_key}}")
     async def _execute_console_action_route(
         app_name: str,
         action_key: str,
@@ -118,7 +118,7 @@ def register_console_routes(
         )
         return result.to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/console/stdout")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/console/stdout")
     async def _read_console_stdout_route(
         app_name: str,
         request: Request,
@@ -140,7 +140,7 @@ def register_console_routes(
         )
         return result.to_mapping()
 
-    @nicegui_app.websocket(f"{api_prefix}/apps/{{app_name}}/console/stdout/stream")
+    @api.websocket(f"{api_prefix}/apps/{{app_name}}/console/stdout/stream")
     async def _console_stdout_stream(
         websocket: WebSocket,
         app_name: str,

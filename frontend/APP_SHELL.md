@@ -4,6 +4,8 @@
 
 [Workspace](src/Workspace.svelte) loads as a standalone page in the shared Svelte shell. The [Portal routes](../web_api/workspace_routes.py) redirect legacy app addresses to the node-scoped URL and preserve the query string. The workspace loads the app’s settings and capabilities once per connection. Runtime changes, node availability and live app update progress arrive over a shared event stream. The Portal rechecks the session and access level before sending updates.
 
+Workspace links use the exact app ID, including letter case. Friendly names, process names and directory aliases return a 404 in Portal. Use Home to reopen the instance and update old bookmarks. Direct node API clients and Discord commands can still use aliases.
+
 Choose **App header** under **Settings → Appearance**. The preference applies to the whole account and does not require permission to edit an instance.
 
 | Mode           | At the top         | While scrolling                                                                                    |
@@ -588,7 +590,7 @@ Register [banner assets](../resources/artwork/apps) and optional focal positions
 
 All current banners are static. The selector already receives node availability, running state, player count and game clock. Unknown readings stay `null`, distinct from zero players.
 
-### Deferred until after the NiceGUI migration
+### Future artwork ideas
 
 - **7 Days concept.** Darken the sky at dusk, light windows as players join and turn the moon red when the game reports a blood moon. Keep a static option and text warnings.
 - **SVG channels.** Use named CSS variables with defaults in trusted inline SVG, e.g. `fill="var(--moon, #ffe9bc)"`. Svelte can adjust colours and opacity independently.

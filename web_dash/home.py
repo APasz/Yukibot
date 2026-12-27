@@ -1,21 +1,17 @@
-"""Shared node presentation and app runtime helpers."""
+"""Node avatar and role colour resolution."""
 
 from __future__ import annotations
 
+import hikari
+from hikari.impl.gateway_bot import GatewayBot
+from hikari.users import OwnUser
+
+import config
+from _discord import cached_member_role_color, color_int_to_hex
+from _security import Power_Level
+
 from .avatars import _user_avatar_data_uri
-from .runtime_imports import (
-    GatewayBot,
-    NodeAppRuntimeSummary,
-    OwnUser,
-    Power_Level,
-    cached_member_role_color,
-    color_int_to_hex,
-    config,
-    hikari,
-)
 from .service_base import ModWebServiceSupport
-from .types import _ModWebBadgeSpec
-from .utils import _format_player_capacity
 
 
 class ModWebHomeMixin(ModWebServiceSupport):
@@ -38,9 +34,6 @@ class ModWebHomeMixin(ModWebServiceSupport):
         if display_avatar_url is None:
             return None
         return str(display_avatar_url)
-
-    def _primary_guild_bot_role_color_hex(self) -> str | None:
-        return self._node_role_color_hex(node_name=config.MOD_WEB_SERVER.node_name)
 
     def _node_role_color_hex(self, *, node_name: str) -> str | None:
         bot: GatewayBot | None = self._mod_web_bot()
@@ -89,29 +82,3 @@ class ModWebHomeMixin(ModWebServiceSupport):
             if avatar_uri is not None:
                 return avatar_uri
         return self._bot_avatar_uri_fallback()
-
-    @staticmethod
-    def _player_count_snapshot_text(*, player_count: int | None, player_capacity: int | None) -> str | None:
-        if player_count is None or player_capacity is None:
-            return None
-        player_capacity_text: str | None = _format_player_capacity(player_capacity)
-        if player_capacity_text is None:
-            return None
-        return f"{player_count} / {player_capacity_text}"
-
-    @classmethod
-    def _chat_player_count_badge(cls, app_stats: NodeAppRuntimeSummary | None) -> _ModWebBadgeSpec | None:
-        if app_stats is None:
-            return None
-        player_snapshot_text: str | None = cls._player_count_snapshot_text(
-            player_count=app_stats.player_count,
-            player_capacity=app_stats.player_capacity,
-        )
-        if player_snapshot_text is None:
-            return None
-        if app_stats.player_count is None:
-            raise RuntimeError("Player count unexpectedly missing for chat player badge.")
-        return _ModWebBadgeSpec(
-            text=player_snapshot_text,
-            tone="purple" if app_stats.player_count > 0 else "grey",
-        )

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 from urllib.parse import quote, urlencode
 from weakref import WeakSet
 
@@ -126,9 +126,6 @@ from .storage_routes import register_storage_routes
 from .system_routes import register_system_routes
 from .upload import NodeApiRequestBodyLimitMiddleware
 
-if TYPE_CHECKING:
-    from _manager import App_Manager
-
 
 _NODE_API_PREFIX = "/api/node"
 _NODE_TOKEN_TTL_SECONDS = 15 * 60
@@ -228,6 +225,7 @@ class NodeApiService:
             node_name=lambda: self.node_name,
             http_exception=_http_exception,
             logger=log,
+            is_app_id=lambda name: name in self._require_manager().apps,
         )
         self._app_footprint_cache: dict[str, NodeAppFootprintSnapshot] = {}
         self._app_state_cache = app_state.NodeAppStateCache(

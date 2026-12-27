@@ -1,4 +1,4 @@
-"""Permission-aware name editor access shared by the Portal and transitional editor."""
+"""Permission-aware access to the Names workspace."""
 
 from urllib.parse import quote
 
@@ -11,31 +11,14 @@ from node_api.app_state import NodeAppEntry
 from node_api.mod import required_mod_download_level
 from node_auth import NodeApiScope
 from web_api.workspace_shell import WorkspaceNames
+
 from .app_properties import node_request
 from .constants import _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
 from .node_access import HttpNodeAppAccess
-from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 from .workspace import ModWebWorkspaceMixin, can_download_names
 
 _UNSUPPORTED = "No enabled naming mods provide name groups."
-
-
-async def write_name_group(
-    backend: ModWebServiceSupport, node: ModWebNodeLink, app_name: str, user: ModWebUser,
-    group_id: str, update: NodeNameGroupUpdate, *, required_level: Power_Level,
-) -> NameGroup:
-    backend._require_user_level(user=user, required_level=required_level)
-    with node_request():
-        payload = await backend._remote_json_async(
-            node=node, app_name=app_name, user=user, scopes=(NodeApiScope.CONFIGS_WRITE,), method="PUT",
-            path=f"/apps/{quote(app_name, safe='')}{NAMES_ROUTE}/{quote(group_id, safe='')}",
-            json_payload=update.model_dump(mode="json"), passthrough_errors=True,
-        )
-        saved = NameGroup.model_validate(payload)
-        if saved.group_id != group_id:
-            raise ValueError("The node returned a different name group.")
-        return saved
 
 
 class ModWebNamesMixin(ModWebWorkspaceMixin):
@@ -67,9 +50,17 @@ class ModWebNamesMixin(ModWebWorkspaceMixin):
         self, request: Request, node_name: str, app_name: str, group_id: str, update: NodeNameGroupUpdate,
     ) -> NameGroup:
         user, node, entry = await self._names_access(request, node_name, app_name)
-        return await write_name_group(
-            self, node, entry.name, user, group_id, update, required_level=entry.config_write_level,
-        )
+        self._require_user_level(user=user, required_level=entry.config_write_level)
+        with node_request():
+            payload = await self._remote_json_async(
+                node=node, app_name=entry.name, user=user, scopes=(NodeApiScope.CONFIGS_WRITE,), method="PUT",
+                path=f"/apps/{quote(entry.name, safe='')}{NAMES_ROUTE}/{quote(group_id, safe='')}",
+                json_payload=update.model_dump(mode="json"), passthrough_errors=True,
+            )
+            saved = NameGroup.model_validate(payload)
+            if saved.group_id != group_id:
+                raise ValueError("The node returned a different name group.")
+            return saved
 
     async def download_names(self, request: Request, node_name: str, app_name: str) -> Response:
         user, node = await self.workspace_access(request, node_name, level=required_mod_download_level(None))

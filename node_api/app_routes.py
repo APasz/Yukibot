@@ -34,7 +34,7 @@ _INVALID_APP_MUTATION_REQUEST = "App mutation request is invalid."
 
 
 def register_app_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
@@ -48,7 +48,7 @@ def register_app_routes(
     traffic_log: logging.Logger,
 ) -> None:
     """Register app catalogue extensions, runtime, and app-control endpoints."""
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/process")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/process")
     async def _process_summary(
         app_name: str, request: Request, response: Response, access_token: str | None = None
     ) -> NodeAppProcessSummary:
@@ -58,14 +58,14 @@ def register_app_routes(
         response.headers["Cache-Control"] = "no-store"
         return await run_blocking(build_process_summary, resolve_app(app_name))
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/mods")
     async def _list_mods(app_name: str, request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API mods list request: node=%s app=%s", auth.node_name, app_name)
         auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
         app = resolve_app(app_name)
         return (await mod_service.build_mod_list(app)).to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/runtime")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/runtime")
     async def _runtime_summary(
         app_name: str,
         request: Request,
@@ -80,7 +80,7 @@ def register_app_routes(
         app = resolve_app(app_name)
         return (await build_cached_runtime_summary(app)).to_mapping()
 
-    @nicegui_app.websocket(f"{api_prefix}/apps/{{app_name}}/state/stream")
+    @api.websocket(f"{api_prefix}/apps/{{app_name}}/state/stream")
     async def _app_state_stream(
         websocket: WebSocket,
         app_name: str,
@@ -103,7 +103,7 @@ def register_app_routes(
             raise auth.websocket_exception_from_http(xcp) from xcp
         await realtime.serve_app_state_stream(websocket, app)
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/update/catalogue")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/update/catalogue")
     async def _update_catalogue(
         app_name: str, request: Request, response: Response, refresh: ReleaseRefresh = "auto",
     ) -> UpdateCatalogue:
@@ -112,7 +112,7 @@ def register_app_routes(
         response.headers.update(NO_STORE_HEADERS)
         return await mutations.update_catalogue(resolve_app(app_name), actor, refresh=refresh)
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mutate")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/mutate")
     async def _mutate_app(
         app_name: str,
         request: Request,

@@ -84,11 +84,6 @@ _USER_PLATE_ACTION_SPEC_BY_ACTION: dict[ModWebUserPlateAction, UserPlateActionSp
 }
 
 
-def user_plate_action_options() -> dict[str, str]:
-    """Return the ordered choices for the user-plate multiselect."""
-    return {spec.action.value: spec.label for spec in _USER_PLATE_ACTION_SPECS}
-
-
 def user_plate_action_icons_by_label() -> dict[str, BrowserUtilityIcon]:
     """Return the icon for each user-plate option label."""
     return {spec.label: spec.icon for spec in _USER_PLATE_ACTION_SPECS}
@@ -102,7 +97,7 @@ def user_plate_action_spec(action: ModWebUserPlateAction) -> UserPlateActionSpec
 def available_user_plate_actions(
     *, has_level: Callable[[Power_Level], bool], include_mirrors: bool
 ) -> tuple[UserPlateActionSpec, ...]:
-    """Share utility visibility between the NiceGUI and standalone headers."""
+    """Return the utilities available to the current viewer."""
     return tuple(
         spec
         for spec in _USER_PLATE_ACTION_SPECS

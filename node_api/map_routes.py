@@ -50,7 +50,7 @@ async def _execute[**P, T](fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
 
 
 def register_map_routes(
-    nicegui_app: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
+    api: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
     map_annotation_creator_name: Callable[[App, int, ModWebUser | None], str | None],
     maps: NodeMapService, api_prefix: str,
 ) -> None:
@@ -131,5 +131,5 @@ def register_map_routes(
             maps.change_annotation, app, world_name, context.require_actor_user_id(), payload, annotation_id=annotation_id,
         )
 
-    nicegui_app.include_router(router)
-    nicegui_app.include_router(tiles)
+    api.include_router(router)
+    api.include_router(tiles)

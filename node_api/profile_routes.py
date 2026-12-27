@@ -13,7 +13,7 @@ from .route_contracts import NodeAuthenticatedRouteService
 
 
 def register_profile_routes(
-    nicegui_app: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
+    api: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
     operations: NodeAppOperationsService, api_prefix: str,
 ) -> None:
     def actor(request: Request, token: str | None, app_name: str) -> int:
@@ -22,13 +22,13 @@ def register_profile_routes(
         )
         return auth.require_actor(context).require_actor_user_id()
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/sevendays/profiles")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/sevendays/profiles")
     async def inventory(app_name: str, request: Request, access_token: str | None = None) -> dict[str, object]:
         actor_user_id = actor(request, access_token, app_name)
         result = await operations.player_profiles(app=resolve_app(app_name), actor_user_id=actor_user_id)
         return result.model_dump(mode="json")
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/sevendays/profiles/preview")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/sevendays/profiles/preview")
     async def preview(
         app_name: str, payload: ProfileMigrationRequest, request: Request, access_token: str | None = None,
     ) -> dict[str, object]:
@@ -38,7 +38,7 @@ def register_profile_routes(
         )
         return result.model_dump(mode="json")
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/sevendays/profiles/migrate")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/sevendays/profiles/migrate")
     async def migrate(
         app_name: str, payload: ProfileMigrationExecution, request: Request, access_token: str | None = None,
     ) -> dict[str, object]:

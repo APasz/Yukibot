@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import threading
+import time
+from asyncio.events import AbstractEventLoop
+from collections.abc import AsyncIterator, Mapping
 from contextlib import nullcontext
 from math import isfinite
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
+from urllib.parse import urlencode
 
+import aiohttp
+from fastapi import Request
 from pydantic import ValidationError
+from starlette.responses import Response as StarletteResponse
 
+import config
 from apps._setting_metadata import SETTING_ISSUES, SettingIssue
-from http_sessions import ThreadLocalHttpSessions
+from mod_web_auth import ModWebUser
+from node_api.request_auth import CANONICAL_APP_HEADER
+from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 
 from .backend import ModWebDashboardBackend
 from .constants import (
@@ -23,26 +36,6 @@ from .constants import (
 )
 from .download_progress import DownloadStreamingResponse, retry_path
 from .json_helpers import _json_object, _json_request_object
-from .runtime_imports import (
-    AbstractEventLoop,
-    AsyncIterator,
-    Mapping,
-    ModWebUser,
-    NodeAccessGrant,
-    NodeApiScope,
-    Request,
-    StarletteResponse,
-    aiohttp,
-    asyncio,
-    cast,
-    config,
-    issue_node_token,
-    json,
-    requests,
-    threading,
-    time,
-    urlencode,
-)
 from .types import ModWebNodeLink, RemoteNodeCircuitOpenError, RemoteNodeCircuitState
 from .utils import _http_exception
 
@@ -131,12 +124,8 @@ class NodeHttpTransport:
         self._remote_http_session: aiohttp.ClientSession | None = None
         self._remote_websocket_session: aiohttp.ClientSession | None = None
         self._remote_http_session_loop: AbstractEventLoop | None = None
-        self._remote_sync_http_sessions = ThreadLocalHttpSessions()
         self._remote_node_circuit_lock = threading.Lock()
         self._remote_node_circuits: dict[str, RemoteNodeCircuitState] = {}
-
-    def sync_client(self) -> requests.Session:
-        return self._remote_sync_http_sessions.session()
 
     async def http_client(self, *, websocket: bool = False) -> aiohttp.ClientSession:
         current_loop = asyncio.get_running_loop()
@@ -150,6 +139,7 @@ class NodeHttpTransport:
         )
         if session is None or session.closed:
             session = aiohttp.ClientSession(
+                headers={CANONICAL_APP_HEADER: "1"},
                 timeout=self.client_timeout(
                     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS, streaming=websocket
                 ),
@@ -180,14 +170,11 @@ class NodeHttpTransport:
         self._remote_websocket_session = None
         self._remote_http_session_loop = None
         try:
-            self._remote_sync_http_sessions.close()
+            if http_session is not None and not http_session.closed:
+                await http_session.close()
         finally:
-            try:
-                if http_session is not None and not http_session.closed:
-                    await http_session.close()
-            finally:
-                if websocket_session is not None and not websocket_session.closed:
-                    await websocket_session.close()
+            if websocket_session is not None and not websocket_session.closed:
+                await websocket_session.close()
 
     async def request_json(
         self,
@@ -312,51 +299,6 @@ class NodeHttpTransport:
                 retry_after_seconds=time.monotonic()
                 + _REMOTE_NODE_CIRCUIT_BREAK_SECONDS,
             )
-
-    async def request_bytes(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str | None,
-        path: str,
-        scopes: tuple[NodeApiScope, ...],
-        user: ModWebUser,
-        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    ) -> tuple[bytes, str | None, tuple[tuple[str, str], ...]]:
-        token: str = self._context._remote_token(
-            node=node, app_name=app_name, scopes=scopes, user=user
-        )
-        node_api_base_url = self._context._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/{path.lstrip('/')}"
-        try:
-            session = await self._context._remote_http_client()
-            async with session.get(
-                url,
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=self.client_timeout(timeout),
-            ) as response:
-                if response.status >= 400:
-                    raise RuntimeError(
-                        f"Remote node rejected the request: url={url} status={response.status} "
-                        f"detail={await self.response_detail(response)}"
-                    )
-                content = await response.read()
-                media_type = response.headers.get("Content-Type")
-                forwarded_headers = tuple(
-                    (header_name, header_value)
-                    for header_name in (
-                        "Cache-Control",
-                        "ETag",
-                        "Last-Modified",
-                        "Expires",
-                    )
-                    if (header_value := response.headers.get(header_name))
-                )
-                return content, media_type, forwarded_headers
-        except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-            raise RuntimeError(
-                f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}"
-            ) from xcp
 
     async def stream_response(
         self,
@@ -529,11 +471,6 @@ class NodeHttpTransport:
             sock_read=read_timeout,
         )
 
-    @staticmethod
-    async def response_detail(response: aiohttp.ClientResponse) -> str:
-        message, _ = await NodeHttpError.response_error(response)
-        return message
-
     def user_token(
         self,
         *,
@@ -579,15 +516,3 @@ class NodeHttpTransport:
                 expires_at=int(time.time()) + _REMOTE_NODE_TOKEN_TTL_SECONDS,
             ),
         )
-
-    @staticmethod
-    def sync_response_detail(response: requests.Response) -> str:
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError:
-            return response.text or response.reason
-        if isinstance(payload, Mapping):
-            detail: object | None = cast(Mapping[object, object], payload).get("detail")
-            if isinstance(detail, str) and detail:
-                return detail
-        return response.text or response.reason

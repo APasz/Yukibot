@@ -101,19 +101,12 @@ from web_api.workspace_shell import (
     WorkspaceTab,
 )
 
-from .app_control_contracts import (
-    RuntimeModel,
-    RuntimeState,
-    kill_disabled,
-    start_stop_control,
-)
 from .app_properties import node_request, title_font_style
 from .constants import (
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
     CONSOLE_MAX_LINES,
 )
-from .home import ModWebHomeMixin
 from .links import mod_web_node_app_path, mod_web_node_chat_path
 from .node_access import HttpNodeAppAccess
 from .node_transport import NodeHttpError
@@ -122,9 +115,11 @@ from .service_base import ModWebServiceSupport
 from .types import ModWebConsoleStdoutUpdate, ModWebNodeLink
 from .utils import _app_display_name, _resolve_app_scope
 from .workspace_activity import (
+    kill_disabled,
+    player_count_text,
     runtime_status,
+    start_stop_control,
     version_tooltip,
-    visible_activity_providers,
     workspace_activity,
 )
 
@@ -430,39 +425,28 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     def _workspace_runtime(
         self,
         *,
-        model: RuntimeModel,
+        stats: NodeAppRuntimeSummary | None,
         user: ModWebUser,
+        start_blocked: bool = False,
     ) -> WorkspaceRuntime:
-        stats = model.app_stats
         status, tone = runtime_status(stats)
         activity: list[WorkspaceActivity] = []
-        if stats is not None and stats.running and stats.player_count is not None:
-            activity.append(
-                WorkspaceActivity(
-                    id="players",
-                    label="Players",
-                    value=ModWebHomeMixin._player_count_snapshot_text(
-                        player_count=stats.player_count, player_capacity=stats.player_capacity,
-                    ) or str(stats.player_count),
-                )
-            )
-        for provider in visible_activity_providers(
-            app_stats=stats,
-            activity_providers=model.activity_providers,
-        ):
-            if (
-                stats
-                and stats.player_count is not None
-                and provider.provider_id.casefold() in {"player", "players"}
-            ):
-                continue
-            activity.append(workspace_activity(provider))
+        if stats is not None and stats.running:
+            players = player_count_text(stats)
+            if players is not None:
+                activity.append(WorkspaceActivity(id="players", label="Players", value=players))
+            for provider in stats.activity_providers:
+                if not provider.enabled or provider.current_value is None:
+                    continue
+                if stats.player_count is not None and provider.provider_id.casefold() in {"player", "players"}:
+                    continue
+                activity.append(workspace_activity(provider))
         start_stop = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
-            start_stop = start_stop_control(model)
+            start_stop = start_stop_control(stats, start_blocked=start_blocked)
         kill = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
-            kill = WorkspaceControl(action="kill", label="Kill", disabled=kill_disabled(model), tone="danger")
+            kill = WorkspaceControl(action="kill", label="Kill", disabled=kill_disabled(stats), tone="danger")
         return WorkspaceRuntime(
             enabled=stats.enabled if stats else None,
             status=status,
@@ -533,13 +517,24 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         level = max(Power_Level.visitor, self._user_level(user))
         changed = asyncio.Event()
         stats: NodeAppRuntimeSummary | None = None
-        system: NodeSystemSummary | None = None
+        start_blocked: bool | None = None
+        cached_blocked = False
         offline = False
         progress: UpdateProgress | None = None
         previous: WorkspaceSnapshot | None = None
 
+        def blocks_start(summary: NodeSystemSummary) -> bool:
+            return app_name in summary.start_blocked_app_ids
+
+        def replay(event: NodeAppStateStreamEvent) -> None:
+            # The initial HTTP reads supersede cached state but do not include update progress.
+            nonlocal progress, cached_blocked
+            progress = event.update_progress
+            if event.system_summary is not None:
+                cached_blocked = blocks_start(event.system_summary)
+
         def app_changed(event: NodeAppStateStreamEvent) -> None:
-            nonlocal stats, system, progress
+            nonlocal stats, start_blocked, progress
             if event.is_initial or event.update_changed:
                 current = event.update_progress
                 if current != progress:
@@ -548,12 +543,11 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             if event.app_stats is not None and event.app_stats != stats:
                 stats = event.app_stats
                 changed.set()
-            if event.system_summary is not None and (
-                system is None
-                or event.system_summary.start_blocked_app_ids != system.start_blocked_app_ids
-            ):
-                system = event.system_summary
-                changed.set()
+            if event.system_summary is not None:
+                blocked = blocks_start(event.system_summary)
+                if blocked != start_blocked:
+                    start_blocked = blocked
+                    changed.set()
 
         def node_changed(snapshot: RemoteNodeMonitorSnapshot) -> None:
             nonlocal offline
@@ -564,15 +558,10 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
 
         def render() -> WorkspaceSnapshot | None:
             nonlocal previous
-            if stats is None:
+            if stats is None or start_blocked is None:
                 return None
-            blocked = self._app_start_blocked_remote(
-                app_name=app_name,
-                app_stats=stats,
-                start_blocked_app_ids=system.start_blocked_app_ids if system else (),
-            )
             value = WorkspaceSnapshot(
-                runtime=self._workspace_runtime(model=RuntimeState(stats, blocked), user=user),
+                runtime=self._workspace_runtime(stats=stats, start_blocked=start_blocked, user=user),
                 node_down=offline,
                 update=progress,
             )
@@ -588,6 +577,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     app_name=app_name,
                     user=user,
                     on_update=_on_loop(app_changed),
+                    on_replay=replay,
                 )
             )
             subscriptions.callback(
@@ -604,7 +594,8 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 ),
             )
             stats = stats or initial_stats
-            system = system or initial_system
+            if start_blocked is None:
+                start_blocked = blocks_start(initial_system) if initial_system is not None else cached_blocked
             changed.set()
             async for event in self._live_events(request, user, changed, render, level=level):
                 yield event

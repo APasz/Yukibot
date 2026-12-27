@@ -1,7 +1,7 @@
 """The same reviewed selection must reach the filesystem through the Mods API."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -36,8 +36,8 @@ from node_api.app_routes import register_app_routes
 from node_api.app_state import ClientPackFilePreview
 from node_api.client_pack import NodeClientPackService
 from node_api.mod_routes import register_mod_routes
-from node_api.mod_workspace import NodeModWorkspace
 from node_api.mod_service import NodeModService
+from node_api.mod_workspace import NodeModWorkspace
 from node_auth import NodeApiScope
 from web_api.browser import BrowserBodyLimitMiddleware
 from web_api.mod_routes import create_mod_router
@@ -314,6 +314,7 @@ def test_portal_streams_only_authenticated_multipart_uploads(section: str, scope
         "includes_terrain": False, "matching_terrain": False,
     }
     payload = b"x" * (3 * 1024 * 1024)
+    node_started_reading = asyncio.Event()
 
     async def receive(request: web.Request) -> web.Response:
         assert "Cookie" not in request.headers
@@ -323,6 +324,7 @@ def test_portal_streams_only_authenticated_multipart_uploads(section: str, scope
         assert isinstance(part, BodyPartReader) and part.name == "upload" and part.filename == "large.zip"
         received = 0
         while chunk := await part.read_chunk():
+            node_started_reading.set()
             assert chunk == payload[received : received + len(chunk)]
             received += len(chunk)
         assert received == len(payload)
@@ -347,10 +349,20 @@ def test_portal_streams_only_authenticated_multipart_uploads(section: str, scope
                 assert (await client.post(f"{BASE}/mods/batch", content=payload)).status_code == 413
                 assert (await client.post(path, headers={"Origin": "https://evil.invalid"})).status_code == 403
                 assert (await client.post(path, content=payload)).status_code == 415
+                form = client.build_request(
+                    "POST", path, files={"upload": ("large.zip", payload)}, headers={"cookie": "secret=value"}
+                )
+
+                async def upload() -> AsyncIterator[bytes]:
+                    """Withhold the second half until the node receives the first bytes."""
+                    body = await form.aread()
+                    split = len(body) // 2
+                    yield body[:split]
+                    await asyncio.wait_for(node_started_reading.wait(), timeout=5)
+                    yield body[split:]
+
                 try:
-                    result = await client.post(
-                        path, files={"upload": ("large.zip", payload)}, headers={"cookie": "secret=value"}
-                    )
+                    result = await client.post(path, content=upload(), headers=form.headers)
                     assert result.json() == response
                     token.assert_called_once_with(node=upstream_node, app_name="example", scopes=(scope,), user=USER)
                     assert access.await_args is not None

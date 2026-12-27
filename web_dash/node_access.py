@@ -8,15 +8,16 @@ from urllib.parse import quote
 
 from _async_utils import run_blocking
 from apps._app import App
-from apps._names import NAMES_ROUTE, NameGroupEntry, NodeNameGroups
 from apps._blueprint_models import BLUEPRINTS_ROUTE, NodeBlueprintList
+from apps._config_models import ConfigCatalogue, NodeFactorioModSettings
+from apps._names import NAMES_ROUTE, NameGroupEntry, NodeNameGroups
 from apps.sevendays.node_api import SANDBOX_OPTIONS_ROUTE, NodeSevenDaysSandboxOptionsState
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
-from apps._config_models import ConfigCatalogue, NodeFactorioModSettings
 from node_api.files import NodeSaveList
 from node_api.mod import NodeModList
+from node_api.request_auth import UNKNOWN_APP_ID
 from node_api.service import NodeApiService
 from node_api.settings import NodeSettingList
 from node_auth import NodeApiScope
@@ -126,7 +127,7 @@ class HttpNodeAppAccess:
         try:
             payload = await self._read("?properties_only=true" if properties_only else "", NodeApiScope.APPS_READ)
         except NodeHttpError as error:
-            if error.status_code != 404:
+            if error.status_code != 404 or error.detail == UNKNOWN_APP_ID:
                 raise
             # Older nodes expose only the app list, with the same entry schema.
             payload = await self._reader._remote_json_async(
@@ -137,13 +138,16 @@ class HttpNodeAppAccess:
                 user=self._user,
             )
             for entry in node_app_entries(payload):
-                if entry.name.casefold() == self._app_name.casefold():
+                if entry.name == self._app_name:
                     return entry
             # A confirmed missing app is terminal for clients that reconnect on 5xx.
             raise NodeHttpError(
-                url=error.url, status_code=404, detail=f"Unknown app: {self._app_name}"
+                url=error.url, status_code=404, detail=UNKNOWN_APP_ID
             ) from error
-        return NodeAppEntry.from_mapping(payload)
+        entry = NodeAppEntry.from_mapping(payload)
+        if entry.name != self._app_name:
+            raise NodeHttpError(url=self._app_path, status_code=404, detail=UNKNOWN_APP_ID)
+        return entry
 
     async def sandbox(self) -> NodeSevenDaysSandboxOptionsState:
         return NodeSevenDaysSandboxOptionsState.model_validate(

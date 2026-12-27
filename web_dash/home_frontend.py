@@ -15,7 +15,6 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppTransitionState
 from node_api.route_contracts import high_node_latency
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
-from web_api.workspace_shell import WorkspaceSection
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
     HomeApp,
@@ -29,6 +28,7 @@ from web_api.home_models import (
     HomeSnapshot,
     HomeUsage,
 )
+from web_api.workspace_shell import WorkspaceSection
 
 from .constants import (
     _APP_SECTION_QUERY_PARAM,
@@ -37,13 +37,13 @@ from .constants import (
     _PORTAL_HEALTH_PATH,
     log,
 )
-from .home import ModWebHomeMixin
 from .links import node_proxy_apps_path
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 from .utils import _app_display_name, _format_uptime_seconds
 from .workspace import workspace_tabs
+from .workspace_activity import player_count_text
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
 _API_SECTIONS = (WorkspaceSection.MODS, WorkspaceSection.CONFIGS, WorkspaceSection.SAVES, WorkspaceSection.SETTINGS)
@@ -223,11 +223,6 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         )
         state = _app_state(entry)
         fault = entry.runtime_fault
-        player_label = ModWebHomeMixin._player_count_snapshot_text(
-            player_count=entry.player_count, player_capacity=entry.player_capacity
-        )
-        if player_label is None and entry.player_count is not None:
-            player_label = str(entry.player_count)
         return HomeApp(
             update=entry.update_progress,
             name=entry.name,
@@ -250,7 +245,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             install_profile=entry.install_profile,
             player_count=entry.player_count,
             player_capacity=entry.player_capacity,
-            player_label=player_label,
+            player_label=player_count_text(entry),
             players=entry.connected_player_names,
             capabilities=capabilities,
             api_links=api_links,

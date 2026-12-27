@@ -49,7 +49,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "basedpyright",
-    "nicegui>=3.12.0",
     "playwright",
     "pytest",
     "ruff",

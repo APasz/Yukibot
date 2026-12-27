@@ -10,12 +10,14 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
+from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from chat_contracts import CHAT_HISTORY_LIMIT, WEB_CHAT_MESSAGE_MAX_LENGTH
 from chat_hub import ChatAuthor, ChatAuthorKind, ChatEndpointId, ChatEvent, ChatLink
+from checks.workspace_shell_check import runtime_summary
 from mod_web_auth import ModWebUser
-from user_preferences import ModWebUserSettings
 from node_api.app_state import NodeAppEntry
 from node_api.chat import NodeChatRoomSnapshot
+from user_preferences import ModWebUserSettings
 from web_api.browser import BrowserIdentity, sign_in_url
 from web_api.chat_models import ChatSnapshot
 from web_api.chat_routes import create_chat_router
@@ -139,6 +141,23 @@ def test_chat_configuration_reuses_escaped_markup_and_media(chat: ChatFixture) -
     dangerous = chat.service._browser_chat_message(event("<script>alert(1)</script>"))
     assert "<script>" not in dangerous.html
     assert "&lt;script&gt;" in dangerous.html
+
+
+def test_chat_snapshot_projects_runtime_and_player_capacity(chat: ChatFixture) -> None:
+    stats = runtime_summary()
+    fault = AppRuntimeFault(kind=AppRuntimeFaultKind.CRASH, summary="Failed to start")
+    for runtime, status, players in (
+        (None, "Status unknown", None),
+        (replace(stats, player_count=None), "Stopped", None),
+        (replace(stats, running=True), "Running", "0 / 8"),
+        (replace(stats, running=True, player_count=3, player_capacity=None), "Running", None),
+        (replace(stats, running=True, player_count=3, player_capacity=-1), "Running", "3 / ∞"),
+        (replace(stats, runtime_fault=fault, player_capacity=None), "Crashed", None),
+    ):
+        chat.read_stats.return_value = runtime
+        response = chat.client.get(f"{CHAT_API}/config", headers=AUTH)
+        snapshot = ChatSnapshot.model_validate(response.raise_for_status().json()["snapshot"])
+        assert (snapshot.status, snapshot.players) == (status, players)
 
 
 def test_chat_preserves_out_of_range_timestamps_as_text(chat: ChatFixture) -> None:

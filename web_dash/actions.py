@@ -1,190 +1,35 @@
 from __future__ import annotations
 
-from apps._mod_catalog import ModAction, ModSourceKind
-from node_api.app_state import NodeAppMutationRequest
+from urllib.parse import quote
 
-from .constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
-from .runtime_imports import (
-    BadgeTone,
-    ClientPackConfig,
-    ClientPackPolicy,
-    ModDownloadBlockReason,
-    ModMetadataOverrides,
-    ModPageLink,
-    ModPlacement,
-    ModType,
-    ModWebUser,
-    NodeApiScope,
-    NodeAppInstallerSettingsMutationResult,
-    NodeAppInstallerSettingsState,
-    NodeAppMutationResult,
+import config
+from _security import Power_Level
+from mod_web_auth import ModWebUser
+from node_api.app_installer import NodeAppInstallerSettingsMutationResult, NodeAppInstallerSettingsState
+from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult, required_app_mutation_scope
+from node_api.node import (
     NodeCapacityMutationResult,
     NodeDiscordSettingsMutationResult,
     NodeDiskManagementState,
     NodeDiskSettingsMutationResult,
     NodeFontSourceSettingsMutationResult,
-    NodeModEntry,
-    NodeModMutationAction,
-    NodeModMutationResult,
+)
+from node_api.system import (
     NodeRestartScheduleState,
     NodeRestartState,
     NodeSystemAction,
     NodeSystemActionResult,
     NodeSystemCapabilities,
-    Power_Level,
-    RestartTarget,
-    assert_never,
-    config,
-    quote,
-    required_app_mutation_level,
-    required_app_mutation_scope,
-    required_mod_mutation_level,
 )
+from node_auth import NodeApiScope
+from restart_targets import RestartTarget
+
+from .constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
 from .service_base import ModWebServiceSupport
-from .types import (
-    ModDownloadKind,
-    ModWebBasePageModel,
-    ModWebNodeLink,
-    ModWebPageModel,
-)
+from .types import ModWebNodeLink
 
 
 class ModWebActionsMixin(ModWebServiceSupport):
-    @staticmethod
-    def _client_pack_default_selected_after_policy_change(
-        *,
-        previous_policy: ClientPackPolicy,
-        selected_policy: ClientPackPolicy,
-        current_value: bool,
-    ) -> bool:
-        if (
-            selected_policy is ClientPackPolicy.OPTIONAL
-            and previous_policy is not ClientPackPolicy.OPTIONAL
-        ):
-            return True
-        return current_value
-
-    @staticmethod
-    def _mod_type_badge_tone(mod_type: ModType) -> BadgeTone:
-        match mod_type:
-            case ModType.REGULAR:
-                return "grey"
-            case ModType.CLIENT:
-                return "purple"
-            case ModType.SERVER:
-                return "warn"
-            case ModType.COREMOD:
-                return "red"
-            case ModType.BUILTIN:
-                return "black"
-            case ModType.YUKIBOT:
-                return "purple"
-
-    @staticmethod
-    def _mod_download_summary(entry: NodeModEntry) -> str:
-        if entry.supports_action(ModAction.DOWNLOAD):
-            return "Available"
-        if not entry.download_is_policy_blocked:
-            return ModWebServiceSupport._mod_download_unavailable_label(entry)
-        reason = entry.download_block_label or entry.download_block_reason
-        return "Blocked" if reason is None else f"Blocked — {reason}"
-
-    @staticmethod
-    def _mod_client_pack_summary(entry: NodeModEntry) -> str:
-        if entry.mod_type is ModType.BUILTIN:
-            return "Excluded — Built-in"
-        if entry.placement is ModPlacement.SERVER_DISABLED:
-            return "Excluded — Server disabled"
-        if not entry.supports_action(ModAction.DOWNLOAD):
-            if not entry.download_is_policy_blocked:
-                return f"Not applicable — {ModWebServiceSupport._mod_download_unavailable_label(entry)}"
-            return "Excluded — File download blocked"
-        if not entry.client_pack.included_in_client:
-            return "Not included"
-        if not entry.client_pack_eligible:
-            return "Excluded — Ineligible"
-
-        match entry.client_pack.policy:
-            case ClientPackPolicy.REQUIRED:
-                return "Required"
-            case ClientPackPolicy.OPTIONAL:
-                default_state = "included" if entry.client_pack.default_selected else "not included"
-                return f"Optional — {default_state} by default"
-            case ClientPackPolicy.ALTERNATIVE:
-                assert entry.client_pack.choice_group is not None
-                suffix = " (default)" if entry.client_pack.default_choice else ""
-                return f"Alternative — {entry.client_pack.choice_group}{suffix}"
-            case _:
-                assert_never(entry.client_pack.policy)
-
-    @staticmethod
-    def _is_protected_mod(entry: NodeModEntry) -> bool:
-        return entry.mod_type.is_protected
-
-    def _resolve_mod_entry(self, *, model: ModWebPageModel, mod_name: str) -> NodeModEntry:
-        """Resolve a source-qualified UI identity, with a local legacy fallback."""
-
-        for entry in model.mods.mods:
-            if entry.id == mod_name:
-                return entry
-        local_matches = tuple(
-            entry
-            for entry in model.mods.mods
-            if entry.source is ModSourceKind.LOCAL and entry.name == mod_name
-        )
-        if len(local_matches) == 1:
-            return local_matches[0]
-        raise ValueError(f"Unknown mod: {mod_name}")
-
-    @staticmethod
-    def _require_legacy_local_mod_entry(entry: NodeModEntry) -> None:
-        if entry.source is not ModSourceKind.LOCAL:
-            raise PermissionError(f"{entry.source.label} entries are read-only in this view.")
-
-    @staticmethod
-    def _supports_legacy_local_action(entry: NodeModEntry, action: ModAction) -> bool:
-        """Return whether the legacy local routes can safely perform an action."""
-
-        return entry.source is ModSourceKind.LOCAL and entry.supports_action(action)
-
-    @classmethod
-    def _require_local_entry_action(cls, *, entry: NodeModEntry, action: ModAction) -> None:
-        cls._require_legacy_local_mod_entry(entry)
-        if not cls._supports_legacy_local_action(entry, action):
-            raise PermissionError(f"This mod does not support {action.value.replace('_', ' ')}.")
-
-    def _user_can_mutate_mod(
-        self,
-        *,
-        user: ModWebUser,
-        entry: NodeModEntry,
-        action: NodeModMutationAction,
-    ) -> bool:
-        if not self._supports_legacy_local_action(entry, ModAction(action.value)):
-            return False
-        if self._is_builtin_mod(entry):
-            return False
-        required_level = required_mod_mutation_level(action, is_protected=self._is_protected_mod(entry))
-        return self._user_has_level(user, required_level)
-
-    def _available_mod_actions(
-        self,
-        *,
-        user: ModWebUser,
-        entry: NodeModEntry,
-    ) -> tuple[NodeModMutationAction, ...]:
-        ordered_actions: tuple[NodeModMutationAction, ...]
-        if entry.placement is ModPlacement.CLIENT_ONLY:
-            ordered_actions = (NodeModMutationAction.DELETE,)
-        else:
-            ordered_actions = (
-                NodeModMutationAction.DISABLE if entry.enabled else NodeModMutationAction.ENABLE,
-                NodeModMutationAction.DELETE,
-            )
-        return tuple(
-            action for action in ordered_actions if self._user_can_mutate_mod(user=user, entry=entry, action=action)
-        )
-
     async def _remote_app_mutation_async(
         self,
         node: ModWebNodeLink,
@@ -464,189 +309,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         )
         return NodeDiscordSettingsMutationResult.from_mapping(payload)
 
-    async def _mutate_mod(
-        self,
-        *,
-        model: ModWebPageModel,
-        mod_name: str | None = None,
-        entry: NodeModEntry | None = None,
-        action: NodeModMutationAction,
-        user: ModWebUser,
-    ) -> NodeModMutationResult:
-        if (mod_name is None) is (entry is None):
-            raise ValueError("Mod mutation requires exactly one mod identity.")
-        resolved_entry = entry if entry is not None else self._resolve_mod_entry(model=model, mod_name=mod_name or "")
-        self._require_local_entry_action(entry=resolved_entry, action=ModAction(action.value))
-        if self._is_builtin_mod(resolved_entry):
-            raise PermissionError("Built-in mods cannot be changed from mod web.")
-        required_level = required_mod_mutation_level(action, is_protected=self._is_protected_mod(resolved_entry))
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required for this mod action.")
-        node = self._remote_node_link(model.node_name)
-        result = await self._remote_mod_mutation_async(node, model.app_name, resolved_entry.name, action, user)
-        return result
-
-    async def _remote_mod_mutation_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        mod_name: str,
-        action: NodeModMutationAction,
-        user: ModWebUser,
-    ) -> NodeModMutationResult:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/mods/{quote(mod_name, safe='')}/mutate",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"action": action.value},
-        )
-        return NodeModMutationResult.from_mapping(payload)
-
-    async def _update_mod_properties(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        mod_type: ModType,
-        download_block_reason: ModDownloadBlockReason | None,
-        metadata_overrides: ModMetadataOverrides,
-        mod_pages: tuple[ModPageLink, ...] = (),
-        client_pack: ClientPackConfig | None = None,
-        user: ModWebUser,
-    ) -> NodeModMutationResult:
-        self._require_local_entry_action(entry=entry, action=ModAction.UPDATE_PROPERTIES)
-        if self._is_builtin_mod(entry):
-            raise PermissionError("Built-in mod properties cannot be changed from mod web.")
-        required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required to edit mod properties.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}/properties",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="PUT",
-            json_payload={
-                "mod_type": mod_type.value,
-                "download_block_reason": (
-                    download_block_reason.value if download_block_reason is not None else None
-                ),
-                "metadata_overrides": metadata_overrides.model_dump(mode="json"),
-                "mod_pages": [page.model_dump(mode="json") for page in mod_pages],
-                "client_pack": (client_pack or entry.client_pack).model_dump(mode="json"),
-            },
-        )
-        result = NodeModMutationResult.from_mapping(payload)
-        return result
-
-    async def _update_mod_notes(
-        self,
-        *,
-        model: ModWebPageModel,
-        entry: NodeModEntry,
-        notes: str | None,
-        user: ModWebUser,
-    ) -> NodeModMutationResult:
-        self._require_local_entry_action(entry=entry, action=ModAction.UPDATE_NOTES)
-        if not self._user_has_level(user, Power_Level.admin):
-            raise PermissionError("Admin access is required to edit mod notes.")
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=f"/apps/{quote(model.app_name, safe='')}/mods/{quote(entry.name, safe='')}/notes",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-            method="PUT",
-            json_payload={"notes": notes},
-        )
-        return NodeModMutationResult.from_mapping(payload)
-
-    @staticmethod
-    def _mod_action_label(action: NodeModMutationAction, entry: NodeModEntry) -> str:
-        match action:
-            case NodeModMutationAction.ENABLE:
-                return "Enable"
-            case NodeModMutationAction.DISABLE:
-                return "Disable"
-            case NodeModMutationAction.TOGGLE_COREMOD:
-                return "Coremod"
-            case NodeModMutationAction.TOGGLE_DOWNLOAD_BLOCK:
-                return "Unblock" if entry.download_is_policy_blocked else "Block"
-            case NodeModMutationAction.UPDATE_PROPERTIES:
-                return "Save Properties"
-            case NodeModMutationAction.UPDATE_NOTES:
-                return "Save Notes"
-            case NodeModMutationAction.DELETE:
-                return "Delete"
-            case _:
-                assert_never(action)
-
-    @staticmethod
-    def _mod_action_button_classes(action: NodeModMutationAction, entry: NodeModEntry) -> str:
-        match action:
-            case NodeModMutationAction.ENABLE:
-                return "mod-list-button state-disabled"
-            case NodeModMutationAction.DISABLE:
-                return "mod-list-button state-enabled"
-            case NodeModMutationAction.TOGGLE_COREMOD:
-                return "mod-list-button state-core-on" if entry.coremod else "mod-list-button state-core-off"
-            case NodeModMutationAction.TOGGLE_DOWNLOAD_BLOCK:
-                return (
-                    "mod-list-button state-blocked"
-                    if entry.download_is_policy_blocked
-                    else "mod-list-button state-open"
-                )
-            case NodeModMutationAction.UPDATE_PROPERTIES:
-                return "mod-list-button"
-            case NodeModMutationAction.UPDATE_NOTES:
-                return "mod-list-button"
-            case NodeModMutationAction.DELETE:
-                return "mod-list-button danger"
-            case _:
-                assert_never(action)
-
-    @staticmethod
-    def _is_builtin_mod(entry: NodeModEntry) -> bool:
-        return entry.mod_type is ModType.BUILTIN
-
-    @staticmethod
-    def _delete_selection_label(*, selected_count: int) -> str:
-        if selected_count <= 0:
-            return "Delete"
-        return f"Delete {selected_count}"
-
-    @staticmethod
-    def _mod_result_count_label(*, visible_count: int, total_count: int) -> str:
-        if visible_count < 0 or total_count < 0 or visible_count > total_count:
-            raise ValueError("Mod result counts must satisfy 0 <= visible_count <= total_count.")
-        mod_label: str = "mod" if total_count == 1 else "mods"
-        if visible_count == total_count:
-            return f"{total_count} {mod_label}"
-        return f"{visible_count} of {total_count} {mod_label}"
-
-    async def _mutate_app(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        mutation: NodeAppMutationRequest,
-        user: ModWebUser,
-        timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    ) -> NodeAppMutationResult:
-        required_level = required_app_mutation_level(mutation.action)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(f"{required_level.name.title()} access is required for this app action.")
-        return await self._remote_app_mutation_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            mutation=mutation,
-            user=user,
-            timeout_seconds=timeout_seconds,
-        )
-
     async def _node_capacity(self, *, node_name: str, user: ModWebUser) -> config.NodeCapacityProfile:
         self._require_user_level(user=user, required_level=Power_Level.root)
         node = self._remote_node_link(node_name)
@@ -731,30 +393,3 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self._require_user_level(user=user, required_level=Power_Level.sudo)
         node = self._remote_node_link(node_name)
         return await self._remote_update_discord_settings_async(node, settings, user)
-
-    @staticmethod
-    def _download_feedback_message(
-        *,
-        kind: ModDownloadKind,
-        app_friendly: str,
-        mod_friendly: str | None = None,
-        selected_count: int | None = None,
-    ) -> str:
-        match kind:
-            case ModDownloadKind.ENABLED:
-                return f"Preparing enabled mod download for {app_friendly}."
-            case ModDownloadKind.ALL:
-                return f"Preparing full mod download for {app_friendly}."
-            case ModDownloadKind.CLIENT_PACK:
-                return f"Preparing client pack for {app_friendly}."
-            case ModDownloadKind.SELECTED:
-                if selected_count is None or selected_count < 1:
-                    raise ValueError("Selected downloads require a positive selected_count.")
-                mod_label = "mod" if selected_count == 1 else "mods"
-                return f"Preparing download for {selected_count} selected {mod_label} from {app_friendly}."
-            case ModDownloadKind.SINGLE:
-                if mod_friendly is None or not mod_friendly.strip():
-                    raise ValueError("Single downloads require a mod_friendly value.")
-                return f"Preparing download for {mod_friendly} from {app_friendly}."
-            case _:
-                assert_never(kind)

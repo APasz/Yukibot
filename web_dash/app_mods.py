@@ -126,8 +126,6 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
     ) -> NodeAppEntry:
         with node_request():
             entry = await self._remote_app_entry_async(node, app_name, user, properties_only=properties_only)
-        if entry.name.casefold() != app_name.casefold():
-            raise HTTPException(502, "The node returned a different client-pack instance.")
         if not mod_capabilities_for_scope(entry.scope).supports_client_pack:
             raise HTTPException(404, "This instance does not support client packs.")
         return entry

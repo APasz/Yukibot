@@ -1,4 +1,4 @@
-"""Portal transport for the Configs workspace and the transitional NiceGUI editor."""
+"""Portal transport for the Configs workspace."""
 
 from typing import Literal, assert_never
 from urllib.parse import quote, urlencode
@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from apps._config_models import ConfigCreate, ConfigRead, ConfigSelection, ConfigWrite, NodeFactorioModSettings
 from mod_web_auth import ModWebUser
 from node_auth import NodeApiScope
+
 from .app_properties import node_request
 from .constants import _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
 from .service_base import ModWebServiceSupport

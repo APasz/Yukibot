@@ -1,17 +1,47 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncGenerator, Iterable
+import mimetypes
+import re
+import time
+from collections.abc import AsyncGenerator, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, TypedDict, assert_never
+from html import escape
+from pathlib import PurePosixPath
+from typing import Literal, TypedDict, assert_never, cast
+from urllib.parse import quote, urlencode, urlsplit
 
-from fastapi import HTTPException
+import aiohttp
+from fastapi import HTTPException, Request
 
-from discord_time import DISCORD_TIMESTAMP_RE, TimestampStyle, timestamp_preview
-from chat_contracts import CHAT_HEARTBEAT_SECONDS, CHAT_HISTORY_LIMIT, ChatMediaPreviewKind
+import identity
 from _async_utils import run_blocking
-from web_api.chat_preview import ChatPreviewConversation, ChatPreviewResult
+from _manager import App_Manager
+from _security import Power_Level
+from chat_contracts import CHAT_HEARTBEAT_SECONDS, CHAT_HISTORY_LIMIT, ChatMediaPreviewKind
+from chat_hub import (
+    DEFAULT_CHAT_AUTHOR_COLOR_HEX,
+    ChatAttachment,
+    ChatAuthorKind,
+    ChatEndpointKind,
+    ChatEvent,
+    ChatLink,
+    ChatMessageReference,
+    ChatReferenceKind,
+)
+from discord_time import DISCORD_TIMESTAMP_RE, TimestampStyle, timestamp_preview
+from mod_web_auth import ModWebUser
+from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
+from node_api.chat import NodeChatRoomSnapshot, NodeChatStreamEvent, NodeChatStreamEventKind
+from node_auth import NodeApiScope
+from relay_notices import (
+    notice_additional_badge_specs,
+    notice_badge_spec,
+    notice_hides_body_content,
+    relay_notice_badge_spec_from_label,
+)
 from web_api.chat_models import (
     ChatAsset,
     ChatBadge,
@@ -24,15 +54,7 @@ from web_api.chat_models import (
     ChatSourceKind,
     is_chat_media_url,
 )
-
-import identity
-
-from relay_notices import (
-    notice_additional_badge_specs,
-    notice_badge_spec,
-    notice_hides_body_content,
-    relay_notice_badge_spec_from_label,
-)
+from web_api.chat_preview import ChatPreviewConversation, ChatPreviewResult
 
 from .constants import (
     _CHAT_GROUP_WINDOW_SECONDS,
@@ -63,53 +85,15 @@ from .constants import (
 )
 from .json_helpers import _json_object_from_text
 from .links import mod_web_node_chat_path
-from .runtime_imports import (
-    DEFAULT_CHAT_AUTHOR_COLOR_HEX,
-    App_Manager,
-    BadgeTone,
-    Callable,
-    ChatAttachment,
-    ChatAuthorKind,
-    ChatEndpointKind,
-    ChatEvent,
-    ChatLink,
-    ChatMessageReference,
-    ChatReferenceKind,
-    ModWebUser,
-    NodeApiScope,
-    NodeAppEntry,
-    NodeAppRuntimeSummary,
-    NodeAppTransitionState,
-    NodeChatRoomSnapshot,
-    NodeChatStreamEvent,
-    NodeChatStreamEventKind,
-    Power_Level,
-    PurePosixPath,
-    Request,
-    aiohttp,
-    asyncio,
-    cast,
-    escape,
-    mimetypes,
-    quote,
-    re,
-    time,
-    urlencode,
-    urlsplit,
-)
 from .service_base import ModWebServiceSupport
 from .stream_broker import RemoteChatStreamKey
 from .streams import ModWebStreamsMixin
 from .types import (
-    ModWebBasePageModel,
     ModWebNodeLink,
     RemoteChatBrokerEvent,
     _ModWebChatPanelSignal,
 )
-
-
-if TYPE_CHECKING:
-    from .nicegui_protocols import ModWebUi
+from .workspace_activity import player_count_text, runtime_status
 
 
 class _ChatNameOptions(TypedDict):
@@ -245,13 +229,12 @@ class ModWebChatMixin(ModWebServiceSupport):
                 message = self._browser_chat_message(event, self._chat_grouping(prior, event))
             messages.append(message)
             prior = event
-        player_badge = self._chat_player_count_badge(stats)
         return ChatSnapshot(
             messages=tuple(messages),
             endpoint_count=snapshot.endpoint_count,
             endpoints=tuple(endpoint.label for endpoint in snapshot.endpoint_summaries),
-            status=self._chat_app_status_badge(stats)[0],
-            players=player_badge.text if player_badge is not None else None,
+            status=runtime_status(stats)[0] if stats is not None else "Status unknown",
+            players=player_count_text(stats, require_capacity=True),
             revision=snapshot.revision,
         )
 
@@ -392,24 +375,19 @@ class ModWebChatMixin(ModWebServiceSupport):
         on_update: Callable[[_ModWebChatPanelSignal], None],
     ) -> Callable[[], None]:
         stream_healthy = False
-        replaying = True
         fallback_wakeup = asyncio.Event()
 
-        def _set_stream_health(healthy: bool) -> None:
+        def _apply_health(event: RemoteChatBrokerEvent) -> None:
             nonlocal stream_healthy
-            if stream_healthy == healthy:
-                return
-            stream_healthy = healthy
-            fallback_wakeup.set()
+            if event.stream_healthy is not None and stream_healthy != event.stream_healthy:
+                stream_healthy = event.stream_healthy
+                fallback_wakeup.set()
 
-        key = RemoteChatStreamKey(node=node, app_name=app_name.casefold())
+        key = RemoteChatStreamKey(node=node, app_name=app_name)
 
         def _apply_broker_event(event: RemoteChatBrokerEvent) -> None:
-            if event.stream_healthy is not None:
-                _set_stream_health(event.stream_healthy)
-            # The broker replays its last event synchronously. Only its health is current
-            # for a new subscriber, whose first read already covers older messages.
-            if not replaying and event.signal is not None:
+            _apply_health(event)
+            if event.signal is not None:
                 on_update(event.signal)
 
         async def _listen(publish: Callable[[RemoteChatBrokerEvent], None]) -> None:
@@ -426,9 +404,8 @@ class ModWebChatMixin(ModWebServiceSupport):
             key=key,
             callback=_apply_broker_event,
             listener_factory=_listen,
-            replay_latest=True,
+            on_replay=_apply_health,
         )
-        replaying = False
         fallback_task = asyncio.create_task(
             self._chat_stream_fallback_loop(
                 fallback_signal=_ModWebChatPanelSignal.both(),
@@ -502,7 +479,7 @@ class ModWebChatMixin(ModWebServiceSupport):
                             )
                             event = NodeChatStreamEvent.from_mapping(payload)
                             resume_revision = max(resume_revision or 0, event.revision)
-                            if event.room_id.casefold() != app_name.casefold():
+                            if event.room_id != app_name:
                                 raise RuntimeError(
                                     "Remote chat stream room id mismatch: "
                                     f"expected={app_name!r} got={event.room_id!r}"
@@ -616,13 +593,6 @@ class ModWebChatMixin(ModWebServiceSupport):
             },
         )
         return ChatEvent.from_mapping(payload)
-
-    @staticmethod
-    def _render_chat_section(*, ui: ModWebUi, model: ModWebBasePageModel) -> None:
-        if not model.supports_chat:
-            raise ValueError("The Chat section requires a chat relay.")
-        chat_url = mod_web_node_chat_path(model.node_name, model.app_name)
-        ui.link("Open chat", chat_url, new_tab=True)
 
     @classmethod
     def _chat_grouping(cls, previous: ChatEvent | None, current: ChatEvent) -> ChatGrouping:
@@ -1180,22 +1150,6 @@ class ModWebChatMixin(ModWebServiceSupport):
         if re.fullmatch(r"data:image/(?:png|svg\+xml);base64,[A-Za-z0-9+/=]+", normalised_avatar_uri):
             return normalised_avatar_uri
         return None
-
-    @staticmethod
-    def _chat_app_status_badge(app_stats: NodeAppRuntimeSummary | None) -> tuple[str, BadgeTone]:
-        if app_stats is None:
-            return "Status unknown", "warn"
-        if app_stats.transition_state is NodeAppTransitionState.STARTING:
-            return "Starting", "purple"
-        if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-            return "Stopping", "warn"
-        if app_stats.running:
-            return "Running", "grey"
-        if not app_stats.enabled:
-            return "Disabled", "red"
-        if app_stats.runtime_fault is not None:
-            return app_stats.runtime_fault.status_label, "red"
-        return "Stopped", "grey"
 
     def _chat_event_source(self, event: ChatEvent, *, room_id: str | None = None) -> tuple[ChatSourceKind, str]:
         if event.author.kind is ChatAuthorKind.SYSTEM or event.source.kind is ChatEndpointKind.SYSTEM:

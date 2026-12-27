@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from typing import cast
+
 from pydantic import JsonValue
 
 from _json_data import decode_json
-
-from .runtime_imports import Iterable, Mapping, cast
 
 type JsonObject = dict[str, object]
 

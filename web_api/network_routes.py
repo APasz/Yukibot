@@ -1,4 +1,4 @@
-"""Standalone HTTP frontend and API; no NiceGUI client or UI lifecycle."""
+"""HTTP frontend and API for network diagnostics."""
 
 from __future__ import annotations
 

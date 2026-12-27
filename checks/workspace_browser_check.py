@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from apps._blueprint_models import NodeBlueprintEntry, NodeBlueprintFileEntry
     from apps._config_models import ConfigDocument
     from apps._generation_models import GenerationPreview, GenerationState, PreviewSource
-    from apps._mod_workspace import ModCatalogue
+    from apps._mod_workspace import ModCatalogue, NodeModUploadComponentStatus
     from apps._names import NameGroupEntry
     from apps._recipe_models import RecipeEdit
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
@@ -107,6 +107,22 @@ def browser() -> Iterator[Browser]:
 def page(browser: Browser) -> Iterator[Page]:
     with browser.new_page() as page:
         yield page
+
+
+def test_workspace_alias_shows_a_terminal_error_with_home_link(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from node_api.request_auth import UNKNOWN_APP_ID
+
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route(
+        "**/api/workspace/*/Friendly/config", lambda route: route.fulfill(status=404, json={"detail": UNKNOWN_APP_ID})
+    )
+    page.goto(f"{workspace_preview}/?app_name=Friendly")
+    expect(page.get_by_role("heading", name="Page not found")).to_be_visible()
+    expect(page.get_by_role("link", name="Home", exact=True)).to_have_attribute("href", "/mod-web")
+    assert not any("/Friendly/events" in url for url in requests)
 
 
 def test_account_transfer_survives_reload_and_cancels_from_another_session(
@@ -2340,6 +2356,38 @@ def _mod_action(page: Page, label: str) -> None:
     button.click()
 
 
+def test_mod_batch_keeps_only_failed_items_selected(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ModAction
+    from apps._mod_workspace import ModBatch, ModOutcome, ModResults
+
+    with page.expect_response("**/mods/catalogue") as initial:
+        page.goto(f"{workspace_preview}/?tab=mods")
+    _, catalogue = _mod_feed(initial.value.body())
+    ids = {row.name: row.id for row in catalogue.mods}
+    page.get_by_role("button", name="Select", exact=True).click()
+    alpha = page.get_by_label("Select alpha.jar")
+    beta = page.get_by_label("Select beta.jar")
+    alpha.press("Space")
+    beta.press("Space")
+    _mod_action(page, "Delete")
+    confirm = page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True)
+    route = _hold_request(page, "**/mods/batch", confirm.click)
+    batch = ModBatch.model_validate(route.request.post_data_json)
+    assert batch.action is ModAction.DELETE and batch.revision == catalogue.revision
+    assert set(batch.ids) == {ids["alpha.jar"], ids["beta.jar"]}
+    response = ModResults(results=(
+        ModOutcome(id=ids["alpha.jar"], success=True, message="Deleted."),
+        ModOutcome(id=ids["beta.jar"], success=False, message="Busy."),
+    ))
+    route.fulfill(json=response.model_dump(mode="json"))
+    expect(page.get_by_text("1 of 2 succeeded")).to_be_visible()
+    expect(page.get_by_text("1 selected", exact=True)).to_be_visible()
+    expect(alpha).not_to_be_checked()
+    expect(beta).to_be_checked()
+
+
 def test_workspace_mods_workshop_single_reference(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -2930,8 +2978,15 @@ def test_workspace_mods_cancel_zip_transfer(workspace_preview: str, page: Page) 
     assert not warns_before_leaving()
 
 
-def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> None:
-    from playwright.sync_api import expect
+_APPLY_MOD_UPLOAD = "**/mods/upload/*/apply"
+
+
+def _prepare_mod_upload(
+    workspace_preview: str, page: Page, *components: NodeModUploadComponentStatus,
+) -> Locator:
+    from datetime import UTC, datetime, timedelta
+
+    from apps._mod_workspace import NodeModUploadComponent, NodeModUploadPreview
 
     def enable_inspection(route: Route) -> None:
         response = route.fetch()
@@ -2943,35 +2998,75 @@ def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> Non
         request = route.request
         assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
         assert b'name="upload"; filename="mods.zip"' in (request.post_data_buffer or b"")
-        route.fulfill(json={
-            "upload_id": "a" * 32,
-            "expires_at": "2030-01-01T00:00:00Z",
-            "components": [
-                {"name": name, "size_bytes": 16, "status": name}
-                for name in ("new", "update", "existing", "protected")
-            ],
-        })
+        preview = NodeModUploadPreview(
+            upload_id="a" * 32,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            components=tuple(NodeModUploadComponent(name=status, size_bytes=16, status=status) for status in components),
+        )
+        route.fulfill(json=preview.model_dump(mode="json"))
 
     page.route("**/mods/catalogue", enable_inspection)
     page.route("**/mods/upload?*", inspect)
-    apply_url = "**/mods/upload/*/apply"
-    page.route(apply_url, lambda route: route.fulfill(json={"message": "Installed."}))
-    page.route(apply_url, lambda route: route.fulfill(status=410, json={"detail": "Preview expired."}), times=1)
+    page.route(_APPLY_MOD_UPLOAD, lambda route: route.fulfill(json={"message": "Installed."}))
     page.goto(f"{workspace_preview}/?tab=mods")
     page.get_by_role("button", name="Install", exact=True).click()
     dialog = page.get_by_role("dialog", name="Install mods")
-    files = dialog.get_by_label("Mod files")
+    dialog.get_by_label("Mod files").set_input_files(
+        {"name": "mods.zip", "mimeType": "application/zip", "buffer": b"placeholder"}
+    )
+    return dialog
+
+
+def test_single_new_mod_installs_automatically_and_allows_retry(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    dialog = _prepare_mod_upload(workspace_preview, page, "new")
     upload = dialog.get_by_role("button", name="Upload", exact=True)
-    files.set_input_files({"name": "mods.zip", "mimeType": "application/zip", "buffer": b"placeholder"})
+    pending = _hold_request(page, _APPLY_MOD_UPLOAD, upload.click)
+    assert pending.request.post_data_json == {"names": ["new"], "replace_names": []}
+    expect(dialog.get_by_role("button", name="Discard")).to_be_disabled()
+    pending.fulfill(status=409, json={"detail": "Mod is busy."})
+    expect(dialog.get_by_role("alert")).to_have_text("Mod is busy.")
+    with page.expect_request(_APPLY_MOD_UPLOAD) as retry:
+        dialog.get_by_role("button", name="Install selected (1)").click()
+    assert retry.value.post_data_json == pending.request.post_data_json
+    expect(dialog).not_to_be_visible()
+
+
+@pytest.mark.parametrize("status", ["existing", "protected", "update"])
+def test_single_mod_replacement_waits_for_review(
+    workspace_preview: str, page: Page, status: NodeModUploadComponentStatus,
+) -> None:
+    from playwright.sync_api import expect
+
+    dialog = _prepare_mod_upload(workspace_preview, page, status)
+    dialog.get_by_role("button", name="Upload", exact=True).click()
+    choice = dialog.get_by_role("checkbox")
+    expect(choice).to_be_visible()
+    expect(choice).to_be_checked(checked=status == "update")
+    expect(choice).to_be_enabled(enabled=status != "protected")
+    expect(dialog.get_by_role("button", name="Install selected")).to_be_enabled(enabled=status == "update")
+
+
+def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    dialog = _prepare_mod_upload(workspace_preview, page, "new", "update", "existing", "protected")
+    page.route(_APPLY_MOD_UPLOAD, lambda route: route.fulfill(status=410, json={"detail": "Preview expired."}), times=1)
+    upload = dialog.get_by_role("button", name="Upload", exact=True)
     upload.click()
     expect(dialog.get_by_role("checkbox", name=re.compile("protected"))).to_be_disabled()
     dialog.get_by_text("existing", exact=True).click()
-    dialog.get_by_role("button", name="Install selected (3)").click()
+    with page.expect_request(_APPLY_MOD_UPLOAD) as reinstall:
+        dialog.get_by_role("button", name="Install selected (3)").click()
+    assert reinstall.value.post_data_json == {
+        "names": ["new", "update", "existing"], "replace_names": ["update", "existing"],
+    }
     expect(dialog.get_by_role("alert")).to_have_text("Preview expired.")
-    expect(files).to_be_visible()
+    expect(dialog.get_by_label("Mod files")).to_be_visible()
     upload.click()
     expect(dialog.get_by_role("checkbox", name=re.compile("existing"))).not_to_be_checked()
-    with page.expect_request(apply_url) as apply:
+    with page.expect_request(_APPLY_MOD_UPLOAD) as apply:
         dialog.get_by_role("button", name="Install selected (2)").click()
     assert apply.value.post_data_json == {"names": ["new", "update"], "replace_names": ["update"]}
     expect(dialog).not_to_be_visible()
@@ -4084,6 +4179,33 @@ def test_console_popout_and_persistent_favourite(
     popup.get_by_role("button", name="Fullscreen", exact=True).click()
     expect(popup.get_by_role("button", name="Exit fullscreen")).to_be_visible()
     popup.close()
+
+
+def test_pending_power_action_keeps_the_latest_runtime_after_failure(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    start = page.get_by_role("button", name="Start", exact=True)
+    actions = "**/api/workspace/*/*/actions"
+    pending = _hold_request(page, actions, start.click)
+    assert pending.request.post_data_json == {"action": "start"}
+    starting = page.get_by_role("button", name="Starting…", exact=True)
+    expect(starting).to_be_disabled()
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(page.get_by_role("button", name="Kill", exact=True)).to_be_enabled()
+    expect(starting).to_be_disabled()
+
+    pending.fulfill(status=409, json={"detail": "Action rejected."})
+    notice = page.locator(".notification-stack article").filter(has_text="Action rejected.")
+    expect(notice).to_have_attribute("data-tone", "negative")
+    stop = page.get_by_role("button", name="Stop", exact=True)
+    expect(stop).to_be_enabled()
+    retry = _hold_request(page, actions, stop.click)
+    assert retry.request.post_data_json == {"action": "stop"}
+    retry.fulfill(json={"message": "Stop requested."})
+    expect(page.locator(".notification-stack article").filter(has_text="Stop requested.")).to_have_attribute(
+        "data-tone", "positive",
+    )
 
 
 def test_workspace_follows_runtime_updates(workspace_preview: str, page: Page) -> None:

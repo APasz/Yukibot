@@ -84,7 +84,7 @@ class NodeAppInstallerRouteAuth(Protocol):
 
 
 def register_app_installer_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAppInstallerRouteAuth,
     installer: NodeAppInstallerRouteService,
@@ -94,13 +94,13 @@ def register_app_installer_routes(
 ) -> None:
     """Register the Sudo-only app installation catalogue and job endpoints."""
 
-    @nicegui_app.get(f"{api_prefix}/app-installer")
+    @api.get(f"{api_prefix}/app-installer")
     async def _catalog(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API app installer catalog request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
         return (await installer.build_catalog()).to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/app-installer/apps/{{scope}}")
+    @api.get(f"{api_prefix}/app-installer/apps/{{scope}}")
     async def _recipe(scope: str, request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info(
             "Node API app installer recipe request: node=%s scope=%s",
@@ -113,7 +113,7 @@ def register_app_installer_routes(
         except ValueError as xcp:
             raise http_exception(404, str(xcp)) from xcp
 
-    @nicegui_app.get(f"{api_prefix}/app-installer/factorio/credential-sources")
+    @api.get(f"{api_prefix}/app-installer/factorio/credential-sources")
     async def _credential_sources(request: Request, access_token: str | None = None) -> dict[str, object]:
         context = auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
         actor_user_id = auth.require_actor(context).require_actor_user_id()
@@ -123,7 +123,7 @@ def register_app_installer_routes(
             raise http_exception(403, str(error)) from None
         return sources.model_dump(mode="json")
 
-    @nicegui_app.post(f"{api_prefix}/app-installer/factorio/credentials/{{app_name}}")
+    @api.post(f"{api_prefix}/app-installer/factorio/credentials/{{app_name}}")
     async def _credentials(
         app_name: str, kind: FactorioCredentialKind, request: Request, response: Response, access_token: str | None = None,
     ) -> dict[AppInstallInput, str]:
@@ -140,7 +140,7 @@ def register_app_installer_routes(
             raise http_exception(400, str(error)) from None
         return credentials.to_inputs()
 
-    @nicegui_app.post(f"{api_prefix}/app-installer/jobs")
+    @api.post(f"{api_prefix}/app-installer/jobs")
     async def _start_job(
         request: Request,
         payload: Annotated[object, Body()],
@@ -180,7 +180,7 @@ def register_app_installer_routes(
         )
         return status.to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/app-installer/preflight")
+    @api.post(f"{api_prefix}/app-installer/preflight")
     async def _preflight(
         request: Request,
         payload: Annotated[object, Body()],
@@ -208,12 +208,12 @@ def register_app_installer_routes(
             raise http_exception(400, str(xcp)) from xcp
         return result.to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/app-installer/availability")
+    @api.get(f"{api_prefix}/app-installer/availability")
     async def _availability(request: Request, access_token: str | None = None) -> InstallAvailability:
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
         return installer.availability()
 
-    @nicegui_app.get(f"{api_prefix}/app-installer/jobs/{{job_id}}")
+    @api.get(f"{api_prefix}/app-installer/jobs/{{job_id}}")
     async def _job_status(
         job_id: str,
         request: Request,
@@ -226,7 +226,7 @@ def register_app_installer_routes(
         except LookupError as xcp:
             raise http_exception(404, "Install job was not found.") from xcp
 
-    @nicegui_app.post(f"{api_prefix}/app-installer/jobs/{{job_id}}/cancel")
+    @api.post(f"{api_prefix}/app-installer/jobs/{{job_id}}/cancel")
     async def _cancel_job(
         job_id: str,
         request: Request,

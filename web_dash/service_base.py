@@ -1,75 +1,50 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, overload
+import threading
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Literal, Protocol, overload
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import aiohttp
+from fastapi import Request
+from fastapi.responses import RedirectResponse
+from hikari.impl.gateway_bot import GatewayBot
+from starlette.responses import Response as StarletteResponse
+
+import config
 from _async_utils import run_blocking
-from _security import BLUEPRINT_ACCESS
-from apps._config import (
-    KnownModPageProvider,
-    ModPageLink,
-    known_mod_page_provider_for_url,
-)
+from _manager import App_Manager, ManagedApp
+from _security import Access_Control, Power_Level
+from apps._blueprint_models import NodeBlueprintList, NodeBlueprintMutationResult
+from apps._config_models import ConfigCatalogue
 from apps._mod_catalog import ModSourceKind
 from mirror_service import MirrorService
-from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
-from node_api.chat_service import WebChatRelayPublisher
-from node_api.realtime_service import NodeRealtimeService
-from user_preferences import ModWebUserSettings
-from web_api.about_routes import AboutConfiguration
-from web_api.browser import BrowserIdentity, browser_request_path
-from web_api.signin_routes import SignInConfiguration, SignInNode
-from web_api.status_models import StatusRecoveryState
-
-from .app_control_contracts import AppMutationHandler, LoadingButtonHandler
-from .backend import ModWebDashboardBackend
-from .constants import _APP_LIST_API_QUERY_PARAM, _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
-from .node_transport import NodeHttpTransport
-from .page_data import AppPageModelBuilder
-from .remote_node_monitor import (
-    RemoteNodeMonitor,
-    RemoteNodeMonitorSnapshot,
-    node_state_source,
-)
-from .runtime_imports import (
-    Access_Control,
-    App_Manager,
-    Awaitable,
-    BadgeTone,
-    Callable,
-    ConfigCatalogue,
-    GatewayBot,
-    ManagedApp,
-    Mapping,
-    ModWebAuthService,
-    ModWebUser,
-    NodeApiScope,
-    NodeApiService,
+from mod_web_auth import ModWebAuthService, ModWebUser
+from node_api.app_installer import NodeAppInstallerSettingsMutationResult, NodeAppInstallerSettingsState
+from node_api.app_state import (
     NodeAppEntry,
-    NodeAppInstallerSettingsMutationResult,
-    NodeAppInstallerSettingsState,
+    NodeAppMutationRequest,
+    NodeAppMutationResult,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
-    NodeBlueprintList,
-    NodeBlueprintMutationResult,
+)
+from node_api.chat_service import WebChatRelayPublisher
+from node_api.console import NodeConsoleActionExecutionResult, NodeConsoleActionList, NodeConsoleStdoutSnapshot
+from node_api.files import NodeSaveList
+from node_api.mod import NodeModEntry, NodeModList
+from node_api.node import (
     NodeCapacityMutationResult,
-    NodeConsoleActionExecutionResult,
-    NodeConsoleActionList,
-    NodeConsoleStdoutSnapshot,
     NodeDiscordSettingsMutationResult,
     NodeDiskManagementState,
     NodeDiskSettingsMutationResult,
-    NodeFactorioModSettings,
     NodeFontSourceSettingsMutationResult,
-    NodeModEntry,
-    NodeModList,
-    NodeModMutationResult,
+)
+from node_api.realtime_service import NodeRealtimeService
+from node_api.service import NodeApiService
+from node_api.settings import NodeSettingList, NodeSettingMutationResult, NodeSettingsActionResult
+from node_api.system import (
     NodeRestartScheduleState,
     NodeRestartState,
-    NodeSaveList,
-    NodeSettingList,
-    NodeSettingMutationResult,
-    NodeSettingsActionResult,
     NodeSystemAction,
     NodeSystemActionResult,
     NodeSystemCapabilities,
@@ -77,16 +52,23 @@ from .runtime_imports import (
     NodeSystemLogCatalog,
     NodeSystemLogTail,
     NodeSystemSummary,
-    Path,
-    Power_Level,
-    RedirectResponse,
-    Request,
-    RestartTarget,
-    StarletteResponse,
-    aiohttp,
-    config,
-    requests,
-    threading,
+)
+from node_auth import NodeApiScope
+from restart_targets import RestartTarget
+from user_preferences import ModWebUserSettings
+from web_api.about_routes import AboutConfiguration
+from web_api.browser import BrowserIdentity, browser_request_path
+from web_api.signin_routes import SignInConfiguration, SignInNode
+from web_api.status_models import StatusPageConfiguration, StatusRecoveryState
+from web_api.theme import BadgeTone
+
+from .backend import ModWebDashboardBackend
+from .constants import _APP_LIST_API_QUERY_PARAM, _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
+from .node_transport import NodeHttpTransport
+from .remote_node_monitor import (
+    RemoteNodeMonitor,
+    RemoteNodeMonitorSnapshot,
+    node_state_source,
 )
 from .stream_broker import (
     ConsoleStreamKey,
@@ -95,30 +77,11 @@ from .stream_broker import (
     SharedAsyncStreamBroker,
 )
 from .types import (
-    ModWebAppTabDefinition,
-    ModWebBasePageModel,
     ModWebConsoleStdoutUpdate,
-    ModWebDirectUploadTarget,
-    ModWebModSortOrder,
     ModWebNodeLink,
-    ModWebOverviewPageModel,
-    ModWebPageModel,
-    ModWebSearchOption,
     RemoteChatBrokerEvent,
-    _ModWebBadgeSpec,
-    _ModWebStatusPageConfig,
 )
 from .utils import _http_exception
-
-if TYPE_CHECKING:
-    from nicegui.element import Element
-    from nicegui.elements.checkbox import Checkbox
-    from nicegui.elements.dialog import Dialog
-    from nicegui.elements.html import Html
-    from nicegui.elements.label import Label
-    from nicegui.elements.tooltip import Tooltip
-
-    from .nicegui_protocols import AsyncRefresh
 
 
 class BrowserIdentityPresenter(Protocol):
@@ -151,15 +114,6 @@ class ModWebServiceSupport:
         self._console_stdout_broker: SharedAsyncStreamBroker[
             ConsoleStreamKey, ModWebConsoleStdoutUpdate
         ] = SharedAsyncStreamBroker()
-
-    @staticmethod
-    def _empty_config_list(*, app_name: str, app_friendly: str, node_name: str) -> ConfigCatalogue:
-        return ConfigCatalogue(
-            app_name=app_name,
-            app_friendly=app_friendly,
-            node=node_name,
-            configs=(),
-        )
 
     @staticmethod
     def _app_list_api_actions_enabled(request: Request | str) -> bool:
@@ -221,9 +175,6 @@ class ModWebServiceSupport:
             return f"{config.MOD_WEB_SERVER.public_base_url.rstrip('/')}{api_base_url.rstrip('/')}"
         raise RuntimeError(f"Node API base URL must be absolute or root-relative, got {api_base_url!r}.")
 
-    def _remote_sync_http_client(self) -> requests.Session:
-        return self._node_transport.sync_client()
-
     async def _remote_http_client(
         self, *, websocket: bool = False
     ) -> aiohttp.ClientSession:
@@ -260,33 +211,8 @@ class ModWebServiceSupport:
             passthrough_errors=passthrough_errors,
         )
 
-    def _raise_if_remote_node_circuit_open(self, node: ModWebNodeLink) -> None:
-        return self._node_transport.raise_if_circuit_open(node)
-
     def _record_remote_node_success(self, node: ModWebNodeLink) -> None:
         return self._node_transport.record_success(node)
-
-    def _record_remote_node_failure(self, node: ModWebNodeLink) -> None:
-        return self._node_transport.record_failure(node)
-
-    async def _remote_bytes_async(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str | None,
-        path: str,
-        scopes: tuple[NodeApiScope, ...],
-        user: ModWebUser,
-        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    ) -> tuple[bytes, str | None, tuple[tuple[str, str], ...]]:
-        return await self._node_transport.request_bytes(
-            node=node,
-            app_name=app_name,
-            path=path,
-            scopes=scopes,
-            user=user,
-            timeout=timeout,
-        )
 
     async def _remote_stream_response_async(
         self,
@@ -325,10 +251,6 @@ class ModWebServiceSupport:
     ) -> aiohttp.ClientTimeout:
         return NodeHttpTransport.client_timeout(timeout, streaming=streaming)
 
-    @staticmethod
-    async def _aiohttp_response_detail(response: aiohttp.ClientResponse) -> str:
-        return await NodeHttpTransport.response_detail(response)
-
     def _remote_token(
         self,
         *,
@@ -346,20 +268,6 @@ class ModWebServiceSupport:
         return NodeHttpTransport.monitor_token(node=node)
 
     @staticmethod
-    def _response_detail(response: requests.Response) -> str:
-        return NodeHttpTransport.sync_response_detail(response)
-
-    @staticmethod
-    def _mod_download_unavailable_label(entry: NodeModEntry) -> str:
-        """Return the concise row label when a mod cannot be downloaded here."""
-
-        if entry.download_is_policy_blocked:
-            return "Blocked"
-        if entry.source is not ModSourceKind.LOCAL:
-            return "Remote"
-        return "Unavailable"
-
-    @staticmethod
     def _mod_client_requirement(entry: NodeModEntry) -> Literal["Required", "Optional"] | None:
         if entry.client_required:
             return "Required"
@@ -367,111 +275,17 @@ class ModWebServiceSupport:
             return "Optional"
         return None
 
-    @staticmethod
-    def _mod_source_page(entry: NodeModEntry) -> ModPageLink | None:
-        """Return the canonical external page for a remote mod entry."""
-
-        if entry.source is ModSourceKind.LOCAL:
-            return None
-        if entry.source in (ModSourceKind.STEAM_WORKSHOP, ModSourceKind.SCS_SERVER_PACKAGES):
-            return next(
-                (
-                    page
-                    for page in entry.mod_pages
-                    if known_mod_page_provider_for_url(page.url)
-                    is KnownModPageProvider.STEAM_WORKSHOP
-                ),
-                None,
-            )
-        raise ValueError(f"Unsupported mod source: {entry.source!r}")
-
     @overload
     def __getattr__(self, name: Literal["begin_shutdown"]) -> Callable[[], None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_action_link"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_footprint_value"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_absolute_node_api_base_url"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_page_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_page_hero_shell_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_runtime_state_class"]) -> Callable[..., str | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_start_blocked_local"]) -> Callable[..., bool]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_start_blocked_remote"]) -> Callable[..., bool]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_apply_theme"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_guarded_reload"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_attach_badge_tooltip"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_attach_html_tooltip"]) -> Callable[..., tuple[Tooltip, Html]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_authorised_page_user"]
-    ) -> Callable[..., Awaitable[ModWebUser | None]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_mirror_service"]) -> Callable[..., MirrorService]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_skip_link"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_user_utility_launcher"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_badge"]) -> Callable[..., Label]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_badge_class_name"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_badge_spec"]) -> Callable[..., Element]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_badge_link"]) -> Callable[..., Element]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_build_async_refreshable_updater"]) -> Callable[..., AsyncRefresh]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_overview_model_from_local_page_data"]
-    ) -> Callable[..., ModWebOverviewPageModel]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_page_model_from_local_page_data"]) -> Callable[..., ModWebPageModel]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_current_node_link"]) -> Callable[..., ModWebNodeLink]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_chat_player_count_badge"]) -> Callable[..., _ModWebBadgeSpec | None]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_chat_room_app"]) -> Callable[..., object | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_config_card_description"]) -> Callable[..., str]: ...
 
     @overload
     def __getattr__(self, name: Literal["_create_remote_app_state_subscription"]) -> Callable[..., Callable[[], None]]: ...
@@ -482,43 +296,13 @@ class ModWebServiceSupport:
     ) -> Callable[..., Callable[[], None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_download_base_url"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_download_feedback_message"]) -> Callable[..., str]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_download_query"]) -> Callable[..., dict[str, object]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_default_mod_web_node_name"]) -> Callable[..., str]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_delete_selection_label"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_flat_tab_card_classes"]) -> Callable[..., str]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_friendly_remote_node_error_text"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_hero_badge_row_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_hero_card_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_hero_card_style"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_hero_header_main_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_hero_title_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_is_builtin_mod"]) -> Callable[..., bool]: ...
 
     @overload
     def __getattr__(
@@ -529,20 +313,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_known_bot_snapshot_for_node"]
     ) -> Callable[..., config.BotMetadataSnapshot | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_model_with_runtime_state"]) -> Callable[..., ModWebBasePageModel]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_mutate_app"]) -> AppMutationHandler: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_mutate_mod"]) -> Callable[..., Awaitable[NodeModMutationResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_run_with_loading_button"]
-    ) -> LoadingButtonHandler: ...
 
     @overload
     def __getattr__(self, name: Literal["_node_capacity"]) -> Callable[..., Awaitable[config.NodeCapacityProfile]]: ...
@@ -560,9 +330,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_node_font_sources"]) -> Callable[..., Awaitable[config.NodeFontSourceSettings]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_node_badge_style"]) -> Callable[..., str]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_node_links"]) -> Callable[..., tuple[ModWebNodeLink, ...]]: ...
 
     @overload
@@ -573,21 +340,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_node_bot_user_id"]) -> Callable[..., int | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_persist_uploaded_file"]) -> Callable[..., Awaitable[Path]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_page_tabs"]) -> Callable[..., tuple[ModWebAppTabDefinition, ...]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_page_model_with_tabs"]) -> Callable[..., ModWebBasePageModel]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_player_count_tooltip_html"]) -> Callable[..., str | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_tooltip_lines_html"]) -> Callable[[tuple[str, ...]], str | None]: ...
 
     @overload
     def __getattr__(
@@ -615,22 +367,10 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[NodeFontSourceSettingsMutationResult]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_refresh_runtime_model"]) -> Callable[..., Awaitable[ModWebBasePageModel]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_register_client_cleanup"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_ui_client_is_alive"]) -> Callable[..., bool]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_resolved_app_color_hex"]) -> Callable[..., str | None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_resolved_remote_app_entry"]) -> Callable[[NodeAppEntry], NodeAppEntry]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_register_timer_cleanup"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(
@@ -655,21 +395,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(
-        self, name: Literal["_remote_factorio_mod_settings_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioModSettings]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_mod_settings_upload"]
-    ) -> Callable[..., NodeFactorioModSettings]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_factorio_mod_settings_delete_async"]
-    ) -> Callable[..., Awaitable[NodeFactorioModSettings]]: ...
-
-    @overload
-    def __getattr__(
         self, name: Literal["_remote_console_action_list_async"]
     ) -> Callable[..., Awaitable[NodeConsoleActionList]]: ...
 
@@ -677,9 +402,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_console_stdout_async"]
     ) -> Callable[..., Awaitable[NodeConsoleStdoutSnapshot]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_direct_mod_upload_target"]) -> Callable[..., ModWebDirectUploadTarget]: ...
 
     @overload
     def __getattr__(
@@ -758,12 +480,6 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[NodeSystemSummary | None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_overview_page_model"]) -> AppPageModelBuilder[ModWebOverviewPageModel]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_mods_page_model"]) -> AppPageModelBuilder[ModWebPageModel]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_remote_portal_redirect"]) -> Callable[..., RedirectResponse | None]: ...
 
     @overload
@@ -775,11 +491,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_blueprint_list_async"]
     ) -> Callable[..., Awaitable[NodeBlueprintList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_blueprint_upload_async"]
-    ) -> Callable[..., Awaitable[NodeBlueprintMutationResult]]: ...
 
     @overload
     def __getattr__(
@@ -821,31 +532,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_subscribe_remote_node_monitor"]) -> Callable[..., Callable[[], None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_chat_section"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_config_editor"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_render_console_editor"]
-    ) -> Callable[..., Callable[[ModWebBasePageModel], None] | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_error_page"]) -> Callable[..., NoReturn]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_forbidden_page"]) -> Callable[..., NoReturn]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_flat_tab_empty_state"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_render_flat_tab_header"]
-    ) -> Callable[..., tuple[Label | None, Label | None]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["status_recovery"]) -> Callable[[Request, str, str | None], Awaitable[StatusRecoveryState]]: ...
 
     @overload
@@ -858,7 +544,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["about_configuration"]) -> Callable[[Request], AboutConfiguration]: ...
 
     @overload
-    def __getattr__(self, name: Literal["dev_error_page"]) -> Callable[[str], _ModWebStatusPageConfig]: ...
+    def __getattr__(self, name: Literal["dev_error_page"]) -> Callable[[str], StatusPageConfiguration]: ...
 
     @overload
     def __getattr__(self, name: Literal["sign_in_configuration"]) -> Callable[[str], SignInConfiguration]: ...
@@ -867,102 +553,9 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["sign_in_nodes"]) -> Callable[[], Awaitable[tuple[SignInNode, ...]]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_mod_download_row"]) -> Callable[..., Checkbox | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_mod_info_dialog"]) -> Callable[..., "Dialog"]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_mod_options"]
-    ) -> Callable[[tuple[NodeModEntry, ...]], tuple[ModWebSearchOption, ...]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_mod_type_badge_tone"]) -> Callable[..., BadgeTone]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_mod_result_count_label"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_pulse_live_value"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_node_mods_page"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_app_workspace"]) -> Callable[..., None]: ...
-
-    @overload
     def __getattr__(
         self, name: Literal["_remote_node_error_is_transient"]
     ) -> Callable[[BaseException], bool]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_blueprints_editor"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_saves_editor"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_settings_editor"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_user_header"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_apply_theme_for_user"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_replace_browser_search_query"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_filter_mod_entries"]
-    ) -> Callable[..., tuple[NodeModEntry, ...]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_sort_mod_entries"]
-    ) -> Callable[[tuple[NodeModEntry, ...], ModWebModSortOrder], tuple[NodeModEntry, ...]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_set_badge_state"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_set_element_visibility"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_run_node_presence_badges_javascript"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_set_html_tooltip_state"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_set_optional_badge_state"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_settings_card_description"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_start_download"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_system_cpu_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_system_ram_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_system_storage_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_tab_section_body_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_warn_page_section_load_failure"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_user_avatar_markup"]) -> Callable[..., str]: ...
 
     @overload
     def __getattr__(self, name: Literal["_user_avatar_uri"]) -> Callable[..., str]: ...
@@ -1029,9 +622,6 @@ class ModWebServiceSupport:
     def _resolve_app(self, app_name: str) -> ManagedApp:
         return self._backend.resolve_app(app_name)
 
-    def _managed_apps(self) -> tuple[ManagedApp, ...]:
-        return self._backend.managed_apps()
-
     async def workspace_access(
         self, request: Request, node_name: str, *, level: Power_Level = Power_Level.visitor
     ) -> tuple[ModWebUser, ModWebNodeLink]:
@@ -1054,9 +644,6 @@ class ModWebServiceSupport:
 
     def _user_has_level(self, user: ModWebUser, required_level: Power_Level) -> bool:
         return self._backend.user_has_level(user_id=user.discord_id, required_level=required_level)
-
-    def _can_use_blueprints(self, user: ModWebUser, app: NodeAppEntry) -> bool:
-        return app.supports_blueprints and self._user_has_level(user, BLUEPRINT_ACCESS)
 
     def _require_user_level(self, *, user: ModWebUser, required_level: Power_Level) -> None:
         if not self._user_has_level(user, required_level):

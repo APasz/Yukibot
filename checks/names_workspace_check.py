@@ -1,5 +1,7 @@
 """Names workspace permissions, transport validation and archive streaming."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
@@ -13,7 +15,7 @@ from checks.workspace_shell_check import BASE, NODE, USER, _workspace_acl
 from mod_web_auth import ModWebAuthService
 from node_api.app_state import NodeAppEntry
 from node_auth import NodeApiScope
-from web_api.browser import BrowserBodyLimitMiddleware, MAX_BROWSER_JSON_BYTES
+from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
 from web_api.name_routes import create_name_router
 from web_api.workspace_shell import WorkspaceNames
 from web_dash.node_transport import NodeHttpError
@@ -36,12 +38,19 @@ def test_names_tab_requires_a_readable_group_or_client_archive() -> None:
     assert "names" in {tab.id for tab in workspace_tabs(_ENTRY, Power_Level.visitor)}
 
 
-def _portal(service: ModWebService) -> FastAPI:
+@contextmanager
+def _portal(service: ModWebService) -> Iterator[TestClient]:
     api = FastAPI()
     api.add_middleware(BrowserBodyLimitMiddleware)
     api.add_middleware(_ModWebGZipMiddleware, minimum_size=1)
     api.include_router(create_name_router(service))
-    return api
+    with (
+        patch.object(ModWebAuthService, "enabled", True),
+        patch.object(service._auth, "current_user", return_value=USER),
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        TestClient(api) as client,
+    ):
+        yield client
 
 
 def test_names_catalogue_and_archive_have_independent_permissions() -> None:
@@ -55,10 +64,8 @@ def test_names_catalogue_and_archive_have_independent_permissions() -> None:
         headers={"Content-Range": "bytes 1-4/5", "ETag": '"saved"'},
     )
     with (
-        TestClient(_portal(service)) as client,
-        patch.object(ModWebAuthService, "enabled", True),
+        _portal(service) as client,
         patch.object(service._auth, "current_user", return_value=None) as viewer,
-        patch.object(service, "_remote_node_link", return_value=NODE),
         patch.object(service, "_remote_app_entry_async", AsyncMock(return_value=_ENTRY)) as entry,
         patch.object(service, "_remote_json_async", AsyncMock(return_value=listing)) as read,
         patch.object(service, "_remote_stream_response_async", AsyncMock(return_value=archive)) as download,
@@ -103,6 +110,20 @@ def test_names_catalogue_and_archive_have_independent_permissions() -> None:
         read.assert_not_called()
 
 
+def test_names_save_rejects_an_entry_for_a_different_app_before_writing() -> None:
+    service = ModWebService()
+    acl = _workspace_acl(service)
+    acl._roles[USER.discord_id] = Power_Level.sudo
+    wrong_app = replace(_ENTRY, name="other").to_mapping()
+    with (
+        _portal(service) as client,
+        patch.object(service, "_remote_json_async", return_value=wrong_app) as send,
+    ):
+        edit = {"names": ["Alex"], "expected_revision": "b" * 64}
+        assert client.put(f"{_PATH}/villagernames:custom", json=edit).status_code == 404
+        send.assert_awaited_once()
+
+
 def test_names_save_authorises_each_request_and_accepts_only_the_returned_group() -> None:
     service = ModWebService()
     acl = _workspace_acl(service)
@@ -111,10 +132,7 @@ def test_names_save_authorises_each_request_and_accepts_only_the_returned_group(
     edit = {"names": ["Smith, Alex", "Smith, Alex"], "expected_revision": "b" * 64}
     payload = saved.model_dump(mode="json") | {"warning": "Check the pack."}
     with (
-        TestClient(_portal(service)) as client,
-        patch.object(ModWebAuthService, "enabled", True),
-        patch.object(service._auth, "current_user", return_value=USER),
-        patch.object(service, "_remote_node_link", return_value=NODE),
+        _portal(service) as client,
         patch.object(service, "_remote_app_entry_async", AsyncMock(return_value=replace(_ENTRY, scope="minecraft"))) as entry,
         patch.object(service, "_remote_json_async", AsyncMock(return_value=payload)) as send,
     ):

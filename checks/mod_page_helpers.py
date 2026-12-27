@@ -1,16 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
-from unittest.mock import patch
-
-from nicegui import Client, core, ui
-from nicegui.api_router import APIRouter
-from nicegui.elements.button import Button
-
-from _security import Power_Level
-from apps._app import ChatRelaySupport
 from apps._config import (
     ClientPackConfig,
     ModPageLink,
@@ -19,53 +8,7 @@ from apps._config import (
     is_client_pack_candidate,
 )
 from apps._mod_catalog import ModAction, ModSourceKind, ModSourceStatus
-from mod_web_auth import ModWebUser
-from node_api.app_state import NodeAppMutationAction, NodeAppMutationResult, NodeAppRuntimeSummary, NodeAppTransitionState
-from apps._config_models import ConfigCatalogue
 from node_api.mod import NodeModEntry, NodeModList, NodeModSummary
-from web_dash.mod_page_context import ModPageContext
-from web_dash.nicegui_protocols import ModWebUi
-from web_dash.types import ModWebBasePageModel, ModWebPageModel
-
-
-def button_by_text(client: Client, text: str) -> Button:
-    return next(element for element in client.elements.values() if isinstance(element, Button) and element.text == text)
-
-
-async def run_with_client[T](client: Client, action: Callable[[], Awaitable[T]]) -> T:
-    """Run a simulated event handler in the target client's UI context."""
-    with client:
-        return await action()
-
-
-def app_mutation_result(
-    model: ModWebBasePageModel, *, action: NodeAppMutationAction = NodeAppMutationAction.UPDATE_DETAILS
-) -> NodeAppMutationResult:
-    return NodeAppMutationResult(
-        app_name=model.app_name,
-        app_friendly=model.app_friendly,
-        node=model.node_name,
-        action=action,
-        message="Saved.",
-        app_stats=model.app_stats,
-    )
-
-
-def app_runtime_summary(
-    *, running: bool = False, enabled: bool = True, transition: NodeAppTransitionState = NodeAppTransitionState.NONE
-) -> NodeAppRuntimeSummary:
-    return NodeAppRuntimeSummary(
-        running=running,
-        enabled=enabled,
-        version=None,
-        player_count=None,
-        player_capacity=None,
-        relay_support=ChatRelaySupport.NONE,
-        storage_percent=None,
-        storage_free_bytes=None,
-        storage_total_bytes=None,
-        transition_state=transition,
-    )
 
 
 def mod_entry(
@@ -162,55 +105,3 @@ def mod_list(
         app_stats=None,
         source_statuses=source_statuses,
     )
-
-
-def page_context(
-    ui: ModWebUi,
-    mods: tuple[NodeModEntry, ...] = (),
-    *,
-    app_scope: str = "minecraft",
-) -> ModPageContext:
-    model = ModWebPageModel(
-        node_name="test-node",
-        app_name="minecraft_alpha",
-        app_friendly="Minecraft Alpha",
-        app_color_hex=None,
-        app_scope=app_scope,
-        supports_configs=False,
-        config_read_level=Power_Level.user,
-        config_write_level=Power_Level.sudo,
-        configs=ConfigCatalogue(
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            node="test-node",
-            configs=(),
-        ),
-        saves=None,
-        app_stats=None,
-        app_start_blocked=False,
-        settings=None,
-        console_actions=None,
-        mods=mod_list(app_name="minecraft_alpha", mods=mods),
-        download_all_url="/mods/download",
-        download_enabled_url="/mods/download?enabled_only=true",
-        mod_download_urls={},
-    )
-    return ModPageContext.create(
-        ui=ui,
-        model=model,
-        user=ModWebUser(
-            discord_id=42, username="tester", global_name=None, avatar_hash=None
-        ),
-    )
-
-
-@contextmanager
-def native_ui_client() -> Generator[Client]:
-    """Build real controls on an isolated page without starting an HTTP server."""
-    with patch.object(core, "loop", asyncio.get_running_loop()):
-        client = Client(ui.page("/mod-page-check", api_router=APIRouter()))
-        try:
-            with client:
-                yield client
-        finally:
-            client.delete()

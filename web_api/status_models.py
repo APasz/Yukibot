@@ -42,7 +42,7 @@ class StatusRecoveryState:
 
 
 class StatusPageError(Exception):
-    """Carry a page failure through legacy page builders to the HTTP renderer."""
+    """Carry a page failure to the HTTP renderer."""
 
     def __init__(
         self,

@@ -72,7 +72,7 @@ from .route_contracts import NodeAuthenticatedRouteService
 
 
 def register_mod_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
@@ -98,22 +98,22 @@ def register_mod_routes(
         actor = auth.require_actor(context).require_actor_user_id()
         return workspace_app(app_name), actor
 
-    @nicegui_app.get(f"{mods_path}/catalogue")
+    @api.get(f"{mods_path}/catalogue")
     async def _catalogue(app_name: str, request: Request, known: str | None = None) -> ModFeed:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
         return await workspace.feed(app, actor, known)
 
-    @nicegui_app.post(f"{mods_path}/{FactorioPortalPath.VERSIONS}")
+    @api.post(f"{mods_path}/{FactorioPortalPath.VERSIONS}")
     async def _factorio_versions(app_name: str, request: Request, payload: FactorioModLookup) -> FactorioModVersions:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
         return await workspace.factorio_versions(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/{FactorioPortalPath.PREVIEW}")
+    @api.post(f"{mods_path}/{FactorioPortalPath.PREVIEW}")
     async def _factorio_preview(app_name: str, request: Request, payload: FactorioModSelection) -> FactorioModPreview:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
         return await workspace.factorio_preview(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/{FactorioPortalPath.APPLY}")
+    @api.post(f"{mods_path}/{FactorioPortalPath.APPLY}")
     async def _factorio_apply(app_name: str, request: Request, payload: FactorioModApply) -> ModUploadResult:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.factorio_apply(app, actor, payload, auth.node_name)
@@ -124,57 +124,57 @@ def register_mod_routes(
         scope = NodeApiScope.MODS_READ if path.read_only else NodeApiScope.MODS_WRITE
         return workspace_actor(request, app_name, scope)
 
-    @nicegui_app.post(f"{mods_path}/{MetadataPath.PREVIEW}")
+    @api.post(f"{mods_path}/{MetadataPath.PREVIEW}")
     async def _metadata_preview(app_name: str, request: Request, payload: LauncherLookup) -> LauncherPreview:
         app, actor = metadata_actor(request, app_name, MetadataPath.PREVIEW)
         return await metadata.preview(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/{MetadataPath.DISCOVER}")
+    @api.post(f"{mods_path}/{MetadataPath.DISCOVER}")
     async def _metadata_discover(app_name: str, request: Request, payload: MetadataScan) -> MetadataJobStatus:
         app, actor = metadata_actor(request, app_name, MetadataPath.DISCOVER)
         return await metadata.discover(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/{MetadataPath.APPLY}")
+    @api.post(f"{mods_path}/{MetadataPath.APPLY}")
     async def _metadata_apply(app_name: str, request: Request, payload: MetadataApply) -> MetadataJobStatus:
         app, actor = metadata_actor(request, app_name, MetadataPath.APPLY)
         return await metadata.apply(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/{MetadataPath.JOB}")
+    @api.post(f"{mods_path}/{MetadataPath.JOB}")
     async def _metadata_job(app_name: str, request: Request, payload: MetadataJobQuery) -> MetadataJobResponse:
         app, actor = metadata_actor(request, app_name, MetadataPath.JOB)
         return MetadataJobResponse(job=metadata.status(app, actor, payload.job_id))
 
-    @nicegui_app.post(f"{mods_path}/{MetadataPath.CANCEL}")
+    @api.post(f"{mods_path}/{MetadataPath.CANCEL}")
     async def _metadata_cancel(app_name: str, request: Request, payload: MetadataCancel) -> MetadataJobStatus:
         app, actor = metadata_actor(request, app_name, MetadataPath.CANCEL)
         return metadata.cancel(app, actor, payload.job_id)
 
-    @nicegui_app.post(f"{mods_path}/batch")
+    @api.post(f"{mods_path}/batch")
     async def _batch(app_name: str, request: Request, payload: ModBatch) -> ModResults:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.batch(app, actor, payload)
 
-    @nicegui_app.put(f"{mods_path}/edit")
+    @api.put(f"{mods_path}/edit")
     async def _edit(app_name: str, request: Request, payload: ModEdit) -> ModOutcome:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.edit(app, actor, payload)
 
-    @nicegui_app.put(f"{mods_path}/pack")
+    @api.put(f"{mods_path}/pack")
     async def _pack(app_name: str, request: Request, payload: ModPackEdit) -> ModPackSaved:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.configure_pack(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/pack/preview")
+    @api.post(f"{mods_path}/pack/preview")
     async def _preview_pack(app_name: str, request: Request, payload: ModPublishRequest) -> ModPackPreview:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
         return await workspace.preview_pack(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/publish")
+    @api.post(f"{mods_path}/publish")
     async def _publish(app_name: str, request: Request, payload: ModPublishRequest) -> ModPublished:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.publish(app, actor, payload)
 
-    @nicegui_app.post(f"{mods_path}/archive")
+    @api.post(f"{mods_path}/archive")
     async def _archive(app_name: str, request: Request, payload: ModSelection) -> Response:
         context = auth.require_access(request, None, app_name=app_name, scopes=(NodeApiScope.MODS_DOWNLOAD,))
         actor = auth.require_actor(context).require_actor_user_id()
@@ -184,7 +184,7 @@ def register_mod_routes(
             build=lambda: workspace.archive(workspace_app(app_name), actor, payload),
         )
 
-    @nicegui_app.post(f"{mods_path}/sources/{{source}}/refresh")
+    @api.post(f"{mods_path}/sources/{{source}}/refresh")
     async def _refresh_mod_source(app_name: str, source: ModSourceKind, request: Request) -> ModRefreshed:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         async with mod_service.scope_lock(app):
@@ -195,7 +195,7 @@ def register_mod_routes(
         )
         return ModRefreshed(app_name=app.name)
 
-    @nicegui_app.put(f"{mods_path}/workshop")
+    @api.put(f"{mods_path}/workshop")
     async def _workshop(app_name: str, request: Request, payload: WorkshopEdit) -> WorkshopSaved:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.workshop(app, actor, payload)
@@ -217,7 +217,7 @@ def register_mod_routes(
 
         return await download_store.response(request=request, context=context, build=build)
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/download")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/mods/download")
     async def _download_mods(
         app_name: str,
         request: Request,
@@ -261,7 +261,7 @@ def register_mod_routes(
             ),
         )
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/download")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/download")
     async def _download_mod(
         app_name: str,
         mod_name: str,
@@ -330,14 +330,14 @@ def register_mod_routes(
         )
         return result.to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/upload")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/mods/upload")
     async def _upload_mod(
         app_name: str, request: Request, placement: ModPlacement = ModPlacement.SERVER_ENABLED,
         access_token: str | None = None,
     ) -> dict[str, object]:
         return await _receive_mod_upload(app_name, request, placement, access_token, inspect=False)
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/upload/inspect")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/mods/upload/inspect")
     async def _inspect_mod_upload(
         app_name: str, request: Request,
         placement: ModPlacement = ModPlacement.SERVER_ENABLED,
@@ -345,7 +345,7 @@ def register_mod_routes(
     ) -> dict[str, object]:
         return await _receive_mod_upload(app_name, request, placement, access_token, inspect=True)
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/upload/{{upload_id}}/apply")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/mods/upload/{{upload_id}}/apply")
     async def _apply_mod_upload(
         app_name: str, upload_id: str, request: Request, selection: NodeModUploadSelection,
         access_token: str | None = None,
@@ -373,7 +373,7 @@ def register_mod_routes(
         )
         return result.to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/upload/{{upload_id}}/discard")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/mods/upload/{{upload_id}}/discard")
     async def _discard_mod_upload(
         app_name: str, upload_id: str, request: Request, access_token: str | None = None,
     ) -> dict[str, bool]:
@@ -383,7 +383,7 @@ def register_mod_routes(
         )
         return {"discarded": True}
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/mutate")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/mutate")
     async def _mutate_mod(
         app_name: str,
         mod_name: str,
@@ -410,7 +410,7 @@ def register_mod_routes(
             )
         return result.to_mapping()
 
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/properties")
+    @api.put(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/properties")
     async def _update_mod_properties(
         app_name: str,
         mod_name: str,
@@ -437,7 +437,7 @@ def register_mod_routes(
             )
         return result.to_mapping()
 
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/notes")
+    @api.put(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/notes")
     async def _update_mod_notes(
         app_name: str,
         mod_name: str,

@@ -23,7 +23,7 @@ from node_auth import NodeApiScope
 
 
 def register_storage_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
@@ -36,7 +36,7 @@ def register_storage_routes(
     """Register all app-scoped storage and file-management endpoints."""
     download_store = downloads if downloads is not None else NodeDownloadStore()
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings")
     async def _factorio_mod_settings_state(
         app_name: str,
         request: Request,
@@ -53,7 +53,7 @@ def register_storage_routes(
         await auth.require_actor_level(context, FACTORIO_MOD_SETTINGS_ACCESS_LEVEL)
         return factorio.mod_settings_state(app=app).model_dump(mode="json")
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings/download")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings/download")
     async def _download_factorio_mod_settings(
         app_name: str,
         request: Request,
@@ -70,7 +70,7 @@ def register_storage_routes(
         await auth.require_actor_level(context, FACTORIO_MOD_SETTINGS_ACCESS_LEVEL)
         return factorio.mod_settings_download_response(app=app)
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings/upload")
+    @api.post(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings/upload")
     async def _upload_factorio_mod_settings(
         app_name: str,
         request: Request,
@@ -105,7 +105,7 @@ def register_storage_routes(
         )
         return result.model_dump(mode="json")
 
-    @nicegui_app.delete(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings")
+    @api.delete(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings")
     async def _delete_factorio_mod_settings(
         app_name: str,
         request: Request,
@@ -134,14 +134,14 @@ def register_storage_routes(
         )
         return result.model_dump(mode="json")
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/saves")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/saves")
     async def _list_saves(app_name: str, request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API save list request: node=%s app=%s", auth.node_name, app_name)
         auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.SAVES_READ,))
         app = resolve_app(app_name)
         return (await storage.build_save_list(app)).to_mapping()
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/saves/{{save_id:path}}/download")
+    @api.get(f"{api_prefix}/apps/{{app_name}}/saves/{{save_id:path}}/download")
     async def _download_save(
         app_name: str,
         save_id: str,

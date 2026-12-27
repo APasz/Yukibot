@@ -18,7 +18,7 @@ from node_auth import NodeApiScope
 
 
 def register_settings_routes(
-    nicegui_app: FastAPI,
+    api: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
@@ -119,4 +119,4 @@ def register_settings_routes(
         app = resolve_app(app_name)
         return (await operations.reload_settings(app=app, actor_user_id=actor_user_id)).to_mapping()
 
-    nicegui_app.include_router(router)
+    api.include_router(router)
