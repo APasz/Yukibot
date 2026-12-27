@@ -8,12 +8,13 @@
   import Tabs from './lib/Tabs.svelte';
   import { api } from './lib/api';
   import { watchLive } from './lib/live';
+  import { nodeStates, validateProbeSettings } from './lib/node-status';
   import { provideRecovery } from './lib/notifications';
   import { resource } from './lib/resource.svelte';
   import {
-    discordStates,
     eventsUrl,
     monitorClock,
+    monitorStatus,
     nodeName,
     path,
     type Section,
@@ -40,7 +41,8 @@
   let connected = $state(false);
   let stopReason = $state<string | null>(null);
   let requested = $state(requestedTab(location.search));
-  const online = $derived(connected && snapshot?.availability === 'online');
+  const availability = $derived(connected && snapshot ? snapshot.availability : 'connecting');
+  const online = $derived(availability === 'online');
   const capabilities = resource(
     'node capabilities',
     () => !!config?.operator && online,
@@ -66,14 +68,9 @@
   });
   const active = $derived(tabs.some((tab) => tab.id === requested) ? requested : 'overview');
   const hardware = $derived(snapshot?.hardware);
+  const status = $derived(monitorStatus(availability, hardware));
+  const presentation = $derived(nodeStates[status]);
   const starts = $derived(startStatus(hardware?.blocked));
-  const status = $derived.by(() => {
-    if (!online)
-      return connected && snapshot?.availability === 'offline' ? 'Offline' : 'Connecting';
-    const state = hardware?.discord_state;
-    const discordWarning = state && state !== 'starting' && discordStates[state].tone;
-    return hardware?.high_latency || discordWarning ? 'Degraded' : 'Online';
-  });
   const discordSections: Section[] = ['discord'];
   const sections = $derived(
     config && capabilities.data
@@ -115,6 +112,7 @@
           location.reload();
           throw new Error('Access changed.');
         }
+        validateProbeSettings(data);
         config = data;
         snapshot = data.snapshot;
         return data.heartbeat_seconds;
@@ -147,7 +145,7 @@
 >
   <div class="monitor">
     {#if config && snapshot && clock}
-      <header class="node-heading" data-healthy={status === 'Online'}>
+      <header class="node-heading" data-healthy={status === 'online'}>
         <div class="node-id">
           {#if avatar}
             <img alt="" src={avatar} referrerpolicy="no-referrer" onerror={() => (avatar = null)} />
@@ -155,10 +153,11 @@
           <div class="node-details">
             {#if !avatar}<Icon name="server" />{/if}
             <h2 style:color={config.color}>{config.label}</h2>
-            <span class="state" role="status"
-              ><Icon name={online ? 'signal' : 'history'} />{status}</span
-            >
-            {#if online}<HomePing url={config.probe_url} settings={config} />{/if}
+            <span class="state" role="status">
+              {#if presentation.icon}<Icon name={online ? presentation.icon : 'history'} />{/if}
+              {presentation.label}
+            </span>
+            {#if status === 'online'}<HomePing url={config.probe_url} settings={config} />{/if}
             <TooltipControl
               class="start-status"
               tone={starts.tone}

@@ -125,7 +125,9 @@ In **Settings → Appearance → App header**, choose **Auto** (default), **Libr
 
 In **Properties**, link Startup CPU and Startup RAM independently to their running values. Use the link button or clear a startup field to inherit the running value. Matching positive values link on save. An explicit `0` stays independent. **Select all** and **Clear all** affect relay notices only. Select the unsaved count to review or undo individual changes. **Save** applies property edits. **Instance actions** operate separately. See the [app shell design notes](frontend/APP_SHELL.md) for artwork and future ideas.
 
-Home groups apps into connected node panels with sticky headings. Select the Portal bar or a node heading, including its points cells, to open system monitoring. The ping beside each name measures browser latency. A missing reading shows `-- ms`. The Portal monitors node health independently. Offline and degraded nodes show elapsed time when known. Hover, focus or long-press the heading for the exact time, Portal and Discord latency, and available uptimes. Touch tooltips respect the saved placement preference.
+Home groups apps into connected node panels with sticky headings. Select the Portal bar or a node heading, including its points cells, to open system monitoring. The bars beside the ping show browser latency. Four green bars mean under 100 ms, three green bars mean 100–199 ms, two amber bars mean 200–499 ms and one red bar means 500 ms or more. Dim bars with `-- ms` mean no reading is available. A red slash means the browser probe failed.
+
+Portal monitors node health independently. Offline and degraded warnings replace the ping and show elapsed time when known. Hover, focus or long-press the heading for the exact time, Portal and Discord latency, and available uptimes. Touch tooltips respect the saved placement preference.
 
 CPU and RAM points show free capacity over the total. The row below shows running apps and CPU, RAM and disk usage. Usage changes stream separately from the app list. Hidden tabs stop browser probes until the dashboard reconnects.
 

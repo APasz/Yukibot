@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import type { HomeMetrics, HomeNodeView, ProbeSettings } from './home';
+  import type { HomeMetrics, HomeNodeView } from './home';
 
   const budgets = [
     { label: 'CPU', key: 'cpu_percent', points: 'cpu_points', icon: 'cpu' },
@@ -13,7 +13,7 @@
   import Icon from './Icon.svelte';
   import HomePing from './HomePing.svelte';
   import TooltipControl from './TooltipControl.svelte';
-  import { pointTone } from './home';
+  import { pointTone, type ProbeSettings } from './node-status';
 
   let {
     view,
@@ -70,9 +70,12 @@
               >{node.label}</span
             >
             <span class="home-node-status">
-              <Icon name={view.icon} />
-              {#if !view.stale}<HomePing url={node.probe_url} {settings} />{/if}
-              {#if view.caption}<span>{view.caption}</span>{/if}
+              {#if view.status === 'online'}
+                <HomePing url={node.probe_url} {settings} />
+              {:else}
+                {#if view.icon}<Icon name={view.icon} />{/if}
+                <span>{view.caption}</span>
+              {/if}
             </span></span
           >
         </TooltipControl>

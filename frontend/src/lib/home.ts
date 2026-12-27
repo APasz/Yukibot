@@ -1,9 +1,8 @@
 import type { components } from '../generated/api';
 import { validateHomeSnapshot, validateHomeUsage } from '../generated/home-validator';
-import type { IconName } from './Icon.svelte';
+import { nodeStates, nodeStatus } from './node-status';
 
 export type HomeConfiguration = components['schemas']['HomeConfiguration'];
-export type ProbeSettings = Pick<HomeConfiguration, 'probe_interval_ms' | 'probe_timeout_ms'>;
 export type HomeUsage = components['schemas']['HomeUsage'];
 export type HomeMetrics = components['schemas']['HomeMetrics'];
 export type HomeSnapshot = components['schemas']['HomeSnapshot'];
@@ -42,25 +41,9 @@ export function capabilityGroups(capabilities: readonly HomeCapability[]) {
   return { featured, secondary };
 }
 
-export function pointTone(available: number, capacity: number): 'negative' | 'warning' | 'neutral' {
-  return available <= 0 ? 'negative' : available * 4 <= capacity ? 'warning' : 'neutral';
-}
-
 export function shortcutHref(event: MouseEvent, capability: HomeCapability): string {
   return event.shiftKey && capability.popout_href ? capability.popout_href : capability.href;
 }
-
-type NodeStatus = HomeNode['availability'] | 'degraded' | 'cached';
-const nodeStates = {
-  online: { icon: 'signal', label: 'Online', stale: false, alert: false },
-  offline: { icon: 'close', label: 'Offline', stale: true, alert: true },
-  connecting: { icon: 'spinner', label: 'Connecting', stale: true, alert: false },
-  degraded: { icon: 'alert', label: 'Degraded', stale: false, alert: true },
-  cached: { icon: 'history', label: 'Cached', stale: true, alert: false },
-} as const satisfies Record<
-  NodeStatus,
-  { icon: IconName; label: string; stale: boolean; alert: boolean }
->;
 
 const exactTimeFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
@@ -71,12 +54,6 @@ const shortDateFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'short',
   timeStyle: 'short',
 });
-
-function statusFor(node: HomeNode, connected: boolean): NodeStatus {
-  if (!connected) return 'cached';
-  if (node.availability !== 'online') return node.availability;
-  return node.high_latency ? 'degraded' : 'online';
-}
 
 const minuteMs = 60_000;
 const hourMs = 60 * minuteMs;
@@ -96,7 +73,7 @@ function alertDuration(since: number, now: number) {
 }
 
 function nodePresentation(node: HomeNode, connected: boolean, now: number) {
-  const status = statusFor(node, connected);
+  const status = connected ? nodeStatus(node.availability, node.high_latency) : 'cached';
   const state = nodeStates[status];
   const { label, stale } = state;
   const details: { label: string; value: string }[] = [];

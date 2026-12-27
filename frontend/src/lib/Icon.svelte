@@ -30,7 +30,6 @@
     cpu: 'M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3',
     ram: 'M2 6h20v11H2z M6 10v3 M10 10v3 M14 10v3 M18 10v3 M5 17v2 M9 17v2 M15 17v2 M19 17v2',
     disk: 'M6 4h12l3 10v5H3v-5L6 4z M3 14h18 M16 16.5h2 M6 16.5h.1',
-    signal: 'M4 20v-3 M9 20v-7 M14 20V9 M19 20V5',
     disabled: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M6 6l12 12',
     'chevrons-up': 'M5 19l7-7 7 7 M5 11l7-7 7 7',
     'chevrons-down': 'M5 5l7 7 7-7 M5 13l7 7 7-7',

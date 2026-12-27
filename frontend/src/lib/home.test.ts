@@ -4,7 +4,6 @@ import {
   checkedHomeUsage,
   capabilityGroups,
   homeOverview,
-  pointTone,
   type HomeApp,
   type HomeCapability,
   type HomeNode,
@@ -33,13 +32,6 @@ const node: HomeNode = {
 };
 
 describe('Home presentation contracts', () => {
-  it('uses point availability, including overcommit, rather than utilisation', () => {
-    expect(pointTone(-1, 20)).toBe('negative');
-    expect(pointTone(0, 20)).toBe('negative');
-    expect(pointTone(5, 20)).toBe('warning');
-    expect(pointTone(6, 20)).toBe('neutral');
-  });
-
   it('rejects malformed stream data before replacing the visible state', () => {
     expect(checkedHomeSnapshot({ nodes: [] })).toEqual({ nodes: [] });
     expect(() => checkedHomeSnapshot({ nodes: [{ availability: 'maybe' }] })).toThrow();
@@ -97,7 +89,7 @@ describe('Home presentation contracts', () => {
       nodes: [
         {
           caption: '',
-          icon: 'signal',
+          icon: null,
           running: [app],
           stale: false,
           label: 'Online',
@@ -154,6 +146,7 @@ describe('Home presentation contracts', () => {
       nodes: [
         {
           status: 'degraded',
+          icon: 'alert',
           stale: false,
           caption: 'Degraded for 2h 2m',
           details: [
@@ -163,6 +156,7 @@ describe('Home presentation contracts', () => {
         },
         {
           status: 'offline',
+          icon: 'close',
           stale: true,
           caption: 'Offline for 1m',
         },

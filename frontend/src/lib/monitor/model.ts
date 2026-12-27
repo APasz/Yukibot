@@ -2,7 +2,7 @@ import type { components } from '../../generated/api';
 import { validatedData } from '../api';
 import { redirectToSignIn } from '../signin';
 import { monitorNodeSegment } from '../pages';
-import { pointTone } from '../home';
+import { nodeStatus, pointTone } from '../node-status';
 import { clockFields } from '../time';
 
 export type Schema = components['schemas'];
@@ -174,6 +174,15 @@ export const discordStates = {
   Schema['DiscordServiceState'],
   { label: string; tone: 'negative' | 'warning' | undefined }
 >;
+
+export function monitorStatus(
+  availability: Snapshot['availability'],
+  hardware: Pick<Schema['MonitorHardware'], 'discord_state' | 'high_latency'> | null | undefined,
+) {
+  const discord = hardware?.discord_state;
+  const warning = discord != null && discord !== 'starting' && discordStates[discord].tone != null;
+  return nodeStatus(availability, hardware?.high_latency || warning);
+}
 
 export function startStatus(blocked: readonly string[] | undefined) {
   if (!blocked) return { text: 'Start status unavailable', icon: 'info', tone: 'neutral' } as const;

@@ -7,6 +7,7 @@
   import Icon from './lib/Icon.svelte';
   import { api, requireData } from './lib/api';
   import { watchLive } from './lib/live';
+  import { validateProbeSettings, type ProbeSettings } from './lib/node-status';
   import { provideRecovery } from './lib/notifications';
   import {
     checkedHomeSnapshot,
@@ -15,7 +16,6 @@
     type HomeConfiguration,
     type HomeSnapshot,
     type HomeUsage,
-    type ProbeSettings,
   } from './lib/home';
 
   let identity = $state.raw<HomeConfiguration['identity'] | null>(null);
@@ -60,6 +60,7 @@
           422: 'The dev_api query parameter is invalid.',
         });
         signal.throwIfAborted();
+        validateProbeSettings(data);
         applySnapshot(data.snapshot);
         settings = {
           probe_interval_ms: data.probe_interval_ms,
@@ -118,10 +119,7 @@
         {#if overview.portal}
           <span class="home-portal"
             ><Icon name="server" />{overview.portal.label}
-            <span class="home-portal-latency"
-              ><Icon name="signal" />
-              <HomePing url={connected ? overview.portal.probe_url : null} {settings} />
-            </span>
+            <HomePing url={connected ? overview.portal.probe_url : null} {settings} />
           </span>
         {/if}
       </svelte:element>

@@ -528,7 +528,7 @@
     overflow-wrap: anywhere;
     transition: background var(--mod-motion-fast) ease;
   }
-  .notification-chrome .notification-actions > :is(button, a) {
+  .notification-chrome .notification-actions.action-group > :is(button, a) {
     border-inline-start: 1px solid var(--mod-border-hot);
   }
   .notification-actions button:hover:enabled,

@@ -10,8 +10,7 @@
   font-size: 0.8rem;
 }
 .home-summary,
-.home-summary > span,
-.home-portal-latency {
+.home-summary > span {
   display: flex;
   align-items: center;
 }
@@ -30,16 +29,12 @@
   font-weight: 600;
   align-self: stretch;
 }
-.home-portal-latency {
-  gap: 5px;
+.home-portal .home-ping {
   margin-inline-start: 4px;
-  color: var(--mod-muted);
 }
 .home-ping {
-  white-space: nowrap;
   font-size: 0.75rem;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
 }
 .home-summary [role='status'] {
   padding-inline-start: 4px;
@@ -609,7 +604,7 @@ a.home-summary {
     gap: 5px;
     padding-inline: 7px;
   }
-  .home-portal-latency {
+  .home-portal .home-ping {
     margin-inline-start: 0;
   }
   .home-summary .home-portal > .icon {

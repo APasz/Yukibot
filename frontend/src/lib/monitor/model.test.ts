@@ -5,6 +5,7 @@ import {
   logEvent,
   metrics,
   monitorClock,
+  monitorStatus,
   nodeName,
   nearestSample,
   requestedTab,
@@ -29,6 +30,25 @@ function sample(time: number, cpu = 50): Sample {
 }
 
 describe('Monitoring', () => {
+  it('prioritises availability over latency and Discord warnings', () => {
+    const slow = { high_latency: true, discord_state: null };
+    expect(monitorStatus('offline', slow)).toBe('offline');
+    expect(monitorStatus('connecting', slow)).toBe('connecting');
+    expect(monitorStatus('online', slow)).toBe('degraded');
+    expect(monitorStatus('online', null)).toBe('online');
+  });
+
+  it.each([
+    ['starting', 'online'],
+    ['commands_ready', 'online'],
+    ['ready', 'online'],
+    ['degraded', 'degraded'],
+    ['gateway_degraded', 'degraded'],
+    ['failed', 'degraded'],
+  ] as const)('shows the correct status for Discord %s', (discord_state, expected) => {
+    expect(monitorStatus('online', { high_latency: false, discord_state })).toBe(expected);
+  });
+
   it('ignores the order of install permissions without rewriting the draft', () => {
     const draft: Draft = { section: 'installs', enabled: true, scopes: ['minecraft', 'factorio'] };
     expect(serializeDraft(draft)).toBe(

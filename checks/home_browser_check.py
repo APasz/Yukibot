@@ -19,7 +19,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
-from playwright.sync_api import Browser, Locator, expect, sync_playwright
+from playwright.sync_api import Browser, Locator, Route, expect, sync_playwright
 
 from apps._install_types import AppInstallProfile
 from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
@@ -84,6 +84,13 @@ def home_server(
             thread.join(timeout=10)
             if thread.is_alive():
                 raise RuntimeError("Home browser test server did not stop.")
+
+
+def _serve_avatar(route: Route) -> None:
+    route.fulfill(
+        content_type="image/svg+xml",
+        body='<svg xmlns="http://www.w3.org/2000/svg"/>',
+    )
 
 
 def _assert_link_coverage(element: Locator, href: str) -> None:
@@ -187,6 +194,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             "color", "rgb(26, 188, 156)"
         )
         expect(first.locator(".home-node-status")).to_contain_text("-- ms")
+        expect(first.locator(".home-ping .inactive")).to_have_count(4)
         expect(first.locator(".home-running")).to_have_text("Survival")
         expect(first.locator(".home-measure")).to_have_text(["10%", "20%", "—"])
         expect(card.locator(".home-runtime")).to_have_text("")
@@ -281,6 +289,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(first).to_have_attribute("data-availability", "offline")
         status = first.locator(".home-node-status")
         expect(status).to_have_text("Offline for 1m")
+        expect(status.locator(".home-ping")).to_have_count(0)
         expect(runtime).to_be_focused()
         expect(tooltip).to_have_text("Last known · Running")
         status.hover()
@@ -305,6 +314,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(
             page.locator(".home-summary").get_by_text("Paused", exact=True)
         ).to_be_visible()
+        expect(page.locator(".home-node .home-ping")).to_have_count(0)
         assert disconnected.wait(2)
         assert callbacks == []
         snapshots[NODE.node_name] = replace(
@@ -419,13 +429,7 @@ def test_narrow_sticky_heading_keeps_keyboard_focus_visible(
             extra_http_headers={"x-test-auth": "yes"},
             viewport={"width": 320, "height": 480},
         )
-        page.route(
-            "**/avatar.png",
-            lambda route: route.fulfill(
-                content_type="image/svg+xml",
-                body='<svg xmlns="http://www.w3.org/2000/svg"/>',
-            ),
-        )
+        page.route("**/avatar.png", _serve_avatar)
         page.goto(base_url)
         expect(page.locator(".home-running")).to_have_text("6 running")
         title = page.locator(".home-node-title")
@@ -478,9 +482,12 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
     ):
         page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
         page.set_default_timeout(5_000)
-        page.clock.install()
+        page.clock.install(time=UPDATED)
+        page.clock.pause_at(UPDATED + timedelta(seconds=1))
+        probe_url = "**/test-ping?*"
+        page.route("**/avatar.png", _serve_avatar)
         page.route("**/mod-web/health?*", lambda route: route.fulfill(status=204))
-        page.route("**/test-ping?*", lambda route: route.fulfill(status=204))
+        page.route(probe_url, lambda route: route.fulfill(status=204))
         page.goto(base_url)
         summary = page.locator(".home-summary")
         expect(summary).to_contain_text("1 app")
@@ -491,23 +498,46 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
             (summary, portal.url),
             (page.locator(".home-node-bar"), node.url),
         ):
-            expect(bar.locator(".home-ping")).to_contain_text(re.compile(r"\d+ ms"))
+            ping = bar.locator(".home-ping")
+            expect(ping).to_contain_text("1 ms")
+            expect(ping.locator("path:not(.inactive)")).to_have_count(4)
             _assert_link_coverage(bar, destination)
-        page.route("**/test-ping?*", lambda route: route.fulfill(status=503))
+        page.route(probe_url, lambda route: route.fulfill(status=503), times=1)
         # A new app snapshot must not restart a probe or clear its last reading.
         live = replace(idle, app_entries=(ENTRY,))
         monitor.return_value = live
         subscribe.call_args.kwargs["on_update"](live)
         expect(summary).to_contain_text("1 running")
+        page.set_viewport_size({"width": 320, "height": 640})
         status = page.locator(".home-node-status")
-        expect(status).to_contain_text(re.compile(r"\d+ ms"), timeout=1_000)
-        page.clock.fast_forward(
-            round(PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000) + 1
-        )
+        expect(status).to_contain_text("1 ms", timeout=1_000)
+        initial = status.bounding_box()
+        assert initial
+        interval_ms = round(PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000) + 1
+        page.clock.fast_forward(interval_ms)
         expect(status).to_contain_text("-- ms")
+        expect(status).to_contain_text("Browser latency check failed")
+        expect(status.locator(".home-ping .inactive")).to_have_count(4)
+        signal = status.locator(".home-ping svg")
+        expect(signal).to_have_attribute("stroke", "var(--mod-negative)")
+        expect(signal.locator("path")).to_have_count(5)
         expect(page.locator(".home-node")).to_have_attribute(
             "data-availability", "online"
         )
+
+        def slow_response(route: Route) -> None:
+            page.clock.fast_forward(1250)
+            route.fulfill(status=204)
+
+        page.route(probe_url, slow_response, times=1)
+        page.clock.fast_forward(interval_ms)
+        expect(status).to_contain_text("1250 ms")
+        expect(signal).to_have_attribute("stroke", "var(--mod-negative)")
+        expect(signal.locator("path")).to_have_count(4)
+        expect(signal.locator(".inactive")).to_have_count(3)
+        expect(page.locator(".home-node")).to_have_attribute("data-availability", "online")
+        assert status.bounding_box() == initial
+        page.clock.resume()
         page.route(f"**{portal.url}", lambda route: route.fulfill(body="Monitoring"))
         summary.click()
         page.wait_for_url(f"**{portal.url}")
@@ -576,8 +606,8 @@ def test_touch_hints_and_degraded_node(
                 tooltip_above_on_touch_device=above,
             )
             page.goto(base_url)
-            expect(status).to_contain_text("Degraded for 2h 5m")
-            expect(status).to_contain_text("-- ms")
+            expect(status).to_have_text("Degraded for 2h 5m")
+            expect(status.locator(".home-ping")).to_have_count(0)
             expect(page.locator(".home-app")).to_have_attribute("data-stale", "false")
             hold(status)
             expect(tooltip.locator(".home-node-hint-title")).to_have_text("Erin Degraded")
@@ -637,6 +667,7 @@ def test_long_player_list_remains_readable_on_a_small_screen(
         page.goto(base_url)
         summary = page.locator(".home-summary")
         expect(summary).to_contain_text("Connecting")
+        expect(page.locator(".home-node .home-ping")).to_have_count(0)
         expect(summary).not_to_contain_text("running")
         trigger = page.locator(".home-players")
         tooltip = page.get_by_role("tooltip")
