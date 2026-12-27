@@ -2123,6 +2123,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** State */
+        get: operations["workspace_artwork"];
+        put?: never;
+        post?: never;
+        /** Reset */
+        delete: operations["workspace_reset_artwork"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload */
+        post: operations["workspace_upload_artwork"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/artwork/banner/channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Bind */
+        put: operations["workspace_bind_artwork"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Image */
+        get: operations["workspace_artwork_image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/blueprints": {
         parameters: {
             query?: never;
@@ -2929,6 +2998,41 @@ export interface components {
          * @enum {string}
          */
         ApplyTiming: "immediate" | "restart" | "new-world";
+        /** ArtworkBinding */
+        ArtworkBinding: {
+            channel: components["schemas"]["Channel"];
+            signal: components["schemas"]["ArtworkSignal"];
+            /** @default 0 */
+            off: components["schemas"]["Fraction"];
+            /** @default 1 */
+            on: components["schemas"]["Fraction"];
+        };
+        /** ArtworkMapping */
+        ArtworkMapping: {
+            revision: components["schemas"]["Revision"];
+            bindings: components["schemas"]["Bindings"];
+        };
+        /**
+         * ArtworkSignal
+         * @enum {string}
+         */
+        ArtworkSignal: "running" | "occupied";
+        /**
+         * ArtworkSlot
+         * @enum {string}
+         */
+        ArtworkSlot: "banner" | "icon";
+        /** ArtworkState */
+        ArtworkState: {
+            revision: components["schemas"]["Revision"];
+            bindings: components["schemas"]["Bindings"];
+            slot: components["schemas"]["ArtworkSlot"];
+            manifest: components["schemas"]["Manifest"] | null;
+            /** Channels */
+            channels: components["schemas"]["Channel"][];
+            /** Problem */
+            problem?: ("invalid_package" | "invalid_mapping") | null;
+        };
         /** BeverageInput */
         BeverageInput: {
             /**
@@ -2941,6 +3045,7 @@ export interface components {
             /** Alcohol By Volume Percent */
             alcohol_by_volume_percent: string;
         };
+        Bindings: components["schemas"]["ArtworkBinding"][];
         /**
          * BlueprintIcon
          * @description A base-game icon and its configured sRGB background colour.
@@ -3071,6 +3176,7 @@ export interface components {
             /** Ram Points Reserved */
             ram_points_reserved: number;
         };
+        Channel: string;
         /** ChatAsset */
         ChatAsset: {
             /** Label */
@@ -3716,6 +3822,7 @@ export interface components {
             kind: "dialog";
             id: components["schemas"]["Identifier"];
         };
+        Dimension: number;
         /**
          * DiscordActivityField
          * @enum {string}
@@ -4064,6 +4171,13 @@ export interface components {
              */
             kind: "files";
         };
+        /** Focus */
+        Focus: {
+            /** @default 0.5 */
+            x: components["schemas"]["Fraction"];
+            /** @default 0.5 */
+            y: components["schemas"]["Fraction"];
+        };
         /** FontEdit */
         FontEdit: {
             /**
@@ -4074,6 +4188,7 @@ export interface components {
             /** Urls */
             urls: string;
         };
+        Fraction: number;
         /** @enum {string} */
         FrontendFailurePhase: "startup" | "chunk" | "render" | "effect";
         /** FrontendFailurePreview */
@@ -4611,6 +4726,7 @@ export interface components {
              */
             action: "kill";
         };
+        Label: string;
         /**
          * LauncherLookup
          * @description Omitted providers keep their reviewed data, or saved data without a base preview.
@@ -4737,6 +4853,14 @@ export interface components {
             curseforge?: string | null;
             curseforge_reference?: components["schemas"]["CurseForgeFileReference"] | null;
         };
+        /** Layer */
+        Layer: {
+            /** Source */
+            source: string;
+            /** @default 1 */
+            opacity: components["schemas"]["Fraction"];
+            channel?: components["schemas"]["Channel"] | null;
+        };
         LocalPath: string;
         /** LogInfo */
         LogInfo: {
@@ -4776,6 +4900,25 @@ export interface components {
          * @enum {string}
          */
         MaintenanceStage: "warning" | "executing" | "completed";
+        /** Manifest */
+        Manifest: {
+            /** Version */
+            version: number;
+            width: components["schemas"]["Dimension"];
+            height: components["schemas"]["Dimension"];
+            /**
+             * @default {
+             *       "x": 0.5,
+             *       "y": 0.5
+             *     }
+             */
+            focus: components["schemas"]["Focus"];
+            title?: components["schemas"]["Label"] | null;
+            author?: components["schemas"]["Label"] | null;
+            licence?: components["schemas"]["Label"] | null;
+            /** Layers */
+            layers: components["schemas"]["Layer"][];
+        };
         /** MapAnnotation */
         MapAnnotation: {
             shape: components["schemas"]["MapAnnotationShape"];
@@ -7699,6 +7842,7 @@ export interface components {
          * @enum {string}
          */
         RestartTarget: "bot" | "voice" | "system";
+        Revision: string;
         /**
          * RoundingUnit
          * @enum {string}
@@ -13337,6 +13481,209 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["UpdateStarted"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_artwork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                slot: components["schemas"]["ArtworkSlot"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtworkState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_reset_artwork: {
+        parameters: {
+            query: {
+                revision: string;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                slot: components["schemas"]["ArtworkSlot"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtworkState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_upload_artwork: {
+        parameters: {
+            query: {
+                revision: string;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                slot: components["schemas"]["ArtworkSlot"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    upload: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtworkState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_bind_artwork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArtworkMapping"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtworkState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_artwork_image: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                node_name: string;
+                app_name: string;
+                slot: components["schemas"]["ArtworkSlot"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                    "image/svg+xml": string;
+                };
+            };
+            /** @description Unchanged artwork */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No custom artwork */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Artwork needs repair */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

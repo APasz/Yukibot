@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from apps import _map_models as maps  # noqa: E402
+from apps._artwork import ArtworkSlot, render_artwork, validate_artwork  # noqa: E402
 from web_api.theme import DEFAULT_PALETTE  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
@@ -31,6 +32,8 @@ from web_api.discord_time_routes import create_discord_time_router  # noqa: E402
 from web_api.unit_routes import create_unit_router  # noqa: E402
 from web_api.map_routes import create_map_router  # noqa: E402
 from web_api.update_routes import create_update_router  # noqa: E402
+from web_api.artwork_routes import create_artwork_router  # noqa: E402
+from ykart import Manifest  # noqa: E402
 from web_api.blueprint_routes import create_blueprint_router  # noqa: E402
 from web_api.recipe_routes import create_recipe_router  # noqa: E402
 from web_api.generation_routes import create_generation_router  # noqa: E402
@@ -97,6 +100,23 @@ def http_error_templates() -> dict[str, object]:
     }
 
 
+def export_banners() -> dict[str, str]:
+    """Build the static browser fallbacks from the same packages the node accepts."""
+    positions: dict[str, str] = {}
+    directory = ROOT / "resources" / "artwork" / "apps"
+    for path in sorted(directory.glob("*.ykart")):
+        canvas = validate_artwork(ArtworkSlot.BANNER, path.read_bytes())
+        rendered, media = render_artwork(canvas, {})
+        if media != "image/webp":
+            raise ValueError(f"Bundled banner {path.name} requires a single opaque WebP layer.")
+        output = path.with_suffix(".webp")
+        if not output.exists() or output.read_bytes() != rendered:
+            output.write_bytes(rendered)
+        focus = canvas.manifest.focus
+        positions[path.stem] = f"{focus.x * 100:g}% {focus.y * 100:g}%"
+    return positions
+
+
 def main() -> None:
     application = FastAPI()
     application.include_router(create_network_router())
@@ -135,6 +155,7 @@ def main() -> None:
     application.include_router(create_mod_router())
     application.include_router(create_config_router())
     application.include_router(create_update_router())
+    application.include_router(create_artwork_router())
     application.include_router(create_blueprint_router())
     application.include_router(create_generation_router())
     application.include_router(create_recipe_router())
@@ -144,6 +165,8 @@ def main() -> None:
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")
     for name, schema in (
+        ("ykart-v1.schema.json", Manifest.model_json_schema()),
+        ("banner-positions.json", export_banners()),
         ("monitor-snapshot.schema.json", MonitorSnapshot.model_json_schema()),
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("chat-snapshot.schema.json", ChatSnapshot.model_json_schema()),

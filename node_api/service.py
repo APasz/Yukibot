@@ -81,6 +81,7 @@ from .app_state import (
     NodeStateTopic,
     _NodeAppPlayerSnapshot,
 )
+from .artwork_routes import register_artwork_routes
 from .blueprint_routes import register_blueprint_routes
 from .bandwidth_routes import register_bandwidth_routes
 from .chat_routes import register_chat_routes
@@ -643,6 +644,10 @@ class NodeApiService:
         register_save_routes(
             app, auth=self.request_auth, resolve_app=self._resolve_app, saves=self.saves,
             storage=self.storage, downloads=downloads, api_prefix=_NODE_API_PREFIX,
+        )
+        register_artwork_routes(
+            app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
+            manager=self._require_manager, runtime=self.build_live_app_runtime_summary,
         )
         register_blueprint_routes(
             app, auth=self.request_auth, resolve_app=self._resolve_app, blueprints=self.blueprints,

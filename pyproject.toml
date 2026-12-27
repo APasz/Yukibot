@@ -23,6 +23,7 @@ dependencies = [
     "httpx2",
     "modmux>=0.8.0",
     "pathvalidate",
+    "pillow>=13.0.0",
     "piper-tts",
     "psutil",
     "py7zr",

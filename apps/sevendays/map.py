@@ -19,6 +19,7 @@ from typing import Final, cast
 from pydantic import TypeAdapter
 
 from _file import FileStamp, optional_file_stamp
+from apps._node_api import matches_etag
 from apps._map_models import (
     MAX_MAP_ZOOM, MAX_TILE_INDEX, MAX_TILE_SIZE, MIN_TILE_INDEX, MIN_TILE_SIZE, TILE_INDEX, TILE_NAME_PATTERN,
     MapAsset, MapCoordinate, MapIndexedTile, MapManifest, MapPlayer, MapPlayerList, MapPlayerTrackerSettings,
@@ -39,13 +40,6 @@ log = logging.getLogger(__name__)
 
 def _revision(signature: FileStamp) -> str:
     return "-".join(f"{part:x}" for part in signature)
-
-
-def matches_etag(validator: str | None, etag: str) -> bool:
-    """Apply weak comparison for authenticated conditional GET requests."""
-    return validator is not None and any(
-        item.strip().removeprefix("W/") in {"*", etag} for item in validator.split(",")
-    )
 
 
 @dataclass(frozen=True, slots=True)

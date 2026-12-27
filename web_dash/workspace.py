@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack
+from typing import Literal
 from urllib.parse import quote
 
 import aiohttp
@@ -14,12 +15,17 @@ from pydantic import BaseModel
 from _api_forms import require_multipart_upload
 from _async_utils import run_blocking
 from _security import (
+    ARTWORK_WRITE_ACCESS,
     BLUEPRINT_ACCESS,
     LOG_ACCESS,
     MAP_READ_ACCESS,
     RECIPE_WRITE_ACCESS,
     Access_Control,
     Power_Level,
+)
+from apps._artwork import (
+    ARTWORK_BINDINGS, ARTWORK_IMAGE, ARTWORK_IMAGE_POLICY, ARTWORK_ROUTE, ARTWORK_UPLOAD,
+    ArtworkMapping, ArtworkSlot, ArtworkState, Revision,
 )
 from apps._blueprint_models import (
     BLUEPRINTS_ROUTE,
@@ -341,6 +347,53 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     return result.model_validate_json(await response.read())
             except (aiohttp.ClientError, TimeoutError) as error:
                 raise HTTPException(502, "File transfer interrupted.") from error
+
+    async def artwork_request(
+        self, request: Request, node_name: str, app_name: str, slot: ArtworkSlot,
+        change: ArtworkMapping | Revision | None = None,
+    ) -> ArtworkState:
+        level = Power_Level.visitor if change is None else ARTWORK_WRITE_ACCESS
+        user, node = await self.workspace_access(request, node_name, level=level)
+        scope = NodeApiScope.ARTWORK_READ if change is None else NodeApiScope.ARTWORK_WRITE
+        method: Literal["GET", "PUT", "DELETE"] = "GET"
+        suffix = f"/{slot.value}"
+        payload = None
+        if isinstance(change, ArtworkMapping):
+            method, suffix = "PUT", ARTWORK_BINDINGS
+            payload = change.model_dump(mode="json")
+        elif change is not None:
+            method = "DELETE"
+            suffix += f"?revision={change}"
+        with node_request():
+            data = await self._remote_json_async(
+                node=node, app_name=app_name, user=user, scopes=(scope,),
+                path=f"/apps/{quote(app_name, safe='')}{ARTWORK_ROUTE}{suffix}",
+                method=method, json_payload=payload, passthrough_errors=True,
+            )
+            return ArtworkState.model_validate(data)
+
+    async def artwork_upload(
+        self, request: Request, node_name: str, app_name: str, slot: ArtworkSlot, revision: Revision,
+    ) -> ArtworkState:
+        user, node = await self.workspace_access(request, node_name, level=ARTWORK_WRITE_ACCESS)
+        return await self.stream_workspace_upload(
+            request, node, app_name, user, scope=NodeApiScope.ARTWORK_WRITE,
+            path=f"/apps/{quote(app_name, safe='')}{ARTWORK_ROUTE}{ARTWORK_UPLOAD.format(slot=slot.value)}",
+            params={"revision": revision}, result=ArtworkState,
+        )
+
+    async def artwork_image(
+        self, request: Request, node_name: str, app_name: str, slot: ArtworkSlot, if_none_match: str | None,
+    ) -> Response:
+        user, node = await self.workspace_access(request, node_name)
+        with node_request():
+            response = await self._remote_stream_response_async(
+                node=node, app_name=app_name, user=user, scopes=(NodeApiScope.ARTWORK_READ,),
+                path=f"/apps/{quote(app_name, safe='')}{ARTWORK_ROUTE}{ARTWORK_IMAGE.format(slot=slot.value)}",
+                if_none_match=if_none_match, timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
+            )
+            response.headers["Content-Security-Policy"] = ARTWORK_IMAGE_POLICY
+            return response
 
     async def blueprint_catalogue(self, request: Request, node_name: str, app_name: str) -> NodeBlueprintList:
         user, node = await self.workspace_access(request, node_name, level=BLUEPRINT_ACCESS)

@@ -6686,6 +6686,372 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}": {
+      "get": {
+        "tags": [
+          "artwork"
+        ],
+        "summary": "State",
+        "operationId": "workspace_artwork",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ArtworkSlot"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtworkState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "artwork"
+        ],
+        "summary": "Reset",
+        "operationId": "workspace_reset_artwork",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ArtworkSlot"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(none|[0-9a-f]{64})$",
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtworkState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/upload": {
+      "post": {
+        "tags": [
+          "artwork"
+        ],
+        "summary": "Upload",
+        "operationId": "workspace_upload_artwork",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ArtworkSlot"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(none|[0-9a-f]{64})$",
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtworkState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "upload"
+                ],
+                "properties": {
+                  "upload": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/artwork/banner/channels": {
+      "put": {
+        "tags": [
+          "artwork"
+        ],
+        "summary": "Bind",
+        "operationId": "workspace_bind_artwork",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtworkMapping"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtworkState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/image": {
+      "get": {
+        "tags": [
+          "artwork"
+        ],
+        "summary": "Image",
+        "operationId": "workspace_artwork_image",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ArtworkSlot"
+            }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged artwork"
+          },
+          "404": {
+            "description": "No custom artwork"
+          },
+          "409": {
+            "description": "Artwork needs repair"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/blueprints": {
       "get": {
         "tags": [
@@ -9455,6 +9821,119 @@
         ],
         "title": "ApplyTiming"
       },
+      "ArtworkBinding": {
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/Channel"
+          },
+          "signal": {
+            "$ref": "#/components/schemas/ArtworkSignal"
+          },
+          "off": {
+            "$ref": "#/components/schemas/Fraction",
+            "default": 0.0
+          },
+          "on": {
+            "$ref": "#/components/schemas/Fraction",
+            "default": 1.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "channel",
+          "signal"
+        ],
+        "title": "ArtworkBinding"
+      },
+      "ArtworkMapping": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "bindings": {
+            "$ref": "#/components/schemas/Bindings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "bindings"
+        ],
+        "title": "ArtworkMapping"
+      },
+      "ArtworkSignal": {
+        "type": "string",
+        "enum": [
+          "running",
+          "occupied"
+        ],
+        "title": "ArtworkSignal"
+      },
+      "ArtworkSlot": {
+        "type": "string",
+        "enum": [
+          "banner",
+          "icon"
+        ],
+        "title": "ArtworkSlot"
+      },
+      "ArtworkState": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "bindings": {
+            "$ref": "#/components/schemas/Bindings"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/ArtworkSlot"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Manifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "channels": {
+            "items": {
+              "$ref": "#/components/schemas/Channel"
+            },
+            "type": "array",
+            "title": "Channels"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invalid_package",
+                  "invalid_mapping"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "bindings",
+          "slot",
+          "manifest",
+          "channels"
+        ],
+        "title": "ArtworkState"
+      },
       "BeverageInput": {
         "properties": {
           "kind": {
@@ -9481,6 +9960,13 @@
           "alcohol_by_volume_percent"
         ],
         "title": "BeverageInput"
+      },
+      "Bindings": {
+        "items": {
+          "$ref": "#/components/schemas/ArtworkBinding"
+        },
+        "type": "array",
+        "maxItems": 128
       },
       "BlueprintIcon": {
         "properties": {
@@ -9838,6 +10324,10 @@
           "ram_points_reserved"
         ],
         "title": "CapacityEdit"
+      },
+      "Channel": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,47}$"
       },
       "ChatAsset": {
         "properties": {
@@ -11738,6 +12228,11 @@
         ],
         "title": "DialogNotificationScope"
       },
+      "Dimension": {
+        "type": "integer",
+        "maximum": 8192.0,
+        "minimum": 1.0
+      },
       "DiscordActivityField": {
         "type": "string",
         "enum": [
@@ -12822,6 +13317,21 @@
         "type": "object",
         "title": "FileImport"
       },
+      "Focus": {
+        "properties": {
+          "x": {
+            "$ref": "#/components/schemas/Fraction",
+            "default": 0.5
+          },
+          "y": {
+            "$ref": "#/components/schemas/Fraction",
+            "default": 0.5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Focus"
+      },
       "FontEdit": {
         "properties": {
           "section": {
@@ -12841,6 +13351,11 @@
           "urls"
         ],
         "title": "FontEdit"
+      },
+      "Fraction": {
+        "type": "number",
+        "maximum": 1.0,
+        "minimum": 0.0
       },
       "FrontendFailurePhase": {
         "type": "string",
@@ -14492,6 +15007,12 @@
         ],
         "title": "KillControl"
       },
+      "Label": {
+        "type": "string",
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$"
+      },
       "LauncherLookup": {
         "properties": {
           "revision": {
@@ -14896,6 +15417,35 @@
         "type": "object",
         "title": "LauncherProviderUrls"
       },
+      "Layer": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "pattern": "^layers/[a-z][a-z0-9_-]{0,47}\\.(webp|svg)$",
+            "title": "Source"
+          },
+          "opacity": {
+            "$ref": "#/components/schemas/Fraction",
+            "default": 1.0
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Channel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "Layer"
+      },
       "LocalPath": {
         "type": "string",
         "maxLength": 2048,
@@ -15000,6 +15550,77 @@
           "completed"
         ],
         "title": "MaintenanceStage"
+      },
+      "Manifest": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Dimension"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Dimension"
+          },
+          "focus": {
+            "$ref": "#/components/schemas/Focus",
+            "default": {
+              "x": 0.5,
+              "y": 0.5
+            }
+          },
+          "title": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "licence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layers": {
+            "items": {
+              "$ref": "#/components/schemas/Layer"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Layers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "width",
+          "height",
+          "layers"
+        ],
+        "title": "Manifest"
       },
       "MapAnnotation": {
         "properties": {
@@ -23718,6 +24339,10 @@
           "system"
         ],
         "title": "RestartTarget"
+      },
+      "Revision": {
+        "type": "string",
+        "pattern": "^(none|[0-9a-f]{64})$"
       },
       "RoundingUnit": {
         "type": "string",

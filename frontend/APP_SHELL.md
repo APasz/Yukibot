@@ -598,15 +598,14 @@ The [workspace contract](../web_api/workspace_shell.py) keeps the four named fie
 
 ## Artwork
 
-Register [banner assets](../resources/artwork/apps) and optional focal positions in [artwork.ts](src/lib/workspace/artwork.ts). Lookup tries `scope/install_profile`, then `scope`, then a subtle instance-colour gradient. The red 7 Days landscape is a static WebP.
+The [YKArt v1 guide](../resources/artwork/apps/README.md) covers the package, SVG channels, image importer and per-instance API. The frontend build exports static WebP fallbacks and focal positions from the bundled packages. [artwork.ts](src/lib/workspace/artwork.ts) tries `scope/install_profile`, then `scope`, then a subtle instance-colour gradient.
 
-All current banners are static. The selector already receives node availability, running state, player count and game clock. Unknown readings stay `null`, distinct from zero players.
+The current shell still uses bundled artwork. Admins can manage individual overrides through the API. A future UI can use the rendered image endpoint and revalidate on changes to the bound signals. Unknown readings stay `null`, distinct from zero players.
 
 ### Future artwork ideas
 
 - **7 Days concept.** Darken the sky at dusk, light windows as players join and turn the moon red when the game reports a blood moon. Keep a static option and text warnings.
-- **SVG channels.** Use named CSS variables with defaults in trusted inline SVG, e.g. `fill="var(--moon, #ffe9bc)"`. Svelte can adjust colours and opacity independently.
-- **Mixed layers.** Combine SVG with WebP or AVIF landscapes and transparent overlays. Share one crop and focal point. Use alpha for fog, multiply for dusk and screen for lights. Keep text and controls outside the blend group.
+- **Colour and blending.** Extend opacity channels with colour controls and blend modes for fog, dusk and lights. Keep text and controls outside the blend group.
 - **Standalone authoring tool.** Explore mapping SVG colours or regions to channels, grouping shades, arranging raster layers and previewing states and crops. Export assets and channel definitions. Keep game-specific rules in Yukibot.
 
 ## Ideas to revisit

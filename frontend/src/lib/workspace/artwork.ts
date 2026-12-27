@@ -1,5 +1,6 @@
 import factorio from '../../../../resources/artwork/apps/factorio.webp?url';
 import sevendays from '../../../../resources/artwork/apps/sevendays.webp?url';
+import positions from '../../generated/banner-positions.json';
 import type { Configuration, Runtime } from './model';
 
 export type ArtworkState = Pick<Runtime, 'running' | 'player_count'> & {
@@ -12,8 +13,8 @@ type ArtworkCatalog = ReadonlyMap<string, ArtworkSource>;
 
 // Keep artwork decisions out of the renderer. A static source needs no activity lookup.
 const banners: ArtworkCatalog = new Map([
-  ['factorio', { src: factorio, position: '55% 65%' }],
-  ['sevendays', { src: sevendays, position: '62% 34%' }],
+  ['factorio', { src: factorio, position: positions.factorio }],
+  ['sevendays', { src: sevendays, position: positions.sevendays }],
 ]);
 
 export function workspaceArtwork(

@@ -18,6 +18,14 @@ class NodeModUploadSource:
     upload_name: str
 
 
+def matches_etag(validator: str | None, etag: str) -> bool:
+    """Apply weak comparison to the simple tags used by authenticated image and map requests."""
+    if validator is None:
+        return False
+    expected = etag.removeprefix("W/")
+    return any(item.strip().removeprefix("W/") in ("*", expected) for item in validator.split(","))
+
+
 def node_sequence(value: object, *, error: str = "Value must be a list or tuple.") -> list[object] | tuple[object, ...]:
     if not isinstance(value, list | tuple):
         raise ValueError(error)

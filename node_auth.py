@@ -26,6 +26,8 @@ class NodeApiScope(StrEnum):
     SAVES_READ = "saves:read"
     SAVES_DOWNLOAD = "saves:download"
     SAVES_WRITE = "saves:write"
+    ARTWORK_READ = "artwork:read"
+    ARTWORK_WRITE = "artwork:write"
     BLUEPRINTS_READ = "blueprints:read"
     BLUEPRINTS_WRITE = "blueprints:write"
     SETTINGS_READ = "settings:read"

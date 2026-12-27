@@ -37,6 +37,8 @@ I. [x] Test Portal and the node server on a clean installation without NiceGUI.
 A. [x] Make the latency icon reflect health
 B. [x] Ensure UI things line up and are aligned in the integrated/connected style
 C. [ ] Add way to set custom icon/artwork per app
+   [x] YKArt v1, bundled banners, per-instance APIs and basic live channels
+   [ ] Show overrides in Home and workspace, add Admin controls and review header sizes
 D. [x] Make app colour strip animated again
 E. [x] Fix Factorio Generation tab mosaic
 F. [ ] Ensure Settings tab sliders and such have reasonable options

@@ -21,6 +21,7 @@ from apps.satisfactory import Satisfactory
 from apps.satisfactory.blueprints import BlueprintStorage
 from apps.sevendays import SevenDays
 from checks.workspace_shell_check import NODE, USER
+from node_api.artwork_routes import register_artwork_routes
 from node_api.blueprint_routes import register_blueprint_routes
 from node_api.config_routes import register_config_routes
 from node_api.generation_routes import register_generation_routes
@@ -115,6 +116,10 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, configs=node.configs,
         downloads=node._downloads, api_prefix="/api/node",
     )
+    register_artwork_routes(
+        api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, api_prefix="/api/node",
+        manager=lambda: manager, runtime=node.build_live_app_runtime_summary,
+    )
     register_blueprint_routes(
         api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, blueprints=node.blueprints,
         api_prefix="/api/node",
@@ -148,6 +153,7 @@ def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient,
         patch("node_api.storage_routes.audit_log"),
         patch("node_api.generation_routes.audit_log"),
         patch("node_api.recipe_routes.audit_log"),
+        patch("node_api.artwork_routes.audit_log"),
         patch.object(config, "DIR_TMP", app.directory / ".tmp") as staging,
         patch.object(config, "DIR_ZIPS", app.directory / ".archives") as downloads,
         TestClient(api) as client,

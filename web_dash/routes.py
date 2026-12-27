@@ -40,6 +40,7 @@ from node_auth import NodeApiScope
 from web_api.about_routes import create_about_router
 from web_api.aliases_routes import create_aliases_router
 from web_api.app_installer_routes import create_app_installer_router
+from web_api.artwork_routes import create_artwork_router
 from web_api.blueprint_routes import create_blueprint_router
 from web_api.browser import (
     BROWSER_NO_STORE_HEADERS,
@@ -292,6 +293,7 @@ class ModWebRoutesMixin(
         app.include_router(create_config_router(self))
         app.include_router(create_map_router(self))
         app.include_router(create_update_router(self))
+        app.include_router(create_artwork_router(self))
         app.include_router(create_blueprint_router(self))
         app.include_router(create_generation_router(self))
         app.include_router(create_recipe_router(self))

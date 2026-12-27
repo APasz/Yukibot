@@ -1,0 +1,311 @@
+"""YKArt v1. One portable, layered canvas, independent of its display slot or game."""
+
+import hashlib
+import json
+import re
+import stat
+import zipfile
+import zlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from io import BytesIO
+from typing import Annotated, Final, Self, cast
+from xml.etree import ElementTree as ET
+
+from PIL import ExifTags, Image
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
+
+from archive_safety import ZipArchiveLimits, validate_archive_member_layout, validated_zip_entries
+
+MAX_PACKAGE_BYTES: Final = 16 * 1024**2
+MAX_PIXELS: Final = 16_777_216
+MAX_SIDE: Final = 8192
+_MAX_MANIFEST_BYTES = 64 * 1024
+_MAX_LAYERS = 16
+_MAX_TOTAL_PIXELS = 2 * MAX_PIXELS
+_MANIFEST = "manifest.json"
+_LIMITS = ZipArchiveLimits(
+    member_count=_MAX_LAYERS + 2, file_count=_MAX_LAYERS + 1,
+    file_bytes=MAX_PACKAGE_BYTES, extracted_bytes=32 * 1024**2,
+)
+_CHANNEL = r"^[a-z][a-z0-9_]{0,47}$"
+type Channel = Annotated[str, Field(pattern=_CHANNEL)]
+type Fraction = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
+type Dimension = Annotated[StrictInt, Field(ge=1, le=MAX_SIDE)]
+type Label = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class Focus(_Model):
+    x: Fraction = 0.5
+    y: Fraction = 0.5
+
+
+class Layer(_Model):
+    source: str = Field(pattern=r"^layers/[a-z][a-z0-9_-]{0,47}\.(webp|svg)$")
+    opacity: Fraction = 1.0
+    channel: Channel | None = None
+
+    @property
+    def is_svg(self) -> bool:
+        return self.source.endswith(".svg")
+
+
+class Manifest(_Model):
+    version: Annotated[StrictInt, Field(ge=1, le=1)]
+    width: Dimension
+    height: Dimension
+    focus: Focus = Focus()
+    title: Label | None = None
+    author: Label | None = None
+    licence: Label | None = None
+    layers: tuple[Layer, ...] = Field(min_length=1, max_length=_MAX_LAYERS)
+
+    @model_validator(mode="after")
+    def validate_canvas(self) -> Self:
+        pixels = self.width * self.height
+        if pixels > MAX_PIXELS or pixels * len(self.layers) > _MAX_TOTAL_PIXELS:
+            raise ValueError("Artwork exceeds the canvas or layer pixel budget.")
+        if len({layer.source for layer in self.layers}) != len(self.layers):
+            raise ValueError("Each layer needs a unique source.")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Canvas:
+    manifest: Manifest
+    images: tuple[bytes, ...]
+    channels: tuple[str, ...]
+    identity: str
+
+
+def _identity(manifest: Manifest, image_digests: Sequence[bytes]) -> str:
+    """Identify the authored canvas independently of ZIP metadata and JSON formatting."""
+    canonical = json.dumps(manifest.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode() + b"".join(image_digests)).hexdigest()
+
+
+_SVG = "{http://www.w3.org/2000/svg}"
+_SHAPES = frozenset("g path rect circle ellipse line polyline polygon".split())
+_GRADIENTS = frozenset(("linearGradient", "radialGradient"))
+_ALLOWED_ELEMENTS = frozenset(_SVG + name for name in _SHAPES | _GRADIENTS | {"defs", "stop"})
+_CHANNEL_ATTRIBUTE = "data-yk-channel"
+_ATTRIBUTES = frozenset("""
+    id transform d points x y width height cx cy r rx ry x1 y1 x2 y2 fx fy
+    opacity fill fill-rule fill-opacity stroke stroke-width stroke-opacity stroke-linecap
+    stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit gradientUnits
+    gradientTransform spreadMethod offset stop-color stop-opacity
+""".split()) | {_CHANNEL_ATTRIBUTE}
+_ID = r"[a-zA-Z_][a-zA-Z0-9_-]{0,63}"
+_PAINT = re.compile(r"none|#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?|url\(#(" + _ID + r")\)")
+_VIEWBOX = re.compile(r"0 0 ([1-9][0-9]{0,3}) ([1-9][0-9]{0,3})")
+_MAX_SVG_BYTES = 2 * 1024**2
+
+
+def parse_svg(data: bytes) -> tuple[ET.Element, tuple[int, int], set[str]]:
+    """Accept self-contained geometry only. Never expose the uploaded XML directly."""
+    if len(data) > _MAX_SVG_BYTES:
+        raise ValueError("An SVG layer exceeds 2 MiB.")
+    try:
+        text = data.decode("utf-8-sig")
+        if "\0" in text or "<!DOCTYPE" in text or "<?" in re.sub(r"^<\?xml\s", "", text):
+            raise ValueError("SVG declarations and processing instructions are unsupported.")
+        root = ET.fromstring(text)
+    except (UnicodeError, ET.ParseError) as error:
+        raise ValueError("Invalid UTF-8 SVG.") from error
+    view_box = re.sub(r"\s*,\s*|\s+", " ", root.get("viewBox", "").strip())
+    box = _VIEWBOX.fullmatch(view_box)
+    if root.tag != _SVG + "svg" or box is None:
+        raise ValueError("SVG needs an SVG namespace and a viewBox of 0 0 width height.")
+    width, height = int(box[1]), int(box[2])
+    if root.get("width", str(width)) != str(width) or root.get("height", str(height)) != str(height):
+        raise ValueError("SVG dimensions must match its viewBox.")
+    channels: set[str] = set()
+    ids: set[str] = set()
+    gradients: set[str] = set()
+    references: set[str] = set()
+    stack = [(root, 1)]
+    count = 0
+    while stack:
+        node, depth = stack.pop()
+        count += 1
+        if count > 10_000 or depth > 32:
+            raise ValueError("SVG exceeds the element or nesting limit.")
+        tag = node.tag.removeprefix(_SVG)
+        if node is not root and node.tag not in _ALLOWED_ELEMENTS:
+            raise ValueError("Unsupported SVG element.")
+        if (node.text or "").strip() or (node.tail or "").strip():
+            raise ValueError("Convert SVG text to paths.")
+        for name, value in node.items():
+            if node is root and name == "viewBox":
+                continue
+            if name not in _ATTRIBUTES:
+                raise ValueError("Unsupported SVG attribute.")
+            if name in {"opacity", "fill-opacity", "stroke-opacity", "stop-opacity"}:
+                if not re.fullmatch(r"(?:0(?:\.[0-9]+)?|\.[0-9]+|1(?:\.0+)?)", value):
+                    raise ValueError("SVG opacity must be a decimal between 0 and 1.")
+            elif name == _CHANNEL_ATTRIBUTE:
+                if tag not in _SHAPES or not re.fullmatch(_CHANNEL, value):
+                    raise ValueError("Invalid SVG channel or target.")
+                channels.add(value)
+            elif name == "id":
+                if value in ids or not re.fullmatch(_ID, value):
+                    raise ValueError("Invalid or duplicate SVG ID.")
+                ids.add(value)
+                if tag in _GRADIENTS:
+                    gradients.add(value)
+            elif name in {"fill", "stroke", "stop-color"}:
+                paint = _PAINT.fullmatch(value)
+                if paint is None:
+                    raise ValueError("Use hex colours, none or a local SVG gradient.")
+                if paint[1]:
+                    references.add(paint[1])
+        stack.extend((child, depth + 1) for child in node)
+    if not references <= gradients:
+        raise ValueError("SVG references an undeclared gradient.")
+    return root, (width, height), channels
+
+
+def _svg_bytes(root: ET.Element) -> bytes:
+    return cast(bytes, ET.tostring(root, encoding="utf-8"))
+
+
+def svg_image(data: bytes, values: Mapping[str, float]) -> bytes:
+    """Apply overrides to a private copy of a validated SVG layer only when needed."""
+    if not values or _CHANNEL_ATTRIBUTE.encode() not in data:
+        return data
+    root = ET.fromstring(data)
+    for node in root.iter():
+        channel = node.get(_CHANNEL_ATTRIBUTE)
+        if channel is not None and channel in values:
+            opacity = values[channel]
+            if not 0 <= opacity <= 1:
+                raise ValueError("Invalid channel opacity.")
+            node.set("opacity", str(opacity))
+    return _svg_bytes(root)
+
+
+def _unique_keys(items: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Duplicate JSON key in artwork manifest.")
+    return result
+
+
+def _manifest(data: bytes) -> Manifest:
+    try:
+        return Manifest.model_validate(json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys))
+    except ValidationError as error:
+        issue = error.errors(include_input=False, include_context=False)[0]
+        field = ".".join(map(str, issue["loc"]))
+        raise ValueError(f"Invalid artwork manifest {field}: {issue['msg']}") from None
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("Invalid artwork manifest JSON.") from None
+
+
+def check_static_webp(data: bytes) -> None:
+    """The VP8X animation flag can be set even when a decoder reports one frame."""
+    if (
+        len(data) < 21 or data[:4] != b"RIFF" or data[8:12] != b"WEBP"
+        or int.from_bytes(data[4:8], "little") + 8 != len(data)
+    ):
+        raise ValueError("Invalid WebP length.")
+    if data[12:16] == b"VP8X" and data[20] & 0x02:
+        raise ValueError("Animated WebP is unsupported.")
+
+
+def _validate_webp(data: bytes, size: tuple[int, int]) -> None:
+    check_static_webp(data)
+    try:
+        with Image.open(BytesIO(data), formats=("WEBP",)) as image:
+            if image.size != size or getattr(image, "is_animated", False):
+                raise ValueError("Expected a static WebP matching the canvas.")
+            if image.getexif().get(ExifTags.Base.Orientation, 1) != 1:
+                raise ValueError("Apply WebP orientation before packaging the layer.")
+            image.load()
+    except (OSError, Image.DecompressionBombError, EOFError) as error:
+        raise ValueError("Invalid WebP layer.") from error
+
+
+def _read_manifest(archive: zipfile.ZipFile) -> Manifest:
+    """Accept exactly one manifest and the declared members under canonical names."""
+    entries = validated_zip_entries(archive, archive_label="YKArt", limits=_LIMITS)
+    if len(entries) != len(archive.infolist()):
+        raise ValueError("Invalid artwork member name.")
+    validate_archive_member_layout(((p, m.is_dir()) for m, p in entries), archive_label="YKArt")
+    for member, path in entries:
+        mode = stat.S_IFMT(member.external_attr >> 16)
+        if (
+            member.orig_filename != path.as_posix() + ("/" if member.is_dir() else "")
+            or (member.is_dir() and member.file_size != 0)
+            or member.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+            or member.flag_bits & 1
+            or mode not in {0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG}
+        ):
+            raise ValueError("Invalid artwork archive member.")
+    names = set(archive.namelist())
+    if _MANIFEST not in names:
+        raise ValueError("Missing manifest.json.")
+    if archive.getinfo(_MANIFEST).file_size > _MAX_MANIFEST_BYTES:
+        raise ValueError("Artwork manifest exceeds 64 KiB.")
+    manifest = _manifest(archive.read(_MANIFEST))
+    if names - {"layers/"} != {_MANIFEST, *(layer.source for layer in manifest.layers)}:
+        raise ValueError("Artwork files must match the manifest exactly.")
+    return manifest
+
+
+def unpack(data: bytes) -> Canvas:
+    """Validate the entire archive in memory without extracting anything to disk."""
+    if len(data) > MAX_PACKAGE_BYTES or not data.startswith(b"PK\x03\x04"):
+        raise ValueError("Expected a .ykart ZIP of at most 16 MiB.")
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            manifest = _read_manifest(archive)
+            images: list[bytes] = []
+            image_digests: list[bytes] = []
+            channels: set[str] = set()
+            size = (manifest.width, manifest.height)
+            for layer in manifest.layers:
+                if layer.is_svg and archive.getinfo(layer.source).file_size > _MAX_SVG_BYTES:
+                    raise ValueError("An SVG layer exceeds 2 MiB.")
+                raw = archive.read(layer.source)
+                image_digests.append(hashlib.sha256(raw).digest())
+                if layer.channel:
+                    channels.add(layer.channel)
+                if layer.is_svg:
+                    root, dimensions, parts = parse_svg(raw)
+                    if dimensions != size:
+                        raise ValueError("SVG viewBox must match the canvas.")
+                    channels.update(parts)
+                    raw = _svg_bytes(root)
+                else:
+                    _validate_webp(raw, size)
+                images.append(raw)
+            return Canvas(manifest, tuple(images), tuple(sorted(channels)), _identity(manifest, image_digests))
+    except (zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as error:
+        raise ValueError("Invalid artwork ZIP.") from error
+
+
+def pack(manifest: Manifest, images: Sequence[bytes]) -> bytes:
+    """Write a reproducible package in layer order. Validate with unpack at import."""
+    result = BytesIO()
+    with zipfile.ZipFile(result, "w") as archive:
+        archive.writestr(zipfile.ZipInfo(_MANIFEST), manifest.model_dump_json(exclude_none=True, indent=2))
+        for layer, data in zip(manifest.layers, images, strict=True):
+            archive.writestr(zipfile.ZipInfo(layer.source), data)
+    if result.tell() > MAX_PACKAGE_BYTES:
+        raise ValueError("Artwork exceeds the package size limit.")
+    return result.getvalue()
+
+
+def from_svg(data: bytes, focus: Focus) -> Canvas:
+    """Prepare a standalone SVG in a single parse, preserving its authored identity."""
+    root, (width, height), channels = parse_svg(data)
+    manifest = Manifest(
+        version=1, width=width, height=height, focus=focus, layers=(Layer(source="layers/main.svg"),),
+    )
+    identity = _identity(manifest, (hashlib.sha256(data).digest(),))
+    return Canvas(manifest, (_svg_bytes(root),), tuple(sorted(channels)), identity)

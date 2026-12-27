@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 256">
+  <defs>
+    <linearGradient id="dusk" x2="0" y2="1">
+      <stop offset="0" stop-color="#131734"/>
+      <stop offset=".57" stop-color="#80527d"/>
+      <stop offset=".77" stop-color="#f39079"/>
+      <stop offset="1" stop-color="#ffc58c"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop offset="0" stop-color="#594467"/>
+      <stop offset="1" stop-color="#121531"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop offset="0" stop-color="#fff9ce"/>
+      <stop offset=".18" stop-color="#ffbe71" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#ff9d52" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="256" fill="url(#dusk)"/>
+  <circle cx="677" cy="138" r="45" fill="#ffe3ac"/>
+  <path fill="#593456" d="M0 51 220 92 321 77 409 126 457 114 581 169 675 158 704 163 852 110 893 126 1100 42 1280 15V201H0Z"/>
+  <path fill="#342744" d="M0 41 174 79 228 125 366 117 449 150 535 145 628 173 724 181 840 159 954 125 1028 121 1120 84 1280 106V201H0Z"/>
+  <rect y="183" width="1280" height="73" fill="url(#sea)"/>
+  <path fill="none" stroke="#ef9e83" stroke-width="2" opacity=".45" d="M585 188h138m-78 6h96m-135 7h81m-55 6h44m-18 7h68m-101 7h89m-58 9h25"/>
+  <g fill="#16152b">
+    <path d="M784 175 794 79H816L826 175ZM786 74H824V81H786ZM788 59 805 46 822 59Z"/>
+    <path d="M794 59H816V76H794Z" fill="#4c3452"/>
+    <path d="M0 164 258 152 373 183 446 189 479 201 246 229 0 237ZM728 184 774 163 819 157 892 166 982 170 1280 88V256H984L922 229 825 219 774 202 803 194Z"/>
+    <path d="M837 182V151L864 132 891 151V182ZM902 181V145L925 127 948 145V181Z"/>
+  </g>
+  <g data-yk-channel="beacon" opacity=".25">
+    <circle cx="805" cy="67" r="70" fill="url(#halo)"/>
+    <rect x="797" y="60" width="16" height="13" fill="#fff8cd"/>
+  </g>
+  <g data-yk-channel="lights" opacity=".4" fill="#ffce86">
+    <path d="M848 152h6v9h-6ZM861 152h6v9h-6ZM874 152h6v9h-6ZM913 147h6v10h-6ZM928 147h6v10h-6Z"/>
+  </g>
+</svg>

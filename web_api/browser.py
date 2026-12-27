@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from _api_forms import MAX_JSON_FORM_BYTES, NO_STORE_HEADERS, PrivateFormRoute
 from _async_utils import run_blocking
+from apps._artwork import ARTWORK_ROUTE, ARTWORK_UPLOAD
 from apps._blueprint_files import MAX_BLUEPRINT_FILES
 from apps._blueprint_models import BLUEPRINTS_ROUTE
 from .browser_contracts import (
@@ -35,6 +36,7 @@ from .status_pages import status_page_response
 from .user_settings_models import UserSettingsProfile
 
 BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
+ARTWORK_PREFIX = "/api/workspace/{node_name}/{app_name}" + ARTWORK_ROUTE
 BLUEPRINTS_PREFIX = "/api/workspace/{node_name}/{app_name}" + BLUEPRINTS_ROUTE
 CONFIGS_PREFIX = "/api/workspace/{node_name}/{app_name}/configs"
 MOD_SETTINGS_UPLOAD = "/mod-settings/upload"
@@ -58,6 +60,7 @@ MULTIPART_UPLOAD = _upload_schema()
 BLUEPRINT_UPLOAD = _upload_schema(max_files=MAX_BLUEPRINT_FILES)
 SINGLE_FILE_UPLOAD = _upload_schema(max_files=1)
 _UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
+    ARTWORK_PREFIX + ARTWORK_UPLOAD,
     BLUEPRINTS_PREFIX + WORKSPACE_UPLOAD_SUFFIX, MODS_PREFIX + WORKSPACE_UPLOAD_SUFFIX,
     SAVES_PREFIX + WORKSPACE_UPLOAD_SUFFIX, CONFIGS_PREFIX + MOD_SETTINGS_UPLOAD,
 ))

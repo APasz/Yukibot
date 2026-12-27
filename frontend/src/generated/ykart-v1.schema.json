@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "Channel": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "type": "string"
+    },
+    "Dimension": {
+      "maximum": 8192,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "Focus": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/Fraction",
+          "default": 0.5
+        },
+        "y": {
+          "$ref": "#/$defs/Fraction",
+          "default": 0.5
+        }
+      },
+      "title": "Focus",
+      "type": "object"
+    },
+    "Fraction": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
+    "Label": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+      "type": "string"
+    },
+    "Layer": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "pattern": "^layers/[a-z][a-z0-9_-]{0,47}\\.(webp|svg)$",
+          "title": "Source",
+          "type": "string"
+        },
+        "opacity": {
+          "$ref": "#/$defs/Fraction",
+          "default": 1.0
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Channel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "Layer",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "maximum": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "width": {
+      "$ref": "#/$defs/Dimension"
+    },
+    "height": {
+      "$ref": "#/$defs/Dimension"
+    },
+    "focus": {
+      "$ref": "#/$defs/Focus",
+      "default": {
+        "x": 0.5,
+        "y": 0.5
+      }
+    },
+    "title": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Label"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Label"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "licence": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Label"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "layers": {
+      "items": {
+        "$ref": "#/$defs/Layer"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "title": "Layers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "version",
+    "width",
+    "height",
+    "layers"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}

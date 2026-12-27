@@ -5,7 +5,7 @@ Keep artwork organised by its role rather than its file format.
 | Folder | Purpose |
 | --- | --- |
 | [cats](cats/README.md) | Yukibot's mascot illustrations, compact faces, perches, cable scenes, optional animation, preview and generator |
-| [apps](apps) | App banners. Register game or installation profile art in the [workspace artwork catalogue](../../frontend/src/lib/workspace/artwork.ts). |
+| [apps](apps/README.md) | YKArt v1 specification, example SVG, instance artwork API and bundled banners. |
 | avatars | User avatar fallback SVG template and its PNG reference; account-specific accents are applied by `web_dash/avatars.py` |
 | minecraft | Default skin head SVG template and recipe toolbar art. Skin textures remain in `resources/minecraft_default_skins`. |
 | factorio | Generation planet and resource sprites from Factorio and Space Age by Wube Software. The first square of each PNG contains the full-size icon. |
