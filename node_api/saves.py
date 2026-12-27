@@ -254,6 +254,10 @@ class NodeSaveService:
         self._lock = Lock()
         self._closed = False
 
+    def reopen(self) -> None:
+        with self._lock:
+            self._closed = False
+
     def close(self) -> None:
         with self._lock:
             self._closed = True

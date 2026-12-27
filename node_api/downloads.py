@@ -75,6 +75,10 @@ class NodeDownloadStore:
         self._closed = False
         self._last_orphan_cleanup: float | None = None
 
+    def reopen(self) -> None:
+        with self._lock:
+            self._closed = False
+
     def close(self) -> None:
         """Remove retained files when their node service shuts down."""
         with self._lock:

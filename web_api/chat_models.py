@@ -12,7 +12,7 @@ from chat_contracts import (
     WEB_CHAT_MESSAGE_MAX_LENGTH,
     ChatMediaPreviewKind,
 )
-from mod_web_theme import BadgeTone
+from web_api.theme import BadgeTone
 from .browser_contracts import BrowserIdentity
 
 

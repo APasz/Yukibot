@@ -18,8 +18,6 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from fastapi.responses import RedirectResponse
-from nicegui import ui
-from nicegui.app.app import App
 
 import config
 from _security import Access_Control, Power_Level
@@ -37,7 +35,6 @@ from web_api.browser import BROWSER_UTILITY_DIALOGS, safe_next_path, sign_in_url
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
 from web_dash.backend import ModWebDashboardBackend
-from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -436,13 +433,12 @@ def test_missing_frontend_build_is_explicit(tmp_path: Path) -> None:
 @pytest.fixture
 def dashboard(signin: SignInFixture) -> Iterator[SignInFixture]:
     _, service = signin
-    application = App()
+    application = FastAPI()
     with (
-        patch.object(ui, "page", return_value=lambda route: route),
         patch.object(service, "_remote_portal_redirect", return_value=None),
         patch.object(config, "mirror_hosting_enabled", return_value=False),
     ):
-        service._register_routes(nicegui_app=application, ui=_cast_mod_web_route_ui(ui))
+        service.register_routes(application)
 
         with TestClient(application) as client:
             yield client, service
@@ -713,6 +709,7 @@ def test_remote_auth_redirect_logs_exclude_query_credentials(
     client, service = dashboard
     target = "https://portal.example/auth/discord/callback?code=private-code&state=private-state"
     with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
         patch.object(
             service, "_remote_portal_redirect", return_value=RedirectResponse(target)
         ),

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING
 
 from mod_web_toasts import MOD_WEB_TOAST_VERSION
+from web_api.theme import DEFAULT_PALETTE, BadgeTone, ModWebPalette
 
-BadgeTone = Literal["black", "purple", "red", "warn", "grey"]
+
+if TYPE_CHECKING:
+    from web_dash.nicegui_protocols import ModWebUi
 
 
 def mod_web_tooltip_css() -> str:
@@ -36,109 +39,15 @@ def mod_web_tooltip_css() -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class NiceGuiPalette:
-    primary: str
-    secondary: str
-    accent: str
-    positive: str
-    negative: str
-    info: str
-    warning: str
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebPalette:
-    background: str
-    card: str
-    card_raised: str
-    border: str
-    border_hot: str
-    text: str
-    muted: str
-    dim: str
-    purple: str
-    purple_dark: str
-    red: str
-    warning: str
-    panel: str
-    nicegui: NiceGuiPalette
-
-
-@dataclass(frozen=True, slots=True)
 class ModWebTheme:
     name: str
     palette: ModWebPalette
-
-    def root_variables_css(self) -> str:
-        palette = self.palette
-        return f"""
-                :root {{
-                    --mod-bg: {palette.background};
-                    --mod-card: {palette.card};
-                    --mod-card-2: {palette.card_raised};
-                    --mod-border: {palette.border};
-                    --mod-border-hot: {palette.border_hot};
-                    --mod-text: {palette.text};
-                    --mod-muted: {palette.muted};
-                    --mod-dim: {palette.dim};
-                    --mod-purple: {palette.purple};
-                    --mod-purple-dark: {palette.purple_dark};
-                    --mod-accent: {palette.purple};
-                    --mod-accent-dark: color-mix(in srgb, var(--mod-accent) 38%, #050507);
-                    --mod-accent-surface: color-mix(in srgb, var(--mod-accent) 22%, #050507);
-                    --mod-accent-panel: color-mix(in srgb, var(--mod-accent) 16%, #111118);
-                    --mod-accent-text: color-mix(in srgb, var(--mod-accent) 36%, #ffffff);
-                    --mod-accent-text-strong: color-mix(in srgb, var(--mod-accent) 18%, #ffffff);
-                    --mod-accent-border: color-mix(in srgb, var(--mod-accent) 58%, transparent);
-                    --mod-accent-border-strong: color-mix(in srgb, var(--mod-accent) 74%, transparent);
-                    --mod-accent-glow: color-mix(in srgb, var(--mod-accent) 24%, transparent);
-                    --mod-accent-faint: color-mix(in srgb, var(--mod-accent) 12%, transparent);
-                    --mod-accent-wash: color-mix(in srgb, var(--mod-accent) 8%, transparent);
-                    --mod-info: {palette.nicegui.info};
-                    --mod-info-dark: color-mix(in srgb, var(--mod-info) 38%, #050507);
-                    --mod-info-surface: color-mix(in srgb, var(--mod-info) 22%, #050507);
-                    --mod-info-text: color-mix(in srgb, var(--mod-info) 22%, #ffffff);
-                    --mod-info-border: color-mix(in srgb, var(--mod-info) 58%, transparent);
-                    --mod-info-border-strong: color-mix(in srgb, var(--mod-info) 74%, transparent);
-                    --mod-info-glow: color-mix(in srgb, var(--mod-info) 24%, transparent);
-                    --mod-positive: {palette.nicegui.positive};
-                    --mod-positive-dark: color-mix(in srgb, var(--mod-positive) 38%, #050507);
-                    --mod-positive-surface: color-mix(in srgb, var(--mod-positive) 22%, #050507);
-                    --mod-positive-text: color-mix(in srgb, var(--mod-positive) 22%, #ffffff);
-                    --mod-positive-border: color-mix(in srgb, var(--mod-positive) 58%, transparent);
-                    --mod-positive-border-strong: color-mix(in srgb, var(--mod-positive) 74%, transparent);
-                    --mod-positive-glow: color-mix(in srgb, var(--mod-positive) 24%, transparent);
-                    --mod-red: {palette.red};
-                    --mod-negative: var(--mod-red);
-                    --mod-red-dark: color-mix(in srgb, var(--mod-negative) 42%, #050507);
-                    --mod-negative-dark: var(--mod-red-dark);
-                    --mod-negative-surface: color-mix(in srgb, var(--mod-negative) 22%, #050507);
-                    --mod-negative-text: color-mix(in srgb, var(--mod-negative) 22%, #ffffff);
-                    --mod-negative-border: color-mix(in srgb, var(--mod-negative) 58%, transparent);
-                    --mod-negative-border-strong: color-mix(in srgb, var(--mod-negative) 74%, transparent);
-                    --mod-negative-glow: color-mix(in srgb, var(--mod-negative) 24%, transparent);
-                    --mod-warning: {palette.warning};
-                    --mod-warning-dark: color-mix(in srgb, var(--mod-warning) 30%, #050507);
-                    --mod-warning-surface: color-mix(in srgb, var(--mod-warning) 18%, #050507);
-                    --mod-warning-text: color-mix(in srgb, var(--mod-warning) 28%, #ffffff);
-                    --mod-warning-border: color-mix(in srgb, var(--mod-warning) 58%, transparent);
-                    --mod-warning-border-strong: color-mix(in srgb, var(--mod-warning) 74%, transparent);
-                    --mod-warning-glow: color-mix(in srgb, var(--mod-warning) 24%, transparent);
-                    --mod-panel: {palette.panel};
-                    --mod-control-foreground: #ffffff;
-                    --mod-scrollbar-thumb: rgba(161, 161, 170, 0.34);
-                    --mod-scrollbar-thumb-hover: rgba(161, 161, 170, 0.52);
-                    --mod-motion-fast: 120ms;
-                    --mod-motion-medium: 260ms;
-                    --mod-motion-tab-accent: 320ms;
-                    --mod-motion-slow: 420ms;
-                    --mod-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
-                }}"""
+    secondary: str = "#52525b"
 
     def css(self) -> str:
         return f"""
             <style>
-{self.root_variables_css()}
+{self.palette.root_variables_css()}
                 html,
                 body,
                 body.body--light,
@@ -4018,35 +3927,7 @@ class ModWebTheme:
         return html[style_start + len("<style>") : style_end]
 
 
-_DEFAULT_NICEGUI_PALETTE = NiceGuiPalette(
-    primary="#8b5cf6",
-    secondary="#52525b",
-    accent="#8b5cf6",
-    positive="#4fbf8b",
-    negative="#f87171",
-    info="#60a5fa",
-    warning="#f59e0b",
-)
-
-DEFAULT_MOD_WEB_THEME = ModWebTheme(
-    name="void_square",
-    palette=ModWebPalette(
-        background="#000000",
-        card="#08080a",
-        card_raised="#101014",
-        border="#27272a",
-        border_hot="#3f3f46",
-        text="#f4f4f5",
-        muted="#a1a1aa",
-        dim="#71717a",
-        purple=_DEFAULT_NICEGUI_PALETTE.accent,
-        purple_dark="#3b164d",
-        red=_DEFAULT_NICEGUI_PALETTE.negative,
-        warning=_DEFAULT_NICEGUI_PALETTE.warning,
-        panel="rgba(0, 0, 0, 0.96)",
-        nicegui=_DEFAULT_NICEGUI_PALETTE,
-    ),
-)
+DEFAULT_MOD_WEB_THEME = ModWebTheme(name="void_square", palette=DEFAULT_PALETTE)
 
 MOD_WEB_THEME_STYLESHEET = DEFAULT_MOD_WEB_THEME.stylesheet()
 MOD_WEB_THEME_VERSION = hashlib.sha256(MOD_WEB_THEME_STYLESHEET.encode("utf-8")).hexdigest()[:12]
@@ -4058,11 +3939,11 @@ def mod_web_badge_class(tone: BadgeTone) -> str:
     return f"mod-badge {tone}"
 
 
-def apply_mod_web_theme(*, ui: Any, theme: ModWebTheme = DEFAULT_MOD_WEB_THEME) -> None:
-    palette = theme.palette.nicegui
+def apply_mod_web_theme(*, ui: ModWebUi, theme: ModWebTheme = DEFAULT_MOD_WEB_THEME) -> None:
+    palette = theme.palette
     ui.colors(
-        primary=palette.primary,
-        secondary=palette.secondary,
+        primary=palette.accent,
+        secondary=theme.secondary,
         accent=palette.accent,
         positive=palette.positive,
         negative=palette.negative,

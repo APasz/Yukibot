@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from mod_web_toasts import ModWebNotificationType, notification_policy
+from web_api.notification_models import NOTIFICATION_POLICIES, ModWebNotificationType
 
 from .nicegui_protocols import ModWebUi
 
@@ -13,7 +13,11 @@ if TYPE_CHECKING:
 
 
 def start_operation_notification(*, ui: ModWebUi, message: str) -> Notification:
-    return ui.notification(message, type="ongoing", spinner=True, timeout=0, close_button="Dismiss")
+    policy = NOTIFICATION_POLICIES["ongoing"]
+    return ui.notification(
+        message, type="ongoing", spinner=True, timeout=policy.timeout_ms / 1000,
+        close_button="Dismiss" if policy.dismissible else False,
+    )
 
 
 def finish_operation_notification(
@@ -38,13 +42,13 @@ def finish_operation_notification(
         with client:
             ui.notify(message, type=tone)
         return
-    policy = notification_policy(tone)
+    policy = NOTIFICATION_POLICIES[tone]
     with notification.props.suspend_updates():
         notification.message = message
         notification.type = tone
         notification.spinner = False
-        notification.timeout = policy.timeout_milliseconds / 1000
-        notification.close_button = "Dismiss" if policy.close_button else False
+        notification.timeout = policy.timeout_ms / 1000
+        notification.close_button = "Dismiss" if policy.dismissible else False
     notification.update()
 
 

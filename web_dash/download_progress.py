@@ -18,6 +18,8 @@ from starlette.types import Message, Receive, Scope, Send
 from web_api.notification_models import LocalPath
 from web_api.transfers import Transfer
 
+from .constants import _SAME_ORIGIN_NODE_PROXY_BASE
+
 log = logging.getLogger(__name__)
 _RETRY_PATH = TypeAdapter(LocalPath)
 
@@ -25,7 +27,7 @@ _RETRY_PATH = TypeAdapter(LocalPath)
 def retry_path(request: Request, query: Mapping[str, object] | None) -> str | None:
     """Replay only local GET downloads, using the validated selection, never raw query fields."""
     path = request.scope.get("path", "")
-    if request.scope.get("method") != "GET" or not path.startswith(("/api/workspace/", "/api/node-proxy/")):
+    if request.scope.get("method") != "GET" or not path.startswith(("/api/workspace/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
         return None
     if any(segment in (".", "..") for segment in path.split("/")):
         return None

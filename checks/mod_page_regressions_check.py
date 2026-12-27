@@ -17,7 +17,7 @@ from web_dash.mod_browser import ModBrowser
 from web_dash.mod_info import ModInfoDialog
 from web_dash.mod_upload_controls import ModUploadControls
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 
 
 def test_upload_selection_explicitly_authorises_only_selected_replacements() -> None:

@@ -36,7 +36,7 @@ from node_api.settings import NodeSettingList
 from node_api.settings_routes import register_settings_routes
 from node_auth import NodeApiScope
 from web_api.workspace_routes import create_workspace_router
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 
 
 def _reference(key: str, *, strict: bool = True, level: Power_Level = Power_Level.user) -> Setting[str]:

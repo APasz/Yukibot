@@ -2,48 +2,67 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, Literal
 
+from nicegui.elements.html import Html
+
+from apps._mod_catalog import ModAction
 from font_assets import font_assets
-from web_api.browser import browser_request_path
+from mod_web_theme import (
+    MOD_WEB_ACTION_BASE_CLASSES,
+    apply_mod_web_theme,
+    mod_web_badge_class,
+)
 from node_api.route_contracts import (
     NODE_DISCORD_HEARTBEAT_LATENCY_HEADER,
     NODE_DISCORD_SERVICE_STATE_HEADER,
 )
+from web_api.browser_contracts import PORTAL_CONNECTION_REPORT_PATH
 
 from .constants import (
-    _APP_LIST_API_QUERY_PARAM,
+    _DOWNLOAD_FEEDBACK_DELAY_SECONDS,
     _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
     _HOME_NODE_LATENCY_TIMEOUT_SECONDS,
     _NODE_PRESENCE_RECONNECT_DELAY_SECONDS,
     _PORTAL_HEALTH_PATH,
-    _PORTAL_CONNECTION_REPORT_PATH,
     _PORTAL_RECOVERY_HEALTH_TIMEOUT_SECONDS,
     _PORTAL_RECOVERY_IDLE_THRESHOLD_SECONDS,
     _PORTAL_RECOVERY_POLL_INTERVAL_SECONDS,
+    _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
 )
-from .nicegui_protocols import ModWebUi
+from .nicegui_protocols import AsyncRefresh, ModWebUi
 from .runtime_imports import (
-    MOD_WEB_ACTION_BASE_CLASSES,
+    Awaitable,
     BadgeTone,
     Callable,
-    Html,
-    Label,
-    Request,
-    Tooltip,
-    apply_mod_web_theme,
+    ClientPackPolicy,
+    ModDownloadBlockReason,
+    ModPlacement,
+    ModType,
+    ModWebUser,
+    NodeModEntry,
+    asyncio,
     cast,
     escape,
     json,
-    mod_web_badge_class,
-    parse_qsl,
-    urlencode,
-    urlsplit,
-    urlunsplit,
 )
 from .service_base import ModWebServiceSupport
-from .types import _ModWebBadgeSpec, _ModWebNodePresenceBadgeSpec
+from .types import (
+    ModDownloadKind,
+    ModWebPageModel,
+    ModWebTitleStat,
+    _ModWebBadgeSpec,
+    _ModWebNodePresenceBadgeSpec,
+)
 
 if TYPE_CHECKING:
     from nicegui.element import Element
+    from nicegui.elements.button import Button
+    from nicegui.elements.card import Card
+    from nicegui.elements.checkbox import Checkbox
+    from nicegui.elements.dialog import Dialog
+    from nicegui.elements.label import Label
+    from nicegui.elements.timer import Timer
+    from nicegui.elements.tooltip import Tooltip
+    from nicegui.events import ValueChangeEventArguments
 
 _LIVE_VALUE_PULSE_CLASSES: tuple[str, str] = (
     "mod-live-value-pulse-a",
@@ -104,6 +123,25 @@ def copy_text_to_clipboard(
 
 class ModWebUiHelpersMixin(ModWebServiceSupport):
     @staticmethod
+    def _set_badge_state(label: Label, text: str, tone: BadgeTone, *, extra_classes: str = "") -> None:
+        label.set_text(text)
+        label.classes(replace=f"{mod_web_badge_class(tone)} {extra_classes}".strip())
+        label.style(remove="display: none;")
+
+    @classmethod
+    def _set_optional_badge_state(
+        cls,
+        label: Label,
+        badge: _ModWebBadgeSpec | None,
+        *,
+        extra_classes: str = "",
+    ) -> None:
+        if badge is None:
+            label.style(add="display: none;")
+            return
+        cls._set_badge_state(label, badge.text, badge.tone, extra_classes=extra_classes)
+
+    @staticmethod
     def _render_skip_link(*, ui: ModWebUi, target_id: str = _MAIN_CONTENT_ID) -> None:
         with ui.element("a").props(f"href=#{target_id}").classes("mod-skip-link"):
             ui.label("Skip to main content")
@@ -131,7 +169,7 @@ class ModWebUiHelpersMixin(ModWebServiceSupport):
     @staticmethod
     def _portal_recovery_head_html() -> str:
         health_path: str = json.dumps(_PORTAL_HEALTH_PATH)
-        report_path = json.dumps(_PORTAL_CONNECTION_REPORT_PATH)
+        report_path = json.dumps(PORTAL_CONNECTION_REPORT_PATH)
         health_timeout_ms: int = round(_PORTAL_RECOVERY_HEALTH_TIMEOUT_SECONDS * 1000)
         idle_threshold_ms: int = round(_PORTAL_RECOVERY_IDLE_THRESHOLD_SECONDS * 1000)
         poll_interval_ms: int = round(_PORTAL_RECOVERY_POLL_INTERVAL_SECONDS * 1000)
@@ -1358,30 +1396,282 @@ class ModWebUiHelpersMixin(ModWebServiceSupport):
         return self._tooltip_lines_html((fallback_text,))
 
     @staticmethod
-    def _app_list_api_actions_enabled(request: Request | str) -> bool:
-        query = (
-            dict(parse_qsl(urlsplit(request).query, keep_blank_values=True))
-            if isinstance(request, str) else request.query_params
-        )
-        value = query.get(_APP_LIST_API_QUERY_PARAM)
-        if value is None:
-            return False
-        return value.strip().casefold() in {"1", "true", "yes", "on"}
-
-    @classmethod
-    def _app_list_view_url(cls, url: str, *, show_api_actions: bool) -> str:
-        return cls._request_url_with_query_values(
-            url, param_name=_APP_LIST_API_QUERY_PARAM, values=("1",) if show_api_actions else ()
-        )
+    async def _run_with_loading_button(
+        *,
+        button: Button,
+        action: Callable[[], Awaitable[None]],
+    ) -> None:
+        button.props("loading")
+        try:
+            await action()
+        finally:
+            button.props(remove="loading")
 
     @staticmethod
-    def _request_url_with_query_values(url: str, *, param_name: str, values: tuple[str, ...]) -> str:
-        parts = urlsplit(url)
-        query_items = [
-            (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != param_name
-        ]
-        query_items.extend((param_name, value) for value in values)
-        query = urlencode(query_items)
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    def _render_mod_detail_item(*, ui: ModWebUi, label: str, value: str) -> None:
+        with ui.column().classes("mod-detail-item gap-1"):
+            ui.label(label).classes("mod-stat-label")
+            ui.label(value).classes("mod-stat-value break-words")
 
-    _request_path = staticmethod(browser_request_path)
+    def _render_mod_download_row(
+        self,
+        *,
+        ui: ModWebUi,
+        entry: NodeModEntry,
+        download_url: str | None,
+        on_change: Callable[["ValueChangeEventArguments[bool]"], None],
+        can_select: bool,
+        show_selection: bool,
+        app_friendly: str,
+        model: ModWebPageModel,
+        user: ModWebUser,
+    ) -> Checkbox | None:
+        row_classes = ["mod-row", "w-full"]
+        if entry.download_is_policy_blocked:
+            row_classes.append("blocked")
+        elif entry.placement is ModPlacement.SERVER_DISABLED:
+            row_classes.append("mod-row-disabled")
+        dialog: Dialog | None = None
+
+        def open_mod_info_dialog(_event: object | None = None) -> None:
+            nonlocal dialog
+            if dialog is None:
+                dialog = self._render_mod_info_dialog(
+                    ui=ui,
+                    entry=entry,
+                    model=model,
+                    user=user,
+                )
+            dialog.open()
+
+        source_page = self._mod_source_page(entry)
+        show_source_page_link = (
+            source_page is not None
+            and not entry.download_is_policy_blocked
+            and (download_url is None or not entry.supports_action(ModAction.DOWNLOAD))
+        )
+        row = ui.row().classes(" ".join((*row_classes, "mod-row-clickable")))
+        row.on("click", open_mod_info_dialog)
+        with row:
+            checkbox: Checkbox | None = None
+            if show_selection and can_select:
+                checkbox = (
+                    ui.checkbox(value=False, on_change=on_change)
+                    .props("dense")
+                    .classes("mod-row-selection-checkbox")
+                )
+                checkbox.on("click", js_handler="(event) => event.stopPropagation()")
+            with ui.column().classes("mod-row-main gap-0"):
+                ui.label(entry.friendly).classes("mod-row-title")
+                ui.label(entry.name).classes("mod-row-file")
+            with ui.row().classes("mod-row-meta"):
+                client_requirement = self._mod_client_requirement(entry)
+                if client_requirement is not None:
+                    ui.label(f"Client {client_requirement.lower()}").classes("mod-pill size")
+                if not show_source_page_link:
+                    ui.label(entry.source.label).classes("mod-pill")
+                ui.label(entry.size_text).classes("mod-pill size")
+                if entry.placement is ModPlacement.CLIENT_ONLY:
+                    ui.label(entry.placement.label).classes("mod-pill")
+                if entry.client_pack.policy is not ClientPackPolicy.REQUIRED:
+                    ui.label(entry.client_pack.policy.label).classes("mod-pill")
+                show_download_block_badge: bool = entry.download_is_policy_blocked and not (
+                    entry.mod_type is ModType.SERVER
+                    and entry.download_block_reason == ModDownloadBlockReason.SERVER_ONLY.value
+                )
+                if show_download_block_badge:
+                    ui.label(entry.download_block_label or "Not downloadable").classes("mod-pill blocked")
+            if download_url is None or not entry.supports_action(ModAction.DOWNLOAD):
+                unavailable_label = self._mod_download_unavailable_label(entry)
+                unavailable_classes = "mod-row-download blocked" if entry.download_is_policy_blocked else "mod-row-download"
+                if not show_source_page_link:
+                    ui.label(unavailable_label).classes(unavailable_classes)
+                else:
+                    assert source_page is not None
+                    source_link = ui.link(source_page.name, source_page.url, new_tab=True).classes(unavailable_classes)
+                    source_link.props('rel="noopener noreferrer"')
+                    source_link.on("click", js_handler="(event) => event.stopPropagation()")
+            else:
+
+                async def download_single() -> None:
+                    await self._start_download(
+                        ui=ui,
+                        url=download_url,
+                        message=self._download_feedback_message(
+                            kind=ModDownloadKind.SINGLE,
+                            app_friendly=app_friendly,
+                            mod_friendly=entry.friendly,
+                        ),
+                    )
+
+                ui.button("Download", on_click=download_single).props("flat dense no-caps").classes(
+                    "mod-row-download"
+                ).on("click", js_handler="(event) => event.stopPropagation()")
+            with ui.column().classes("mod-setting-badge-rail mod-mod-type-badge-rail"):
+                self._badge(
+                    ui=ui,
+                    text=entry.mod_type.label,
+                    tone=self._mod_type_badge_tone(entry.mod_type),
+                    extra_classes="mod-setting-badge mod-mod-type-badge",
+                )
+        return checkbox
+
+    async def _start_download(
+        self,
+        *,
+        ui: ModWebUi,
+        url: str,
+        message: str,
+    ) -> None:
+        ui.notify(message, type="info")
+        await asyncio.sleep(_DOWNLOAD_FEEDBACK_DELAY_SECONDS)
+        download = getattr(ui, "download", None)
+        if callable(download):
+            download(url)
+        else:
+            ui.navigate.to(url)
+
+    def _render_live_title_stats_renderer(
+        self,
+        *,
+        ui: ModWebUi,
+        initial_stats: tuple[ModWebTitleStat, ...],
+    ) -> Callable[[tuple[ModWebTitleStat, ...]], None]:
+        rendered_cards: list[Card] = []
+        rendered_value_labels: list[Label | None] = []
+        rendered_line_value_labels: list[tuple[Label, ...]] = []
+        current_stats = initial_stats
+
+        @ui.refreshable
+        def _render_stats(stats: tuple[ModWebTitleStat, ...]) -> None:
+            rendered_cards.clear()
+            rendered_value_labels.clear()
+            rendered_line_value_labels.clear()
+            with ui.row().classes("mod-stat-grid w-full gap-2 flex-wrap"):
+                for stat in stats:
+                    card = ui.card().classes(f"mod-stat-card {stat.tone} min-w-36 grow")
+                    rendered_cards.append(card)
+                    with card:
+                        with ui.column().classes("gap-1 p-2"):
+                            if stat.show_label:
+                                ui.label(stat.label).classes("mod-stat-label")
+                            if stat.lines:
+                                line_value_labels: list[Label] = []
+                                with ui.column().classes("gap-1"):
+                                    for line in stat.lines:
+                                        if line.is_section:
+                                            if line.label is None:
+                                                raise RuntimeError("Stat section line unexpectedly has no label.")
+                                            with ui.column().classes("mod-stat-section w-full gap-1"):
+                                                ui.label(line.label).classes("mod-stat-section-label")
+                                                value_label = ui.label(line.value).classes(
+                                                    f"mod-stat-section-value break-all"
+                                                    f"{' mod-stat-tone-' + line.tone if line.tone is not None else ''}"
+                                                )
+                                        elif line.label is None:
+                                            value_label = ui.label(line.value).classes(
+                                                f"mod-stat-line-value break-all"
+                                                f"{' mod-stat-tone-' + line.tone if line.tone is not None else ''}"
+                                            )
+                                        else:
+                                            with ui.row().classes(
+                                                "mod-stat-line w-full items-start justify-between gap-3"
+                                            ):
+                                                ui.label(line.label).classes("mod-stat-line-label")
+                                                value_label = ui.label(line.value).classes(
+                                                    f"mod-stat-line-value break-all text-right"
+                                                    f"{' mod-stat-tone-' + line.tone if line.tone is not None else ''}"
+                                                )
+                                        line_value_labels.append(value_label)
+                                rendered_value_labels.append(None)
+                                rendered_line_value_labels.append(tuple(line_value_labels))
+                            else:
+                                rendered_value_labels.append(
+                                    ui.label(stat.value).classes("mod-stat-value break-all")
+                                )
+                                rendered_line_value_labels.append(())
+
+        def _structure(
+            stats: tuple[ModWebTitleStat, ...],
+        ) -> tuple[tuple[str, bool, tuple[tuple[str | None, bool], ...]], ...]:
+            return tuple(
+                (
+                    stat.label,
+                    stat.show_label,
+                    tuple((line.label, line.is_section) for line in stat.lines),
+                )
+                for stat in stats
+            )
+
+        def _apply_stats(stats: tuple[ModWebTitleStat, ...]) -> None:
+            nonlocal current_stats
+            if stats == current_stats:
+                return
+            if _structure(stats) != _structure(current_stats):
+                current_stats = stats
+                _render_stats.refresh(stats)
+                return
+            for index, (previous_stat, next_stat) in enumerate(zip(current_stats, stats, strict=True)):
+                if previous_stat.tone != next_stat.tone:
+                    rendered_cards[index].classes(replace=f"mod-stat-card {next_stat.tone} min-w-36 grow")
+                value_label = rendered_value_labels[index]
+                if value_label is not None and previous_stat.value != next_stat.value:
+                    value_label.set_text(next_stat.value)
+                    self._pulse_live_value(value_label)
+                for line_index, (previous_line, next_line) in enumerate(
+                    zip(previous_stat.lines, next_stat.lines, strict=True)
+                ):
+                    if previous_line.tone != next_line.tone:
+                        base_classes = (
+                            "mod-stat-section-value break-all"
+                            if next_line.is_section
+                            else "mod-stat-line-value break-all"
+                            if next_line.label is None
+                            else "mod-stat-line-value break-all text-right"
+                        )
+                        tone_class = "" if next_line.tone is None else f" mod-stat-tone-{next_line.tone}"
+                        rendered_line_value_labels[index][line_index].classes(
+                            replace=f"{base_classes}{tone_class}"
+                        )
+                    if previous_line.value != next_line.value:
+                        line_value_label = rendered_line_value_labels[index][line_index]
+                        line_value_label.set_text(next_line.value)
+                        self._pulse_live_value(line_value_label)
+            current_stats = stats
+
+        _render_stats(initial_stats)
+        return _apply_stats
+
+    def _render_live_title_stats(
+        self,
+        *,
+        ui: ModWebUi,
+        initial_stats: tuple[ModWebTitleStat, ...],
+        refresh_stats: Callable[[], tuple[ModWebTitleStat, ...]] | None = None,
+        refresh_async_stats: Callable[[], Awaitable[tuple[ModWebTitleStat, ...]]] | None = None,
+    ) -> Callable[[tuple[ModWebTitleStat, ...]], None]:
+        if refresh_stats is not None and refresh_async_stats is not None:
+            raise ValueError("Only one title stats refresh callback may be provided.")
+
+        apply_stats: Callable[[tuple[ModWebTitleStat, ...]], None] = self._render_live_title_stats_renderer(
+            ui=ui, initial_stats=initial_stats
+        )
+
+        if refresh_stats is not None:
+            refresh_timer: Timer = ui.timer(
+                _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
+                lambda: apply_stats(refresh_stats()),
+            )
+            self._register_timer_cleanup(ui=ui, timer=refresh_timer)
+        if refresh_async_stats is not None:
+            refresh_async: AsyncRefresh = self._build_async_refreshable_updater(
+                refresh_async_value=refresh_async_stats,
+                apply_value=apply_stats,
+                error_context="Mod web title stats",
+            )
+            refresh_async_timer: Timer = ui.timer(
+                _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
+                lambda: asyncio.create_task(refresh_async()),
+            )
+            self._register_timer_cleanup(ui=ui, timer=refresh_async_timer)
+        return apply_stats

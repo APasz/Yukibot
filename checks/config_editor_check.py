@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from _security import Power_Level
 from apps._config_models import ConfigDocument, ConfigEntry, ConfigCatalogue
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 
 
 def test_config_editor_warns_before_saving_and_ignores_stale_loads() -> None:

@@ -14,7 +14,7 @@ from apps._setting_metadata import SettingHints, SettingSourceLabel
 from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, SettingCondition, StructuredSettings
 from apps._update_models import UpdateProgress
 from apps._sandbox_models import SevenDaysSandboxOptionsSnapshot
-from mod_web_theme import BadgeTone
+from web_api.theme import BadgeTone
 from user_preferences import AppSettingsPageSize, RecipeGridSettings, WorkspaceMode
 
 from .browser_contracts import BrowserIdentity

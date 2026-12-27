@@ -4,9 +4,9 @@ import logging
 import os
 import signal
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from concurrent.futures import Future as ConcurrentFuture
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from logging import Logger
@@ -348,7 +348,6 @@ async def _run_portal() -> None:
         if stop_event.is_set():
             return
         log.info("Stopping portal profile")
-        mod_web.begin_shutdown()
         stop_event.set()
 
     def _request_restart(restart_kind: RestartKind = RestartKind.MANUAL_BOT) -> None:
@@ -359,7 +358,6 @@ async def _run_portal() -> None:
         restart_requested = True
         config.IS_RESTARTING = True
         log.critical("Restarting portal profile")
-        mod_web.begin_shutdown()
         stop_event.set()
 
     def _schedule_restart() -> None:
@@ -373,40 +371,33 @@ async def _run_portal() -> None:
 
     mod_web.set_system_action_handler(_schedule_system_action)
     mod_web.set_maintenance_service(maintenance, (RestartTarget.BOT,))
-    await mod_web.start(acl=acl)
+    async with AsyncExitStack() as cleanup:
+        await mod_web.start(acl=acl)
+        cleanup.push_async_callback(mod_web.stop)
+        tasks = await cleanup.enter_async_context(asyncio.TaskGroup())
 
-    refresh_task: asyncio.Task[None] | None = None
-    if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
-        refresh_task = asyncio.create_task(_portal_authority_refresh_loop(acl=acl, stop_event=stop_event))
-    mirror_sync_task: asyncio.Task[None] | None = None
-    if config.mirror_hosting_enabled():
-        mirrors = mod_web.mirror_service
-        if mirrors is None:
-            raise RuntimeError("Portal mirror service was not initialised.")
-        mirror_sync_task = asyncio.create_task(
-            _portal_mirror_sync_loop(mirrors=mirrors, stop_event=stop_event),
-            name="portal-mirror-sync",
-        )
-    maintenance_task = asyncio.create_task(
-        _portal_maintenance_restart_loop(
-            maintenance=maintenance,
-            stop_event=stop_event,
-            on_restart=_request_restart,
-        )
-    )
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        with suppress(NotImplementedError):
-            loop.add_signal_handler(signum, _request_stop)
+        def schedule(name: str, worker: Coroutine[object, object, None]) -> None:
+            task = tasks.create_task(worker, name=name)
+            cleanup.callback(task.cancel)
 
-    try:
+        if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
+            schedule("portal-authority-refresh", _portal_authority_refresh_loop(acl=acl, stop_event=stop_event))
+        if config.mirror_hosting_enabled():
+            mirrors = mod_web.mirror_service
+            if mirrors is None:
+                raise RuntimeError("Portal mirror service was not initialised.")
+            schedule("portal-mirror-sync", _portal_mirror_sync_loop(mirrors=mirrors, stop_event=stop_event))
+        schedule(
+            "portal-maintenance",
+            _portal_maintenance_restart_loop(
+                maintenance=maintenance, stop_event=stop_event, on_restart=_request_restart,
+            ),
+        )
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with suppress(NotImplementedError):
+                loop.add_signal_handler(signum, _request_stop)
+                cleanup.callback(loop.remove_signal_handler, signum)
         await stop_event.wait()
-    finally:
-        for task in (refresh_task, mirror_sync_task, maintenance_task):
-            if task is None:
-                continue
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
     if restart_requested:
         raise SystemExit(1)
 
@@ -1076,11 +1067,12 @@ def _run() -> None:
             await music.close()
         if voice_client:
             await voice_client.close()
-        await node_api_server.stop()
-        await authority_server.stop()
-        await app_manager.end()
-        if profile.has_service(config.BotService.GAME_RELAY):
-            await dc_relay.close()
+        async with AsyncExitStack() as cleanup:
+            if profile.has_service(config.BotService.GAME_RELAY):
+                cleanup.push_async_callback(dc_relay.close)
+            cleanup.push_async_callback(app_manager.end)
+            cleanup.push_async_callback(authority_server.stop)
+            await node_api_server.stop()
         is_silent_restart = config.IS_RESTARTING and Path("silent_restart").exists()
         if not config.STARTED_CHANNEL or is_silent_restart:
             return

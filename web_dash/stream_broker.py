@@ -103,6 +103,10 @@ class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
             entry = self._entries.get(key)
             return 0 if entry is None else len(entry.callbacks)
 
+    def reopen(self) -> None:
+        with self._lock:
+            self._closed = False
+
     async def close(self) -> None:
         with self._lock:
             self._closed = True

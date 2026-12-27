@@ -17,12 +17,13 @@ from nicegui.page import page
 
 from checks import mod_web_check
 from mod_web_auth import ModWebUser
-from mod_web_toasts import MOD_WEB_TOAST_JAVASCRIPT, ModWebNotificationType, notification_policy
+from mod_web_toasts import MOD_WEB_TOAST_JAVASCRIPT
+from web_api.notification_models import NOTIFICATION_POLICIES, ModWebNotificationType
 from node_api.app_state import NodeAppMutationAction, NodeAppMutationResult
 from web_dash.app_runtime import AppRuntimeToolbar
 from web_dash.nicegui_protocols import ModWebUi
 from web_dash.notifications import finish_operation_notification, start_operation_notification
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 
 
 @pytest.fixture
@@ -57,12 +58,12 @@ def test_operation_result_updates_the_original_notification(tone: ModWebNotifica
     finish_operation_notification(
         ui=cast(ModWebUi, ui), notification=started, message="Result", tone=tone,
     )
-    policy = notification_policy(tone)
+    policy = NOTIFICATION_POLICIES[tone]
     assert notification.message == "Result"
     assert notification.type == tone
     assert notification.spinner is False
-    assert notification.timeout == policy.timeout_milliseconds / 1000
-    assert notification.close_button == ("Dismiss" if policy.close_button else False)
+    assert notification.timeout == policy.timeout_ms / 1000
+    assert notification.close_button == ("Dismiss" if policy.dismissible else False)
     notification.update.assert_called_once_with()
     notification.props.suspend_updates.assert_called_once_with()
     ui.notify.assert_not_called()
@@ -113,7 +114,7 @@ def test_operation_feedback_uses_the_real_nicegui_client_and_batches_updates() -
                         ui=cast(ModWebUi, nicegui_ui), notification=pending, message="Complete", tone="positive",
                     )
                     update.assert_called_once_with(pending)
-                assert pending.props["options"]["timeout"] == notification_policy("positive").timeout_milliseconds
+                assert pending.props["options"]["timeout"] == NOTIFICATION_POLICIES["positive"].timeout_ms
                 assert pending.spinner is False
                 pending.delete()
                 finish_operation_notification(
@@ -190,7 +191,7 @@ def test_runtime_toolbar_replaces_its_pending_feedback(
             "positive" if outcome == "completed" else "info" if outcome == "accepted" else "negative"
         )
         assert notification.type == expected_tone
-        assert notification.timeout == notification_policy(expected_tone).timeout_milliseconds / 1000
+        assert notification.timeout == NOTIFICATION_POLICIES[expected_tone].timeout_ms / 1000
         assert notification.spinner is False
         notification.update.assert_called_once_with()
         ui.notify.assert_not_called()

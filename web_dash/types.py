@@ -1,30 +1,31 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Literal
-
-from mod_web_theme import BadgeTone
-from node_api.route_contracts import DiscordServiceState
-from web_api.mod_models import ModWebModlistFormat as ModWebModlistFormat
-from web_api.workspace_shell import ConsoleConnection
-from web_api.status_models import (
-    StatusPageConfiguration as _ModWebStatusPageConfig,
-    StatusPageLink as _ModWebLinkSpec,
-)
+from typing import TYPE_CHECKING, Literal
 
 from apps._install_types import AppInstallProfile
 from apps._names import NameGroupEntry
+from node_api.route_contracts import DiscordServiceState
+from web_api.mod_models import ModWebModlistFormat as ModWebModlistFormat
+from web_api.status_models import (
+    StatusPageConfiguration as _ModWebStatusPageConfig,
+)
+from web_api.status_models import (
+    StatusPageLink as _ModWebLinkSpec,
+)
+from web_api.theme import BadgeTone
+from web_api.workspace_shell import ConsoleConnection
+
 from .runtime_imports import (
     AppTitleFont,
-    Button,
     Callable,
     ChatEvent,
     ClientPackFilePreview,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackRelease,
+    ConfigCatalogue,
     Enum,
-    Label,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
     NodeAppMutationAction,
@@ -32,7 +33,6 @@ from .runtime_imports import (
     NodeAppRuntimeSummary,
     NodeBlueprintList,
     NodeChatRoomSnapshot,
-    ConfigCatalogue,
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
     NodeFactorioModSettings,
@@ -45,6 +45,10 @@ from .runtime_imports import (
     dataclass,
     field,
 )
+
+if TYPE_CHECKING:
+    from nicegui.elements.button import Button
+    from nicegui.elements.label import Label
 
 
 ModWebConsoleConnectionState = ConsoleConnection

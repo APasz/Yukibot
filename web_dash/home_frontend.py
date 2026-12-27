@@ -35,10 +35,10 @@ from .constants import (
     _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
     _HOME_NODE_LATENCY_TIMEOUT_SECONDS,
     _PORTAL_HEALTH_PATH,
-    _SAME_ORIGIN_NODE_PROXY_BASE,
     log,
 )
 from .home import ModWebHomeMixin
+from .links import node_proxy_apps_path
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
@@ -194,7 +194,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         tabs = workspace_tabs(entry, level)
         api_links: tuple[HomeCapability, ...] = ()
         if api:
-            root = f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps/{quote(entry.name, safe='')}"
+            root = f"{node_proxy_apps_path(node_name)}/{quote(entry.name, safe='')}"
             labels = {tab.id: tab.label for tab in tabs}
             api_links = tuple(
                 HomeCapability(id=section, label=labels[section], href=f"{root}/{section}")

@@ -27,7 +27,7 @@ from node_api.app_state import (
 )
 from web_dash.app_runtime import AppRuntimeToolbar
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 from web_dash.types import ModWebBasePageModel
 
 

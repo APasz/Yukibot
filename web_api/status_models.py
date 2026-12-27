@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from mod_web_theme import BadgeTone
+from web_api.theme import BadgeTone
 from .browser_contracts import BrowserDeployment, BrowserIdentity
 
 

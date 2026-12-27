@@ -19,6 +19,9 @@ from apps._blueprint_models import BLUEPRINTS_ROUTE
 from .browser_contracts import (
     BROWSER_UTILITY_DIALOGS as BROWSER_UTILITY_DIALOGS,
     FRONTEND_ROOT as FRONTEND_ROOT,
+    MAP_ERROR_REPORT_PATH,
+    NODE_PROXY_BASE,
+    PORTAL_CONNECTION_REPORT_PATH,
     BrowserDeployment as BrowserDeployment,
     BrowserIdentity as BrowserIdentity,
     BrowserUtilityDialog as BrowserUtilityDialog,
@@ -159,7 +162,7 @@ class BrowserBodyLimitMiddleware:
         if not isinstance(path, str):
             raise TypeError("ASGI request path must be a string.")
         if method == "POST":
-            if path == "/api/network/reports" or path.startswith(
+            if path in ("/api/network/reports", PORTAL_CONNECTION_REPORT_PATH, MAP_ERROR_REPORT_PATH) or path.startswith(
                 (
                     "/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/",
                     CURRENCY_PREFIX + "/", DISCORD_TIME_PREFIX + "/", UNITS_PREFIX + "/",
@@ -169,7 +172,7 @@ class BrowserBodyLimitMiddleware:
             if any(pattern.fullmatch(path) for pattern in _UPLOAD_PATHS):
                 return False
         elif method == "PUT":
-            if path == "/api/user-settings" or path.startswith("/api/aliases/users/"):
+            if path == "/api/user-settings" or path.startswith(("/api/aliases/users/", NODE_PROXY_BASE + "/")):
                 return True
         else:
             return False

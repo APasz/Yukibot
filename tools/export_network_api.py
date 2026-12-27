@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from apps import _map_models as maps  # noqa: E402
-from mod_web_theme import DEFAULT_MOD_WEB_THEME  # noqa: E402
+from web_api.theme import DEFAULT_PALETTE  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
 from web_api.aliases_models import AliasProfile  # noqa: E402
@@ -180,8 +180,8 @@ def main() -> None:
             json.dumps(schema, indent=2) + "\n", encoding="utf-8", newline="\n"
         )
     (destination / "theme.css").write_text(
-        "/* Generated from mod_web_theme.py. */\n"
-        + dedent(DEFAULT_MOD_WEB_THEME.root_variables_css()).strip()
+        "/* Generated from web_api/theme.py. */\n"
+        + dedent(DEFAULT_PALETTE.root_variables_css()).strip()
         + "\n",
         encoding="utf-8", newline="\n",
     )

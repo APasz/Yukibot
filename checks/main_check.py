@@ -532,6 +532,28 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
 
         on_restart.assert_not_called()
 
+    async def test_portal_closes_after_background_failure(self) -> None:
+        mod_web = Mock(start=AsyncMock(), stop=AsyncMock())
+        loop = asyncio.get_running_loop()
+        with (
+            patch("main.Access_Control"),
+            patch("main.ModWebService", return_value=mod_web),
+            patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
+            patch.object(config, "mirror_hosting_enabled", return_value=False),
+            patch("main._portal_maintenance_restart_loop", side_effect=RuntimeError("scheduler failed")),
+            patch.object(loop, "add_signal_handler") as install,
+            patch.object(loop, "remove_signal_handler") as remove,
+            self.assertRaises(ExceptionGroup) as raised,
+        ):
+            await asyncio.wait_for(main._run_portal(), timeout=2)
+
+        self.assertIsInstance(raised.exception.exceptions[0], RuntimeError)
+        self.assertEqual(str(raised.exception.exceptions[0]), "scheduler failed")
+        self.assertCountEqual(
+            [call.args[0] for call in install.call_args_list], [call.args[0] for call in remove.call_args_list],
+        )
+        mod_web.stop.assert_awaited_once_with()
+
     async def test_portal_process_action_exits_main_process_with_failure(self) -> None:
         restart_handler: Callable[[main.NodeSystemAction, bool, bool], None] = Mock()
         mod_web = Mock()
@@ -546,6 +568,7 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
 
         mod_web.set_system_action_handler.side_effect = _set_restart_handler
         mod_web.start = AsyncMock(side_effect=_start)
+        mod_web.stop = AsyncMock()
 
         with (
             patch("main.Access_Control", return_value=Mock()),
@@ -560,7 +583,7 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(raised.exception.code, 1)
             self.assertTrue(config.IS_RESTARTING)
 
-        mod_web.begin_shutdown.assert_called_once_with()
+        mod_web.stop.assert_awaited_once_with()
 
     def test_clear_managed_files_once_shortens_threshold_when_debug_disk_is_full(self) -> None:
         with TemporaryDirectory() as temp_dir:

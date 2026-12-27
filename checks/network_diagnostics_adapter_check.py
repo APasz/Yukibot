@@ -9,8 +9,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from nicegui import ui
-from nicegui.app.app import App
 from starlette.types import Receive, Scope, Send
 
 import config
@@ -37,7 +35,6 @@ from web_api.network_models import (
     NetworkBandwidthDuration,
 )
 from web_api.network_reports import NetworkReportStore
-from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -473,7 +470,7 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
     tmp_path: Path,
 ) -> None:
     service = ModWebService()
-    application = App()
+    application = FastAPI()
     node = FastAPI()
     node.include_router(create_bandwidth_transfer_router(NetworkBandwidthService()))
     node_requests: list[str] = []
@@ -488,7 +485,6 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
     identity = BrowserIdentity(user_id="one", display_name="One", is_admin=False)
     store = NetworkReportStore(tmp_path / "reports")
     with (
-        patch.object(ui, "page", return_value=lambda route: route),
         patch.object(service, "_network_report_store", store),
         patch.object(service, "_remote_portal_redirect", return_value=None),
         patch.object(service, "_node_links", return_value=links()),
@@ -507,7 +503,7 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
             service, "network_identity", return_value=identity
         ) as authenticate,
     ):
-        service._register_routes(nicegui_app=application, ui=_cast_mod_web_route_ui(ui))
+        service.register_routes(application)
         with TestClient(proxy) as client:
             response = client.get("/api/network/config")
             assert response.status_code == 200, response.text

@@ -13,11 +13,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import uvicorn
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
-from nicegui.app.app import App
 from playwright.sync_api import Route, expect, sync_playwright
 
 from checks.status_pages_check import status_app as status_app
@@ -35,7 +34,7 @@ def browser_server(status_app: tuple[TestClient, ModWebService], tmp_path: Path)
     client, _ = status_app
     dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
     (tmp_path / "index.html").write_bytes((dist / "index.html").read_bytes())
-    assert isinstance(client.app, App)
+    assert isinstance(client.app, FastAPI)
     client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
     ready = threading.Event()
 
@@ -117,6 +116,7 @@ def test_connected_errors_and_collapsed_details(browser_server: tuple[str, threa
                 ("/http/503", "Service unavailable"),
                 ("/signed-in-error", "Access denied"),
             ]:
+                requests.clear()
                 response = page.goto(base_url + path)
                 assert response is not None and response.status >= 400
                 expect(page.locator(".status-page").get_by_role("heading", name=title)).to_be_visible()
@@ -142,10 +142,14 @@ def test_connected_errors_and_collapsed_details(browser_server: tuple[str, threa
                         return range.getClientRects().length <= 2;
                     }"""), "The illustration should yield space before the title splits a word"
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                api_paths = {urlsplit(url).path for url in requests if "/api/" in url}
+                assert api_paths == ({"/api/transfers"} if path == "/signed-in-error" else set())
+                assert not any("_nicegui" in url or "socket.io" in url for url in requests)
             account = page.get_by_role("button", name="Account · User", exact=True)
             expect(account).to_have_accessible_description("APasz")
             expect(account.locator("svg")).to_be_visible()
             assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--mod-accent').trim()") == "#e879f9"
+            requests.clear()
             page.goto(base_url + "/text-only")
             expect(page.locator(".status-main")).to_be_visible()
             assert page.locator(".status-main").evaluate("""panel => {
@@ -157,7 +161,8 @@ def test_connected_errors_and_collapsed_details(browser_server: tuple[str, threa
                 );
             }"""), "Text-only status pages should use the whole panel with equal side insets"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            assert not any("/api/" in url or "_nicegui" in url or "socket.io" in url for url in requests)
+            unexpected = [url for url in requests if "/api/" in url or "_nicegui" in url or "socket.io" in url]
+            assert not unexpected
             assert errors == []
         finally:
             browser.close()

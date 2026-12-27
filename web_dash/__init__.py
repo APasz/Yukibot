@@ -1,53 +1,29 @@
 from __future__ import annotations
 
-import importlib
-from typing import cast
+from importlib import import_module
+from typing import TYPE_CHECKING
 
 from node_api.chat_service import WebChatRelayPublisher
 
-from . import nicegui_protocols, types
-from .nicegui_protocols import (
-    ModWebFastApiApp,
-    ModWebNavigate,
-    ModWebRefreshable,
-    ModWebRouteUi,
-    ModWebRunnerUi,
-    ModWebUi,
-)
+if TYPE_CHECKING:
+    from .backend import ModWebDashboardBackend
+    from .service import ModWebService
+    from .service_base import ModWebServiceSupport
 
-ModWebDashboardBackend: object
-ModWebService: object
-ModWebServiceSupport: object
+_SERVICE_MODULES = {
+    "ModWebDashboardBackend": ".backend",
+    "ModWebService": ".service",
+    "ModWebServiceSupport": ".service_base",
+}
 
 
 def __getattr__(name: str) -> object:
-    if name == "ModWebDashboardBackend":
-        backend_module = importlib.import_module(".backend", __name__)
-        return cast(object, backend_module.ModWebDashboardBackend)
-    if name == "ModWebService":
-        service_module = importlib.import_module(".service", __name__)
-        return cast(object, service_module.ModWebService)
-    if name == "ModWebServiceSupport":
-        service_base_module = importlib.import_module(".service_base", __name__)
-        return cast(object, service_base_module.ModWebServiceSupport)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    """Load services lazily so individual dashboard helpers can be imported independently."""
+    if name not in _SERVICE_MODULES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value: object = getattr(import_module(_SERVICE_MODULES[name], __name__), name)
+    globals()[name] = value
+    return value
 
 
-def __dir__() -> list[str]:
-    return sorted(__all__)
-
-
-__all__: tuple[str, ...] = (
-    "ModWebDashboardBackend",
-    "ModWebFastApiApp",
-    "ModWebNavigate",
-    "ModWebRefreshable",
-    "ModWebRouteUi",
-    "ModWebRunnerUi",
-    "ModWebService",
-    "ModWebServiceSupport",
-    "ModWebUi",
-    "WebChatRelayPublisher",
-    "nicegui_protocols",
-    "types",
-)
+__all__ = ("ModWebDashboardBackend", "ModWebService", "ModWebServiceSupport", "WebChatRelayPublisher")

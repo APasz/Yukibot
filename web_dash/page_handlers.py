@@ -1,29 +1,24 @@
 from __future__ import annotations
 
-from _async_utils import run_blocking
-
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._name_files import NAMES_EDITOR_APP_SCOPES
-from node_api.route_contracts import NODE_DISCORD_SERVICE_STATE_HEADER, DiscordServiceState
 from web_api.status_content import exception_detail_text
-from web_api.status_models import StatusRecoveryState
 
-from .constants import (
-    _REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT,
-    log,
-)
+from .constants import log, traffic_log
+from .models import ModWebModelsMixin
 from .nicegui_protocols import ModWebUi
 from .node_access import HttpNodeAppAccess
 from .page_data import AppPageData
 from .runtime_imports import (
+    App,
     Awaitable,
     Callable,
+    ConfigCatalogue,
     ModWebUser,
     NodeAppEntry,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
     NodeBlueprintList,
-    ConfigCatalogue,
     NodeConsoleActionList,
     NodeFactorioModSettings,
     NodeModList,
@@ -34,18 +29,18 @@ from .runtime_imports import (
     Power_Level,
     Request,
     TypeVar,
-    aiohttp,
     asyncio,
     cast,
     config,
     quote,
     replace,
+    urlencode,
 )
-from .service_base import ModWebServiceSupport
+from .tabs import ModWebTabsMixin
 from .types import (
     ModWebBasePageModel,
     ModWebNodeLink,
-    ModWebNodeStatus,
+    ModWebOverviewPageModel,
     ModWebPageLoadWarning,
     ModWebPageModel,
 )
@@ -54,22 +49,7 @@ from .utils import _resolve_app_scope
 PageSection = TypeVar("PageSection")
 
 
-class ModWebPageHandlersMixin(ModWebServiceSupport):
-    async def status_recovery(self, request: Request, node_name: str, app_name: str | None) -> StatusRecoveryState:
-        user = await run_blocking(self._require_http_user, request=request, required_level=Power_Level.visitor)
-        node = self._remote_node_link(node_name)
-        try:
-            status = await self._probe_node_status_async(node, log_failures=False)
-            if not status.alive:
-                return StatusRecoveryState(ready=False)
-            if app_name is not None:
-                await self._remote_app_entry_async(node, app_name, user)
-        except Exception as exception:
-            if self._remote_node_error_is_transient(exception):
-                return StatusRecoveryState(ready=False)
-            raise
-        return StatusRecoveryState(ready=True)
-
+class ModWebPageHandlersMixin(ModWebModelsMixin, ModWebTabsMixin):
     @staticmethod
     def _requested_app_tab_id(
         *, request: Request, app_entry: NodeAppEntry, can_manage_app: bool, show_blueprints: bool = False,
@@ -189,70 +169,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 load_warnings=load_warnings,
             )
             return fallback
-
-    def _on_startup(self) -> None:
-        self._backend.start_background_tasks()
-        self._startup_signal.set()
-        log.info("Mod web startup event received")
-
-    async def _on_shutdown(self) -> None:
-        try:
-            self.begin_shutdown()
-        finally:
-            monitors = self._take_remote_node_monitors()
-            try:
-                results = await asyncio.gather(
-                    *(monitor.close() for monitor in monitors),
-                    self._remote_app_state_broker.close(),
-                    self._remote_chat_broker.close(),
-                    self._console_stdout_broker.close(),
-                    return_exceptions=True,
-                )
-                for result in results:
-                    if isinstance(result, BaseException):
-                        raise result
-            finally:
-                await self._close_remote_http_client()
-
-    async def _probe_node_status_async(
-        self,
-        node: ModWebNodeLink,
-        *,
-        log_failures: bool = True,
-    ) -> ModWebNodeStatus:
-        url = node.latency_probe_url or f"{self._absolute_node_api_base_url(node.api_base_url).rstrip('/')}/ping"
-        started_at = asyncio.get_running_loop().time()
-        try:
-            session = await self._remote_http_client()
-            async with session.get(
-                url,
-                timeout=self._aiohttp_client_timeout(_REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT),
-            ) as response:
-                status_code = response.status
-                raw_discord_service_state = response.headers.get(NODE_DISCORD_SERVICE_STATE_HEADER) if status_code == 204 else None
-        except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-            if log_failures and not (self._shutting_down or config.IS_SHUTTINGDOWN):
-                log.warning("Remote mod web login status probe failed: node=%s error=%s", node.node_name, xcp)
-            return ModWebNodeStatus(node=node, alive=False, detail=str(xcp))
-        if status_code == 204:
-            self._record_remote_node_success(node)
-            latency_ms = round((asyncio.get_running_loop().time() - started_at) * 1000)
-            try:
-                discord_service_state = (
-                    DiscordServiceState(raw_discord_service_state)
-                    if raw_discord_service_state is not None
-                    else None
-                )
-            except (TypeError, ValueError):
-                discord_service_state = None
-            return ModWebNodeStatus(
-                node=node,
-                alive=True,
-                detail="HTTP 204",
-                latency_ms=latency_ms,
-                discord_service_state=discord_service_state,
-            )
-        return ModWebNodeStatus(node=node, alive=False, detail=f"Unexpected HTTP {status_code}")
 
     async def _render_mods_page(self, *, ui: ModWebUi, app_name: str, request: Request) -> None:
         await self._render_node_mods_page(
@@ -753,3 +669,181 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 ui=ui, title="Page unavailable", detail=exception_detail_text(xcp), app_name=app_name,
                 exception=xcp, node_name=node_name,
             )
+
+    def _page_model_from_local_page_data(self, page_data: AppPageData) -> ModWebPageModel:
+        if page_data.mods is None:
+            raise ValueError(f"Local app page data for {page_data.app_entry.name!r} does not include mods.")
+        current_node: ModWebNodeLink = self._current_node_link()
+        mods: NodeModList = page_data.mods
+        traffic_log.info(
+            "Mod web page model built: app=%s mods=%s configs=%s saves=%s blueprints=%s settings=%s",
+            page_data.app_entry.name,
+            mods.summary.total_count,
+            len(page_data.configs.configs),
+            len(page_data.saves.saves) if page_data.saves is not None else 0,
+            len(page_data.blueprints.blueprints) if page_data.blueprints is not None else 0,
+            len(page_data.settings.settings) if page_data.settings is not None else 0,
+        )
+        return self._mods_page_model(
+            node=current_node,
+            page_data=page_data,
+            chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
+        )
+
+    def _overview_model_from_local_page_data(self, page_data: AppPageData) -> ModWebOverviewPageModel:
+        current_node: ModWebNodeLink = self._current_node_link()
+        traffic_log.info(
+            "Mod web overview model built: app=%s configs=%s saves=%s blueprints=%s settings=%s",
+            page_data.app_entry.name,
+            len(page_data.configs.configs),
+            len(page_data.saves.saves) if page_data.saves is not None else 0,
+            len(page_data.blueprints.blueprints) if page_data.blueprints is not None else 0,
+            len(page_data.settings.settings) if page_data.settings is not None else 0,
+        )
+        return self._overview_page_model(
+            node=current_node,
+            page_data=page_data,
+            chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
+        )
+
+    async def _build_page_model(self, app: App, *, user: ModWebUser) -> ModWebPageModel:
+        page_data = await self._build_local_app_page_data(app, user=user)
+        return self._page_model_from_local_page_data(page_data)
+
+    async def _build_overview_page_model(self, app: App, *, user: ModWebUser) -> ModWebOverviewPageModel:
+        page_data = await self._build_local_app_page_data(app, user=user)
+        return self._overview_model_from_local_page_data(page_data)
+
+    def _mods_page_model(
+        self,
+        *,
+        node: ModWebNodeLink,
+        page_data: AppPageData,
+        chat_url: str | None,
+    ) -> ModWebPageModel:
+        if page_data.mods is None:
+            raise ValueError("Mod page data must include mods.")
+        entry = page_data.app_entry
+        app_api_url: str = self._node_app_api_url(node, page_data.mods.app_name)
+        return cast(
+            ModWebPageModel,
+            self._page_model_with_tabs(
+                ModWebPageModel(
+                    node_name=node.node_name,
+                    app_name=page_data.mods.app_name,
+                    app_friendly=page_data.mods.app_friendly,
+                    app_color_hex=entry.color_hex,
+                    app_scope=entry.scope,
+                    install_profile=entry.install_profile,
+                    supports_configs=entry.supports_configs,
+                    config_read_level=entry.config_read_level,
+                    config_write_level=entry.config_write_level,
+                    mods=page_data.mods,
+                    configs=page_data.configs,
+                    saves=page_data.saves,
+                    app_stats=page_data.app_stats,
+                    app_start_blocked=page_data.app_start_blocked,
+                    settings=page_data.settings,
+                    app_title_font_preset=entry.title_font_preset,
+                    console_actions=page_data.console_actions,
+                    blueprints=page_data.blueprints,
+                    map_url=entry.map_url,
+                    supports_chat=entry.supports_chat,
+                    chat_url=chat_url,
+                    resource_points=entry.resource_points,
+                    join_address=entry.join_address,
+                    join_direct_ip_address=entry.join_direct_ip_address,
+                    activity_providers=entry.activity_providers,
+                    load_warnings=page_data.load_warnings,
+                    name_groups=page_data.name_groups,
+                    factorio_mod_settings=page_data.factorio_mod_settings,
+                    download_all_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'false'})}",
+                    download_enabled_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'true'})}",
+                    mod_download_urls={
+                        mod.id: f"{app_api_url}/mods/{quote(mod.name, safe='')}/download"
+                        for mod in page_data.mods.mods
+                        if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
+                    },
+                ).with_client_pack_state(entry),
+            ),
+        )
+
+    def _overview_page_model(
+        self,
+        *,
+        node: ModWebNodeLink,
+        page_data: AppPageData,
+        chat_url: str | None,
+    ) -> ModWebOverviewPageModel:
+        entry = page_data.app_entry
+        return cast(
+            ModWebOverviewPageModel,
+            self._page_model_with_tabs(
+                ModWebOverviewPageModel(
+                    node_name=node.node_name,
+                    app_name=entry.name,
+                    app_friendly=entry.friendly,
+                    app_color_hex=entry.color_hex,
+                    app_scope=entry.scope,
+                    install_profile=entry.install_profile,
+                    supports_configs=entry.supports_configs,
+                    config_read_level=entry.config_read_level,
+                    config_write_level=entry.config_write_level,
+                    configs=page_data.configs,
+                    saves=page_data.saves,
+                    app_stats=page_data.app_stats,
+                    app_start_blocked=page_data.app_start_blocked,
+                    settings=page_data.settings,
+                    app_title_font_preset=entry.title_font_preset,
+                    console_actions=page_data.console_actions,
+                    blueprints=page_data.blueprints,
+                    map_url=entry.map_url,
+                    supports_chat=entry.supports_chat,
+                    chat_url=chat_url,
+                    resource_points=entry.resource_points,
+                    join_address=entry.join_address,
+                    join_direct_ip_address=entry.join_direct_ip_address,
+                    activity_providers=entry.activity_providers,
+                    load_warnings=page_data.load_warnings,
+                    factorio_mod_settings=page_data.factorio_mod_settings,
+                ),
+            ),
+        )
+
+    def _model_with_runtime_state(
+        self,
+        model: ModWebBasePageModel,
+        *,
+        app_stats: NodeAppRuntimeSummary | None,
+        app_start_blocked: bool,
+    ) -> ModWebBasePageModel:
+        return self._page_model_with_tabs(
+            replace(
+                model,
+                app_stats=app_stats,
+                activity_providers=app_stats.activity_providers
+                if app_stats and app_stats.activity_providers
+                else model.activity_providers,
+                app_start_blocked=app_start_blocked,
+            )
+        )
+
+    async def _refresh_runtime_model(self, *, model: ModWebBasePageModel, user: ModWebUser) -> ModWebBasePageModel:
+        node: ModWebNodeLink = self._remote_node_link(model.node_name)
+        app_stats, system_summary = await asyncio.gather(
+            self._remote_app_runtime_summary_async(node, model.app_name, user),
+            self._remote_node_system_summary_or_none_async(
+                node,
+                user,
+                error_context="Remote mod web runtime model system summary failed",
+            ),
+        )
+        return self._model_with_runtime_state(
+            model,
+            app_stats=app_stats,
+            app_start_blocked=self._app_start_blocked_remote(
+                app_name=model.app_name,
+                app_stats=app_stats,
+                start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
+            ),
+        )

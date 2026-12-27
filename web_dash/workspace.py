@@ -8,45 +8,77 @@ from contextlib import ExitStack
 from urllib.parse import quote
 
 import aiohttp
-from pydantic import BaseModel
 from fastapi import HTTPException, Request, Response
+from pydantic import BaseModel
 
 from _api_forms import require_multipart_upload
 from _async_utils import run_blocking
-from _security import BLUEPRINT_ACCESS, LOG_ACCESS, MAP_READ_ACCESS, RECIPE_WRITE_ACCESS, Access_Control, Power_Level
-from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection, NodeBlueprintList, NodeBlueprintMutationResult
+from _security import (
+    BLUEPRINT_ACCESS,
+    LOG_ACCESS,
+    MAP_READ_ACCESS,
+    RECIPE_WRITE_ACCESS,
+    Access_Control,
+    Power_Level,
+)
+from apps._blueprint_models import (
+    BLUEPRINTS_ROUTE,
+    BlueprintSelection,
+    NodeBlueprintList,
+    NodeBlueprintMutationResult,
+)
+from apps._console import ConsoleResponseSource
 from apps._generation_models import (
-    GENERATION_ROUTE, GenerationPath, GenerationPreview, GenerationSelection, GenerationState, MapExchangeConsent,
+    GENERATION_ROUTE,
+    GenerationPath,
+    GenerationPreview,
+    GenerationSelection,
+    GenerationState,
+    MapExchangeConsent,
     MapExchangeString,
 )
+from apps._logs import LogListing, LogPreview
 from apps._mod_models import mod_capabilities_for_scope
 from apps._recipe_models import (
-    ITEM_ICON_SUFFIX, ITEMS_SUFFIX, RECIPES_ROUTE, ItemRegistryState, RecipeEdit, RecipeState,
+    ITEM_ICON_SUFFIX,
+    ITEMS_SUFFIX,
+    RECIPES_ROUTE,
+    ItemRegistryState,
+    RecipeEdit,
+    RecipeState,
 )
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
-from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
-from apps._console import ConsoleResponseSource
-from apps._update_models import ReleaseRefresh, UpdateCatalogue, UpdateCommand, UpdateStarted
-from apps._logs import LogListing, LogPreview
+from apps._setting_models import (
+    SettingReferencePage,
+    SettingReferenceQuery,
+    SettingsEdit,
+)
+from apps._update_models import (
+    ReleaseRefresh,
+    UpdateCatalogue,
+    UpdateCommand,
+    UpdateStarted,
+)
 from apps.factorio import FACTORIO_GENERATION_ACCESS_LEVEL
 from apps.sevendays.node_api import SANDBOX_CODE_ROUTE
 from apps.sevendays.sandbox import SANDBOX_ACTION, SANDBOX_REFRESH_LEVEL
 from config import AppScopes
-from node_auth import NodeApiScope
-from node_api.logs import LogArchive, LogId
-from node_api.mod import required_mod_download_level
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppEntry,
-    NodeAppUpdateRequest,
     NodeAppMutationAction,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
+    NodeAppTransitionState,
+    NodeAppUpdateRequest,
     required_app_mutation_level,
 )
+from node_api.logs import LogArchive, LogId
+from node_api.mod import required_mod_download_level
 from node_api.realtime_service import NodeRealtimeService
 from node_api.settings import NodeSettingList, settings_scopes
 from node_api.system import NodeSystemSummary
+from node_auth import NodeApiScope
 from web_api.home_models import HomeAvailability, UpdateProgress
 from web_api.workspace_shell import (
     AppSetting,
@@ -57,7 +89,11 @@ from web_api.workspace_shell import (
     ConsoleOutput,
     ConsoleResult,
     SettingReveal,
+    WorkspaceActivity,
+    WorkspaceControl,
     WorkspacePoints,
+    WorkspaceRelay,
+    WorkspaceRuntime,
     WorkspaceSandbox,
     WorkspaceSection,
     WorkspaceShell,
@@ -65,11 +101,19 @@ from web_api.workspace_shell import (
     WorkspaceTab,
 )
 
-from .app_control_contracts import RuntimeState
+from .app_control_contracts import (
+    RuntimeModel,
+    RuntimeState,
+    kill_disabled,
+    start_stop_control,
+)
 from .app_properties import node_request, title_font_style
 from .constants import (
-    CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
+    _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
+    _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
+    CONSOLE_MAX_LINES,
 )
+from .home import ModWebHomeMixin
 from .links import mod_web_node_app_path, mod_web_node_chat_path
 from .node_access import HttpNodeAppAccess
 from .node_transport import NodeHttpError
@@ -77,6 +121,12 @@ from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebConsoleStdoutUpdate, ModWebNodeLink
 from .utils import _app_display_name, _resolve_app_scope
+from .workspace_activity import (
+    runtime_status,
+    version_tooltip,
+    visible_activity_providers,
+    workspace_activity,
+)
 
 _HEARTBEAT_SECONDS = 15.0
 _CONTROL_LEVEL = Power_Level.user
@@ -190,15 +240,6 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
 
     def workspace_path(self, app_name: str) -> str:
         return mod_web_node_app_path(self._default_mod_web_node_name(), app_name)
-
-    async def workspace_access(
-        self, request: Request, node_name: str, *, level: Power_Level = Power_Level.visitor
-    ) -> tuple[ModWebUser, ModWebNodeLink]:
-        def resolve() -> tuple[ModWebUser, ModWebNodeLink]:
-            user = self._require_http_user(request=request, required_level=level)
-            return user, self._remote_node_link(node_name)
-
-        return await run_blocking(resolve)
 
     async def recipe_request[T: (RecipeState, ItemRegistryState)](
         self, request: Request, node_name: str, app_name: str, result: type[T], edit: RecipeEdit | None = None,
@@ -384,6 +425,64 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             if points
             else None,
             heartbeat_seconds=_HEARTBEAT_SECONDS,
+        )
+
+    def _workspace_runtime(
+        self,
+        *,
+        model: RuntimeModel,
+        user: ModWebUser,
+    ) -> WorkspaceRuntime:
+        stats = model.app_stats
+        status, tone = runtime_status(stats)
+        activity: list[WorkspaceActivity] = []
+        if stats is not None and stats.running and stats.player_count is not None:
+            activity.append(
+                WorkspaceActivity(
+                    id="players",
+                    label="Players",
+                    value=ModWebHomeMixin._player_count_snapshot_text(
+                        player_count=stats.player_count, player_capacity=stats.player_capacity,
+                    ) or str(stats.player_count),
+                )
+            )
+        for provider in visible_activity_providers(
+            app_stats=stats,
+            activity_providers=model.activity_providers,
+        ):
+            if (
+                stats
+                and stats.player_count is not None
+                and provider.provider_id.casefold() in {"player", "players"}
+            ):
+                continue
+            activity.append(workspace_activity(provider))
+        start_stop = None
+        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
+            start_stop = start_stop_control(model)
+        kill = None
+        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
+            kill = WorkspaceControl(action="kill", label="Kill", disabled=kill_disabled(model), tone="danger")
+        return WorkspaceRuntime(
+            enabled=stats.enabled if stats else None,
+            status=status,
+            running=stats.running if stats else None,
+            player_count=stats.player_count if stats and stats.running else None,
+            tone=tone,
+            version=stats.version if stats else None,
+            version_source=version_tooltip(stats.version_source) if stats else None,
+            players=stats.connected_player_names if stats and stats.running else (),
+            console_ready=bool(stats and stats.running and stats.transition_state is NodeAppTransitionState.NONE),
+            relay=WorkspaceRelay(
+                label=stats.relay_support.display_value.replace("<->", "↔").replace("->", "→"),
+                inbound=stats.relay_support.supports_inbound,
+                outbound=stats.relay_support.supports_outbound,
+            )
+            if stats
+            else None,
+            activity=tuple(activity),
+            start_stop=start_stop,
+            kill=kill,
         )
 
     async def _live_events(

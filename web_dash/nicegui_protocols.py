@@ -1,45 +1,42 @@
 from __future__ import annotations
 
-from nicegui.app.app import App as ModWebFastApiApp
-
-from mod_web_toasts import ModWebNotificationType
+from web_api.notification_models import ModWebNotificationType
 
 from .runtime_imports import (
     TYPE_CHECKING,
-    Awaitable,
-    Button,
     Callable,
-    Card,
-    Checkbox,
-    CodeMirror,
-    Column,
     Coroutine,
-    Html,
-    Input,
-    Label,
     ParamSpec,
     Protocol,
-    ScrollArea,
-    Select,
-    Slider,
-    Table,
-    Timer,
-    Tooltip,
     TypeVar,
-    Upload,
     cast,
 )
 
 if TYPE_CHECKING:
     from nicegui.element import Element
+    from nicegui.elements.button import Button
+    from nicegui.elements.card import Card
+    from nicegui.elements.checkbox import Checkbox
+    from nicegui.elements.codemirror.codemirror import CodeMirror
+    from nicegui.elements.column import Column
     from nicegui.elements.dialog import Dialog
     from nicegui.elements.grid import Grid
+    from nicegui.elements.html import Html
+    from nicegui.elements.input import Input
+    from nicegui.elements.label import Label
     from nicegui.elements.link import Link
     from nicegui.elements.notification import Notification
     from nicegui.elements.row import Row
+    from nicegui.elements.scroll_area import ScrollArea
+    from nicegui.elements.select import Select
+    from nicegui.elements.slider import Slider
     from nicegui.elements.switch import Switch
-    from nicegui.elements.textarea import Textarea
+    from nicegui.elements.table import Table
     from nicegui.elements.tabs import Tab, TabPanel, TabPanels, Tabs
+    from nicegui.elements.textarea import Textarea
+    from nicegui.elements.timer import Timer
+    from nicegui.elements.tooltip import Tooltip
+    from nicegui.elements.upload import Upload
 
 RefreshableFunction = TypeVar("RefreshableFunction", bound=Callable[..., object])
 RefreshableParams = ParamSpec("RefreshableParams")
@@ -52,20 +49,6 @@ class ModWebNavigate(Protocol):
     def reload(self) -> None: ...
 
     def to(self, target: str) -> None: ...
-
-
-class ModWebRunnerUi(Protocol):
-    def run(self, **kwargs: object) -> None: ...
-
-
-class ModWebLifecycle(Protocol):
-    """Callback signatures used by the portal's NiceGUI lifecycle hooks."""
-
-    def on_page_exception(self, handler: Callable[[Exception], None]) -> None: ...
-
-    def on_startup(self, handler: Callable[[], None]) -> None: ...
-
-    def on_shutdown(self, handler: Callable[[], Awaitable[None] | None]) -> None: ...
 
 
 class ModWebRefreshable(Protocol[RefreshableParams, RefreshableReturn]):
@@ -197,12 +180,8 @@ class ModWebUi(Protocol):
     def menu_item(self, *args: object, **kwargs: object) -> "Element": ...
 
 
-class ModWebRouteUi(ModWebUi, ModWebRunnerUi, Protocol):
-    """Combined interface for server startup and the remaining NiceGUI views."""
-
-
-def _cast_mod_web_route_ui(value: object) -> ModWebRouteUi:
-    return cast(ModWebRouteUi, value)
+def _cast_mod_web_route_ui(value: object) -> ModWebUi:
+    return cast(ModWebUi, value)
 
 
 def _event_args_as_text(container: ModWebEventArgumentsContainer) -> str:
@@ -232,13 +211,9 @@ def _value_as_bool(container: object) -> bool:
 __all__: tuple[str, ...] = (
     "AsyncRefresh",
     "ModWebEventArgumentsContainer",
-    "ModWebFastApiApp",
-    "ModWebLifecycle",
     "ModWebNotificationType",
     "ModWebNavigate",
     "ModWebRefreshable",
-    "ModWebRouteUi",
-    "ModWebRunnerUi",
     "ModWebUi",
     "ModWebValueContainer",
     "RefreshableFunction",

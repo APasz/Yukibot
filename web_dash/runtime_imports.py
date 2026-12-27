@@ -50,22 +50,6 @@ from fastapi import Request
 from fastapi.responses import FileResponse, RedirectResponse
 from hikari.impl.gateway_bot import GatewayBot
 from hikari.users import OwnUser
-from nicegui.elements.button import Button
-from nicegui.elements.card import Card
-from nicegui.elements.checkbox import Checkbox
-from nicegui.elements.codemirror.codemirror import CodeMirror
-from nicegui.elements.column import Column
-from nicegui.elements.html import Html
-from nicegui.elements.input import Input
-from nicegui.elements.label import Label
-from nicegui.elements.scroll_area import ScrollArea
-from nicegui.elements.select import Select
-from nicegui.elements.slider import Slider
-from nicegui.elements.table import Table
-from nicegui.elements.textarea import Textarea
-from nicegui.elements.timer import Timer
-from nicegui.elements.tooltip import Tooltip
-from nicegui.elements.upload import Upload
 from requests.models import Response
 from starlette.responses import Response as StarletteResponse
 from starlette.responses import StreamingResponse
@@ -116,12 +100,7 @@ from mod_web_auth import (
     ModWebSessionPersistence,
     ModWebUser,
 )
-from mod_web_theme import (
-    MOD_WEB_ACTION_BASE_CLASSES,
-    BadgeTone,
-    apply_mod_web_theme,
-    mod_web_badge_class,
-)
+from web_api.theme import BadgeTone
 from node_api.service import NodeApiService
 from node_api.node import (
     NodeCapacityMutationResult,
@@ -228,9 +207,7 @@ __all__: tuple[str, ...] = (
     "BadgeTone",
     "BotMetadataModWeb",
     "BotMetadataSnapshot",
-    "Button",
     "Callable",
-    "Card",
     "ChatAttachment",
     "ChatAuthorKind",
     "ChatEndpointKind",
@@ -244,21 +221,14 @@ __all__: tuple[str, ...] = (
     "ClientPackMetadataConfig",
     "ClientPackPolicy",
     "ClientPackRelease",
-    "Checkbox",
-    "CodeMirror",
-    "Column",
     "Coroutine",
     "DEFAULT_CHAT_AUTHOR_COLOR_HEX",
     "Enum",
     "FileResponse",
     "GatewayBot",
-    "Html",
-    "Input",
     "Iterable",
-    "Label",
     "LiteralString",
     "Logger",
-    "MOD_WEB_ACTION_BASE_CLASSES",
     "ManagedApp",
     "Mapping",
     "ModType",
@@ -355,22 +325,13 @@ __all__: tuple[str, ...] = (
     "Request",
     "RestartTarget",
     "Response",
-    "ScrollArea",
-    "Select",
-    "Slider",
     "StarletteResponse",
     "StreamingResponse",
-    "Table",
-    "Textarea",
     "TYPE_CHECKING",
-    "Timer",
-    "Tooltip",
     "TypeAlias",
     "TypeVar",
-    "Upload",
     "Utilities",
     "aiohttp",
-    "apply_mod_web_theme",
     "app_scope_from_name",
     "assert_never",
     "asyncio",
@@ -391,7 +352,6 @@ __all__: tuple[str, ...] = (
     "logging",
     "lru_cache",
     "mimetypes",
-    "mod_web_badge_class",
     "parse_qsl",
     "quote",
     "re",

@@ -12,10 +12,14 @@ from mod_web_auth import ModWebUser
 from user_preferences import ModWebUserPlateAction
 
 from .nicegui_protocols import ModWebUi
-from .status_support import _USER_HEADER_ICON_BUTTON_CLASSES, ModWebStatusFeatureSupport
+from .service_base import ModWebServiceSupport
 from .ui_helpers import ModWebUiHelpersMixin
 from .user_plate import available_user_plate_actions
 
+
+_USER_HEADER_ICON_BUTTON_CLASSES = (
+    "mod-list-button secondary mod-user-header-icon-button px-3 py-2"
+)
 
 type _UtilityAction = Callable[[], None]
 
@@ -30,7 +34,7 @@ class _UtilityActionSpec:
     plate_action: ModWebUserPlateAction | None = None
 
 
-class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
+class ModWebStatusUtilityLauncherMixin(ModWebServiceSupport):
     def _render_user_utility_launcher(
         self,
         *,

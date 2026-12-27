@@ -29,7 +29,7 @@ class ModWebUserAppearanceMixin(ModWebServiceSupport):
         colors = resolved_appearance_colors(settings.appearance)
         ui.colors(
             primary=colors["primary_color_hex"],
-            secondary=DEFAULT_MOD_WEB_THEME.palette.nicegui.secondary,
+            secondary=DEFAULT_MOD_WEB_THEME.secondary,
             accent=colors["primary_color_hex"],
             positive=colors["positive_color_hex"],
             negative=colors["negative_color_hex"],

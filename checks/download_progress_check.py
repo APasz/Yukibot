@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Message, Scope
@@ -18,7 +19,6 @@ from web_api.notification_models import MAX_SAFE_INTEGER
 from web_api.transfers import Transfer, TransferRegistry
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.download_progress import DownloadStreamingResponse, retry_path
-from web_dash.nicegui_protocols import ModWebFastApiApp, ModWebRouteUi
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
 
@@ -89,60 +89,50 @@ def test_unknown_length_never_invalidates_transfer_snapshots() -> None:
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize(("path", "parameters"), [
-    ("mods/download", {}),
-    ("names/download", {}),
-    ("configs/roots/{root_id}/download", {"root_id": "config"}),
-    ("saves/{save_id:path}/download", {"save_id": "world"}),
-    ("mods/{mod_name}/download", {"mod_name": "mod"}),
-    ("factorio/mod-settings/download", {}),
+@pytest.mark.parametrize(("path", "scope"), [
+    ("mods/download", NodeApiScope.MODS_DOWNLOAD),
+    ("names/download", NodeApiScope.MODS_DOWNLOAD),
+    ("configs/roots/config/download", NodeApiScope.CONFIGS_READ),
+    ("saves/folder/world/download", NodeApiScope.SAVES_DOWNLOAD),
+    ("mods/mod/download", NodeApiScope.MODS_DOWNLOAD),
+    ("factorio/mod-settings/download", NodeApiScope.CONFIGS_READ),
 ])
 def test_download_routes_use_the_long_preparation_timeout(
-    service: ModWebService, path: str, parameters: dict[str, str],
+    service: ModWebService, path: str, scope: NodeApiScope,
 ) -> None:
-    routes: dict[str, Callable[..., Awaitable[object]]] = {}
-
-    def register_get(path: str) -> Callable[[Callable[..., Awaitable[object]]], Callable[..., Awaitable[object]]]:
-        def register(handler: Callable[..., Awaitable[object]]) -> Callable[..., Awaitable[object]]:
-            routes[path] = handler
-            return handler
-
-        return register
-
-    app = Mock(spec=ModWebFastApiApp, exception_handlers={})
-    app.get.side_effect = register_get
-    upstream = Mock(spec=aiohttp.ClientResponse, status=200, headers={}, content_length=0, content_disposition=None)
-    upstream.content.iter_chunked = lambda _size: _chunks()
+    app = FastAPI()
+    service.register_routes(app)
+    upstream = Mock(
+        spec=aiohttp.ClientResponse, status=200, headers={"Content-Length": "1024"},
+        content_length=1024, content_disposition=None,
+    )
+    upstream.content.iter_chunked = lambda _size: _chunks(b"x" * 1024)
     context = AsyncMock()
     context.__aenter__.return_value = upstream
     session = Mock(spec=aiohttp.ClientSession)
     session.get.return_value = context
 
-    async def exercise() -> None:
-        response = cast(Response, await routes[f"/api/node-proxy/{{node_name}}/apps/{{app_name}}/{path}"](
-            node_name="review", app_name="game", request=_request(), **parameters,
-        ))
-        await response(_scope(), _receive, AsyncMock())
-
     with (
-        patch.object(service._backend, "register_node_api_routes"),
         patch.object(service, "_require_http_user", return_value=_USER),
         patch.object(service, "_remote_node_link", return_value=_NODE),
         patch.object(service, "_remote_token", return_value="review") as token,
         patch.object(service, "_remote_http_client", AsyncMock(return_value=session)),
+        TestClient(app) as client,
     ):
-        service._register_routes(nicegui_app=cast(ModWebFastApiApp, app), ui=cast(ModWebRouteUi, Mock()))
-        asyncio.run(exercise())
+        response = client.get(f"/api/node-proxy/review/apps/game/{path}", headers={"Accept-Encoding": "gzip"})
+        assert response.status_code == 200, response.text
+        assert response.content == b"x" * 1024
+        assert "content-encoding" not in response.headers
+        assert response.headers["content-length"] == "1024"
     timeout = cast(aiohttp.ClientTimeout, session.get.call_args.kwargs["timeout"])
     assert timeout.connect == timeout.sock_connect == 15.0
     assert timeout.sock_read == 600.0
     assert timeout.total is None
     context.__aexit__.assert_awaited_once()
-    if path == "names/download":
-        assert token.call_args.kwargs["scopes"] == (NodeApiScope.MODS_DOWNLOAD,)
+    assert token.call_args.kwargs["scopes"] == (scope,)
 
 
-def test_stream_progress_counts_only_sent_bytes_and_finishes_immediately() -> None:
+def test_stream_progress_counts_only_sent_bytes_and_finishes_immediately(service: ModWebService) -> None:
     async def exercise() -> None:
         registry = TransferRegistry()
         transfer = _start_download(registry)
@@ -165,7 +155,12 @@ def test_stream_progress_counts_only_sent_bytes_and_finishes_immediately() -> No
                     notifications.append(changed.is_set())
                     changed.clear()
 
-            await response(_scope(), _receive, send)
+            scope = {**_scope(), **_request().scope, "query_string": b""}
+            with (
+                patch.object(service, "workspace_access", return_value=(_USER, _NODE)),
+                patch.object(service, "_remote_stream_response_async", return_value=response),
+            ):
+                await service.create_app()(scope, _receive, send)
             assert changed.is_set()
         assert before_send == [0, 4, 10, 20]
         assert notifications == [False] * 4

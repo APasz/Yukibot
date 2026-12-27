@@ -2,32 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
-from typing import Final, Literal
 
-
-type ModWebNotificationType = Literal["positive", "negative", "warning", "info", "ongoing"]
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebNotificationPolicy:
-    timeout_milliseconds: int
-    close_button: bool
-    role: Literal["status", "alert"]
-
-
-_NOTIFICATION_POLICIES: Final[dict[ModWebNotificationType, ModWebNotificationPolicy]] = {
-    "positive": ModWebNotificationPolicy(4_000, False, "status"),
-    "negative": ModWebNotificationPolicy(0, True, "alert"),
-    "warning": ModWebNotificationPolicy(8_000, False, "alert"),
-    "info": ModWebNotificationPolicy(5_000, False, "status"),
-    "ongoing": ModWebNotificationPolicy(0, True, "status"),
-}
-
-
-def notification_policy(tone: ModWebNotificationType | None) -> ModWebNotificationPolicy:
-    """Return the shared policy used by server and browser notifications."""
-    return _NOTIFICATION_POLICIES["info" if tone is None else tone]
+from web_api.notification_models import NOTIFICATION_POLICIES
 
 
 MOD_WEB_TOAST_JAVASCRIPT = r"""
@@ -192,7 +168,7 @@ MOD_WEB_TOAST_JAVASCRIPT = r"""
     };
     const durationFor = (options) => {
       if ([undefined, null].includes(options.timeout)) {
-        return policyFor(options).timeout_milliseconds;
+        return policyFor(options).timeout_ms;
       }
       const timeout = options.timeout;
       if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout < 0) {
@@ -204,7 +180,7 @@ MOD_WEB_TOAST_JAVASCRIPT = r"""
       const options = input !== null && typeof input === 'object' ? {...input} : {message: input};
       const policy = policyFor(options);
       // NiceGUI sends closeBtn=false even when the caller uses the default.
-      options.closeBtn ||= policy.close_button ? 'Dismiss' : false;
+      options.closeBtn ||= policy.dismissible ? 'Dismiss' : false;
       if (options.timeout === 0 && !options.closeBtn && !(options.actions?.length > 0)) {
         options.closeBtn = 'Dismiss';
       }
@@ -372,7 +348,7 @@ MOD_WEB_TOAST_JAVASCRIPT = r"""
 })();
 """.strip().replace(
     "__NOTIFICATION_POLICIES__",
-    json.dumps({tone: asdict(policy) for tone, policy in _NOTIFICATION_POLICIES.items()}),
+    json.dumps({tone: policy.model_dump() for tone, policy in NOTIFICATION_POLICIES.items()}),
 )
 
 MOD_WEB_TOAST_VERSION = hashlib.sha256(MOD_WEB_TOAST_JAVASCRIPT.encode("utf-8")).hexdigest()[:12]

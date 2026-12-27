@@ -8,27 +8,31 @@ from typing import TYPE_CHECKING, Literal, LiteralString, Never
 from _async_utils import run_blocking
 from _security import BLUEPRINT_ACCESS
 from _utils import Utilities
-from apps._blueprint_files import MAX_BLUEPRINT_FILES, AppBlueprintFileType, classify_blueprint_upload_filenames
+from apps._blueprint_files import (
+    MAX_BLUEPRINT_FILES,
+    AppBlueprintFileType,
+    classify_blueprint_upload_filenames,
+)
 from apps._blueprint_models import BlueprintSelection
 from apps._config_models import ConfigCreate, ConfigRead, ConfigSelection, ConfigWrite
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps._settings import SettingStateValue, is_signed_int_text
-from node_api.console import NodeConsoleActionExecuteRequest
-from node_api.console import console_tail_delta
+from node_api.console import NodeConsoleActionExecuteRequest, console_tail_delta
 
 from .app_configs import request_config
 from .constants import (
-    CONSOLE_MAX_LINES,
     _CONFIG_EDITOR_DOCKERFILE_LANGUAGE,
     _CONFIG_EDITOR_LANGUAGE_BY_SUFFIX,
     _CONFIG_EDITOR_THEME,
     _HIDDEN_SETTING_CYCLE_VARIANT_COUNT,
     _HIDDEN_SETTING_GLYPHS,
     _SAME_ORIGIN_NODE_PROXY_BASE,
+    CONSOLE_MAX_LINES,
     log,
 )
+from .live_updates import CoalescedUiUpdate
 from .nicegui_protocols import (
     ModWebEventArgumentsContainer,
     ModWebNotificationType,
@@ -37,18 +41,13 @@ from .nicegui_protocols import (
     _value_as_object,
     _value_as_text,
 )
-from .live_updates import CoalescedUiUpdate
 from .runtime_imports import (
     Access_Control,
-    App_Manager,
     BadgeTone,
-    Button,
     Callable,
-    CodeMirror,
-    GatewayBot,
-    Html,
-    Input,
-    Label,
+    ConfigDeleted,
+    ConfigDocument,
+    ConfigEntry,
     Mapping,
     ModPlacement,
     ModType,
@@ -59,10 +58,6 @@ from .runtime_imports import (
     NodeBlueprintFileEntry,
     NodeBlueprintList,
     NodeBlueprintMutationResult,
-    ConfigDocument,
-    ConfigEntry,
-    ConfigCatalogue,
-    ConfigDeleted,
     NodeConsoleActionEntry,
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
@@ -77,33 +72,26 @@ from .runtime_imports import (
     NodeSettingList,
     NodeSettingMutationResult,
     NodeSettingsActionResult,
-    OwnUser,
     Path,
     Power_Level,
     Protocol,
     PurePosixPath,
-    Select,
-    Textarea,
-    Timer,
     TypeVar,
     asyncio,
-    cached_member_role_color,
     cast,
-    color_int_to_hex,
     config,
     escape,
     hashlib,
-    hikari,
     json,
     quote,
 )
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebBasePageModel,
-    ModWebConsoleConnectionState,
-    ModWebConsoleStdoutUpdate,
     ModWebConfigEditorLayout,
     ModWebConfigEditorShape,
+    ModWebConsoleConnectionState,
+    ModWebConsoleStdoutUpdate,
     ModWebFileSortOrder,
     ModWebModSortOrder,
     ModWebNodeLink,
@@ -127,9 +115,17 @@ _MOD_TYPE_SORT_ORDER: Mapping[ModType, int] = {
 _SortableFileEntry = TypeVar("_SortableFileEntry", NodeSaveEntry, NodeBlueprintEntry)
 
 if TYPE_CHECKING:
+    from nicegui.elements.button import Button
+    from nicegui.elements.codemirror.codemirror import CodeMirror
     from nicegui.elements.codemirror.constants import SUPPORTED_LANGUAGES
     from nicegui.elements.dialog import Dialog
+    from nicegui.elements.html import Html
+    from nicegui.elements.input import Input
+    from nicegui.elements.label import Label
+    from nicegui.elements.select import Select
     from nicegui.elements.switch import Switch
+    from nicegui.elements.textarea import Textarea
+    from nicegui.elements.timer import Timer
     from nicegui.elements.upload_files import FileUpload
     from nicegui.events import MultiUploadEventArguments
 
@@ -2716,15 +2712,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         )
 
     @staticmethod
-    def _empty_config_list(*, app_name: str, app_friendly: str, node_name: str) -> ConfigCatalogue:
-        return ConfigCatalogue(
-            app_name=app_name,
-            app_friendly=app_friendly,
-            node=node_name,
-            configs=(),
-        )
-
-    @staticmethod
     def _hex_color_to_rgba(color_hex: str, *, alpha: float) -> str:
         if len(color_hex) != 7 or not color_hex.startswith("#"):
             raise ValueError(f"Expected #rrggbb colour, got {color_hex!r}.")
@@ -2748,66 +2735,14 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             "--mod-hero-border-fade: var(--mod-border);"
         )
 
-    def _primary_guild_bot_role_color_hex(self) -> str | None:
-        return self._node_role_color_hex(node_name=config.MOD_WEB_SERVER.node_name)
-
-    def _node_role_color_hex(self, *, node_name: str) -> str | None:
-        bot: GatewayBot | None = self._mod_web_bot()
-        if bot is not None:
-            target_user_id: int | None = self._node_bot_user_id(node_name=node_name, bot=bot)
-            if target_user_id is not None:
-                live_color = color_int_to_hex(
-                    cached_member_role_color(bot, guild_id=config.DISCORD_GUILD, user_id=target_user_id)
-                )
-                if live_color is not None:
-                    return live_color
-        snapshot = self._known_bot_snapshot_for_node(node_name=node_name)
-        if snapshot is None or snapshot.features.presentation is None:
-            return None
-        return snapshot.features.presentation.accent_color_hex
-
-    def _node_bot_user_id(self, *, node_name: str, bot: GatewayBot) -> int | None:
-        if node_name.casefold() == config.MOD_WEB_SERVER.node_name.casefold():
-            me: OwnUser | None = bot.get_me()
-            return int(me.id) if me is not None else None
-        snapshot = self._known_bot_snapshot_for_node(node_name=node_name)
-        if snapshot is not None:
-            return int(hikari.Snowflake(snapshot.profile.id))
-        return None
-
     def _node_text_style(self, *, node_name: str) -> str | None:
         if color_hex := self._node_role_color_hex(node_name=node_name):
             return f"color: {color_hex} !important;"
         return None
 
-    def _mod_web_bot(self) -> hikari.GatewayBot | None:
-        manager: App_Manager | None = self._manager
-        if manager is None:
-            return None
-        if manager.bot is not None:
-            return manager.bot
-        for app in manager.apps.values():
-            return app.bot
-        return None
-
     @staticmethod
     def _node_badge_style(color_hex: str) -> str:
         return f"border-color: {color_hex} !important;"
-
-    def _user_level_label(self, user: ModWebUser) -> str:
-        return self._user_level(user).name.title()
-
-    def _user_level_tone(self, user: ModWebUser) -> BadgeTone:
-        level: Power_Level = self._user_level(user)
-        if level >= Power_Level.sudo:
-            return "red"
-        if level >= Power_Level.admin:
-            return "purple"
-        if level >= Power_Level.user:
-            return "black"
-        if level >= Power_Level.visitor:
-            return "grey"
-        return "grey"
 
     @staticmethod
     def _config_option_label(entry: ConfigEntry) -> str:

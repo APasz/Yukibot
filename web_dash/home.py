@@ -2,31 +2,26 @@
 
 from __future__ import annotations
 
-from . import avatars as mod_web_avatars
+from .avatars import _user_avatar_data_uri
 from .runtime_imports import (
-    BadgeTone,
-    Label,
-    ModWebUser,
+    GatewayBot,
     NodeAppRuntimeSummary,
+    OwnUser,
     Power_Level,
-    asyncio,
+    cached_member_role_color,
+    color_int_to_hex,
     config,
-    mod_web_badge_class,
-    replace,
+    hikari,
 )
 from .service_base import ModWebServiceSupport
-from .types import (
-    ModWebBasePageModel,
-    ModWebNodeLink,
-    _ModWebBadgeSpec,
-)
+from .types import _ModWebBadgeSpec
 from .utils import _format_player_capacity
 
 
 class ModWebHomeMixin(ModWebServiceSupport):
     @staticmethod
     def _bot_avatar_uri_fallback() -> str:
-        return mod_web_avatars._user_avatar_data_uri(Power_Level.user)
+        return _user_avatar_data_uri(Power_Level.user)
 
     @staticmethod
     def _avatar_url_text(candidate: object | None) -> str | None:
@@ -43,6 +38,33 @@ class ModWebHomeMixin(ModWebServiceSupport):
         if display_avatar_url is None:
             return None
         return str(display_avatar_url)
+
+    def _primary_guild_bot_role_color_hex(self) -> str | None:
+        return self._node_role_color_hex(node_name=config.MOD_WEB_SERVER.node_name)
+
+    def _node_role_color_hex(self, *, node_name: str) -> str | None:
+        bot: GatewayBot | None = self._mod_web_bot()
+        if bot is not None:
+            target_user_id: int | None = self._node_bot_user_id(node_name=node_name, bot=bot)
+            if target_user_id is not None:
+                live_color = color_int_to_hex(
+                    cached_member_role_color(bot, guild_id=config.DISCORD_GUILD, user_id=target_user_id)
+                )
+                if live_color is not None:
+                    return live_color
+        snapshot = self._known_bot_snapshot_for_node(node_name=node_name)
+        if snapshot is None or snapshot.features.presentation is None:
+            return None
+        return snapshot.features.presentation.accent_color_hex
+
+    def _node_bot_user_id(self, *, node_name: str, bot: GatewayBot) -> int | None:
+        if node_name.casefold() == config.MOD_WEB_SERVER.node_name.casefold():
+            me: OwnUser | None = bot.get_me()
+            return int(me.id) if me is not None else None
+        snapshot = self._known_bot_snapshot_for_node(node_name=node_name)
+        if snapshot is not None:
+            return int(hikari.Snowflake(snapshot.profile.id))
+        return None
 
     def _node_bot_avatar_uri(self, *, node_name: str) -> str:
         bot = self._mod_web_bot()
@@ -92,61 +114,4 @@ class ModWebHomeMixin(ModWebServiceSupport):
         return _ModWebBadgeSpec(
             text=player_snapshot_text,
             tone="purple" if app_stats.player_count > 0 else "grey",
-        )
-
-    @staticmethod
-    def _set_badge_state(label: Label, text: str, tone: BadgeTone, *, extra_classes: str = "") -> None:
-        label.set_text(text)
-        label.classes(replace=f"{mod_web_badge_class(tone)} {extra_classes}".strip())
-        label.style(remove="display: none;")
-
-    @classmethod
-    def _set_optional_badge_state(
-        cls,
-        label: Label,
-        badge: _ModWebBadgeSpec | None,
-        *,
-        extra_classes: str = "",
-    ) -> None:
-        if badge is None:
-            label.style(add="display: none;")
-            return
-        cls._set_badge_state(label, badge.text, badge.tone, extra_classes=extra_classes)
-
-    def _model_with_runtime_state(
-        self,
-        model: ModWebBasePageModel,
-        *,
-        app_stats: NodeAppRuntimeSummary | None,
-        app_start_blocked: bool,
-    ) -> ModWebBasePageModel:
-        return self._page_model_with_tabs(
-            replace(
-                model,
-                app_stats=app_stats,
-                activity_providers=app_stats.activity_providers
-                if app_stats and app_stats.activity_providers
-                else model.activity_providers,
-                app_start_blocked=app_start_blocked,
-            )
-        )
-
-    async def _refresh_runtime_model(self, *, model: ModWebBasePageModel, user: ModWebUser) -> ModWebBasePageModel:
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        app_stats, system_summary = await asyncio.gather(
-            self._remote_app_runtime_summary_async(node, model.app_name, user),
-            self._remote_node_system_summary_or_none_async(
-                node,
-                user,
-                error_context="Remote mod web runtime model system summary failed",
-            ),
-        )
-        return self._model_with_runtime_state(
-            model,
-            app_stats=app_stats,
-            app_start_blocked=self._app_start_blocked_remote(
-                app_name=model.app_name,
-                app_stats=app_stats,
-                start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
-            ),
         )

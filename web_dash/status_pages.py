@@ -1,24 +1,32 @@
-"""StatusPages UI helpers."""
+"""Portal sign-in, status responses, node recovery and error previews."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from functools import lru_cache
-from typing import NoReturn, assert_never
-from urllib.parse import quote
+from typing import assert_never
+from urllib.parse import quote, urlencode
 
-import identity
-
-from apps._install_types import AppInstallProfile
+import aiohttp
+import requests
 from fastapi import HTTPException, Request
-from node_api.route_contracts import high_node_latency
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response as StarletteResponse
+
+import config
+import identity
+from _async_utils import run_blocking
+from _security import Power_Level
+from apps._install_types import AppInstallProfile
+from node_api.route_contracts import (
+    NODE_DISCORD_SERVICE_STATE_HEADER,
+    DiscordServiceState,
+    high_node_latency,
+)
 from web_api.about_routes import AboutApplication, AboutConfiguration
-from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
+from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path
 from web_api.preview_routes import HTTP_ERROR_PREVIEW_STATUSES
-from web_api.status_content import exception_detail_text, http_error_configuration
-from web_api.status_models import StatusPageDocument, StatusPageError
-from web_api.status_pages import status_page_response
 from web_api.signin_routes import (
     SignInAdministrator,
     SignInAdministratorGroup,
@@ -27,16 +35,98 @@ from web_api.signin_routes import (
     SignInNode,
     SignInNodeState,
 )
+from web_api.status_content import exception_detail_text, http_error_configuration
+from web_api.status_content import status_svg_markup as _status_svg_markup
+from web_api.status_models import (
+    StatusPageDocument,
+    StatusPageError,
+    StatusRecoveryState,
+)
+from web_api.status_pages import status_page_response
 
-# ruff: noqa: F403, F405
-from .status_support import *
+from .avatars import _discord_avatar_uri
 from .browser import browser_deployment
+from .constants import (
+    _MOD_WEB_REPOSITORY_URL,
+    _REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT,
+    log,
+)
 from .remote_node_monitor import RemoteNodeAvailability
-from .ui_helpers import ModWebUiHelpersMixin
+from .service_base import ModWebServiceSupport
+from .types import (
+    ModWebNodeLink,
+    ModWebNodeStatus,
+    RemoteNodeCircuitOpenError,
+    _ModWebLinkSpec,
+    _ModWebLoginAdministrator,
+    _ModWebStatusPageConfig,
+)
 from .utils import _app_display_name
 
+_LOGIN_ADMINISTRATOR_LEVELS: tuple[Power_Level, ...] = (
+    Power_Level.root,
+    Power_Level.sudo,
+    Power_Level.admin,
+)
+# Historical ACL members who cannot serve as active support contacts.
+_LOGIN_CONTACT_EXCLUDED_USER_IDS: frozenset[int] = frozenset({792_857_784_508_219_404})
 
-class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
+
+class ModWebStatusPagesMixin(ModWebServiceSupport):
+    async def status_recovery(self, request: Request, node_name: str, app_name: str | None) -> StatusRecoveryState:
+        user, node = await self.workspace_access(request, node_name)
+        try:
+            status = await self._probe_node_status_async(node, log_failures=False)
+            if not status.alive:
+                return StatusRecoveryState(ready=False)
+            if app_name is not None:
+                await self._remote_app_entry_async(node, app_name, user)
+        except Exception as exception:
+            if self._remote_node_error_is_transient(exception):
+                return StatusRecoveryState(ready=False)
+            raise
+        return StatusRecoveryState(ready=True)
+
+    async def _probe_node_status_async(
+        self,
+        node: ModWebNodeLink,
+        *,
+        log_failures: bool = True,
+    ) -> ModWebNodeStatus:
+        url = node.latency_probe_url or f"{self._absolute_node_api_base_url(node.api_base_url).rstrip('/')}/ping"
+        started_at = asyncio.get_running_loop().time()
+        try:
+            session = await self._remote_http_client()
+            async with session.get(
+                url,
+                timeout=self._aiohttp_client_timeout(_REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT),
+            ) as response:
+                if response.status != 204:
+                    return ModWebNodeStatus(node=node, alive=False, detail=f"Unexpected HTTP {response.status}")
+                raw_discord_service_state = response.headers.get(NODE_DISCORD_SERVICE_STATE_HEADER)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
+            if log_failures and not (self._shutting_down or config.IS_SHUTTINGDOWN):
+                log.warning("Remote mod web login status probe failed: node=%s error=%s", node.node_name, xcp)
+            return ModWebNodeStatus(node=node, alive=False, detail=str(xcp))
+        self._record_remote_node_success(node)
+        latency_ms = round((asyncio.get_running_loop().time() - started_at) * 1000)
+        try:
+            discord_service_state = (
+                DiscordServiceState(raw_discord_service_state)
+                if raw_discord_service_state is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            discord_service_state = None
+        return ModWebNodeStatus(
+            node=node,
+            alive=True,
+            detail="HTTP 204",
+            latency_ms=latency_ms,
+            discord_service_state=discord_service_state,
+        )
+
+
     def _error_page_config(self, *, title: str, detail: str, app_name: str | None = None) -> _ModWebStatusPageConfig:
         return _ModWebStatusPageConfig(
             title=title,
@@ -49,26 +139,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             context_label=app_name,
             actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
         )
-
-    def _render_error_page(
-        self, *, ui: ModWebUi, title: str, detail: str, app_name: str | None = None,
-        exception: Exception | None = None, node_name: str | None = None,
-    ) -> NoReturn:
-        if isinstance(exception, StarletteHTTPException):
-            raise exception
-        transient = exception is not None and self._remote_node_error_is_transient(exception)
-        page = self._error_page_config(title=title, detail=detail, app_name=app_name)
-        if transient:
-            page = replace(
-                page,
-                support_text="The connection was interrupted. We will reopen this page when the node is ready.",
-                badge_text="Reconnecting", badge_tone="warn",
-            )
-        raise StatusPageError(
-            page, status_code=503 if transient else 500,
-            recovery_node=node_name if transient else None,
-            recovery_app=app_name if transient and node_name is not None else None,
-        ) from exception
 
     def _remote_node_error_config(
         self, *, node_name: str, exception: Exception, retry_url: str | None = None
@@ -87,30 +157,12 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             retry_url=retry_url,
         )
 
-    def _render_remote_node_unavailable_page(
-        self, *, ui: ModWebUi, node_name: str, exception: Exception, retry_url: str | None = None
-    ) -> NoReturn:
-        if isinstance(exception, StarletteHTTPException):
-            raise exception
-        transient = self._remote_node_error_is_transient(exception)
-        page = self._remote_node_error_config(node_name=node_name, exception=exception, retry_url=retry_url)
-        page = replace(page, detail_text=self._exception_detail_text(exception), detail_label="Exception")
-        raise StatusPageError(page, status_code=503, recovery_node=node_name if transient else None) from exception
-
-    def _render_node_unavailable_card(self, *, ui: ModWebUi, message: str) -> None:
-        with ui.card().classes("mod-card mod-card-empty w-full"):
-            with ui.row().classes("w-full items-start gap-4 p-5 flex-wrap"):
-                ui.html(self._remote_node_unavailable_icon_markup()).classes("shrink-0")
-                with ui.column().classes("min-w-0 gap-1"):
-                    ui.label("Node unavailable").classes("text-base font-bold mod-title-small")
-                    ui.label(message).classes("text-sm mod-subtitle break-words")
-                    ui.label("Will keep trying in the background.").classes(
-                        "text-xs uppercase tracking-[0.18em] mod-subtitle"
-                    )
-
     async def _build_framework_error_response(
-        self, *, ui: ModWebUi, request: Request, status_code: int, exception: Exception,
+        self, *, request: Request, status_code: int, exception: Exception,
     ) -> StarletteResponse:
+        return await run_blocking(self._error_document, request, status_code, exception)
+
+    def _error_document(self, request: Request, status_code: int, exception: Exception) -> StarletteResponse:
         if isinstance(exception, StatusPageError):
             page = exception.page
             recovery_node = exception.recovery_node
@@ -126,9 +178,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             page = replace(page, recovery_url=recovery_url)
         account: BrowserIdentity | None = None
         try:
-            user = await run_blocking(self._auth.current_user, request) if self._auth.enabled else None
+            user = self._auth.current_user(request) if self._auth.enabled else None
             if user is not None and self._acl is not None:
-                account = await run_blocking(self.browser_identity_for, user)
+                account = self.browser_identity_for(user)
         except Exception:
             log.warning("Could not load account navigation for error page", exc_info=True)
         return status_page_response(
@@ -150,12 +202,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             return False
         accept: str = accept_header.casefold()
         return "text/html" in accept
-
-    @staticmethod
-    async def _resolve_exception_handler_result(result: object) -> object:
-        if inspect.isawaitable(result):
-            return await cast(Awaitable[object], result)
-        return result
 
     _exception_detail_text = staticmethod(exception_detail_text)
 
@@ -230,25 +276,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
         if title == "Page unavailable":
             return self._page_unavailable_icon_markup()
         return self._generic_error_icon_markup()
-
-    async def _authorised_page_user(
-        self, *, ui: ModWebUi, request: Request, required_level: Power_Level
-    ) -> ModWebUser | None:
-        user = self._auth.current_user(request) if self._auth.enabled else None
-        if user is None:
-            ui.navigate.to(sign_in_url(self._request_path(request)))
-            return None
-        if self._acl is None:
-            self._render_error_page(
-                ui=ui,
-                title="Permissions unavailable",
-                detail="The mod web UI started without Access_Control attached.",
-            )
-            return None
-        if not self._acl.can(user.discord_id, required_level):
-            self._render_forbidden_page(ui=ui, user=user, required_level=required_level)
-            return None
-        return user
 
     def sign_in_configuration(self, next_path: str) -> SignInConfiguration:
         administrators = self._login_administrators()
@@ -353,7 +380,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
 
     @staticmethod
     def _login_administrator_avatar_uri(administrator: _ModWebLoginAdministrator) -> str | None:
-        return mod_web_avatars._discord_avatar_uri(
+        return _discord_avatar_uri(
             user_id=administrator.user_id,
             avatar_hash=administrator.avatar_hash,
         )
@@ -461,53 +488,3 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             detail_label="Required Access",
             actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
         )
-
-    def _render_forbidden_page(self, *, ui: ModWebUi, user: ModWebUser, required_level: Power_Level) -> NoReturn:
-        current_level = self._acl.level_of(user.discord_id) if self._acl is not None else Power_Level.guest
-        raise StatusPageError(
-            self._forbidden_page_config(current_level=current_level, required_level=required_level), status_code=403
-        )
-
-    @staticmethod
-    def _user_header_surface_style() -> str:
-        return (
-            f"min-height: {_USER_HEADER_SURFACE_MIN_HEIGHT_REM:.2f}rem;"
-            "width: 100%;"
-            "display: flex; flex-direction: column; justify-content: space-between;"
-            "padding: 0.5rem 0.75rem;"
-            "box-sizing: border-box;"
-            "border: 1px solid rgba(255,255,255,0.08);"
-            "background: rgba(0,0,0,0.28);"
-            "overflow: hidden;"
-        )
-
-    def _render_user_header(self, *, ui: ModWebUi, user: ModWebUser) -> None:
-        display_name: str = self._web_display_name(user)
-        avatar_uri: str = self._user_avatar_uri(user)
-        with ui.element("div").classes("w-full mod-user-header-surface").style(self._user_header_surface_style()):
-            with ui.column().classes("w-full h-full justify-between gap-2"):
-                with ui.row().classes("items-center gap-2 no-wrap min-w-0"):
-                    ui.html(self._user_avatar_markup(avatar_uri=avatar_uri, display_name=display_name))
-                    with ui.column().classes("gap-1 min-w-0"):
-                        ui.label(f"{display_name}").classes("text-sm text-white break-all leading-none")
-                        self._badge(ui=ui, text=self._user_level_label(user), tone=self._user_level_tone(user))
-                with ui.row().classes("w-full mod-user-plate-actions"):
-                    self._render_user_home_button(ui=ui)
-                    self._render_user_utility_launcher(
-                        ui=ui,
-                        user=user,
-                        include_mirrors=(
-                            self._user_has_level(user, Power_Level.user) and config.mirror_hosting_enabled()
-                        ),
-                    )
-
-    def _render_user_home_button(self, *, ui: ModWebUi) -> None:
-        def _handle_home_click(_: object | None = None) -> None:
-            ui.navigate.to(self.index_path())
-
-        home_button = ui.button("", on_click=_handle_home_click).props(
-            "icon=home flat aria-label=Home"
-        ).classes(
-            f"{_USER_HEADER_ICON_BUTTON_CLASSES} mod-user-home-button"
-        )
-        ModWebUiHelpersMixin._attach_badge_tooltip(ui=ui, target=home_button, text="Home")

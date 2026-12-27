@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
+
+from fastapi import FastAPI
 
 import config
 from node_api.chat_service import WebChatRelayPublisher
@@ -10,7 +13,6 @@ from web_api.transfers import TransferRegistry
 
 from .client_pack_drafts import ClientPackDraftStore
 from .constants import log
-from .nicegui_protocols import ModWebFastApiApp
 from .runtime_imports import (
     Access_Control,
     App_Manager,
@@ -122,16 +124,17 @@ class ModWebDashboardBackend:
     def replace_chat_relay_service(self, chat_relay: WebChatRelayPublisher | None) -> None:
         self.set_chat_relay_service(chat_relay)
 
-    def register_node_api_routes(self, nicegui_app: ModWebFastApiApp) -> None:
-        self._node_api.register_routes(nicegui_app)
+    def register_node_api_routes(self, app: FastAPI) -> None:
+        self._node_api.register_routes(app)
 
     def start_background_tasks(self) -> None:
         self._node_api.start_background_tasks()
 
     def begin_shutdown(self) -> None:
-        self._node_api.begin_shutdown()
-        self._auth.close()
-        self.client_pack_drafts.close()
+        with ExitStack() as cleanup:
+            cleanup.callback(self.client_pack_drafts.close)
+            cleanup.callback(self._auth.close)
+            self._node_api.begin_shutdown()
 
     def resolve_app(self, app_name: str) -> ManagedApp:
         if self._manager is None:

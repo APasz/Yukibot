@@ -5,7 +5,7 @@ from urllib.parse import quote
 import config
 from web_api.workspace_shell import WorkspaceSection
 
-from .constants import _APP_SECTION_QUERY_PARAM
+from .constants import _APP_SECTION_QUERY_PARAM, _SAME_ORIGIN_NODE_PROXY_BASE
 
 
 def _required_path_segment(value: str, *, field_name: str) -> str:
@@ -13,6 +13,10 @@ def _required_path_segment(value: str, *, field_name: str) -> str:
     if not text:
         raise ValueError(f"{field_name} must not be blank.")
     return text
+
+
+def node_proxy_apps_path(node_name: str) -> str:
+    return f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps"
 
 
 def mod_web_node_path(node_name: str) -> str:
@@ -56,4 +60,5 @@ __all__: tuple[str, ...] = (
     "mod_web_node_chat_path",
     "mod_web_node_path",
     "mod_web_node_system_path",
+    "node_proxy_apps_path",
 )

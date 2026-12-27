@@ -11,23 +11,35 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppActionRequest,
     NodeAppMutationAction,
-    NodeAppRuntimeSummary,
     NodeAppTransitionState,
 )
 
-from .app_control_contracts import AppMutationHandler, RuntimeModel
+from .app_control_contracts import (
+    AppMutationHandler,
+    RuntimeModel,
+    StartStopAction,
+    kill_disabled,
+    start_stop_control,
+)
 from .constants import _DOWNLOAD_FEEDBACK_DELAY_SECONDS, log
 from .nicegui_protocols import ModWebUi
-from .notifications import dismiss_operation_notification, finish_operation_notification, start_operation_notification
-from .types import ModWebBasePageModel, _ModWebStartStopControlState, _ModWebKillControlState
+from .notifications import (
+    dismiss_operation_notification,
+    finish_operation_notification,
+    start_operation_notification,
+)
+from .types import (
+    ModWebBasePageModel,
+    _ModWebKillControlState,
+    _ModWebStartStopControlState,
+)
 
 if TYPE_CHECKING:
     from nicegui.elements.button import Button
     from nicegui.elements.notification import Notification
 
 
-type _StartStopAction = Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP]
-type _RuntimeAction = _StartStopAction | Literal[NodeAppMutationAction.KILL]
+type _RuntimeAction = StartStopAction | Literal[NodeAppMutationAction.KILL]
 
 _PENDING_ACTION_LABELS: Mapping[NodeAppMutationAction, str] = {
     NodeAppMutationAction.START: "Starting...",
@@ -63,7 +75,7 @@ class AppRuntimeToolbar:
         self._kill_button: Button | None = None
         self._current_start_stop_state: _ModWebStartStopControlState | None = None
         self._current_kill_state: _ModWebKillControlState | None = None
-        self._pending_start_stop_action: _StartStopAction | None = None
+        self._pending_start_stop_action: StartStopAction | None = None
         self._kill_pending = False
 
     @staticmethod
@@ -209,86 +221,35 @@ class AppRuntimeToolbar:
         self.apply_runtime_model(self._model, force=True)
 
     @staticmethod
-    def _app_start_stop_action(
-        model: RuntimeModel,
-    ) -> _StartStopAction | None:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
-            return None
-        if app_stats is not None and app_stats.running:
-            return NodeAppMutationAction.STOP
-        if model.app_start_blocked:
-            return None
-        return NodeAppMutationAction.START
-
-    @staticmethod
-    def _app_start_stop_label(model: RuntimeModel) -> str:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None:
-            if app_stats.transition_state is NodeAppTransitionState.STARTING:
-                return "Starting"
-            if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-                return "Stopping"
-        if app_stats is not None and app_stats.running:
-            return "Stop"
-        if model.app_start_blocked:
-            return "Blocked"
-        return "Start"
-
-    @staticmethod
-    def _app_start_stop_button_classes(model: RuntimeModel) -> str:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None:
-            if app_stats.transition_state is NodeAppTransitionState.STARTING:
-                return "mod-list-button state-open"
-            if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-                return "mod-list-button danger"
-        if app_stats is not None and app_stats.running:
-            return "mod-list-button danger"
-        if model.app_start_blocked:
-            return "mod-list-button state-blocked"
-        return "mod-list-button state-enabled"
-
-    @staticmethod
-    def _app_start_stop_disabled(model: RuntimeModel) -> bool:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
-            return True
-        if app_stats is not None and app_stats.running:
-            return False
-        if model.app_start_blocked:
-            return True
-        return app_stats is not None and not app_stats.enabled
-
-    @staticmethod
-    def _app_kill_disabled(model: RuntimeModel) -> bool:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.running:
-            return False
-        if app_stats is not None and app_stats.transition_state is NodeAppTransitionState.STARTING:
-            return False
-        return True
-
-    @classmethod
     def _start_stop_control_state(
-        cls, model: RuntimeModel, *, pending_action: _StartStopAction | None = None
+        model: RuntimeModel, *, pending_action: StartStopAction | None = None
     ) -> _ModWebStartStopControlState:
+        control = start_stop_control(model)
+        action: StartStopAction | None = None
+        if control.action == "start":
+            action = NodeAppMutationAction.START
+            style = "state-enabled"
+        elif control.action == "stop":
+            action = NodeAppMutationAction.STOP
+            style = "danger"
+        elif model.app_stats and model.app_stats.transition_state is NodeAppTransitionState.STARTING:
+            style = "state-open"
+        else:
+            style = "danger" if control.tone == "danger" else "state-blocked"
         return _ModWebStartStopControlState(
-            label=cls._app_start_stop_label(model)
-            if pending_action is None
-            else _PENDING_ACTION_LABELS[pending_action],
-            button_classes=f"{cls._app_start_stop_button_classes(model)} mod-toolbar-button",
-            disabled=pending_action is not None or cls._app_start_stop_disabled(model),
-            action=cls._app_start_stop_action(model) if pending_action is None else None,
+            label=control.label if pending_action is None else _PENDING_ACTION_LABELS[pending_action],
+            button_classes=f"mod-list-button {style} mod-toolbar-button",
+            disabled=pending_action is not None or control.disabled,
+            action=action if pending_action is None else None,
         )
 
-    @classmethod
+    @staticmethod
     def _kill_control_state(
-        cls, model: RuntimeModel, *, start_pending: bool = False, kill_pending: bool = False
+        model: RuntimeModel, *, start_pending: bool = False, kill_pending: bool = False
     ) -> _ModWebKillControlState:
         return _ModWebKillControlState(
             label=_PENDING_ACTION_LABELS[NodeAppMutationAction.KILL] if kill_pending else "Kill",
-            disabled=kill_pending or (not start_pending and cls._app_kill_disabled(model)),
+            disabled=kill_pending or (not start_pending and kill_disabled(model)),
         )
 
     @staticmethod

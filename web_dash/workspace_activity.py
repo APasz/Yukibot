@@ -5,9 +5,13 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from apps._app import AppVersionSource
 from apps.sevendays.horde import HordeStatus
-from node_api.app_state import NodeAppActivityProviderEntry
+from node_api.app_state import NodeAppActivityProviderEntry, NodeAppRuntimeSummary, NodeAppTransitionState
+from web_api.theme import BadgeTone
 from web_api.workspace_shell import WorkspaceActivity, WorkspaceClock
+
+from .app_control_contracts import RuntimeModel
 
 
 class GameTime(NamedTuple):
@@ -55,4 +59,50 @@ def workspace_activity(provider: NodeAppActivityProviderEntry) -> WorkspaceActiv
         else activity_text(key, provider.label, value),
         urgent=clock is not None and clock.urgent,
         detail=detail,
+    )
+
+
+def runtime_status(stats: NodeAppRuntimeSummary | None) -> tuple[str, BadgeTone]:
+    if stats is None:
+        return "Unknown", "grey"
+    if stats.transition_state is NodeAppTransitionState.STOPPING:
+        return "Stopping", "warn"
+    if stats.transition_state is NodeAppTransitionState.STARTING:
+        return "Starting", "purple"
+    if stats.running:
+        return "Running", "purple"
+    if not stats.enabled:
+        return "Disabled", "red"
+    if stats.runtime_fault is not None:
+        return stats.runtime_fault.status_label, "red"
+    return "Stopped", "warn"
+
+
+def version_tooltip(version_source: AppVersionSource) -> str:
+    if version_source is AppVersionSource.INSTALLED_FILES:
+        return "Game version updated live"
+    return "Game version updated upon start"
+
+
+def enabled_activity_providers(model: RuntimeModel) -> tuple[NodeAppActivityProviderEntry, ...]:
+    return tuple(provider for provider in model.activity_providers if provider.enabled)
+
+
+def visible_activity_providers(
+    *,
+    app_stats: NodeAppRuntimeSummary | None,
+    activity_providers: tuple[NodeAppActivityProviderEntry, ...],
+) -> tuple[NodeAppActivityProviderEntry, ...]:
+    if app_stats is None or not app_stats.running:
+        return ()
+    if activity_providers is app_stats.activity_providers:
+        return tuple(provider for provider in activity_providers if provider.enabled and provider.current_value is not None)
+    live = {
+        provider.provider_id.casefold(): provider
+        for provider in app_stats.activity_providers
+        if provider.enabled and provider.current_value is not None
+    }
+    return tuple(
+        current for provider in activity_providers
+        if provider.enabled and (current := live.get(provider.provider_id.casefold())) is not None
     )

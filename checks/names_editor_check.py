@@ -27,7 +27,7 @@ from checks.storage_helpers import name_group
 from web_dash.names import NameGroupEditorState, parse_names
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.page_data import AppPageData
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 from web_dash.types import ModWebNodeLink, ModWebPageModel
 
 

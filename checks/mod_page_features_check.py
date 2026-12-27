@@ -9,7 +9,7 @@ from nicegui.elements.checkbox import Checkbox
 from checks.mod_page_helpers import mod_entry, page_context
 from node_api.mod import NodeModMutationAction
 from web_dash.mod_browser import ModBrowser
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 
 
 def test_bulk_selection_batches_checkbox_events_and_preserves_page_order() -> None:

@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from mod_web_toasts import notification_policy
 from web_api.notification_models import (
     DeterminateNotificationProgress,
     MessageNotification,
@@ -23,14 +22,19 @@ from web_api.notification_models import (
 )
 
 
-def test_catalog_reuses_existing_delivery_policy() -> None:
+def test_catalog_preserves_delivery_rules() -> None:
     catalog = notification_catalog()
     assert catalog.settings.position == "bottom-center"
-    for tone, policy in catalog.policies.items():
-        legacy = notification_policy(tone)
-        assert policy.timeout_ms == legacy.timeout_milliseconds
-        assert policy.dismissible == legacy.close_button
-        assert policy.role == legacy.role
+    assert {
+        tone: (policy.timeout_ms, policy.dismissible, policy.role, policy.priority)
+        for tone, policy in catalog.policies.items()
+    } == {
+        "positive": (4_000, False, "status", "normal"),
+        "negative": (0, True, "alert", "high"),
+        "warning": (8_000, False, "alert", "high"),
+        "info": (5_000, False, "status", "normal"),
+        "ongoing": (0, True, "status", "normal"),
+    }
     assert catalog.operation_tones == {
         "running": "ongoing", "succeeded": "positive", "failed": "negative", "cancelled": "info",
     }

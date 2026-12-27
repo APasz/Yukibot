@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal, TypedDict, assert_never
+from typing import TYPE_CHECKING, Literal, TypedDict, assert_never
 
 from fastapi import HTTPException
 
@@ -63,7 +63,6 @@ from .constants import (
 )
 from .json_helpers import _json_object_from_text
 from .links import mod_web_node_chat_path
-from .nicegui_protocols import ModWebUi
 from .runtime_imports import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
     App_Manager,
@@ -107,6 +106,10 @@ from .types import (
     RemoteChatBrokerEvent,
     _ModWebChatPanelSignal,
 )
+
+
+if TYPE_CHECKING:
+    from .nicegui_protocols import ModWebUi
 
 
 class _ChatNameOptions(TypedDict):

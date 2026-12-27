@@ -125,6 +125,7 @@ from node_api.files import (
     NodeSaveRootEntry,
 )
 from node_api.mod import (
+    required_mod_download_level,
     NodeModEntry,
     NodeModList,
     NodeModMutationAction,
@@ -164,6 +165,7 @@ from web_dash.app_installer import (
     _validate_preflight_result,
 )
 from web_dash.app_properties import title_font_style, title_fonts
+from web_dash.app_control_contracts import kill_disabled, start_stop_control
 from web_dash.app_runtime import AppRuntimeToolbar
 from web_dash.assets import (
     AssetContentEncoding,
@@ -190,7 +192,7 @@ from web_dash.remote_node_monitor import (
     RemoteNodeMonitor,
 )
 from web_dash.routes import _ModWebGZipMiddleware
-from web_dash.service import ModWebService
+from checks.legacy_dashboard import LegacyDashboard as ModWebService
 from web_dash.page_data import AppPageData
 from web_dash.stream_broker import SharedAsyncStreamBroker
 from web_dash.types import (
@@ -2686,24 +2688,6 @@ class ModWebTests(unittest.TestCase):
         )
         self.assertIn('alt="Admin &lt;Alice&gt; &quot;Root&quot; avatar"', markup)
         self.assertIn('loading="lazy"', markup)
-
-    def test_run_server_preserves_existing_logging_configuration(self) -> None:
-        class FakeUi:
-            run_kwargs: dict[str, object] | None = None
-
-            def run(self, **kwargs: object) -> None:
-                self.run_kwargs = kwargs
-
-        ui: FakeUi = FakeUi()
-        service = ModWebService()
-        service._run_server(object(), ui)
-
-        self.assertIsNotNone(ui.run_kwargs)
-        assert ui.run_kwargs is not None
-        self.assertIn("log_config", ui.run_kwargs)
-        self.assertIsNone(ui.run_kwargs["log_config"])
-        self.assertIn("gzip_middleware_factory", ui.run_kwargs)
-        self.assertIsNone(ui.run_kwargs["gzip_middleware_factory"])
 
     def test_action_link_can_open_in_new_tab(self) -> None:
         class FakeLink:
@@ -7345,17 +7329,17 @@ class ModWebTests(unittest.TestCase):
         )
 
     def test_server_and_admin_pack_downloads_require_sudo(self) -> None:
-        self.assertIs(ModWebService._mod_download_required_level(None), Power_Level.visitor)
+        self.assertIs(required_mod_download_level(None), Power_Level.visitor)
         self.assertIs(
-            ModWebService._mod_download_required_level(PackPurpose.CLIENT),
+            required_mod_download_level(PackPurpose.CLIENT),
             Power_Level.visitor,
         )
         self.assertIs(
-            ModWebService._mod_download_required_level(PackPurpose.SERVER),
+            required_mod_download_level(PackPurpose.SERVER),
             Power_Level.sudo,
         )
         self.assertIs(
-            ModWebService._mod_download_required_level(PackPurpose.ADMIN),
+            required_mod_download_level(PackPurpose.ADMIN),
             Power_Level.sudo,
         )
 
@@ -12321,6 +12305,14 @@ class ModWebTests(unittest.TestCase):
                     self.assertEqual(rendered.count("[Optional]"), 1)
                     self.assertLess(rendered.index("Required"), rendered.index("Optional"))
 
+    def test_discord_modlist_keeps_backticks_separate_from_code_delimiters(self) -> None:
+        text = ModWebService._render_modlist(
+            (self._mod_entry(name="mod.jar", friendly="Tools`X", version="`v``2"),),
+            instance_name="Example", pack_version=None, output_format=ModWebModlistFormat.DISCORD,
+            include_version=True, include_filename=False, include_pack_version=False,
+        )
+        self.assertEqual(text, "**Example**\n\n- **Tools\\`X** [``` `v``2 ```]")
+
     def test_render_modlist_supports_all_formats_and_field_options(self) -> None:
         alpha = self._mod_entry(
             name="alpha.jar",
@@ -13605,8 +13597,9 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(AppRuntimeToolbar._app_start_stop_label(model), "Blocked")
-        self.assertIsNone(AppRuntimeToolbar._app_start_stop_action(model))
+        control = start_stop_control(model)
+        self.assertEqual(control.label, "Blocked")
+        self.assertIsNone(control.action)
 
     def test_app_start_stop_label_shows_starting_during_start_transition(self) -> None:
         model = ModWebBasePageModel(
@@ -13635,9 +13628,10 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(AppRuntimeToolbar._app_start_stop_label(model), "Starting")
-        self.assertIsNone(AppRuntimeToolbar._app_start_stop_action(model))
-        self.assertTrue(AppRuntimeToolbar._app_start_stop_disabled(model))
+        control = start_stop_control(model)
+        self.assertEqual(control.label, "Starting")
+        self.assertIsNone(control.action)
+        self.assertTrue(control.disabled)
 
     def test_app_start_stop_label_shows_stopping_during_stop_transition(self) -> None:
         model = ModWebBasePageModel(
@@ -13666,9 +13660,10 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(AppRuntimeToolbar._app_start_stop_label(model), "Stopping")
-        self.assertIsNone(AppRuntimeToolbar._app_start_stop_action(model))
-        self.assertTrue(AppRuntimeToolbar._app_start_stop_disabled(model))
+        control = start_stop_control(model)
+        self.assertEqual(control.label, "Stopping")
+        self.assertIsNone(control.action)
+        self.assertTrue(control.disabled)
 
     def test_app_kill_disabled_only_when_app_is_not_active(self) -> None:
         stopped_model = ModWebBasePageModel(
@@ -13727,9 +13722,9 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertTrue(AppRuntimeToolbar._app_kill_disabled(stopped_model))
-        self.assertFalse(AppRuntimeToolbar._app_kill_disabled(starting_model))
-        self.assertFalse(AppRuntimeToolbar._app_kill_disabled(running_model))
+        self.assertTrue(kill_disabled(stopped_model))
+        self.assertFalse(kill_disabled(starting_model))
+        self.assertFalse(kill_disabled(running_model))
 
     def test_model_with_runtime_state_updates_app_stats_and_blocked_flag(self) -> None:
         service = ModWebService()

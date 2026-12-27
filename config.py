@@ -126,7 +126,6 @@ class EnvSettings(BaseSettings):
     node_api_public_base_url: str | None = None
     mod_web_bind_host: str | None = None
     mod_web_port: str | None = None
-    mod_web_reconnect_timeout_seconds: str | None = None
     mod_web_public_base_url: str | None = None
     mod_web_discord_client_id: str | None = None
     mod_web_discord_client_secret: str | None = None
@@ -1407,9 +1406,6 @@ class AuthorityServerBinding:
     port: int
 
 
-_DEFAULT_MOD_WEB_RECONNECT_TIMEOUT_SECONDS = 30
-
-
 @dataclass(frozen=True, slots=True)
 class ModWebServerConfig:
     node_name: str
@@ -1418,7 +1414,6 @@ class ModWebServerConfig:
     public_base_url: str
     node_api_base_url: str
     token_secret: str | None
-    reconnect_timeout_seconds: int = _DEFAULT_MOD_WEB_RECONNECT_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -2183,10 +2178,6 @@ def _resolve_runtime_config() -> _RuntimeConfig:
             public_base_url=mod_web_public_base_url,
             node_api_base_url=published_node_api_base_url,
             token_secret=node_api_token_secret,
-            reconnect_timeout_seconds=_parse_positive_int(
-                _env_settings.mod_web_reconnect_timeout_seconds, var_name="MOD_WEB_RECONNECT_TIMEOUT_SECONDS",
-                default=_DEFAULT_MOD_WEB_RECONNECT_TIMEOUT_SECONDS,
-            ),
         ),
         NODE_API_SERVER=node_api_server,
         MOD_WEB_AUTH=ModWebAuthConfig(

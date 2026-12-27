@@ -1,4 +1,4 @@
-"""Standalone error delivery, legacy page failures, and authenticated recovery."""
+"""Standalone error delivery, page failures, and authenticated recovery."""
 
 from __future__ import annotations
 
@@ -7,17 +7,12 @@ import re
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
-from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
-from nicegui import core, ui
-from nicegui.app.app import App
-from nicegui.client import Client
-from nicegui.page import page as nicegui_page
 from pydantic import TypeAdapter
 
 import config
@@ -27,7 +22,6 @@ from web_api.browser import browser_request_path, frontend_page
 from web_api.status_content import http_error_configuration
 from web_api.status_models import StatusPageDocument, StatusPageError
 from web_api.status_pages import status_page_response
-from web_dash.nicegui_protocols import ModWebFastApiApp, ModWebRouteUi
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink, ModWebNodeStatus
 
@@ -45,38 +39,38 @@ def bootstrap(html: str) -> StatusPageDocument:
 def status_app(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
     (tmp_path / "index.html").write_text('<html><title>Yukibot</title><div id="app"></div></html>', encoding="utf-8")
     service = ModWebService()
-    application = App()
-    instances = set(Client.instances)
+    application = FastAPI()
     with (
-        patch.object(ui, "page", return_value=lambda route: route),
         patch.object(service, "_remote_portal_redirect", return_value=None),
-        patch.object(service, "_on_startup"),
-        patch.object(service, "_on_shutdown"),
         patch.object(config, "mirror_hosting_enabled", return_value=False),
         patch("web_dash.status_pages.status_page_response", partial(status_page_response, frontend_root=tmp_path)),
     ):
-        service._register_routes(nicegui_app=cast(ModWebFastApiApp, application), ui=cast(ModWebRouteUi, ui))
+        service.register_routes(application)
 
         @application.get("/http/{status_code}")
         @application.get("/api/http/{status_code}")
         def http_failure(status_code: int) -> None:
             raise HTTPException(status_code, "A diagnostic message", headers={"Retry-After": "7"})
 
-        @nicegui_page("/legacy-sync", api_router=application.router)
-        def legacy_sync() -> None:
-            service._render_error_page(ui=ui, title="Chat unavailable", detail="The chat could not load.")
+        @application.get("/page-sync")
+        def page_sync() -> None:
+            page = service._error_page_config(title="Chat unavailable", detail="The chat could not load.")
+            raise StatusPageError(page, status_code=500)
 
-        @nicegui_page("/legacy-async", api_router=application.router)
-        async def legacy_async() -> None:
+        @application.get("/page-async")
+        async def page_async() -> None:
             await asyncio.sleep(0)
-            service._render_error_page(
-                ui=ui, title="Page unavailable", detail="ConnectionError: offline", app_name="test_app",
-                node_name="erin", exception=ConnectionError("offline"),
-            )
+            page = service._error_page_config(title="Page unavailable", detail="ConnectionError: offline")
+            raise StatusPageError(page, status_code=503, recovery_node="erin", recovery_app="test_app")
 
-        @nicegui_page("/legacy-unexpected", api_router=application.router)
-        async def legacy_unexpected() -> None:
+        @application.get("/page-unexpected")
+        async def page_unexpected() -> None:
             raise RuntimeError("Unexpected builder error")
+
+        @application.get("/forbidden")
+        def forbidden() -> None:
+            page = service._forbidden_page_config(current_level=Power_Level.user, required_level=Power_Level.admin)
+            raise StatusPageError(page, status_code=403)
 
         @application.get("/terminal-error")
         def terminal_error() -> HTMLResponse:
@@ -87,17 +81,8 @@ def status_app(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
             response.set_cookie("second", "two")
             return response
 
-        try:
-            with (
-                patch.object(core.app, "_page_exception_handler", application._page_exception_handler),
-                TestClient(application, raise_server_exceptions=False) as client,
-            ):
-                assert client.portal is not None
-                with patch.object(core, "loop", client.portal.call(asyncio.get_running_loop)):
-                    yield client, service
-        finally:
-            for client_id in set(Client.instances) - instances:
-                Client.instances[client_id].delete()
+        with TestClient(application, raise_server_exceptions=False) as client:
+            yield client, service
 
 
 @pytest.mark.parametrize("status_code", [400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504])
@@ -125,8 +110,8 @@ def test_api_errors_keep_json(status_app: tuple[TestClient, ModWebService], acce
     assert response.json() == {"detail": "A diagnostic message"}
 
 
-@pytest.mark.parametrize("path,status_code", [("/legacy-sync", 500), ("/legacy-async", 503), ("/legacy-unexpected", 500), ("/terminal-error", 500)])
-def test_real_legacy_builders_and_terminal_errors_serve_standalone_pages(
+@pytest.mark.parametrize("path,status_code", [("/page-sync", 500), ("/page-async", 503), ("/page-unexpected", 500), ("/terminal-error", 500)])
+def test_page_and_terminal_errors_serve_standalone_pages(
     status_app: tuple[TestClient, ModWebService], path: str, status_code: int
 ) -> None:
     client, _ = status_app
@@ -135,7 +120,7 @@ def test_real_legacy_builders_and_terminal_errors_serve_standalone_pages(
     assert "_nicegui" not in response.text and "socket.io" not in response.text
     page = bootstrap(response.text).page
     assert page.retry_url == path + "?tab=chat"
-    if path == "/legacy-async":
+    if path == "/page-async":
         assert page.recovery_url == "/api/status/nodes/erin?app_name=test_app"
 
 
@@ -252,11 +237,10 @@ def test_recovery_tolerates_transient_app_failure(status_app: tuple[TestClient, 
         assert client.get("/api/status/nodes/erin?app_name=minecraft").json() == {"ready": False}
 
 
-def test_forbidden_page_is_a_typed_http_failure() -> None:
-    service = ModWebService()
-    user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-    with pytest.raises(StatusPageError) as raised:
-        service._render_forbidden_page(ui=ui, user=user, required_level=Power_Level.admin)
-    assert raised.value.status_code == 403
-    assert raised.value.page.title == "Access denied"
-    assert raised.value.recovery_node is None
+def test_forbidden_page_is_a_typed_http_failure(status_app: tuple[TestClient, ModWebService]) -> None:
+    client, _ = status_app
+    response = client.get("/forbidden", headers={"Accept": "text/html"})
+    assert response.status_code == 403
+    page = bootstrap(response.text).page
+    assert page.title == "Access denied"
+    assert page.recovery_url is None

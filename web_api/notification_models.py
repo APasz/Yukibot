@@ -1,16 +1,17 @@
 """Notification contracts shared by backend producers, browser delivery, and history."""
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated, Final, Literal, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, StringConstraints
 from pydantic.fields import FieldInfo
 
-from mod_web_toasts import ModWebNotificationType, notification_policy
-
 MAX_SAFE_INTEGER: Final = (1 << 53) - 1
 
 type NotificationTone = Literal["positive", "negative", "warning", "info"]
+type ModWebNotificationType = Literal["positive", "negative", "warning", "info", "ongoing"]
 type OperationPhase = Literal["running", "succeeded", "failed", "cancelled"]
 type NotificationPriority = Literal["low", "normal", "high"]
 type NotificationPosition = Literal[
@@ -210,6 +211,15 @@ class NotificationDeliveryPolicy(NotificationModel):
     priority: NotificationPriority
 
 
+NOTIFICATION_POLICIES: Final[Mapping[ModWebNotificationType, NotificationDeliveryPolicy]] = MappingProxyType({
+    "positive": NotificationDeliveryPolicy(timeout_ms=4_000, dismissible=False, role="status", priority="normal"),
+    "negative": NotificationDeliveryPolicy(timeout_ms=0, dismissible=True, role="alert", priority="high"),
+    "warning": NotificationDeliveryPolicy(timeout_ms=8_000, dismissible=False, role="alert", priority="high"),
+    "info": NotificationDeliveryPolicy(timeout_ms=5_000, dismissible=False, role="status", priority="normal"),
+    "ongoing": NotificationDeliveryPolicy(timeout_ms=0, dismissible=True, role="status", priority="normal"),
+})
+
+
 class NotificationCatalog(NotificationModel):
     common: NotificationCommon = NotificationCommon()
     settings: NotificationCenterSettings = NotificationCenterSettings()
@@ -219,17 +229,9 @@ class NotificationCatalog(NotificationModel):
 
 
 def notification_catalog() -> NotificationCatalog:
-    """Reuse the legacy notification policy while keeping operation state separate from tone."""
-    tones: tuple[ModWebNotificationType, ...] = ("positive", "negative", "warning", "info", "ongoing")
-    policies: dict[ModWebNotificationType, NotificationDeliveryPolicy] = {}
-    for tone in tones:
-        policy = notification_policy(tone)
-        policies[tone] = NotificationDeliveryPolicy(
-            timeout_ms=policy.timeout_milliseconds, dismissible=policy.close_button,
-            role=policy.role, priority="high" if tone in {"negative", "warning"} else "normal",
-        )
+    """Export the same delivery rules used by server-side operation notifications."""
     return NotificationCatalog(
-        policies=policies,
+        policies=dict(NOTIFICATION_POLICIES),
         operation_tones={"running": "ongoing", "succeeded": "positive", "failed": "negative", "cancelled": "info"},
         presets={
             "default": NotificationPresentation(),

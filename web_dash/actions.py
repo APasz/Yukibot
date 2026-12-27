@@ -1,22 +1,11 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from apps._mod_catalog import ModAction, ModSourceKind
-
 from node_api.app_state import NodeAppMutationRequest
 
-from .constants import (
-    _DOWNLOAD_FEEDBACK_DELAY_SECONDS,
-    _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-)
-from .nicegui_protocols import ModWebUi
+from .constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
 from .runtime_imports import (
-    Awaitable,
     BadgeTone,
-    Button,
-    Callable,
-    Checkbox,
     ClientPackConfig,
     ClientPackPolicy,
     ModDownloadBlockReason,
@@ -45,7 +34,6 @@ from .runtime_imports import (
     Power_Level,
     RestartTarget,
     assert_never,
-    asyncio,
     config,
     quote,
     required_app_mutation_level,
@@ -60,24 +48,8 @@ from .types import (
     ModWebPageModel,
 )
 
-if TYPE_CHECKING:
-    from nicegui.elements.dialog import Dialog
-    from nicegui.events import ValueChangeEventArguments
-
 
 class ModWebActionsMixin(ModWebServiceSupport):
-    @staticmethod
-    async def _run_with_loading_button(
-        *,
-        button: Button,
-        action: Callable[[], Awaitable[None]],
-    ) -> None:
-        button.props("loading")
-        try:
-            await action()
-        finally:
-            button.props(remove="loading")
-
     @staticmethod
     def _client_pack_default_selected_after_policy_change(
         *,
@@ -759,130 +731,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self._require_user_level(user=user, required_level=Power_Level.sudo)
         node = self._remote_node_link(node_name)
         return await self._remote_update_discord_settings_async(node, settings, user)
-
-    @staticmethod
-    def _render_mod_detail_item(*, ui: ModWebUi, label: str, value: str) -> None:
-        with ui.column().classes("mod-detail-item gap-1"):
-            ui.label(label).classes("mod-stat-label")
-            ui.label(value).classes("mod-stat-value break-words")
-
-    def _render_mod_download_row(
-        self,
-        *,
-        ui: ModWebUi,
-        entry: NodeModEntry,
-        download_url: str | None,
-        on_change: Callable[["ValueChangeEventArguments[bool]"], None],
-        can_select: bool,
-        show_selection: bool,
-        app_friendly: str,
-        model: ModWebPageModel,
-        user: ModWebUser,
-    ) -> Checkbox | None:
-        row_classes = ["mod-row", "w-full"]
-        if entry.download_is_policy_blocked:
-            row_classes.append("blocked")
-        elif entry.placement is ModPlacement.SERVER_DISABLED:
-            row_classes.append("mod-row-disabled")
-        dialog: Dialog | None = None
-
-        def open_mod_info_dialog(_event: object | None = None) -> None:
-            nonlocal dialog
-            if dialog is None:
-                dialog = self._render_mod_info_dialog(
-                    ui=ui,
-                    entry=entry,
-                    model=model,
-                    user=user,
-                )
-            dialog.open()
-
-        source_page = self._mod_source_page(entry)
-        show_source_page_link = (
-            source_page is not None
-            and not entry.download_is_policy_blocked
-            and (download_url is None or not entry.supports_action(ModAction.DOWNLOAD))
-        )
-        row = ui.row().classes(" ".join((*row_classes, "mod-row-clickable")))
-        row.on("click", open_mod_info_dialog)
-        with row:
-            checkbox: Checkbox | None = None
-            if show_selection and can_select:
-                checkbox = (
-                    ui.checkbox(value=False, on_change=on_change)
-                    .props("dense")
-                    .classes("mod-row-selection-checkbox")
-                )
-                checkbox.on("click", js_handler="(event) => event.stopPropagation()")
-            with ui.column().classes("mod-row-main gap-0"):
-                ui.label(entry.friendly).classes("mod-row-title")
-                ui.label(entry.name).classes("mod-row-file")
-            with ui.row().classes("mod-row-meta"):
-                client_requirement = self._mod_client_requirement(entry)
-                if client_requirement is not None:
-                    ui.label(f"Client {client_requirement.lower()}").classes("mod-pill size")
-                if not show_source_page_link:
-                    ui.label(entry.source.label).classes("mod-pill")
-                ui.label(entry.size_text).classes("mod-pill size")
-                if entry.placement is ModPlacement.CLIENT_ONLY:
-                    ui.label(entry.placement.label).classes("mod-pill")
-                if entry.client_pack.policy is not ClientPackPolicy.REQUIRED:
-                    ui.label(entry.client_pack.policy.label).classes("mod-pill")
-                show_download_block_badge: bool = entry.download_is_policy_blocked and not (
-                    entry.mod_type is ModType.SERVER
-                    and entry.download_block_reason == ModDownloadBlockReason.SERVER_ONLY.value
-                )
-                if show_download_block_badge:
-                    ui.label(entry.download_block_label or "Not downloadable").classes("mod-pill blocked")
-            if download_url is None or not entry.supports_action(ModAction.DOWNLOAD):
-                unavailable_label = self._mod_download_unavailable_label(entry)
-                unavailable_classes = "mod-row-download blocked" if entry.download_is_policy_blocked else "mod-row-download"
-                if not show_source_page_link:
-                    ui.label(unavailable_label).classes(unavailable_classes)
-                else:
-                    assert source_page is not None
-                    source_link = ui.link(source_page.name, source_page.url, new_tab=True).classes(unavailable_classes)
-                    source_link.props('rel="noopener noreferrer"')
-                    source_link.on("click", js_handler="(event) => event.stopPropagation()")
-            else:
-
-                async def download_single() -> None:
-                    await self._start_download(
-                        ui=ui,
-                        url=download_url,
-                        message=self._download_feedback_message(
-                            kind=ModDownloadKind.SINGLE,
-                            app_friendly=app_friendly,
-                            mod_friendly=entry.friendly,
-                        ),
-                    )
-
-                ui.button("Download", on_click=download_single).props("flat dense no-caps").classes(
-                    "mod-row-download"
-                ).on("click", js_handler="(event) => event.stopPropagation()")
-            with ui.column().classes("mod-setting-badge-rail mod-mod-type-badge-rail"):
-                self._badge(
-                    ui=ui,
-                    text=entry.mod_type.label,
-                    tone=self._mod_type_badge_tone(entry.mod_type),
-                    extra_classes="mod-setting-badge mod-mod-type-badge",
-                )
-        return checkbox
-
-    async def _start_download(
-        self,
-        *,
-        ui: ModWebUi,
-        url: str,
-        message: str,
-    ) -> None:
-        ui.notify(message, type="info")
-        await asyncio.sleep(_DOWNLOAD_FEEDBACK_DELAY_SECONDS)
-        download = getattr(ui, "download", None)
-        if callable(download):
-            download(url)
-        else:
-            ui.navigate.to(url)
 
     @staticmethod
     def _download_feedback_message(

@@ -6,9 +6,12 @@ from typing import Annotated, Literal, get_args
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 from deployment_metadata import parse_deployment_revision
-from mod_web_theme import BadgeTone
+from web_api.theme import BadgeTone
 from user_preferences import ModWebUserPlateAction
 
+NODE_PROXY_BASE = "/api/node-proxy"
+PORTAL_CONNECTION_REPORT_PATH = "/mod-web/connection-report"
+MAP_ERROR_REPORT_PATH = "/mod-web/client-errors/map"
 FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
 type Percent = Annotated[int, Field(ge=0, le=100)]

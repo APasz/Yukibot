@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import json
+import re
 from collections.abc import AsyncGenerator
-from typing import Literal
+from io import StringIO
+from typing import Literal, assert_never
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request, Response
@@ -13,7 +17,13 @@ from pydantic import BaseModel
 from _async_utils import run_blocking
 from _security import Power_Level
 from apps._launcher_models import MetadataPath
-from apps._mod_models import CLIENT_PACK_CHANGELOG_MAX_LENGTH, ModPlacement, mod_capabilities_for_scope
+from apps._mod_models import (
+    CLIENT_PACK_CHANGELOG_MAX_LENGTH,
+    ClientPackPolicy,
+    ModPlacement,
+    ModType,
+    mod_capabilities_for_scope,
+)
 from apps._mod_workspace import (
     ModFeed,
     ModPublished,
@@ -24,9 +34,20 @@ from apps._mod_workspace import (
 )
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
-from node_api.mod import NodeModMutationAction, required_mod_mutation_level
+from node_api.mod import (
+    NodeModEntry,
+    NodeModMutationAction,
+    required_mod_mutation_level,
+)
 from node_auth import NodeApiScope
-from web_api.mod_models import ModListOptions, ModPackDetails, ModPackDraft, ModPackPublication, ModPanelFeed
+from web_api.mod_models import (
+    ModListOptions,
+    ModPackDetails,
+    ModPackDraft,
+    ModPackPublication,
+    ModPanelFeed,
+    ModWebModlistFormat,
+)
 
 from .app_properties import node_request
 from .constants import (
@@ -39,6 +60,25 @@ from .workspace import ModWebWorkspaceMixin
 
 _CATALOGUE_POLL_SECONDS = 5.0
 _PROGRESS_POLL_SECONDS = 1.0
+
+
+def _escape_table(characters: str) -> dict[int, str]:
+    return {ord("\r"): " ", ord("\n"): " ", **{ord(char): f"\\{char}" for char in "\\" + characters}}
+
+
+_MARKDOWN_TEXT = _escape_table("`*_[]<>")
+_MARKDOWN_CELL = _escape_table("|")
+_DISCORD_TEXT = _escape_table("`*_~|")
+
+
+def _discord_code(value: str) -> str:
+    value = value.replace("\r", " ").replace("\n", " ")
+    if "`" not in value:
+        return f"`{value}`"
+    longest = max(len(match[0]) for match in re.finditer(r"`+", value))
+    delimiter = "`" * (longest + 1)
+    padding = " " if value.startswith("`") or value.endswith("`") else ""
+    return f"{delimiter}{padding}{value}{padding}{delimiter}"
 
 
 def _path(app_name: str, suffix: str) -> str:
@@ -145,11 +185,119 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
                     result.message += " The shared draft changed during publication and was kept."
         return result
 
+    @classmethod
+    def _render_modlist(
+        cls,
+        mods: tuple[NodeModEntry, ...],
+        *,
+        instance_name: str,
+        pack_version: str | None,
+        output_format: ModWebModlistFormat,
+        include_version: bool,
+        include_filename: bool,
+        include_pack_version: bool = True,
+        include_disabled: bool = False,
+        include_builtin: bool = False,
+        include_client: bool = True,
+    ) -> str:
+        filtered_mods = tuple(
+            entry for entry in mods
+            if (include_disabled or entry.placement is not ModPlacement.SERVER_DISABLED)
+            and (include_builtin or entry.mod_type is not ModType.BUILTIN)
+            and (include_client or entry.placement is not ModPlacement.CLIENT_ONLY)
+        )
+
+        def is_optional(entry: NodeModEntry) -> bool:
+            client_requirement = cls._mod_client_requirement(entry)
+            if client_requirement is not None:
+                return client_requirement == "Optional"
+            return entry.client_pack.policy is ClientPackPolicy.OPTIONAL
+
+        def structured_item(entry: NodeModEntry) -> dict[str, str | bool | None]:
+            item: dict[str, str | bool | None] = {"name": entry.friendly}
+            if include_version:
+                item["version"] = entry.version
+            if include_filename:
+                item["filename"] = entry.archive_name
+            if is_optional(entry):
+                item["optional"] = True
+            return item
+
+        columns = ["name"]
+        if include_version:
+            columns.append("version")
+        if include_filename:
+            columns.append("filename")
+
+        version_label = pack_version or "Unpublished"
+        match output_format:
+            case ModWebModlistFormat.JSON:
+                return json.dumps([structured_item(entry) for entry in filtered_mods], ensure_ascii=False, indent=4)
+            case ModWebModlistFormat.JSONL:
+                return "\n".join(json.dumps(structured_item(entry), ensure_ascii=False) for entry in filtered_mods)
+            case ModWebModlistFormat.CSV:
+                if any(is_optional(entry) for entry in filtered_mods):
+                    columns.append("optional")
+                output = StringIO(newline="")
+                writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(structured_item(entry) for entry in filtered_mods)
+                return output.getvalue().rstrip("\n")
+            case ModWebModlistFormat.PLAINTEXT:
+                heading = instance_name
+                if include_pack_version:
+                    heading += f" [{version_label}]"
+            case ModWebModlistFormat.MARKDOWN_GFM | ModWebModlistFormat.MARKDOWN_COMMONMARK:
+                heading = f"# {instance_name.translate(_MARKDOWN_TEXT)}"
+                if include_pack_version:
+                    heading += f" [{version_label.translate(_MARKDOWN_TEXT)}]"
+            case ModWebModlistFormat.DISCORD:
+                heading = instance_name.translate(_DISCORD_TEXT)
+                if include_pack_version:
+                    heading += f" [{version_label.translate(_DISCORD_TEXT)}]"
+                heading = f"**{heading}**"
+            case _:
+                assert_never(output_format)
+
+        lines: list[str] = []
+        table = output_format is ModWebModlistFormat.MARKDOWN_GFM
+        prefix = "" if output_format is ModWebModlistFormat.PLAINTEXT else "- "
+        if table:
+            lines.append(f"| {' | '.join(column.title() for column in columns)} |")
+            lines.append(f"| {' | '.join('---' for _ in columns)} |")
+
+        for entry in filtered_mods:
+            name, version, filename = entry.friendly, entry.version or "Unknown", entry.archive_name
+            if output_format is ModWebModlistFormat.DISCORD:
+                name = f"**{name.translate(_DISCORD_TEXT)}**"
+                if include_version:
+                    version = _discord_code(version)
+                if include_filename:
+                    filename = _discord_code(filename)
+            elif output_format is not ModWebModlistFormat.PLAINTEXT:
+                escapes = _MARKDOWN_CELL if table else _MARKDOWN_TEXT
+                name = name.translate(escapes)
+                if include_version:
+                    version = version.translate(escapes)
+                if include_filename:
+                    filename = filename.translate(escapes)
+            if is_optional(entry):
+                name += " [Optional]"
+            parts = [name]
+            if include_version:
+                parts.append(version if table else f"[{version}]")
+            if include_filename:
+                parts.append(filename if table else f"({filename})")
+            if table:
+                lines.append(f"| {' | '.join(parts)} |")
+            else:
+                lines.append(prefix + " ".join(parts))
+        body = "\n".join(lines)
+        return f"{heading}\n\n{body}" if body else heading
+
     async def mod_list_text(
         self, request: Request, node_name: str, app_name: str, options: ModListOptions
     ) -> str:
-        from .app_page import ModWebAppPageMixin
-
         user, node = await self.workspace_access(request, node_name)
         with node_request():
             entry, inventory = await asyncio.gather(
@@ -157,7 +305,7 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
                 self._remote_mod_list_async(node, app_name, user),
             )
         return await run_blocking(
-            ModWebAppPageMixin._render_modlist,
+            self._render_modlist,
             inventory.mods,
             instance_name=entry.friendly,
             pack_version=entry.client_pack_published_version,

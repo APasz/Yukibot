@@ -2,8 +2,8 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
-from contextlib import aclosing
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import aclosing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -166,22 +166,42 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     assert clock.urgent and clock.detail == "Warning"
 
 
+@contextmanager
+def _workspace_stream(service: ModWebService, stats: NodeAppRuntimeSummary) -> Iterator[Request]:
+    with (
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
+        patch.object(service, "_remote_app_runtime_summary_async", return_value=stats),
+        patch.object(service, "_remote_node_system_summary_or_none_async", return_value=None),
+        patch.object(service, "_require_http_user", return_value=USER),
+        patch.object(service, "_user_level", return_value=Power_Level.user),
+    ):
+        yield Request({"type": "http", "method": "GET", "headers": []})
+
+
 def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
     service = ModWebService()
+    app = model()
+    assert app.app_stats is not None
     clock = NodeAppActivityProviderEntry("time", "Game time", False)
-    initial = replace(model(), activity_providers=(clock,))
-    assert initial.app_stats is not None
-    stats = replace(
-        initial.app_stats,
-        running=True,
-        activity_providers=(replace(clock, enabled=True, current_value="!D42/H21"),),
-    )
-    updated, _ = service._apply_live_app_state_update(
-        model=initial,
-        event=NodeAppStateStreamEvent.runtime(app_name=initial.app_name, app_stats=stats),
-        last_system_summary=None,
-    )
-    assert updated.activity_providers == stats.activity_providers
+    initial = replace(app.app_stats, running=True, activity_providers=(clock,))
+    updated = replace(initial, activity_providers=(replace(clock, enabled=True, current_value="!D42/H21"),))
+
+    async def exercise() -> None:
+        with (
+            _workspace_stream(service, initial) as request,
+            patch.object(service, "_create_remote_app_state_subscription") as subscribe,
+        ):
+            async with aclosing(service.workspace_events(request, USER, NODE, app.app_name)) as events:
+                first = WorkspaceSnapshot.model_validate_json((await anext(events)).split("data: ", 1)[1])
+                assert all(item.id != "time" for item in first.runtime.activity)
+                subscribe.call_args.kwargs["on_update"](
+                    NodeAppStateStreamEvent.runtime(app_name=app.app_name, app_stats=updated)
+                )
+                second = WorkspaceSnapshot.model_validate_json((await anext(events)).split("data: ", 1)[1])
+                time, = (item for item in second.runtime.activity if item.id == "time")
+                assert time.urgent and time.value == WorkspaceClock(day=42, hour=21)
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
 
 
 def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_completion() -> None:
@@ -208,14 +228,9 @@ def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_c
             ))
             await asyncio.Future[None]()
 
-        request = Request({"type": "http", "method": "GET", "headers": []})
         with (
+            _workspace_stream(service, stats) as request,
             patch.object(service, "_remote_app_state_stream_listener", side_effect=listen) as listener,
-            patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
-            patch.object(service, "_remote_app_runtime_summary_async", return_value=stats),
-            patch.object(service, "_remote_node_system_summary_or_none_async", return_value=None),
-            patch.object(service, "_require_http_user", return_value=USER),
-            patch.object(service, "_user_level", return_value=Power_Level.user),
         ):
             unsubscribe = service._create_remote_app_state_subscription(
                 node=NODE, user=USER, app_name=app.app_name, on_update=Mock()

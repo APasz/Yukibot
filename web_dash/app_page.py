@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import csv
 from abc import ABC, abstractmethod
-from io import StringIO
 from typing import TYPE_CHECKING, Protocol
 
 from apps._config import (
@@ -12,12 +10,6 @@ from apps._mod_catalog import (
     ModSourceKind,
 )
 from apps.sevendays.horde import HordeStatus
-from web_api.workspace_shell import (
-    WorkspaceActivity,
-    WorkspaceControl,
-    WorkspaceRelay,
-    WorkspaceRuntime,
-)
 
 from .app_page_names import ModWebAppPageNamesMixin
 from .app_properties import title_font_style
@@ -40,23 +32,15 @@ from .runtime_imports import (
     AppVersionSource,
     Awaitable,
     BadgeTone,
-    Button,
     Callable,
-    Card,
     ClientPackKubeJsScript,
     ClientPackPolicy,
-    Html,
-    Input,
-    Label,
     LiteralString,
-    ModPlacement,
-    ModType,
     ModWebUser,
     NodeAppActivityProviderEntry,
     NodeAppMutationAction,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
-    NodeAppTransitionState,
     NodeConsoleActionList,
     NodeModEntry,
     NodeModMutationAction,
@@ -66,7 +50,6 @@ from .runtime_imports import (
     NodeSystemSummary,
     PackFormat,
     Power_Level,
-    Timer,
     assert_never,
     asyncio,
     cast,
@@ -82,7 +65,6 @@ from .types import (
     ModWebAppSectionKind,
     ModWebAppTabDefinition,
     ModWebBasePageModel,
-    ModWebModlistFormat,
     ModWebModSortOrder,
     ModWebPageLoadWarning,
     ModWebPageModel,
@@ -96,13 +78,25 @@ from .types import (
     _ModWebTabActionSpec,
 )
 from .ui_helpers import ModWebUiHelpersMixin
-from .workspace_activity import activity_text, game_time, workspace_activity
-from .app_control_contracts import RuntimeModel
 from .utils import _format_player_capacity
+from .workspace_activity import (
+    activity_text,
+    enabled_activity_providers,
+    game_time,
+    runtime_status,
+    version_tooltip,
+    visible_activity_providers,
+)
 
 if TYPE_CHECKING:
     from nicegui.element import Element
+    from nicegui.elements.button import Button
+    from nicegui.elements.card import Card
+    from nicegui.elements.html import Html
+    from nicegui.elements.input import Input
+    from nicegui.elements.label import Label
     from nicegui.elements.tabs import Tab
+    from nicegui.elements.timer import Timer
 
 
 class _TabDetailsHandler[T](Protocol):
@@ -136,88 +130,6 @@ class ModWebAppPageMixin(
     ModWebServiceSupport,
     ABC,
 ):
-    def _workspace_runtime(
-        self,
-        *,
-        model: RuntimeModel,
-        user: ModWebUser,
-    ) -> WorkspaceRuntime:
-        details = self._app_hero_runtime_details(model.app_stats)
-        stats = model.app_stats
-        activity: list[WorkspaceActivity] = []
-        if stats is not None and stats.running and stats.player_count is not None:
-            activity.append(
-                WorkspaceActivity(
-                    id="players",
-                    label="Players",
-                    value=details.player_count_badge.text
-                    if details.player_count_badge
-                    else str(stats.player_count),
-                )
-            )
-        for provider in self._visible_app_activity_providers(
-            app_stats=stats,
-            activity_providers=self._enabled_app_activity_providers(model),
-        ):
-            if (
-                stats
-                and stats.player_count is not None
-                and provider.provider_id.casefold() in {"player", "players"}
-            ):
-                continue
-            activity.append(workspace_activity(provider))
-        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
-            start_stop = AppRuntimeToolbar._start_stop_control_state(model)
-        else:
-            start_stop = None
-        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
-            kill = AppRuntimeToolbar._kill_control_state(model)
-        else:
-            kill = None
-        return WorkspaceRuntime(
-            enabled=stats.enabled if stats else None,
-            status=details.status_text,
-            running=stats.running if stats else None,
-            player_count=stats.player_count if stats and stats.running else None,
-            tone=details.status_tone,
-            version=stats.version if stats else None,
-            version_source=self._app_version_badge_tooltip(stats.version_source) if stats else None,
-            players=stats.connected_player_names if stats and stats.running else (),
-            console_ready=bool(stats and stats.running and stats.transition_state is NodeAppTransitionState.NONE),
-            relay=WorkspaceRelay(
-                label=stats.relay_support.display_value.replace("<->", "↔").replace("->", "→"),
-                inbound=stats.relay_support.supports_inbound,
-                outbound=stats.relay_support.supports_outbound,
-            )
-            if stats
-            else None,
-            activity=tuple(activity),
-            start_stop=WorkspaceControl(
-                action=start_stop.action.value if start_stop.action else None,
-                label=start_stop.label,
-                disabled=start_stop.disabled,
-                tone=(
-                    "danger"
-                    if model.app_stats
-                    and (
-                        model.app_stats.running
-                        or model.app_stats.transition_state is NodeAppTransitionState.STOPPING
-                    )
-                    else "primary"
-                ),
-            )
-            if start_stop
-            else None,
-            kill=WorkspaceControl(
-                action="kill",
-                label=kill.label,
-                disabled=kill.disabled,
-                tone="danger",
-            )
-            if kill
-            else None,
-        )
-
     @abstractmethod
     def _render_mods_section(
         self,
@@ -493,7 +405,7 @@ class ModWebAppPageMixin(
             version_badge = _ModWebBadgeSpec(
                 text="Unknown",
                 tone="black",
-                tooltip_text=self._app_version_badge_tooltip(AppVersionSource.STARTUP),
+                tooltip_text=version_tooltip(AppVersionSource.STARTUP),
             )
             return _ModWebAppHeroRuntimeDetails(
                 status_text="Unknown",
@@ -502,28 +414,7 @@ class ModWebAppPageMixin(
                 version_badge=version_badge,
             )
 
-        if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-            status_text = "Stopping"
-            status_tone = "warn"
-        elif app_stats.transition_state is NodeAppTransitionState.STARTING:
-            status_text = "Starting"
-            status_tone = "purple"
-        elif app_stats.running:
-            status_text = "Running"
-            status_tone = "purple"
-        elif not app_stats.enabled:
-            status_text = "Disabled"
-            status_tone = "red"
-        elif app_stats.runtime_fault is not None:
-            status_text = app_stats.runtime_fault.status_label
-            status_tone = "red"
-        elif app_stats.enabled:
-            status_text = "Stopped"
-            status_tone = "warn"
-        else:
-            status_text = "Stopped"
-            status_tone = "warn"
-
+        status_text, status_tone = runtime_status(app_stats)
         relay_badge = _ModWebBadgeSpec(
             text=f"{app_stats.relay_support.display_value}",
             tone="grey",
@@ -532,7 +423,7 @@ class ModWebAppPageMixin(
         version_badge = _ModWebBadgeSpec(
             text=f"{app_stats.version or 'Unknown'}",
             tone="black",
-            tooltip_text=self._app_version_badge_tooltip(app_stats.version_source),
+            tooltip_text=version_tooltip(app_stats.version_source),
         )
         player_count_badge: _ModWebBadgeSpec | None = None
         if app_stats.player_count is not None and app_stats.player_capacity is not None:
@@ -555,36 +446,8 @@ class ModWebAppPageMixin(
     def _app_page_hero_badges(self, model: ModWebBasePageModel) -> tuple[_ModWebBadgeSpec, ...]:
         return self._app_resource_point_badges(model)
 
-    @staticmethod
-    def _app_version_badge_tooltip(version_source: AppVersionSource) -> str:
-        if version_source is AppVersionSource.INSTALLED_FILES:
-            return "Game version updated live"
-        return "Game version updated upon start"
-
-    @staticmethod
-    def _enabled_app_activity_providers(model: RuntimeModel) -> tuple[NodeAppActivityProviderEntry, ...]:
-        return tuple(provider for provider in model.activity_providers if provider.enabled)
-
-    @staticmethod
-    def _visible_app_activity_providers(
-        *,
-        app_stats: NodeAppRuntimeSummary | None,
-        activity_providers: tuple[NodeAppActivityProviderEntry, ...],
-    ) -> tuple[NodeAppActivityProviderEntry, ...]:
-        if app_stats is None or not app_stats.running:
-            return ()
-        runtime_providers_by_id: dict[str, NodeAppActivityProviderEntry] = {
-            provider.provider_id.casefold(): provider
-            for provider in app_stats.activity_providers
-            if provider.enabled and provider.current_value is not None
-        }
-        visible_providers: list[NodeAppActivityProviderEntry] = []
-        for provider in activity_providers:
-            runtime_provider = runtime_providers_by_id.get(provider.provider_id.casefold())
-            if runtime_provider is None or runtime_provider.current_value is None:
-                continue
-            visible_providers.append(runtime_provider)
-        return tuple(visible_providers)
+    _enabled_app_activity_providers = staticmethod(enabled_activity_providers)
+    _visible_app_activity_providers = staticmethod(visible_activity_providers)
 
     @classmethod
     def _visible_app_activity_provider_badges(
@@ -1672,161 +1535,6 @@ class ModWebAppPageMixin(
     @staticmethod
     def _supports_client_pack(model: ModWebPageModel) -> bool:
         return mod_capabilities_for_scope(model.app_scope).supports_client_pack
-
-    @staticmethod
-    def _render_modlist(
-        mods: tuple[NodeModEntry, ...],
-        *,
-        instance_name: str,
-        pack_version: str | None,
-        output_format: ModWebModlistFormat,
-        include_version: bool,
-        include_filename: bool,
-        include_pack_version: bool = True,
-        include_disabled: bool = False,
-        include_builtin: bool = False,
-        include_client: bool = True,
-    ) -> str:
-        filtered_mods = tuple(
-            entry for entry in mods
-            if (include_disabled or entry.placement is not ModPlacement.SERVER_DISABLED)
-            and (include_builtin or entry.mod_type is not ModType.BUILTIN)
-            and (include_client or entry.placement is not ModPlacement.CLIENT_ONLY)
-        )
-
-        def is_optional(entry: NodeModEntry) -> bool:
-            client_requirement = ModWebServiceSupport._mod_client_requirement(entry)
-            if client_requirement is not None:
-                return client_requirement == "Optional"
-            return entry.client_pack.policy is ClientPackPolicy.OPTIONAL
-
-        def structured_item(entry: NodeModEntry) -> dict[str, object]:
-            item: dict[str, object] = {"name": entry.friendly}
-            if include_version:
-                item["version"] = entry.version
-            if include_filename:
-                item["filename"] = entry.archive_name
-            if is_optional(entry):
-                item["optional"] = True
-            return item
-
-        def display_line(entry: NodeModEntry, escape_text: Callable[[str], str]) -> str:
-            parts: list[str] = [escape_text(entry.friendly)]
-            if is_optional(entry):
-                parts.append("[Optional]")
-            if include_version:
-                parts.append(f"[{escape_text(entry.version or 'Unknown')}]")
-            if include_filename:
-                parts.append(f"({escape_text(entry.archive_name)})")
-            return " ".join(parts)
-
-        def markdown_text(value: str) -> str:
-            escaped = value.replace("\\", "\\\\").replace("\n", " ")
-            for character in "`*_[]<>":
-                escaped = escaped.replace(character, f"\\{character}")
-            return escaped
-
-        def discord_text(value: str) -> str:
-            escaped = value.replace("\\", "\\\\").replace("\n", " ")
-            for character in "*_~|":
-                escaped = escaped.replace(character, f"\\{character}")
-            return escaped
-
-        def discord_code(value: str) -> str:
-            delimiter = "`"
-            while delimiter in value:
-                delimiter += "`"
-            return f"{delimiter}{value}{delimiter}"
-
-        version_label = pack_version or "Unpublished"
-        plaintext_heading = f"{instance_name} [{version_label}]" if include_pack_version else instance_name
-
-        match output_format:
-            case ModWebModlistFormat.PLAINTEXT:
-                body = "\n".join(display_line(entry, lambda value: value) for entry in filtered_mods)
-                return f"{plaintext_heading}\n\n{body}" if body else plaintext_heading
-            case ModWebModlistFormat.JSON:
-                payload = [structured_item(entry) for entry in filtered_mods]
-                return json.dumps(payload, ensure_ascii=False, indent=4)
-            case ModWebModlistFormat.JSONL:
-                return "\n".join(json.dumps(structured_item(entry), ensure_ascii=False) for entry in filtered_mods)
-            case ModWebModlistFormat.CSV:
-                columns = ["name"]
-                if include_version:
-                    columns.append("version")
-                if include_filename:
-                    columns.append("filename")
-                if any(is_optional(entry) for entry in filtered_mods):
-                    columns.append("optional")
-                output = StringIO(newline="")
-                writer = csv.writer(output, lineterminator="\n")
-                writer.writerow(columns)
-                for entry in filtered_mods:
-                    item = structured_item(entry)
-                    row: list[object] = []
-                    for column in columns:
-                        value = item.get(column)
-                        row.append(value if value is not None else "")
-                    writer.writerow(row)
-                return output.getvalue().rstrip("\n")
-            case ModWebModlistFormat.MARKDOWN_GFM:
-
-                def markdown_cell(value: str) -> str:
-                    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
-
-                columns = ["Name"]
-                if include_version:
-                    columns.append("Version")
-                if include_filename:
-                    columns.append("Filename")
-                header = f"| {' | '.join(columns)} |"
-                separator = f"| {' | '.join('---' for _column in columns)} |"
-                rows: list[str] = [header, separator]
-                for entry in filtered_mods:
-                    display_name = markdown_cell(entry.friendly)
-                    if is_optional(entry):
-                        display_name = f"{display_name} [Optional]"
-                    cells = [display_name]
-                    if include_version:
-                        cells.append(markdown_cell(entry.version or "Unknown"))
-                    if include_filename:
-                        cells.append(markdown_cell(entry.archive_name))
-                    rows.append(f"| {' | '.join(cells)} |")
-                heading = (
-                    f"# {markdown_text(instance_name)} [{markdown_text(version_label)}]"
-                    if include_pack_version
-                    else f"# {markdown_text(instance_name)}"
-                )
-                body = "\n".join(rows)
-                return f"{heading}\n\n{body}"
-            case ModWebModlistFormat.MARKDOWN_COMMONMARK:
-                body = "\n".join(f"- {display_line(entry, markdown_text)}" for entry in filtered_mods)
-                heading = (
-                    f"# {markdown_text(instance_name)} [{markdown_text(version_label)}]"
-                    if include_pack_version
-                    else f"# {markdown_text(instance_name)}"
-                )
-                return f"{heading}\n\n{body}" if body else heading
-            case ModWebModlistFormat.DISCORD:
-                lines: list[str] = []
-                for entry in filtered_mods:
-                    parts = [f"**{discord_text(entry.friendly)}**"]
-                    if is_optional(entry):
-                        parts.append("[Optional]")
-                    if include_version:
-                        parts.append(f"[{discord_code(entry.version or 'Unknown')}]")
-                    if include_filename:
-                        parts.append(f"({discord_code(entry.archive_name)})")
-                    lines.append(f"- {' '.join(parts)}")
-                heading = (
-                    f"**{discord_text(instance_name)} [{discord_text(version_label)}]**"
-                    if include_pack_version
-                    else f"**{discord_text(instance_name)}**"
-                )
-                body = "\n".join(lines)
-                return f"{heading}\n\n{body}" if body else heading
-            case _:
-                assert_never(output_format)
 
     @staticmethod
     def _show_client_pack_kubejs_toggle(

@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import quote, urlencode
+from weakref import WeakSet
 
 import requests
 from fastapi import FastAPI, UploadFile
@@ -381,7 +382,7 @@ class NodeApiService:
             invalidate_mod_inventory=self._invalidate_mod_inventory,
         )
         self._mod_workspace = NodeModWorkspace(self._mod_service, self._client_packs)
-        self._routes_registered = False
+        self._registered_apps: WeakSet[FastAPI] = WeakSet()
         self._shutting_down = False
 
     @property
@@ -473,7 +474,10 @@ class NodeApiService:
                 log.exception("Unable to flush node history on shutdown")
 
     def start_background_tasks(self) -> None:
-        self._shutting_down = False
+        if self._shutting_down:
+            self._downloads.reopen()
+            self.saves.reopen()
+            self._shutting_down = False
         task = self._system_history_task
         if task is None or task.done():
             self._system_history_task = asyncio.get_running_loop().create_task(
@@ -504,18 +508,18 @@ class NodeApiService:
         except asyncio.CancelledError:
             raise
 
-    def register_routes(self, nicegui_app: FastAPI) -> None:
-        if self._routes_registered:
+    def register_routes(self, app: FastAPI) -> None:
+        if app in self._registered_apps:
             return
 
-        nicegui_app.add_middleware(
+        app.add_middleware(
             NodeApiRequestBodyLimitMiddleware,
             max_bytes=config.NODE_API_UPLOAD_MAX_BYTES,
             mod_max_bytes=config.NODE_API_MOD_UPLOAD_MAX_BYTES,
             save_max_bytes=config.NODE_API_SAVE_UPLOAD_MAX_BYTES,
             api_prefix=_NODE_API_PREFIX,
         )
-        nicegui_app.add_middleware(
+        app.add_middleware(
             CORSMiddleware,
             allow_origins=("*",),
             allow_methods=("GET", "POST"),
@@ -528,7 +532,7 @@ class NodeApiService:
         )
 
         register_core_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             list_apps=self.list_apps,
             resolve_app=self._resolve_app,
@@ -542,14 +546,14 @@ class NodeApiService:
         )
 
         register_bandwidth_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             service=self.bandwidth,
             api_prefix=_NODE_API_PREFIX,
         )
 
         register_system_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             monitoring=self.system_monitoring,
             management=self.node_management,
@@ -560,7 +564,7 @@ class NodeApiService:
         )
 
         register_node_management_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             management=self.node_management,
             api_prefix=_NODE_API_PREFIX,
@@ -569,7 +573,7 @@ class NodeApiService:
         )
 
         register_chat_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             chat=self.chat,
@@ -579,7 +583,7 @@ class NodeApiService:
         )
 
         register_app_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             mod_service=self._mod_service,
@@ -593,7 +597,7 @@ class NodeApiService:
         )
 
         register_app_installer_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             installer=self.app_installer,
             api_prefix=_NODE_API_PREFIX,
@@ -602,7 +606,7 @@ class NodeApiService:
         )
 
         register_map_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             map_annotation_creator_name=self._map_annotation_creator_name,
@@ -612,7 +616,7 @@ class NodeApiService:
 
         downloads = self._downloads
         register_mod_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             workspace=self._mod_workspace,
@@ -622,32 +626,32 @@ class NodeApiService:
         )
 
         register_generation_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
+            app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
             manager=self._require_manager, invalidate=lambda name: self._invalidate_state_caches(app_name=name),
         )
         register_recipe_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
+            app, auth=self.request_auth, resolve_app=self._resolve_app, api_prefix=_NODE_API_PREFIX,
             manager=self._require_manager, acl=self._require_acl, client_pack_lock=self._client_packs._client_pack_lock,
             invalidate=self._invalidate_client_pack_content,
         )
         register_name_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, names=self.names,
+            app, auth=self.request_auth, resolve_app=self._resolve_app, names=self.names,
             downloads=downloads, api_prefix=_NODE_API_PREFIX,
         )
         register_config_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, configs=self.configs,
+            app, auth=self.request_auth, resolve_app=self._resolve_app, configs=self.configs,
             downloads=downloads, api_prefix=_NODE_API_PREFIX,
         )
         register_save_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, saves=self.saves,
+            app, auth=self.request_auth, resolve_app=self._resolve_app, saves=self.saves,
             storage=self.storage, downloads=downloads, api_prefix=_NODE_API_PREFIX,
         )
         register_blueprint_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, blueprints=self.blueprints,
+            app, auth=self.request_auth, resolve_app=self._resolve_app, blueprints=self.blueprints,
             api_prefix=_NODE_API_PREFIX,
         )
         register_storage_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             storage=self.storage,
@@ -658,7 +662,7 @@ class NodeApiService:
         )
 
         register_settings_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             operations=self._app_operations,
@@ -667,17 +671,17 @@ class NodeApiService:
         )
 
         register_sandbox_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app,
+            app, auth=self.request_auth, resolve_app=self._resolve_app,
             operations=self._app_operations, api_prefix=_NODE_API_PREFIX,
         )
 
         register_profile_routes(
-            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app,
+            app, auth=self.request_auth, resolve_app=self._resolve_app,
             operations=self._app_operations, api_prefix=_NODE_API_PREFIX,
         )
 
         register_console_routes(
-            nicegui_app,
+            app,
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             operations=self._app_operations,
@@ -687,7 +691,7 @@ class NodeApiService:
             traffic_log=traffic_log,
         )
 
-        @nicegui_app.get(f"{_NODE_API_PREFIX}/{{missing_path:path}}")
+        @app.get(f"{_NODE_API_PREFIX}/{{missing_path:path}}")
         async def _missing_node_api_route(missing_path: str) -> dict[str, object]:
             if self._should_log_missing_route_warning(missing_path):
                 log.warning(
@@ -700,7 +704,7 @@ class NodeApiService:
                 f"Unknown node API route: /{_NODE_API_PREFIX.strip('/')}/{missing_path}",
             )
 
-        self._routes_registered = True
+        self._registered_apps.add(app)
 
     async def list_apps(self) -> tuple[NodeAppEntry, ...]:
         return await self._app_state_cache.list_entries(

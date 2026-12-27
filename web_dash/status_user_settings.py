@@ -12,7 +12,7 @@ from _security import Power_Level
 from country import Country
 from mod_web_auth import ModWebUser
 from timezones import TimezoneSelectionOption, timezone_selection_options
-from user_appearance import APPEARANCE_COLOR_SPECS, default_appearance_colors
+from user_appearance import APPEARANCE_COLOR_SPECS
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
     ModWebUserPlateAction,
@@ -59,7 +59,6 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
     def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration:
         user = self.authorize_utility(request)
         profile = self._current_profile(user)
-        defaults = default_appearance_colors()
         return UserSettingsConfiguration(
             identity=self.browser_identity_for(user, settings=profile.values),
             profile=profile,
@@ -68,7 +67,7 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
                 UserSettingsColorOption(
                     key=spec.key,
                     label=spec.label,
-                    default=defaults[spec.key],
+                    default=spec.default,
                 )
                 for spec in APPEARANCE_COLOR_SPECS
             ),

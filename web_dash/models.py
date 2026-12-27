@@ -5,34 +5,32 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qsl, unquote
 
+import authority_service
 from _json_data import decode_json
+from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection
+from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
+from apps.gmod import GMOD_MANAGE_EMBED_COLOR
 from web_api.browser import SIGN_IN_PATH, safe_next_path
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 
-import authority_service
-
-from apps._blueprint_models import BLUEPRINTS_ROUTE, BlueprintSelection
-from apps._mod_catalog import ModAction, ModSourceKind
-from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
-from apps.gmod import GMOD_MANAGE_EMBED_COLOR
-
 from .constants import (
-    _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
     _PORTAL_HEALTH_PATH,
     _PORTAL_NODE_LATENCIES_PATH,
+    _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    _SAME_ORIGIN_NODE_PROXY_BASE,
-    _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
     log,
-    traffic_log,
 )
 from .home import ModWebHomeMixin
 from .json_helpers import _json_object
-from .links import mod_web_node_path, mod_web_node_system_path
-from .nicegui_protocols import AsyncRefresh, ModWebUi, RefreshableValue
-from .node_access import HttpNodeAppAccess, LocalNodeAppAccess, NodeAppAccess, node_app_entries
+from .links import mod_web_node_path, mod_web_node_system_path, node_proxy_apps_path
+from .node_access import (
+    HttpNodeAppAccess,
+    LocalNodeAppAccess,
+    NodeAppAccess,
+    node_app_entries,
+)
 from .page_data import AppPageData
 from .runtime_imports import (
     App,
@@ -44,8 +42,7 @@ from .runtime_imports import (
     BotMetadataModWeb,
     BotMetadataSnapshot,
     Callable,
-    Card,
-    Label,
+    ConfigCatalogue,
     Mapping,
     ModPlacement,
     ModWebUser,
@@ -55,7 +52,6 @@ from .runtime_imports import (
     NodeAppTransitionState,
     NodeBlueprintList,
     NodeBlueprintMutationResult,
-    ConfigCatalogue,
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
@@ -77,7 +73,6 @@ from .runtime_imports import (
     RedirectResponse,
     Request,
     Response,
-    Timer,
     Utilities,
     aiohttp,
     app_scope_from_name,
@@ -94,21 +89,20 @@ from .runtime_imports import (
     urlsplit,
     urlunsplit,
 )
-
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebBasePageModel,
     ModWebDirectUploadTarget,
     ModWebNodeLink,
-    ModWebOverviewPageModel,
     ModWebPageLoadWarning,
-    ModWebPageModel,
     ModWebTitleStat,
 )
 from .utils import _http_exception, _is_executor_shutdown_error
 
 if TYPE_CHECKING:
     from nicegui.elements.upload_files import FileUpload
+
+    from .nicegui_protocols import AsyncRefresh, RefreshableValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +132,9 @@ class _KnownBotSnapshotCache:
 
 class ModWebModelsMixin(ModWebServiceSupport):
     _known_bot_snapshot_cache: _KnownBotSnapshotCache | None = None
-
+    _CHAT_ALIASES = ("/chat/", "/mod-web/chat/")
+    _APP_ALIASES = ("/apps/", "/app/", "/mods/", "/mod-web/apps/", "/mod-web/mods/")
+    _LOCAL_ALIASES = _CHAT_ALIASES + _APP_ALIASES
 
     _PORTAL_OWNED_PATH_PREFIXES: tuple[str, ...] = (
         LEGACY_UTILITIES_PATH,
@@ -219,7 +215,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     label=label,
                     url=mod_web_node_system_path(node_name),
                     api_base_url=node_api_base_url,
-                    api_url=f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps",
+                    api_url=node_proxy_apps_path(node_name),
                     is_current=False,
                     latency_probe_url=f"{node_api_base_url.rstrip('/')}/ping",
                     presence_stream_url=f"{node_api_base_url.rstrip('/')}/presence/stream",
@@ -260,15 +256,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
     @classmethod
     def _default_mod_web_node_name(cls) -> str:
         return cls._portal_default_node_name() or config.MOD_WEB_SERVER.node_name
-
-    @staticmethod
-    def _absolute_node_api_base_url(api_base_url: str) -> str:
-        parsed = urlsplit(api_base_url)
-        if parsed.scheme and parsed.netloc:
-            return api_base_url.rstrip("/")
-        if api_base_url.startswith("/"):
-            return f"{config.MOD_WEB_SERVER.public_base_url.rstrip('/')}{api_base_url.rstrip('/')}"
-        raise RuntimeError(f"Node API base URL must be absolute or root-relative, got {api_base_url!r}.")
 
     @classmethod
     def _resolved_app_color_hex(
@@ -316,7 +303,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             label=self._current_node_label(),
             url=mod_web_node_system_path(node_name),
             api_base_url=api_base_url,
-            api_url=f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps",
+            api_url=node_proxy_apps_path(node_name),
             is_current=True,
             latency_probe_url=self._node_api.ping_url(base_url=api_base_url),
             presence_stream_url=(
@@ -469,146 +456,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             load_warnings=tuple(load_warnings),
         )
 
-    def _page_model_from_local_page_data(self, page_data: AppPageData) -> ModWebPageModel:
-        if page_data.mods is None:
-            raise ValueError(f"Local app page data for {page_data.app_entry.name!r} does not include mods.")
-        current_node: ModWebNodeLink = self._current_node_link()
-        mods: NodeModList = page_data.mods
-        traffic_log.info(
-            "Mod web page model built: app=%s mods=%s configs=%s saves=%s blueprints=%s settings=%s",
-            page_data.app_entry.name,
-            mods.summary.total_count,
-            len(page_data.configs.configs),
-            len(page_data.saves.saves) if page_data.saves is not None else 0,
-            len(page_data.blueprints.blueprints) if page_data.blueprints is not None else 0,
-            len(page_data.settings.settings) if page_data.settings is not None else 0,
-        )
-        return self._mods_page_model(
-            node=current_node,
-            page_data=page_data,
-            chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
-        )
-
-    def _overview_model_from_local_page_data(self, page_data: AppPageData) -> ModWebOverviewPageModel:
-        current_node: ModWebNodeLink = self._current_node_link()
-        traffic_log.info(
-            "Mod web overview model built: app=%s configs=%s saves=%s blueprints=%s settings=%s",
-            page_data.app_entry.name,
-            len(page_data.configs.configs),
-            len(page_data.saves.saves) if page_data.saves is not None else 0,
-            len(page_data.blueprints.blueprints) if page_data.blueprints is not None else 0,
-            len(page_data.settings.settings) if page_data.settings is not None else 0,
-        )
-        return self._overview_page_model(
-            node=current_node,
-            page_data=page_data,
-            chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
-        )
-
-    async def _build_page_model(self, app: App, *, user: ModWebUser) -> ModWebPageModel:
-        page_data = await self._build_local_app_page_data(app, user=user)
-        return self._page_model_from_local_page_data(page_data)
-
-    async def _build_overview_page_model(self, app: App, *, user: ModWebUser) -> ModWebOverviewPageModel:
-        page_data = await self._build_local_app_page_data(app, user=user)
-        return self._overview_model_from_local_page_data(page_data)
-
-    def _mods_page_model(
-        self,
-        *,
-        node: ModWebNodeLink,
-        page_data: AppPageData,
-        chat_url: str | None,
-    ) -> ModWebPageModel:
-        if page_data.mods is None:
-            raise ValueError("Mod page data must include mods.")
-        entry = page_data.app_entry
-        app_api_url: str = self._node_app_api_url(node, page_data.mods.app_name)
-        return cast(
-            ModWebPageModel,
-            self._page_model_with_tabs(
-                ModWebPageModel(
-                    node_name=node.node_name,
-                    app_name=page_data.mods.app_name,
-                    app_friendly=page_data.mods.app_friendly,
-                    app_color_hex=entry.color_hex,
-                    app_scope=entry.scope,
-                    install_profile=entry.install_profile,
-                    supports_configs=entry.supports_configs,
-                    config_read_level=entry.config_read_level,
-                    config_write_level=entry.config_write_level,
-                    mods=page_data.mods,
-                    configs=page_data.configs,
-                    saves=page_data.saves,
-                    app_stats=page_data.app_stats,
-                    app_start_blocked=page_data.app_start_blocked,
-                    settings=page_data.settings,
-                    app_title_font_preset=entry.title_font_preset,
-                    console_actions=page_data.console_actions,
-                    blueprints=page_data.blueprints,
-                    map_url=entry.map_url,
-                    supports_chat=entry.supports_chat,
-                    chat_url=chat_url,
-                    resource_points=entry.resource_points,
-                    join_address=entry.join_address,
-                    join_direct_ip_address=entry.join_direct_ip_address,
-                    activity_providers=entry.activity_providers,
-                    load_warnings=page_data.load_warnings,
-                    name_groups=page_data.name_groups,
-                    factorio_mod_settings=page_data.factorio_mod_settings,
-                    download_all_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'false'})}",
-                    download_enabled_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'true'})}",
-                    mod_download_urls={
-                        mod.id: f"{app_api_url}/mods/{quote(mod.name, safe='')}/download"
-                        for mod in page_data.mods.mods
-                        if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
-                    },
-                ).with_client_pack_state(entry),
-            ),
-        )
-
-    def _overview_page_model(
-        self,
-        *,
-        node: ModWebNodeLink,
-        page_data: AppPageData,
-        chat_url: str | None,
-    ) -> ModWebOverviewPageModel:
-        entry = page_data.app_entry
-        return cast(
-            ModWebOverviewPageModel,
-            self._page_model_with_tabs(
-                ModWebOverviewPageModel(
-                    node_name=node.node_name,
-                    app_name=entry.name,
-                    app_friendly=entry.friendly,
-                    app_color_hex=entry.color_hex,
-                    app_scope=entry.scope,
-                    install_profile=entry.install_profile,
-                    supports_configs=entry.supports_configs,
-                    config_read_level=entry.config_read_level,
-                    config_write_level=entry.config_write_level,
-                    configs=page_data.configs,
-                    saves=page_data.saves,
-                    app_stats=page_data.app_stats,
-                    app_start_blocked=page_data.app_start_blocked,
-                    settings=page_data.settings,
-                    app_title_font_preset=entry.title_font_preset,
-                    console_actions=page_data.console_actions,
-                    blueprints=page_data.blueprints,
-                    map_url=entry.map_url,
-                    supports_chat=entry.supports_chat,
-                    chat_url=chat_url,
-                    resource_points=entry.resource_points,
-                    join_address=entry.join_address,
-                    join_direct_ip_address=entry.join_direct_ip_address,
-                    activity_providers=entry.activity_providers,
-                    load_warnings=page_data.load_warnings,
-                    factorio_mod_settings=page_data.factorio_mod_settings,
-                ),
-            ),
-        )
-
     def _node_links(self) -> tuple[ModWebNodeLink, ...]:
         links: dict[str, ModWebNodeLink] = {}
         current = self._current_node_link()
@@ -641,7 +488,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 label=snapshot.profile.label or node_name,
                 url=mod_web_node_system_path(node_name),
                 api_base_url=mod_web.node_api_base_url.rstrip("/"),
-                api_url=f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps",
+                api_url=node_proxy_apps_path(node_name),
                 is_current=False,
                 latency_probe_url=self._node_api.ping_url(base_url=mod_web.node_api_base_url),
                 presence_stream_url=self._node_api.presence_stream_url(base_url=mod_web.node_api_base_url),
@@ -712,7 +559,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 label=snapshot.profile.label or "Portal",
                 url=mod_web_node_system_path(mod_web.node_name),
                 api_base_url=mod_web.node_api_base_url.rstrip("/"),
-                api_url=f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(mod_web.node_name, safe='')}/apps",
+                api_url=node_proxy_apps_path(mod_web.node_name),
                 is_current=False,
                 latency_probe_url=self._node_api.ping_url(base_url=mod_web.node_api_base_url),
                 presence_stream_url=self._node_api.presence_stream_url(base_url=mod_web.node_api_base_url),
@@ -1186,21 +1033,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             raise
         return temp_path
 
-    def _require_http_user(self, *, request: Request, required_level: Power_Level) -> ModWebUser:
-        if not self._auth.enabled:
-            raise _http_exception(503, "Discord OAuth is not configured for the mod web UI.")
-        user: ModWebUser | None = self._auth.current_user(request)
-        if user is None:
-            raise _http_exception(401, "Discord login is required.")
-        if self._acl is None:
-            raise _http_exception(503, "Mod web permissions are not available.")
-        if not self._acl.can(user.discord_id, required_level):
-            raise _http_exception(
-                403,
-                f"Insufficient level: {self._acl.level_of(user.discord_id).name.title()} < {required_level.name.title()}",
-            )
-        return user
-
     @staticmethod
     def _download_query(
         *,
@@ -1242,6 +1074,8 @@ class ModWebModelsMixin(ModWebServiceSupport):
             return None
 
         is_portal = config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
+        if is_portal and not request.url.path.startswith(self._LOCAL_ALIASES):
+            return None
         target_node_name = self._portal_default_node_name() if is_portal else config.MOD_WEB_SERVER.node_name
         if target_node_name is None:
             return None
@@ -1296,11 +1130,11 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 return None
             return "/"
 
-        chat_app_name: str | None = self._chat_app_name_from_remote_ui_path(path)
+        chat_app_name: str | None = self._app_name_from_alias(path, self._CHAT_ALIASES)
         if chat_app_name is not None:
             return f"{node_path}/chat/{quote(chat_app_name, safe='')}"
 
-        app_name: str | None = self._app_name_from_remote_ui_path(path)
+        app_name: str | None = self._app_name_from_alias(path, self._APP_ALIASES)
         if app_name is not None:
             return f"{node_path}/mods/{quote(app_name, safe='')}"
 
@@ -1316,32 +1150,10 @@ class ModWebModelsMixin(ModWebServiceSupport):
         return None
 
     @staticmethod
-    def _app_name_from_remote_ui_path(path: str) -> str | None:
-        prefixes: tuple[
-            Literal["/apps/"], Literal["/app/"], Literal["/mods/"], Literal["/mod-web/apps/"], Literal["/mod-web/mods/"]
-        ] = (
-            "/apps/",
-            "/app/",
-            "/mods/",
-            "/mod-web/apps/",
-            "/mod-web/mods/",
-        )
+    def _app_name_from_alias(path: str, prefixes: tuple[str, ...]) -> str | None:
         for prefix in prefixes:
             if path.startswith(prefix):
-                app_name = path[len(prefix) :].strip("/")
-                return app_name or None
-        return None
-
-    @staticmethod
-    def _chat_app_name_from_remote_ui_path(path: str) -> str | None:
-        prefixes: tuple[Literal["/chat/"], Literal["/mod-web/chat/"]] = (
-            "/chat/",
-            "/mod-web/chat/",
-        )
-        for prefix in prefixes:
-            if path.startswith(prefix):
-                app_name = path[len(prefix) :].strip("/")
-                return app_name or None
+                return path[len(prefix):].strip("/") or None
         return None
 
     def _portal_base_url(self) -> str | None:
@@ -1575,151 +1387,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             ModWebTitleStat(label="Version", value=version_value, tone="black"),
             ModWebTitleStat(label="Storage", value=storage_value, tone=storage_tone),
         )
-
-    def _render_live_title_stats_renderer(
-        self,
-        *,
-        ui: ModWebUi,
-        initial_stats: tuple[ModWebTitleStat, ...],
-    ) -> Callable[[tuple[ModWebTitleStat, ...]], None]:
-        rendered_cards: list[Card] = []
-        rendered_value_labels: list[Label | None] = []
-        rendered_line_value_labels: list[tuple[Label, ...]] = []
-        current_stats = initial_stats
-
-        @ui.refreshable
-        def _render_stats(stats: tuple[ModWebTitleStat, ...]) -> None:
-            rendered_cards.clear()
-            rendered_value_labels.clear()
-            rendered_line_value_labels.clear()
-            with ui.row().classes("mod-stat-grid w-full gap-2 flex-wrap"):
-                for stat in stats:
-                    card = ui.card().classes(f"mod-stat-card {stat.tone} min-w-36 grow")
-                    rendered_cards.append(card)
-                    with card:
-                        with ui.column().classes("gap-1 p-2"):
-                            if stat.show_label:
-                                ui.label(stat.label).classes("mod-stat-label")
-                            if stat.lines:
-                                line_value_labels: list[Label] = []
-                                with ui.column().classes("gap-1"):
-                                    for line in stat.lines:
-                                        if line.is_section:
-                                            if line.label is None:
-                                                raise RuntimeError("Stat section line unexpectedly has no label.")
-                                            with ui.column().classes("mod-stat-section w-full gap-1"):
-                                                ui.label(line.label).classes("mod-stat-section-label")
-                                                value_label = ui.label(line.value).classes(
-                                                    f"mod-stat-section-value break-all"
-                                                    f"{' mod-stat-tone-' + line.tone if line.tone is not None else ''}"
-                                                )
-                                        elif line.label is None:
-                                            value_label = ui.label(line.value).classes(
-                                                f"mod-stat-line-value break-all"
-                                                f"{' mod-stat-tone-' + line.tone if line.tone is not None else ''}"
-                                            )
-                                        else:
-                                            with ui.row().classes(
-                                                "mod-stat-line w-full items-start justify-between gap-3"
-                                            ):
-                                                ui.label(line.label).classes("mod-stat-line-label")
-                                                value_label = ui.label(line.value).classes(
-                                                    f"mod-stat-line-value break-all text-right"
-                                                    f"{' mod-stat-tone-' + line.tone if line.tone is not None else ''}"
-                                                )
-                                        line_value_labels.append(value_label)
-                                rendered_value_labels.append(None)
-                                rendered_line_value_labels.append(tuple(line_value_labels))
-                            else:
-                                rendered_value_labels.append(
-                                    ui.label(stat.value).classes("mod-stat-value break-all")
-                                )
-                                rendered_line_value_labels.append(())
-
-        def _structure(
-            stats: tuple[ModWebTitleStat, ...],
-        ) -> tuple[tuple[str, bool, tuple[tuple[str | None, bool], ...]], ...]:
-            return tuple(
-                (
-                    stat.label,
-                    stat.show_label,
-                    tuple((line.label, line.is_section) for line in stat.lines),
-                )
-                for stat in stats
-            )
-
-        def _apply_stats(stats: tuple[ModWebTitleStat, ...]) -> None:
-            nonlocal current_stats
-            if stats == current_stats:
-                return
-            if _structure(stats) != _structure(current_stats):
-                current_stats = stats
-                _render_stats.refresh(stats)
-                return
-            for index, (previous_stat, next_stat) in enumerate(zip(current_stats, stats, strict=True)):
-                if previous_stat.tone != next_stat.tone:
-                    rendered_cards[index].classes(replace=f"mod-stat-card {next_stat.tone} min-w-36 grow")
-                value_label = rendered_value_labels[index]
-                if value_label is not None and previous_stat.value != next_stat.value:
-                    value_label.set_text(next_stat.value)
-                    self._pulse_live_value(value_label)
-                for line_index, (previous_line, next_line) in enumerate(
-                    zip(previous_stat.lines, next_stat.lines, strict=True)
-                ):
-                    if previous_line.tone != next_line.tone:
-                        base_classes = (
-                            "mod-stat-section-value break-all"
-                            if next_line.is_section
-                            else "mod-stat-line-value break-all"
-                            if next_line.label is None
-                            else "mod-stat-line-value break-all text-right"
-                        )
-                        tone_class = "" if next_line.tone is None else f" mod-stat-tone-{next_line.tone}"
-                        rendered_line_value_labels[index][line_index].classes(
-                            replace=f"{base_classes}{tone_class}"
-                        )
-                    if previous_line.value != next_line.value:
-                        line_value_label = rendered_line_value_labels[index][line_index]
-                        line_value_label.set_text(next_line.value)
-                        self._pulse_live_value(line_value_label)
-            current_stats = stats
-
-        _render_stats(initial_stats)
-        return _apply_stats
-
-    def _render_live_title_stats(
-        self,
-        *,
-        ui: ModWebUi,
-        initial_stats: tuple[ModWebTitleStat, ...],
-        refresh_stats: Callable[[], tuple[ModWebTitleStat, ...]] | None = None,
-        refresh_async_stats: Callable[[], Awaitable[tuple[ModWebTitleStat, ...]]] | None = None,
-    ) -> Callable[[tuple[ModWebTitleStat, ...]], None]:
-        if refresh_stats is not None and refresh_async_stats is not None:
-            raise ValueError("Only one title stats refresh callback may be provided.")
-
-        apply_stats: Callable[[tuple[ModWebTitleStat, ...]], None] = self._render_live_title_stats_renderer(
-            ui=ui, initial_stats=initial_stats
-        )
-
-        if refresh_stats is not None:
-            refresh_timer: Timer = ui.timer(
-                _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
-                lambda: apply_stats(refresh_stats()),
-            )
-            self._register_timer_cleanup(ui=ui, timer=refresh_timer)
-        if refresh_async_stats is not None:
-            refresh_async: AsyncRefresh = self._build_async_refreshable_updater(
-                refresh_async_value=refresh_async_stats,
-                apply_value=apply_stats,
-                error_context="Mod web title stats",
-            )
-            refresh_async_timer: Timer = ui.timer(
-                _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
-                lambda: asyncio.create_task(refresh_async()),
-            )
-            self._register_timer_cleanup(ui=ui, timer=refresh_async_timer)
-        return apply_stats
 
     def _build_async_refreshable_updater(
         self,
