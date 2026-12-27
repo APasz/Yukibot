@@ -14,7 +14,9 @@ Choose **App header** under **Settings → Appearance**. The preference applies 
 | Library        | Full illustration  | The banner scrolls away. Tabs stay pinned.                                                         |
 | Compact        | Short illustration | Identity, live activity and tabs stay pinned.                                                      |
 
-All modes scroll the information strip and controls away. Auto crops a fixed-height banner so scrolling cannot change the height of the document. The icon follows the installation profile, and the instance retains its own title font and colour.
+All modes scroll the information strip and controls away. The expanded desktop banner targets a 6.25:1 display ratio. Its height is the workspace width divided by 6.25, rounded to the nearest pixel and clamped to 176–260 px. The default 1280 px workspace gives 205 px of artwork. Compact desktop stays at 70 px. At viewport widths up to 700 px the expanded and compact heights remain 158 and 74 px. The 6 px app colour strip sits above these heights.
+
+Auto clips the illustration as it scrolls so the document height stays constant. The icon follows the installation profile, and the instance retains its own title font and colour.
 
 The [app colour strip](src/lib/AppStateStrip.svelte) above the banner pulses while running, just like Home. Chevrons move out from the centre while starting and back in while stopping. The strip is solid when stopped, dashed when disabled and crosshatched after a crash or unexpected exit. A lost connection dims the strip and stops all motion. Reduced motion keeps the chevrons static and disables the pulse.
 
@@ -600,17 +602,19 @@ The [workspace contract](../web_api/workspace_shell.py) keeps the four named fie
 
 The [YKArt v1 guide](../resources/artwork/apps/README.md) covers the package, SVG channels, image importer and per-instance API. The frontend build exports static WebP fallbacks and focal positions from the bundled packages. [artwork.ts](src/lib/workspace/artwork.ts) tries `scope/install_profile`, then `scope`, then a subtle instance-colour gradient.
 
-The current shell still uses bundled artwork. Admins can manage individual overrides through the API. A future UI can use the rendered image endpoint and revalidate on changes to the bound signals. Unknown readings stay `null`, distinct from zero players.
+The current shell still uses bundled artwork. Admins and higher can manage shared instance overrides through the API. Uploads must match the slot dimensions after EXIF orientation. Standalone images use centred focus. Packaged banners keep the author's focus for cover alignment. The standalone editor will own cropping, resizing and focal-point selection. Canvas and layer credits are plain metadata. Never request their URLs.
+
+The rendered image endpoint currently supports conditional requests. The [planned client renderer](../resources/artwork/apps/README.md#planned-client-side-rendering) would cache immutable layers and update channel values independently of the assets. Yukibot would still resolve bindings. Unknown readings stay distinct from zero players.
 
 ### Future artwork ideas
 
 - **7 Days concept.** Darken the sky at dusk, light windows as players join and turn the moon red when the game reports a blood moon. Keep a static option and text warnings.
 - **Colour and blending.** Extend opacity channels with colour controls and blend modes for fog, dusk and lights. Keep text and controls outside the blend group.
-- **Standalone authoring tool.** Explore mapping SVG colours or regions to channels, grouping shades, arranging raster layers and previewing states and crops. Export assets and channel definitions. Keep game-specific rules in Yukibot.
+- **Standalone authoring tool.** Explore mapping SVG colours or regions to channels, grouping shades, arranging raster layers and previewing states and crops. Export a portable canvas with its credits and named channels.
 
 ## Ideas to revisit
 
-- **Artwork sources.** Prefer instance overrides, then installation profile art, then game art. Fall back to a colour treatment. Let an administrator set the focal point for narrow crops, pick an optional palette from the image or promote an authorised chat screenshot to the banner.
+- **Artwork sources.** Prefer instance overrides, then installation profile art, then game art. Fall back to a colour treatment.
 - **Atlas.** Reserve map-driven artwork for adapters with meaningful world data and appropriate map access. An image and coordinates alone are insufficient. Explore cached world views independently of the optional desktop side navigation.
 - **Instance switcher.** Use the app icon to open accessible instances with their current status.
 - **Personal navigation.** Let users pin or reorder their own tabs. On small screens, keep an all-sections menu next to the scrolling tabs.

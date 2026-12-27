@@ -5,9 +5,9 @@ from collections.abc import Mapping
 from enum import StrEnum
 from io import BytesIO
 from pathlib import Path
-from typing import Annotated, Final, Literal, NamedTuple, Self
+from typing import Annotated, Final, Literal, NamedTuple, Self, cast
 
-from PIL import Image, ImageOps
+from PIL import ExifTags, Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import ykart
@@ -20,9 +20,9 @@ ARTWORK_IMAGE_POLICY: Final = "default-src 'none'; img-src data:; sandbox"
 _BANNER_RATIO = 5
 _MIN_BANNER_HEIGHT = 256
 _ICON_SIZE = 256
-_CENTRE = ykart.Focus()
 _MAX_BINDINGS = 128
 _WEBP_QUALITY = 92
+_MAX_GREY_16 = 0xFFFF
 type Revision = Annotated[str, Field(pattern=r"^(none|[0-9a-f]{64})$")]
 
 
@@ -30,21 +30,14 @@ class ArtworkSlot(StrEnum):
     BANNER = "banner"
     ICON = "icon"
 
-    def crop_size(self, width: int, height: int) -> tuple[int, int]:
-        if self is ArtworkSlot.ICON:
-            return _ICON_SIZE, _ICON_SIZE
-        height = min(width // _BANNER_RATIO, height)
-        self.validate_size(height * _BANNER_RATIO, height)
-        return height * _BANNER_RATIO, height
-
     def validate_size(self, width: int, height: int) -> None:
         if self is ArtworkSlot.ICON:
             if width != _ICON_SIZE or height != _ICON_SIZE:
-                raise ValueError(f"Icons must be {_ICON_SIZE} × {_ICON_SIZE}.")
+                raise ValueError(f"Icons must be exactly {_ICON_SIZE} × {_ICON_SIZE} px. Received {width} × {height} px.")
         elif width != height * _BANNER_RATIO or height < _MIN_BANNER_HEIGHT:
             raise ValueError(
-                f"Banners must be {_BANNER_RATIO}:1 and at least "
-                f"{_MIN_BANNER_HEIGHT * _BANNER_RATIO} × {_MIN_BANNER_HEIGHT}."
+                f"Banners must be exactly {_BANNER_RATIO}:1 and at least "
+                f"{_MIN_BANNER_HEIGHT * _BANNER_RATIO} × {_MIN_BANNER_HEIGHT} px. Received {width} × {height} px."
             )
 
 
@@ -103,64 +96,73 @@ def _check_slot(slot: ArtworkSlot, canvas: ykart.Canvas) -> ykart.Canvas:
     return canvas
 
 
-_RASTER_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+type RasterFormat = Literal["JPEG", "PNG", "WEBP"]
+_RASTER_FORMATS: Final[dict[str, RasterFormat]] = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
 
 
-def _raster(slot: ArtworkSlot, data: bytes, image_format: str, focus: ykart.Focus) -> tuple[bytes, tuple[int, int]]:
+def _webp_pixels(source: Image.Image) -> Image.Image:
+    """Preserve PNG transparency and map 16-bit greyscale to WebP's 8-bit range."""
+    if source.mode == "I;16":
+        # A direct RGB conversion clips every sample above 255 to white.
+        grey = source.point(lambda pixel: pixel * (255 / _MAX_GREY_16) + 0.5).convert("L")
+        key = cast(object, grey.info.pop("transparency", None))
+        if key is not None:
+            # Match the colour key before quantisation merges neighbouring samples.
+            if not isinstance(key, int) or not 0 <= key <= _MAX_GREY_16:
+                raise ValueError("Invalid greyscale transparency key.")
+            alpha = [255] * (_MAX_GREY_16 + 1)
+            alpha[key] = 0
+            grey.putalpha(source.convert("I").point(alpha, "L"))
+        return grey
+    if source.mode == "RGB" and "transparency" in source.info:
+        return source.convert("RGBA")
+    return source
+
+
+def _raster(slot: ArtworkSlot, data: bytes, image_format: RasterFormat) -> ykart.Canvas:
     if image_format == "WEBP":
         ykart.check_static_webp(data)
     try:
         with Image.open(BytesIO(data), formats=(image_format,)) as source:
             if getattr(source, "is_animated", False):
                 raise ValueError("Animated images are unsupported.")
-            if max(source.size) > ykart.MAX_SIDE or source.width * source.height > ykart.MAX_PIXELS:
-                raise ValueError("Image exceeds the artwork resolution limit.")
-            reusable = image_format == "WEBP" and "exif" not in source.info and "xmp" not in source.info
-            if not reusable:
+            ykart.check_resolution(*source.size)
+            # exif_transpose decodes the entire image even when no transform is needed.
+            if source.getexif().get(ExifTags.Base.Orientation, 1) != 1:
                 ImageOps.exif_transpose(source, in_place=True)
-            size = slot.crop_size(*source.size)
-            if reusable and source.size == size:
-                return data, size
-            # PNG can encode a transparent colour key even in RGB mode.
-            image = source
-            if source.mode not in {"RGB", "RGBA"} or "transparency" in source.info:
-                image = source.convert("RGBA")
-            if image.size != size:
-                image = ImageOps.fit(image, size, method=Image.Resampling.LANCZOS, centering=(focus.x, focus.y))
-            output = BytesIO()
-            image.save(output, "WEBP", lossless=slot is ArtworkSlot.ICON, quality=_WEBP_QUALITY)
-            return output.getvalue(), size
+            slot.validate_size(*source.size)
+            if image_format == "WEBP" and "exif" not in source.info and "xmp" not in source.info:
+                source.load()
+            else:
+                output = BytesIO()
+                _webp_pixels(source).save(output, "WEBP", lossless=slot is ArtworkSlot.ICON, quality=_WEBP_QUALITY)
+                data = output.getvalue()
+            return ykart.Canvas.from_validated_layer("webp", source.size, data)
     except (Image.DecompressionBombError, OSError, EOFError, SyntaxError) as error:
         raise ValueError("Invalid or damaged image.") from error
 
 
-def prepare_artwork(
-    slot: ArtworkSlot, filename: str, data: bytes, *, focus: ykart.Focus = _CENTRE,
-) -> ArtworkUpload:
-    """Keep authored packages intact and wrap individual images in a v1 package."""
+def prepare_artwork(slot: ArtworkSlot, filename: str, data: bytes) -> ArtworkUpload:
+    """Keep authored packages intact and wrap slot-sized images without reframing."""
     if len(data) > ykart.MAX_PACKAGE_BYTES:
         raise ValueError("Artwork exceeds the upload limit.")
     suffix = Path(filename).suffix.lower()
     if suffix == ".ykart":
         return ArtworkUpload(data, validate_artwork(slot, data))
     if suffix == ".svg":
-        canvas = _check_slot(slot, ykart.from_svg(data, focus))
-        return ArtworkUpload(ykart.pack(canvas.manifest, (data,)), canvas)
-    if suffix not in _RASTER_FORMATS:
+        canvas = _check_slot(slot, ykart.from_svg(data))
+        layer = data
+    elif image_format := _RASTER_FORMATS.get(suffix):
+        canvas = _raster(slot, data, image_format)
+        layer, = canvas.images
+    else:
         raise ValueError("Upload a .ykart, SVG, WebP, PNG or JPEG file.")
-    image, (width, height) = _raster(slot, data, _RASTER_FORMATS[suffix], focus)
-    manifest = ykart.Manifest(
-        version=1, width=width, height=height, focus=focus, layers=(ykart.Layer(source="layers/main.webp"),),
-    )
-    package = ykart.pack(manifest, (image,))
-    return ArtworkUpload(package, validate_artwork(slot, package))
+    return ArtworkUpload(ykart.pack(canvas.manifest, (layer,)), canvas)
 
 
-def import_artwork(
-    slot: ArtworkSlot, filename: str, data: bytes, *, focus: ykart.Focus = _CENTRE,
-) -> bytes:
+def import_artwork(slot: ArtworkSlot, filename: str, data: bytes) -> bytes:
     """Convert an image to a validated package for offline use."""
-    return prepare_artwork(slot, filename, data, focus=focus).package
+    return prepare_artwork(slot, filename, data).package
 
 
 def channel_values(bindings: Bindings, *, running: bool, player_count: int | None) -> dict[str, float]:

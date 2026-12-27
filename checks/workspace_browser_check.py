@@ -5382,6 +5382,31 @@ def test_workspace_header_mode_follows_settings_after_reconnect(
     expect(hero).to_have_css("--progress", "0")
 
 
+def test_desktop_header_follows_workspace_width_and_clamps_on_resize(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 1920, "height": 900})
+    page.goto(f"{workspace_preview}/?mode=auto")
+    hero = page.get_by_role("region", name="App status")
+    expect(hero).to_be_visible()
+    page.get_by_role("tabpanel").evaluate("el => el.style.minHeight = '1600px'")
+    # Exercise both clamps independently of the shell's default width limit.
+    for width, height in ((1000, 176), (1280, 205), (1750, 260)):
+        page.locator(".app-shell").evaluate(
+            "(el, width) => el.style.setProperty('--layout-max', width + 'px')", width
+        )
+        expect(hero).to_have_css("width", f"{width}px")
+        expect(hero).to_have_css("height", f"{height + 6}px")
+        page.evaluate("window.scrollTo(0, 600)")
+        expect(hero).to_have_css("--progress", "1")
+        assert hero.locator(".app-state-strip").evaluate("el => el.getBoundingClientRect().top") == pytest.approx(0, abs=1)
+        assert hero.evaluate("el => el.getBoundingClientRect().bottom") == pytest.approx(76, abs=1)
+        page.evaluate("window.scrollTo(0, 0)")
+        expect(hero).to_have_css("--progress", "0")
+
+
 @pytest.mark.parametrize("width", [320, 390, 1280])
 @pytest.mark.parametrize("mode", ["auto", "compact", "library"])
 def test_workspace_scroll_and_details(
@@ -5447,10 +5472,10 @@ def test_workspace_scroll_and_details(
         });
     }""")
     short_height = (74 if width <= 700 else 70) + edge
-    full_height = (158 if width <= 700 else 176) + edge
-    expect(hero).to_have_css(
-        "height", f"{short_height if mode == 'compact' else full_height}px"
-    )
+    bounds = hero.bounding_box()
+    assert bounds
+    full_height = (158 if width <= 700 else round(bounds["width"] / 6.25)) + edge
+    assert bounds["height"] == (short_height if mode == "compact" else full_height)
     page.get_by_role("tabpanel").evaluate("el => el.style.minHeight = '1600px'")
     page.evaluate("window.scrollTo(0,580)")
     expect(facts.locator(":popover-open")).to_have_count(0)

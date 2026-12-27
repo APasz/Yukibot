@@ -38,7 +38,9 @@ A. [x] Make the latency icon reflect health
 B. [x] Ensure UI things line up and are aligned in the integrated/connected style
 C. [ ] Add way to set custom icon/artwork per app
    [x] YKArt v1, bundled banners, per-instance APIs and basic live channels
-   [ ] Show overrides in Home and workspace, add Admin controls and review header sizes
+   [x] Size the expanded desktop header responsively and retain mobile and compact heights
+   [ ] Show overrides in Home and workspace and add Admin+ controls
+   [ ] Cache immutable artwork layers in the client and update channel values independently
 D. [x] Make app colour strip animated again
 E. [x] Fix Factorio Generation tab mosaic
 F. [ ] Ensure Settings tab sliders and such have reasonable options

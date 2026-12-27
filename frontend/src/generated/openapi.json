@@ -9934,6 +9934,81 @@
         ],
         "title": "ArtworkState"
       },
+      "Attribution": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "licence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttributionURL"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "licence_url": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttributionURL"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modification_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModificationNotes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Attribution",
+        "description": "Credits for the complete work or an individual layer."
+      },
+      "AttributionURL": {
+        "type": "string",
+        "maxLength": 2048,
+        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\s\\\\]+(?:[/?#][^\\s\\\\]*)?$",
+        "format": "uri",
+        "description": "Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched."
+      },
       "BeverageInput": {
         "properties": {
           "kind": {
@@ -15437,6 +15512,16 @@
                 "type": "null"
               }
             ]
+          },
+          "attribution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Attribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -15553,25 +15638,6 @@
       },
       "Manifest": {
         "properties": {
-          "version": {
-            "type": "integer",
-            "maximum": 1.0,
-            "minimum": 1.0,
-            "title": "Version"
-          },
-          "width": {
-            "$ref": "#/components/schemas/Dimension"
-          },
-          "height": {
-            "$ref": "#/components/schemas/Dimension"
-          },
-          "focus": {
-            "$ref": "#/components/schemas/Focus",
-            "default": {
-              "x": 0.5,
-              "y": 0.5
-            }
-          },
           "title": {
             "anyOf": [
               {
@@ -15601,6 +15667,55 @@
                 "type": "null"
               }
             ]
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttributionURL"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "licence_url": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttributionURL"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modification_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModificationNotes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Dimension"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Dimension"
+          },
+          "focus": {
+            "$ref": "#/components/schemas/Focus",
+            "default": {
+              "x": 0.5,
+              "y": 0.5
+            }
           },
           "layers": {
             "items": {
@@ -18839,6 +18954,12 @@
         ],
         "title": "ModWebUserSettings",
         "description": "Versioned preferences owned by one Discord user across mod-web nodes."
+      },
+      "ModificationNotes": {
+        "type": "string",
+        "maxLength": 2048,
+        "minLength": 1,
+        "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]+$"
       },
       "MonitorAction": {
         "properties": {

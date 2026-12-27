@@ -546,8 +546,10 @@
 
 <style>
   .app-workspace {
+    container-type: inline-size;
     min-width: 0;
-    --full-height: 176px;
+    /* Keep the sticky offset and measured scroll distance on the same pixel. */
+    --full-height: clamp(176px, round(100cqi / 6.25, 1px), 260px);
     --short-height: 70px;
     --strip-size: 6px;
     --pinned: calc(var(--short-height) + var(--strip-size));

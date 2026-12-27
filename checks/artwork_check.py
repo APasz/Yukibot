@@ -15,7 +15,7 @@ from xml.etree import ElementTree as ET
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, JpegImagePlugin
 from pydantic import ValidationError
 
 import ykart
@@ -24,7 +24,7 @@ from _security import Power_Level
 from apps._artwork import (
     ARTWORK_IMAGE_POLICY,
     ArtworkBinding, ArtworkMapping, ArtworkSignal, ArtworkSlot, ArtworkState, channel_values, import_artwork,
-    render_artwork, validate_artwork,
+    prepare_artwork, render_artwork, validate_artwork,
 )
 from apps.factorio import Factorio
 from checks.browser_layout import browser as browser, page as page
@@ -51,9 +51,15 @@ def svg(body: str = _MARK, box: str = "1280 256") -> bytes:
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {box}">{body}</svg>'.encode()
 
 
-def raster(fmt: str, size: tuple[int, int] = (1280, 256)) -> bytes:
+def raster(fmt: str, size: tuple[int, int] = (1280, 256), *, rotate: bool = False) -> bytes:
     buf = BytesIO()
-    Image.new("RGB", size, "#123456").save(buf, fmt)
+    image = Image.new("RGB", size, "#123456")
+    if rotate:
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        image.save(buf, fmt, exif=exif)
+    else:
+        image.save(buf, fmt)
     return buf.getvalue()
 
 
@@ -75,19 +81,36 @@ def manifest(source: str = _SOURCE, **changes: object) -> bytes:
 
 
 @pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
-def test_raw_screenshots_crop_and_icons_are_independent(fmt: str) -> None:
-    data = raster(fmt, (1920, 1080))
+def test_direct_imports_require_slot_dimensions_and_preserve_framing(fmt: str) -> None:
     filename = f"original.{fmt.lower()}"
     for slot, size in ((_BANNER, (1920, 384)), (_ICON, (256, 256))):
-        result = import_artwork(slot, filename, data)
-        assert import_artwork(slot, "new.ykart", result) == result
-        canvas = validate_artwork(slot, result)
+        upload = prepare_artwork(slot, filename, raster(fmt, size))
+        assert prepare_artwork(slot, "new.ykart", upload.package) == upload
+        canvas = upload.canvas
         assert (canvas.manifest.width, canvas.manifest.height) == size
+        assert canvas.manifest.focus == ykart.Focus()
         assert canvas.manifest.layers[0].source == "layers/main.webp"
         image, media = render_artwork(canvas, {})
         assert media == "image/webp" and Image.open(BytesIO(image)).size == size
-    with pytest.raises(ValueError):
-        import_artwork(_BANNER, filename, raster(fmt, (1279, 800)))
+    for width, height in ((1920, 1080), (1281, 256), (1275, 255)):
+        with pytest.raises(ValueError, match=f"5:1.*1280 × 256.*{width} × {height}"):
+            import_artwork(_BANNER, filename, raster(fmt, (width, height)))
+    for width, height in ((128, 128), (512, 512), (300, 256)):
+        with pytest.raises(ValueError, match=f"256 × 256.*{width} × {height}"):
+            import_artwork(_ICON, filename, raster(fmt, (width, height)))
+
+
+def test_import_avoids_unnecessary_raster_decoding() -> None:
+    screenshot = raster("JPEG", (1920, 1080))
+    with patch.object(JpegImagePlugin.JpegImageFile, "load", side_effect=AssertionError("Decoded a rejected JPEG")):
+        with pytest.raises(ValueError, match="1920 × 1080"):
+            prepare_artwork(_BANNER, "screen.jpg", screenshot)
+    for fmt in ("JPEG", "PNG", "WEBP"):
+        data = raster(fmt)
+        with patch.object(Image, "open", wraps=Image.open) as opened:
+            upload = prepare_artwork(_BANNER, f"banner.{fmt.lower()}", data)
+            assert opened.call_count == 1
+        assert ykart.unpack(upload.package) == upload.canvas
 
 
 def test_matching_webp_is_not_recompressed_and_png_key_remains_transparent() -> None:
@@ -100,14 +123,31 @@ def test_matching_webp_is_not_recompressed_and_png_key_remains_transparent() -> 
         assert image.getchannel("A").getextrema() == (0, 0)
 
 
-def test_orientation_is_applied_on_import_and_forbidden_in_packaged_layers() -> None:
+def test_greyscale_png_preserves_tones_and_matches_transparency_at_full_precision() -> None:
     stream = BytesIO()
-    exif = Image.Exif()
-    exif[ExifTags.Base.Orientation] = 6
-    Image.new("RGB", (256, 1280), "red").save(stream, "WEBP", exif=exif)
-    webp = stream.getvalue()
-    banner = ykart.unpack(import_artwork(_BANNER, "banner.webp", webp))
+    source = Image.new("I;16", (256, 256))
+    for x, value in enumerate((0, 32768, 32769, 65535)):
+        source.putpixel((x, 0), value)
+    source.save(stream, "PNG", transparency=32768)
+    icon = prepare_artwork(_ICON, "icon.png", stream.getvalue())
+    with Image.open(BytesIO(icon.canvas.images[0])) as image:
+        assert image.getpixel((0, 0)) == (0, 0, 0, 255)
+        assert image.getchannel("A").getpixel((1, 0)) == 0
+        assert image.getpixel((2, 0)) == (128, 128, 128, 255)
+        assert image.getpixel((3, 0)) == (255, 255, 255, 255)
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_orientation_is_applied_before_size_validation(fmt: str) -> None:
+    filename = f"banner.{fmt.lower()}"
+    banner = ykart.unpack(import_artwork(_BANNER, filename, raster(fmt, (256, 1280), rotate=True)))
     assert (banner.manifest.width, banner.manifest.height) == (1280, 256)
+    with pytest.raises(ValueError, match="5:1.*256 × 1280"):
+        import_artwork(_BANNER, filename, raster(fmt, rotate=True))
+
+
+def test_packaged_layers_require_applied_orientation() -> None:
+    webp = raster("WEBP", (256, 1280), rotate=True)
     source = "layers/main.webp"
     with pytest.raises(ValueError, match="orientation"):
         ykart.unpack(archive(manifest(source, width=256, height=1280), webp, source=source))
@@ -122,6 +162,68 @@ def test_svg_slots_require_correct_geometry_and_static_icons() -> None:
             import_artwork(_BANNER, "art.svg", svg(box=wrong))
     with pytest.raises(ValueError, match="5:1"):
         import_artwork(_BANNER, "art.ykart", archive(manifest(height=257), svg(box="1280 257")))
+
+
+def test_attribution_and_authored_focus_round_trip_without_changing_the_image() -> None:
+    credit = {
+        "title": "Harbour", "author": "Illustrator", "licence": "Example terms",
+        "source_url": "https://Example.org", "licence_url": "https://example.org/terms?v=1#credit",
+        "modification_notes": "Adjusted contrast.\nAdded lamps.",
+    }
+    layer_credit = {**credit, "author": "Contributor", "source_url": "http://example.org/light"}
+    document = manifest(
+        **credit, focus={"x": 0.2, "y": 0.7}, layers=[{"source": _SOURCE, "attribution": layer_credit}],
+    )
+    data = archive(document, svg())
+    assert import_artwork(_BANNER, "scene.ykart", data) == data
+    canvas = ykart.unpack(data)
+    assert canvas.manifest.focus == ykart.Focus(x=0.2, y=0.7)
+    assert canvas.manifest.model_dump(include=set(credit)) == credit
+    assert canvas.manifest.layers[0].attribution == ykart.Attribution.model_validate(layer_credit)
+    assert ykart.unpack(ykart.pack(canvas.manifest, (svg(),))) == canvas
+    raw = ykart.from_svg(svg())
+    assert raw.manifest.focus == ykart.Focus()
+    assert render_artwork(canvas, {"lights": 1}) == render_artwork(raw, {"lights": 1})
+    assert canvas.identity != ykart.unpack(archive(manifest(**credit, focus={"x": 0.2, "y": 0.7}), svg())).identity
+
+
+def test_v1_mapping_key_survives_optional_metadata_extensions() -> None:
+    # Existing instances use this pre-attribution digest as the mapping filename.
+    original = "425d91192f641c7885f8615a78e90b6e4ae312384f44e6bce3573f57b3033384"
+    assert ykart.from_svg(svg()).identity == original
+    document = manifest(
+        source_url=None, licence_url=None, modification_notes=None, layers=[{"source": _SOURCE, "attribution": None}],
+    )
+    assert ykart.unpack(archive(document, svg())).identity == original
+    changed = archive(manifest(modification_notes="Recoloured."), svg())
+    assert ykart.unpack(changed).identity != original
+
+
+@pytest.mark.parametrize(("field", "invalid"), [
+    ("source_url", "file:///tmp/layer.svg"), ("source_url", "https:missing-host"),
+    ("source_url", "https://example.org/a b"), ("source_url", "https://example.org/" + "a" * 2048),
+    ("licence_url", "javascript:alert(1)"), ("licence_url", "https://user:secret@example.org"),
+    ("licence_url", "terms.txt"), ("modification_notes", ""), ("modification_notes", "a" * 2049),
+    ("modification_notes", "a\x00b"), ("extra", "unexpected"),
+])
+def test_attribution_validation_is_shared(field: str, invalid: str) -> None:
+    credit = {field: invalid}
+    for document in (manifest(**credit), manifest(layers=[{"source": _SOURCE, "attribution": credit}])):
+        with pytest.raises(ValueError, match=field):
+            ykart.unpack(archive(document, svg()))
+
+
+def test_attribution_cannot_exceed_the_manifest_byte_budget() -> None:
+    credit = ykart.Attribution(modification_notes="灯" * 1950)
+    layers = tuple(ykart.Layer(source=f"layers/layer{i}.svg", attribution=credit) for i in range(12))
+    # Eleven layers fit in UTF-8 when compactly encoded, but indentation would put them over the limit.
+    fitting = ykart.Manifest(version=1, width=1280, height=256, layers=layers[:-1])
+    assert ykart.unpack(ykart.pack(fitting, (svg(),) * len(fitting.layers))).manifest == fitting
+    document = ykart.Manifest(version=1, width=1280, height=256, layers=layers)
+    with pytest.raises(ValueError, match="64 KiB"):
+        ykart.pack(document, (svg(),) * len(layers))
+    with pytest.raises(ValueError, match="64 KiB"):
+        ykart.unpack(archive(document.model_dump_json().encode(), svg()))
 
 
 def test_animated_and_mislabelled_images_are_rejected() -> None:
@@ -225,7 +327,16 @@ def test_node_authority_revisions_storage_and_live_images(tmp_path: Path) -> Non
         original = file.read_bytes()
         assert original == import_artwork(_BANNER, "scene.svg", svg())
         assert client.post(upload, files=template).status_code == 412
-        assert client.post(f"{root}/upload?revision={state.revision}", files={"upload": ("bad.svg", svg("<script/>"))}).status_code == 422
+        replace_url = f"{root}/upload?revision={state.revision}"
+        assert client.post(replace_url, files={"upload": ("bad.svg", svg("<script/>"))}).status_code == 422
+        invalid = client.post(replace_url, files={"upload": ("wrong.webp", raster("WEBP", (1281, 256)))})
+        assert invalid.status_code == 422
+        assert "1280 × 256" in invalid.json()["detail"] and "1281 × 256" in invalid.json()["detail"]
+        for filename, source in (("wide.svg", svg(box="10000 2000")), ("wide.png", raster("PNG", (10000, 1)))):
+            oversized = client.post(replace_url, files={"upload": (filename, source)})
+            assert oversized.status_code == 422
+            assert "8192 px" in oversized.json()["detail"] and "10000 ×" in oversized.json()["detail"]
+        assert file.read_bytes() == original
         first = client.get(f"{root}/image").raise_for_status()
         assert first.headers["cache-control"] == "private, no-cache"
         assert "sandbox" in first.headers["content-security-policy"]
@@ -397,19 +508,27 @@ def test_portal_actions_and_asset_access(tmp_path: Path) -> None:
         upload = f"{root}/upload?revision=none"
         assert client.post(upload, headers={"Origin": "https://other.invalid"}).status_code == 403
         stream.assert_not_awaited()
-        payload = node.post(f"{_NODE}/banner/upload?revision=none", files={"upload": ("art.svg", svg())}).json()
-        stream.return_value = ArtworkState.model_validate(payload)
-        assert client.post(upload, files={"upload": ("art.svg", svg())}).json() == payload
+        credit = {"author": "Artist", "source_url": "https://example.org/art"}
+        document = manifest(licence_url="https://example.org/terms", layers=[{"source": _SOURCE, "attribution": credit}])
+        files = {"upload": ("art.ykart", archive(document, svg()))}
+        uploaded = node.post(f"{_NODE}/banner/upload?revision=none", files=files).raise_for_status()
+        payload = ArtworkState.model_validate_json(uploaded.content)
+        stream.return_value = payload
+        assert client.post(upload, files=files).raise_for_status().json() == uploaded.json()
         assert access.call_args.kwargs["level"] == Power_Level.admin
         assert stream.call_args.kwargs["scope"] == NodeApiScope.ARTWORK_WRITE
         assert stream.call_args.kwargs["params"] == {"revision": "none"}
+        saved = ArtworkState.model_validate_json(client.get(root).raise_for_status().content)
+        assert saved == payload and saved.manifest is not None
+        assert saved.manifest.licence_url == "https://example.org/terms"
+        assert saved.manifest.layers[0].attribution == ykart.Attribution.model_validate(credit)
         assert client.get(f"{root}/image", headers={"If-None-Match": '"cached"'}).status_code == 404
         assert image.call_args.kwargs["if_none_match"] == '"cached"'
         assert image.call_args.kwargs["scopes"] == (NodeApiScope.ARTWORK_READ,)
-        edit = {"revision": payload["revision"], "bindings": [{"channel": "lights", "signal": "running"}]}
-        state = client.put(f"{root}/channels", json=edit).raise_for_status().json()
+        edit = {"revision": payload.revision, "bindings": [{"channel": "lights", "signal": "running"}]}
+        state = ArtworkState.model_validate_json(client.put(f"{root}/channels", json=edit).raise_for_status().content)
         assert access.call_args.kwargs["level"] == Power_Level.admin
-        assert client.delete(f"{root}?revision={state['revision']}").raise_for_status().json()["revision"] == "none"
+        assert client.delete(f"{root}?revision={state.revision}").raise_for_status().json()["revision"] == "none"
         assert access.call_args.kwargs["level"] == Power_Level.admin
 
 
@@ -422,7 +541,8 @@ def test_bundled_banners_have_current_browser_fallbacks() -> None:
         path = root / "resources/artwork/apps" / f"{scope}.ykart"
         canvas = validate_artwork(_BANNER, path.read_bytes())
         assert render_artwork(canvas, {}) == (path.with_suffix(".webp").read_bytes(), "image/webp")
-        assert scope in positions
+        focus = canvas.manifest.focus
+        assert positions[scope] == f"{focus.x * 100:g}% {focus.y * 100:g}%"
 
 
 @pytest.mark.skipif(os.environ.get("YUKIBOT_BROWSER_CHECKS") != "1", reason="Opt-in local Chromium check")

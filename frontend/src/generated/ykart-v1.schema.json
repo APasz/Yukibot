@@ -1,5 +1,86 @@
 {
   "$defs": {
+    "Attribution": {
+      "additionalProperties": false,
+      "description": "Credits for the complete work or an individual layer.",
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Label"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Label"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "licence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Label"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source_url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttributionURL"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "licence_url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttributionURL"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "modification_notes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModificationNotes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "Attribution",
+      "type": "object"
+    },
+    "AttributionURL": {
+      "description": "Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched.",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\s\\\\]+(?:[/?#][^\\s\\\\]*)?$",
+      "type": "string"
+    },
     "Channel": {
       "pattern": "^[a-z][a-z0-9_]{0,47}$",
       "type": "string"
@@ -57,6 +138,17 @@
             }
           ],
           "default": null
+        },
+        "attribution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attribution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -64,29 +156,16 @@
       ],
       "title": "Layer",
       "type": "object"
+    },
+    "ModificationNotes": {
+      "maxLength": 2048,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]+$",
+      "type": "string"
     }
   },
   "additionalProperties": false,
   "properties": {
-    "version": {
-      "maximum": 1,
-      "minimum": 1,
-      "title": "Version",
-      "type": "integer"
-    },
-    "width": {
-      "$ref": "#/$defs/Dimension"
-    },
-    "height": {
-      "$ref": "#/$defs/Dimension"
-    },
-    "focus": {
-      "$ref": "#/$defs/Focus",
-      "default": {
-        "x": 0.5,
-        "y": 0.5
-      }
-    },
     "title": {
       "anyOf": [
         {
@@ -119,6 +198,58 @@
         }
       ],
       "default": null
+    },
+    "source_url": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AttributionURL"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "licence_url": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AttributionURL"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "modification_notes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModificationNotes"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "version": {
+      "maximum": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "width": {
+      "$ref": "#/$defs/Dimension"
+    },
+    "height": {
+      "$ref": "#/$defs/Dimension"
+    },
+    "focus": {
+      "$ref": "#/$defs/Focus",
+      "default": {
+        "x": 0.5,
+        "y": 0.5
+      }
     },
     "layers": {
       "items": {

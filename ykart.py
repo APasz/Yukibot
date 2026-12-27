@@ -9,11 +9,14 @@ import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Annotated, Final, Self, cast
+from operator import is_none
+from typing import Annotated, Final, Literal, Self, cast
 from xml.etree import ElementTree as ET
 
 from PIL import ExifTags, Image
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
+from pydantic import (
+    AfterValidator, AnyHttpUrl, BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, model_validator,
+)
 
 from archive_safety import ZipArchiveLimits, validate_archive_member_layout, validated_zip_entries
 
@@ -33,6 +36,29 @@ type Channel = Annotated[str, Field(pattern=_CHANNEL)]
 type Fraction = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
 type Dimension = Annotated[StrictInt, Field(ge=1, le=MAX_SIDE)]
 type Label = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")]
+type ModificationNotes = Annotated[str, Field(
+    min_length=1, max_length=2048, pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]+$",
+)]
+_HTTP_URL = TypeAdapter(AnyHttpUrl)
+
+
+def _attribution_url(value: str) -> str:
+    """Check syntax locally and preserve the author's exact spelling for identity."""
+    _HTTP_URL.validate_python(value, strict=True)
+    return value
+
+
+type AttributionURL = Annotated[
+    str,
+    Field(
+        max_length=2048,
+        # JSON Schema's URI format alone permits other schemes and userinfo.
+        pattern=r"^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\s\\]+(?:[/?#][^\s\\]*)?$",
+        json_schema_extra={"format": "uri"},
+        description="Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched.",
+    ),
+    AfterValidator(_attribution_url),
+]
 
 
 class _Model(BaseModel):
@@ -44,31 +70,50 @@ class Focus(_Model):
     y: Fraction = 0.5
 
 
+class Attribution(_Model):
+    """Credits for the complete work or an individual layer."""
+
+    title: Label | None = None
+    author: Label | None = None
+    licence: Label | None = None
+    # Omit absent extensions to preserve the identity of existing v1 canvases.
+    source_url: AttributionURL | None = Field(default=None, exclude_if=is_none)
+    licence_url: AttributionURL | None = Field(default=None, exclude_if=is_none)
+    modification_notes: ModificationNotes | None = Field(default=None, exclude_if=is_none)
+
+
 class Layer(_Model):
     source: str = Field(pattern=r"^layers/[a-z][a-z0-9_-]{0,47}\.(webp|svg)$")
     opacity: Fraction = 1.0
     channel: Channel | None = None
+    attribution: Attribution | None = Field(default=None, exclude_if=is_none)
 
     @property
     def is_svg(self) -> bool:
         return self.source.endswith(".svg")
 
 
-class Manifest(_Model):
+def check_resolution(width: int, height: int) -> None:
+    """Reject oversized sources before decoding pixels or constructing a canvas."""
+    if max(width, height) > MAX_SIDE or width * height > MAX_PIXELS:
+        raise ValueError(
+            f"Images cannot exceed {MAX_SIDE} px per side or {MAX_PIXELS:,} pixels in total. "
+            f"Received {width} × {height} px."
+        )
+
+
+class Manifest(Attribution):
     version: Annotated[StrictInt, Field(ge=1, le=1)]
     width: Dimension
     height: Dimension
     focus: Focus = Focus()
-    title: Label | None = None
-    author: Label | None = None
-    licence: Label | None = None
     layers: tuple[Layer, ...] = Field(min_length=1, max_length=_MAX_LAYERS)
 
     @model_validator(mode="after")
     def validate_canvas(self) -> Self:
-        pixels = self.width * self.height
-        if pixels > MAX_PIXELS or pixels * len(self.layers) > _MAX_TOTAL_PIXELS:
-            raise ValueError("Artwork exceeds the canvas or layer pixel budget.")
+        check_resolution(self.width, self.height)
+        if self.width * self.height * len(self.layers) > _MAX_TOTAL_PIXELS:
+            raise ValueError(f"Artwork cannot exceed {_MAX_TOTAL_PIXELS:,} pixels across all layers.")
         if len({layer.source for layer in self.layers}) != len(self.layers):
             raise ValueError("Each layer needs a unique source.")
         return self
@@ -80,6 +125,18 @@ class Canvas:
     images: tuple[bytes, ...]
     channels: tuple[str, ...]
     identity: str
+
+    @classmethod
+    def from_validated_layer(
+        cls, extension: Literal["svg", "webp"], size: tuple[int, int], data: bytes, *,
+        sanitised: bytes | None = None, channels: tuple[str, ...] = (),
+    ) -> Self:
+        """Wrap a decoded or freshly encoded layer without reading its ZIP back."""
+        width, height = size
+        manifest = Manifest(version=1, width=width, height=height, layers=(Layer(source=f"layers/main.{extension}"),))
+        identity = _identity(manifest, (hashlib.sha256(data).digest(),))
+        image = data if sanitised is None else sanitised
+        return cls(manifest, (image,), channels, identity)
 
 
 def _identity(manifest: Manifest, image_digests: Sequence[bytes]) -> str:
@@ -101,7 +158,7 @@ _ATTRIBUTES = frozenset("""
 """.split()) | {_CHANNEL_ATTRIBUTE}
 _ID = r"[a-zA-Z_][a-zA-Z0-9_-]{0,63}"
 _PAINT = re.compile(r"none|#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?|url\(#(" + _ID + r")\)")
-_VIEWBOX = re.compile(r"0 0 ([1-9][0-9]{0,3}) ([1-9][0-9]{0,3})")
+_VIEWBOX = re.compile(r"0 0 ([1-9][0-9]{0,8}) ([1-9][0-9]{0,8})")
 _MAX_SVG_BYTES = 2 * 1024**2
 
 
@@ -121,6 +178,7 @@ def parse_svg(data: bytes) -> tuple[ET.Element, tuple[int, int], set[str]]:
     if root.tag != _SVG + "svg" or box is None:
         raise ValueError("SVG needs an SVG namespace and a viewBox of 0 0 width height.")
     width, height = int(box[1]), int(box[2])
+    check_resolution(width, height)
     if root.get("width", str(width)) != str(width) or root.get("height", str(height)) != str(height):
         raise ValueError("SVG dimensions must match its viewBox.")
     channels: set[str] = set()
@@ -230,6 +288,11 @@ def _validate_webp(data: bytes, size: tuple[int, int]) -> None:
         raise ValueError("Invalid WebP layer.") from error
 
 
+def _check_manifest_size(size: int) -> None:
+    if size > _MAX_MANIFEST_BYTES:
+        raise ValueError("Artwork manifest exceeds 64 KiB.")
+
+
 def _read_manifest(archive: zipfile.ZipFile) -> Manifest:
     """Accept exactly one manifest and the declared members under canonical names."""
     entries = validated_zip_entries(archive, archive_label="YKArt", limits=_LIMITS)
@@ -249,8 +312,7 @@ def _read_manifest(archive: zipfile.ZipFile) -> Manifest:
     names = set(archive.namelist())
     if _MANIFEST not in names:
         raise ValueError("Missing manifest.json.")
-    if archive.getinfo(_MANIFEST).file_size > _MAX_MANIFEST_BYTES:
-        raise ValueError("Artwork manifest exceeds 64 KiB.")
+    _check_manifest_size(archive.getinfo(_MANIFEST).file_size)
     manifest = _manifest(archive.read(_MANIFEST))
     if names - {"layers/"} != {_MANIFEST, *(layer.source for layer in manifest.layers)}:
         raise ValueError("Artwork files must match the manifest exactly.")
@@ -291,9 +353,11 @@ def unpack(data: bytes) -> Canvas:
 
 def pack(manifest: Manifest, images: Sequence[bytes]) -> bytes:
     """Write a reproducible package in layer order. Validate with unpack at import."""
+    document = manifest.model_dump_json(exclude_defaults=True).encode()
+    _check_manifest_size(len(document))
     result = BytesIO()
     with zipfile.ZipFile(result, "w") as archive:
-        archive.writestr(zipfile.ZipInfo(_MANIFEST), manifest.model_dump_json(exclude_none=True, indent=2))
+        archive.writestr(zipfile.ZipInfo(_MANIFEST), document)
         for layer, data in zip(manifest.layers, images, strict=True):
             archive.writestr(zipfile.ZipInfo(layer.source), data)
     if result.tell() > MAX_PACKAGE_BYTES:
@@ -301,11 +365,9 @@ def pack(manifest: Manifest, images: Sequence[bytes]) -> bytes:
     return result.getvalue()
 
 
-def from_svg(data: bytes, focus: Focus) -> Canvas:
+def from_svg(data: bytes) -> Canvas:
     """Prepare a standalone SVG in a single parse, preserving its authored identity."""
-    root, (width, height), channels = parse_svg(data)
-    manifest = Manifest(
-        version=1, width=width, height=height, focus=focus, layers=(Layer(source="layers/main.svg"),),
+    root, size, channels = parse_svg(data)
+    return Canvas.from_validated_layer(
+        "svg", size, data, sanitised=_svg_bytes(root), channels=tuple(sorted(channels)),
     )
-    identity = _identity(manifest, (hashlib.sha256(data).digest(),))
-    return Canvas(manifest, (_svg_bytes(root),), tuple(sorted(channels)), identity)

@@ -3033,6 +3033,23 @@ export interface components {
             /** Problem */
             problem?: ("invalid_package" | "invalid_mapping") | null;
         };
+        /**
+         * Attribution
+         * @description Credits for the complete work or an individual layer.
+         */
+        Attribution: {
+            title?: components["schemas"]["Label"] | null;
+            author?: components["schemas"]["Label"] | null;
+            licence?: components["schemas"]["Label"] | null;
+            source_url?: components["schemas"]["AttributionURL"] | null;
+            licence_url?: components["schemas"]["AttributionURL"] | null;
+            modification_notes?: components["schemas"]["ModificationNotes"] | null;
+        };
+        /**
+         * Format: uri
+         * @description Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched.
+         */
+        AttributionURL: string;
         /** BeverageInput */
         BeverageInput: {
             /**
@@ -4860,6 +4877,7 @@ export interface components {
             /** @default 1 */
             opacity: components["schemas"]["Fraction"];
             channel?: components["schemas"]["Channel"] | null;
+            attribution?: components["schemas"]["Attribution"] | null;
         };
         LocalPath: string;
         /** LogInfo */
@@ -4902,6 +4920,12 @@ export interface components {
         MaintenanceStage: "warning" | "executing" | "completed";
         /** Manifest */
         Manifest: {
+            title?: components["schemas"]["Label"] | null;
+            author?: components["schemas"]["Label"] | null;
+            licence?: components["schemas"]["Label"] | null;
+            source_url?: components["schemas"]["AttributionURL"] | null;
+            licence_url?: components["schemas"]["AttributionURL"] | null;
+            modification_notes?: components["schemas"]["ModificationNotes"] | null;
             /** Version */
             version: number;
             width: components["schemas"]["Dimension"];
@@ -4913,9 +4937,6 @@ export interface components {
              *     }
              */
             focus: components["schemas"]["Focus"];
-            title?: components["schemas"]["Label"] | null;
-            author?: components["schemas"]["Label"] | null;
-            licence?: components["schemas"]["Label"] | null;
             /** Layers */
             layers: components["schemas"]["Layer"][];
         };
@@ -6068,6 +6089,7 @@ export interface components {
             /** @default {} */
             recipe_grid: components["schemas"]["RecipeGridSettings-Output"];
         };
+        ModificationNotes: string;
         /** MonitorAction */
         MonitorAction: {
             action: components["schemas"]["NodeSystemAction"];

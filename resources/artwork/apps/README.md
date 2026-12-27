@@ -21,15 +21,30 @@ harbour.ykart
   "version": 1,
   "width": 2560,
   "height": 512,
+  "title": "Harbour at dusk",
+  "author": "Casey",
+  "source_url": "https://example.org/harbour",
+  "licence": "CC BY 4.0",
+  "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+  "modification_notes": "Combined the coast illustration with a new lighting layer.",
   "focus": { "x": 0.55, "y": 0.5 },
   "layers": [
-    { "source": "layers/coast.webp" },
+    {
+      "source": "layers/coast.webp",
+      "attribution": {
+        "title": "North coast",
+        "author": "Sam",
+        "source_url": "https://example.org/coast",
+        "licence": "CC BY 4.0",
+        "modification_notes": "Cropped and adjusted the sky colours."
+      }
+    },
     { "source": "layers/lanterns.svg", "channel": "glow", "opacity": 0.4 }
   ]
 }
 ```
 
-Use UTF-8 JSON with unique keys. Reject unknown fields and unsupported versions. Required fields are `version`, `width`, `height` and `layers`. Optional `title`, `author` and `licence` are plain text, 1–128 characters each. Omit absent metadata. Keep scripts, URLs to resources, game identifiers, events and playback rules out of the file.
+Use UTF-8 JSON with unique keys. Reject unknown fields and unsupported versions. Required fields are `version`, `width`, `height` and `layers`. Keep scripts, external resources, game identifiers, events and playback rules out of the file.
 
 - The first layer is the back. Draw every layer over the previous one using normal source-over compositing. All layers cover the full canvas and share its crop. Use transparent pixels or SVG geometry to position objects.
 - `focus` sets the alignment of a cover crop. Both axes run from 0 to 1 and default to 0.5. For example, `x = 0.25` removes one quarter of the excess width from the left and the rest from the right.
@@ -39,6 +54,20 @@ Use UTF-8 JSON with unique keys. Reject unknown fields and unsupported versions.
 - The archive and any single member are limited to 16 MiB, with 32 MiB total expanded, 100:1 maximum compression per file, 64 KiB for the manifest and 2 MiB per SVG.
 
 From the directory containing the manifest and layers, run `zip -X ../harbour.ykart manifest.json layers/*`. Use `zip -0` instead on highly compressible files. From the repository root, check a package with `uv run python -c 'import pathlib, ykart, sys; print(ykart.unpack(pathlib.Path(sys.argv[1]).read_bytes()).manifest)' harbour.ykart`.
+
+## Attribution
+
+The manifest credits the whole work. A layer can also carry an `attribution` object crediting its source independently. Both accept the same optional fields. Omit any that do not apply.
+
+| Field | Value |
+| --- | --- |
+| `title`, `author`, `licence` | Single-line plain text, 1–128 characters each. |
+| `source_url`, `licence_url` | Absolute HTTP or HTTPS URL without credentials, up to 2048 characters each. |
+| `modification_notes` | Plain text describing edits, 1–2048 characters. Tabs and line breaks are allowed. |
+
+Treat URLs as inert text. Preserve their spelling and never fetch, preview, embed or execute them. Only a layer's local `source` supplies image data. Credits have no effect on rendering.
+
+The 64 KiB limit counts the entire UTF-8 manifest, including credits and whitespace. The reference writer omits default values and uses compact JSON.
 
 ## SVG profile
 
@@ -60,12 +89,18 @@ Convert text to paths. Remove editor metadata and stylesheets. No DTD, processin
 
 ## Yukibot profile
 
-| Slot | Packaged canvas | Direct image import |
-| --- | --- | --- |
-| Banner | Exactly 5:1, minimum 1280 × 256, ideal 2560 × 512 | Largest centred 5:1 crop without upscaling. A 1920 × 1080 screenshot becomes 1920 × 384. |
-| Icon | 256 × 256, one layer without channels | Centre-crop to a square and resize to 256 × 256. |
+| Slot | Required dimensions for packages and direct imports |
+| --- | --- |
+| Banner | Exactly 5:1, minimum 1280 × 256, ideal 2560 × 512. |
+| Icon | Exactly 256 × 256, one layer without channels. |
 
-Direct PNG, JPEG and static WebP imports apply EXIF orientation and produce a single WebP layer. Matching WebP files without EXIF or XMP keep their original bytes. The input must fit the same side and pixel budgets. Direct SVG and packaged art must already match the slot. Video and animated images are unsupported.
+Direct PNG, JPEG and static WebP imports apply EXIF orientation before checking slot dimensions. They produce one WebP layer. Matching WebP files without EXIF or XMP keep their original bytes. For 16-bit greyscale PNGs, Yukibot matches any transparent sample at full precision and scales tones to WebP's 8-bit range.
+
+The same side and pixel budgets apply to direct imports. Direct SVG imports use the viewBox dimensions. Video and animated images are unsupported.
+
+Yukibot never crops or resizes uploads. A 1920 × 1080 screenshot is rejected. Prepare a 1920 × 384 banner before uploading it. A dimension mismatch returns HTTP 422 with the required and received dimensions and leaves the current artwork intact.
+
+Direct imports use centred focus. Packages retain their authored `focus`. The future standalone editor will handle focal-point selection, cropping, resizing and other image edits. A viewer can use the focus to align a cover image without changing any layer.
 
 Overrides are shared by all viewers of the instance. The node stores the active files as `.yukibot/banner.ykart` and `.yukibot/icon.ykart` under the instance directory.
 
@@ -102,6 +137,14 @@ For example, upload [example.svg](example.svg) and send the following body to `P
 ```
 
 Bind up to 128 distinct names. `off` and `on` are opacity values from 0 to 1, defaulting to 0 and 1. Swap them to invert a signal. `running` follows the server. `occupied` is off when stopped or empty, on when at least one player is present and uses the authored opacity when a running server has no count. Static artwork never requests runtime data.
+
+### Planned client-side rendering
+
+Today the node serves a complete image through `GET /{slot}/image`. The following design is for a future client. It adds no v1 fields or API routes.
+
+1. After checking instance access, deliver the manifest and validated, sanitised layers as immutable assets. Key each cached asset by its content digest so unchanged layers can be reused across updates. Keep the browser cache private to authorised viewers.
+2. Let Yukibot resolve per-instance bindings and live readings separately. Send a small set of channel values tied to the active canvas identity. Ignore stale updates for a previous canvas.
+3. Composite the cached layers in manifest order. Update only affected opacity targets when values change, restoring authored opacity for missing values. Binding and runtime changes should never require another image download. On replacement, load only missing assets and swap the canvas and its values together.
 
 ### Bundled artwork
 
