@@ -4,7 +4,7 @@ from enum import Enum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
-from apps._artwork import ImageVersion
+from apps._artwork import IconImage
 from apps._install_types import AppInstallProfile
 from apps._update_models import UpdateProgress as UpdateProgress
 
@@ -32,7 +32,7 @@ class HomeCapability(WorkspaceTab):
 
 
 class HomeApp(HomeModel):
-    icon_version: ImageVersion | None = None
+    icon: IconImage | None = None
     update: UpdateProgress | None = None
     name: str
     title: str

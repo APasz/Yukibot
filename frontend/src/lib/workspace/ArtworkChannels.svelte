@@ -1,18 +1,17 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { components } from '../../generated/api';
+  import type { InstalledArtwork } from './banner';
   import rules from '../../generated/artwork-import.json';
   import Icon from '../Icon.svelte';
 
-  type State = components['schemas']['ArtworkState'];
-  type Bindings = State['bindings'];
+  type Bindings = InstalledArtwork['bindings'];
   let {
     installed,
     dirty = $bindable(),
     blocked,
     onsave,
   }: {
-    installed: State;
+    installed: InstalledArtwork;
     dirty: boolean;
     blocked: boolean;
     onsave: (bindings: Bindings) => void;

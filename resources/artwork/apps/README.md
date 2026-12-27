@@ -124,17 +124,17 @@ Portal uses `/api/workspace/{node_name}/{app_name}/artwork`. The node uses `/api
 
 | Method and suffix | Behaviour |
 | --- | --- |
-| `GET /{slot}` | Return slot, revision, manifest, discovered channels and bindings. An empty slot has revision `none` and a null manifest. |
+| `GET /{slot}` | Return the slot, revision, canvas identity, manifest, layer digests in draw order, discovered channels and bindings. An empty slot has revision `none`, null identity and manifest, and no digests. |
 | `POST /{slot}/upload?revision=…` | Send one file in the multipart field `upload`. Accept `.ykart`, `.svg`, `.webp`, `.png`, `.jpg` and `.jpeg`. |
 | `PUT /banner/channels` | Replace the active banner's bindings for this instance. Send an empty list to forget them and restore authored opacities. |
-| `GET /{slot}/image` | Render the current image. Empty slots return 404 so clients can use profile, game or generic defaults. Revalidate with `If-None-Match` when live state changes. |
+| `GET /{slot}/layers/{digest}` | Return a validated WebP or sanitised SVG layer. A matching `If-None-Match` returns 304. A digest absent from the installed slot returns 404. |
 | `DELETE /{slot}?revision=…` | Remove the selected override. |
 
-Use the exact revision from the latest read or successful write. A 412 means the slot changed. Reload and review before retrying. Revisions cover authored content and bindings. The rendered image ETag also accounts for the current signal values.
+Use the exact revision from the latest read or successful write. A 412 means the slot changed. Reload and review before retrying. The revision covers both authored content and bindings. Editing bindings preserves the canvas identity.
 
-Home receives `icon_version`. The workspace also receives `banner.revision`, `banner.version` and `banner.focus` for a custom banner. The revision identifies the installed canvas and its bindings. The image version also accounts for resolved signal values. The browser uses the version in `/{slot}/image?v=…` to refresh the node-rendered image when it changes. This endpoint always serves the current image. The version does not select a historical file.
+Each `digests[i]` is the SHA-256 of the bytes served for `manifest.layers[i]`, including any SVG sanitisation. The layer ETag is the quoted digest. Responses use `Cache-Control: private, no-cache` so the browser can store the bytes and revalidate them on later visits. Both hops check access before a 304. The node checks that the layer still belongs to this instance and slot.
 
-An unreadable package or mapping returns a slot with `problem` set to `invalid_package` or `invalid_mapping`. Image requests return 409 until repaired. An Admin can use the reported revision to replace or reset damaged artwork, or replace or clear damaged bindings. Linked paths are rejected.
+An unreadable package or mapping returns a slot with `problem` set to `invalid_package` or `invalid_mapping`. Layer requests return 409 until repaired. An Admin can use the reported revision to replace or reset damaged artwork, or replace or clear damaged bindings. Linked paths are rejected.
 
 For example, upload [example.svg](example.svg) and send the following body to `PUT /banner/channels`, substituting the returned revision.
 
@@ -150,13 +150,17 @@ For example, upload [example.svg](example.svg) and send the following body to `P
 
 Bind up to 128 distinct names. `off` and `on` are opacity values from 0 to 1, defaulting to 0 and 1. Swap them to invert a signal. `running` follows the server. `occupied` is off when stopped or empty, on when at least one player is present and uses the authored opacity when a running server has no count. Static artwork never requests runtime data.
 
-### Planned client-side rendering
+### Client-side rendering
 
-Today the node serves a complete image through `GET /{slot}/image`. The following design is for a future client. It adds no v1 fields or API routes.
+Home and the workspace receive `icon` with its edit revision, single-layer digest and opacity. They can display the icon without a separate manifest request. The workspace stream also carries `banner.identity`, `banner.revision` and `banner.values`. Each slot is null when no usable override exists.
 
-1. After checking instance access, deliver the manifest and validated, sanitised layers as immutable assets. Key each cached asset by its content digest so unchanged layers can be reused across updates. Keep the browser cache private to authorised viewers.
-2. Let Yukibot resolve per-instance bindings and live readings separately. Send a small set of channel values tied to the active canvas identity. Ignore stale updates for a previous canvas.
-3. Composite the cached layers in manifest order. Update only affected opacity targets when values change, restoring authored opacity for missing values. Binding and runtime changes should never require another image download. On replacement, load only missing assets and swap the canvas and its values together.
+The node resolves bindings against the current readings. For example, `{"lights": 0}` hides every target named `lights`. Omitting `lights` restores each target's own authored opacity. Neither binding edits nor live updates require another image download.
+
+The [banner renderer](../../../frontend/src/lib/workspace/Banner.svelte) reads the manifest when the canvas identity changes. It reuses matching layers from the displayed canvas and prepares missing layers in parallel. For a replacement with saved bindings, the preview waits for live values from the matching revision before showing the new stack. A failed or superseded load cancels outstanding downloads.
+
+All layers share one cover crop. The slot's `inline_svg_sources` lists SVG sources with channels on individual groups or shapes. Each gets its own shadow root so local gradient IDs remain independent. All other layers use native images, including SVG layers controlled only by a layer opacity.
+
+Channel changes fade over 250 ms. Set the CSS custom property `--artwork-fade` on an ancestor to change the duration. Reduced motion disables the fade.
 
 ### Bundled artwork
 

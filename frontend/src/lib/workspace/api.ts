@@ -30,8 +30,12 @@ export function workspaceEvents(path: InstancePath, section: '' | '/console' | '
   return new URL(`${workspaceUrl(path)}${section}/events`, location.origin);
 }
 
-export function artworkImage(path: InstancePath, slot: ArtworkSlot, version: string) {
-  return `${workspaceUrl(path)}/artwork/${slot}/image?v=${encodeURIComponent(version)}`;
+export function artworkLayer(path: InstancePath, slot: ArtworkSlot, digest: string) {
+  return `${workspaceUrl(path)}/artwork/${slot}/layers/${encodeURIComponent(digest)}`;
+}
+
+export function artworkIcon(path: InstancePath, icon: components['schemas']['IconImage']) {
+  return { src: artworkLayer(path, 'icon', icon.digest), opacity: icon.opacity };
 }
 
 export function appPage(path: InstancePath, section: 'mods' | 'artwork') {

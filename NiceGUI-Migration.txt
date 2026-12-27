@@ -36,11 +36,11 @@ I. [x] Test Portal and the node server on a clean installation without NiceGUI.
 5. Polish
 A. [x] Make the latency icon reflect health
 B. [x] Ensure UI things line up and are aligned in the integrated/connected style
-C. [ ] Add way to set custom icon/artwork per app
+C. [x] Add way to set custom icon/artwork per app
    [x] YKArt v1, bundled banners, per-instance APIs and basic live channels
    [x] Size the expanded desktop header responsively and retain mobile and compact heights
    [x] Show custom icons on Home, banners and icons in the workspace, and add Admin+ artwork controls
-   [ ] Cache immutable artwork layers in the client and update channel values independently
+   [x] Cache immutable artwork layers in the client and update channel values independently
 D. [x] Make app colour strip animated again
 E. [x] Fix Factorio Generation tab mosaic
 F. [ ] Ensure Settings tab sliders and such have reasonable options

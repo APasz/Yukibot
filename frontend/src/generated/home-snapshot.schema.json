@@ -19,13 +19,18 @@
       ],
       "type": "string"
     },
+    "Fraction": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
     "HomeApp": {
       "additionalProperties": false,
       "properties": {
-        "icon_version": {
+        "icon": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ImageVersion"
+              "$ref": "#/$defs/IconImage"
             },
             {
               "type": "null"
@@ -484,6 +489,28 @@
       },
       "description": "Small, independently replaceable set of readings keyed by node name.",
       "title": "HomeUsage",
+      "type": "object"
+    },
+    "IconImage": {
+      "additionalProperties": false,
+      "description": "One static layer, ready to display without a separate manifest request.",
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "digest": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "opacity": {
+          "$ref": "#/$defs/Fraction"
+        }
+      },
+      "required": [
+        "revision",
+        "digest",
+        "opacity"
+      ],
+      "title": "IconImage",
       "type": "object"
     },
     "ImageVersion": {

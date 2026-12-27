@@ -6975,13 +6975,13 @@
         }
       }
     },
-    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/image": {
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/layers/{digest}": {
       "get": {
         "tags": [
           "artwork"
         ],
-        "summary": "Image",
-        "operationId": "workspace_artwork_image",
+        "summary": "Layer",
+        "operationId": "workspace_artwork_layer",
         "parameters": [
           {
             "name": "node_name",
@@ -7007,6 +7007,16 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/ArtworkSlot"
+            }
+          },
+          {
+            "name": "digest",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Digest"
             }
           },
           {
@@ -7045,10 +7055,10 @@
             }
           },
           "304": {
-            "description": "Unchanged artwork"
+            "description": "Unchanged layer"
           },
           "404": {
-            "description": "No custom artwork"
+            "description": "Layer not installed"
           },
           "409": {
             "description": "Artwork needs repair"
@@ -9904,6 +9914,30 @@
           "slot": {
             "$ref": "#/components/schemas/ArtworkSlot"
           },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "digests": {
+            "items": {
+              "$ref": "#/components/schemas/ImageVersion"
+            },
+            "type": "array",
+            "title": "Digests"
+          },
+          "inline_svg_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Inline Svg Sources"
+          },
           "manifest": {
             "anyOf": [
               {
@@ -9943,6 +9977,9 @@
           "revision",
           "bindings",
           "slot",
+          "identity",
+          "digests",
+          "inline_svg_sources",
           "manifest",
           "channels"
         ],
@@ -10025,25 +10062,33 @@
       },
       "BannerImage": {
         "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/ImageVersion"
+          },
           "revision": {
             "$ref": "#/components/schemas/ImageVersion"
           },
-          "version": {
-            "$ref": "#/components/schemas/ImageVersion"
-          },
-          "focus": {
-            "$ref": "#/components/schemas/Focus"
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Fraction"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/Channel"
+            },
+            "type": "object",
+            "maxProperties": 128,
+            "title": "Values"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "identity",
           "revision",
-          "version",
-          "focus"
+          "values"
         ],
         "title": "BannerImage",
-        "description": "An edit changes the revision. A live signal can change only the rendered version."
+        "description": "A canvas change replaces assets. Edits and live values can change independently."
       },
       "BeverageInput": {
         "properties": {
@@ -14227,10 +14272,10 @@
       },
       "HomeApp": {
         "properties": {
-          "icon_version": {
+          "icon": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ImageVersion"
+                "$ref": "#/components/schemas/IconImage"
               },
               {
                 "type": "null"
@@ -14726,6 +14771,28 @@
         "type": "object",
         "title": "HomeUsage",
         "description": "Small, independently replaceable set of readings keyed by node name."
+      },
+      "IconImage": {
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/ImageVersion"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/ImageVersion"
+          },
+          "opacity": {
+            "$ref": "#/components/schemas/Fraction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "digest",
+          "opacity"
+        ],
+        "title": "IconImage",
+        "description": "One static layer, ready to display without a separate manifest request."
       },
       "Identifier": {
         "type": "string",
@@ -28524,10 +28591,10 @@
       },
       "WorkspaceRuntime": {
         "properties": {
-          "icon_version": {
+          "icon": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ImageVersion"
+                "$ref": "#/components/schemas/IconImage"
               },
               {
                 "type": "null"

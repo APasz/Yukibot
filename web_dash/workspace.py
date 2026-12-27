@@ -24,8 +24,8 @@ from _security import (
     Power_Level,
 )
 from apps._artwork import (
-    ARTWORK_BINDINGS, ARTWORK_IMAGE, ARTWORK_IMAGE_POLICY, ARTWORK_ROUTE, ARTWORK_UPLOAD,
-    ArtworkMapping, ArtworkSlot, ArtworkState, Revision,
+    ARTWORK_BINDINGS, ARTWORK_LAYER, ARTWORK_IMAGE_POLICY, ARTWORK_ROUTE, ARTWORK_UPLOAD,
+    ArtworkMapping, ArtworkSlot, ArtworkState, ImageVersion, Revision,
 )
 from apps._blueprint_models import (
     BLUEPRINTS_ROUTE,
@@ -385,14 +385,16 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             params={"revision": revision}, result=ArtworkState,
         )
 
-    async def artwork_image(
-        self, request: Request, node_name: str, app_name: str, slot: ArtworkSlot, if_none_match: str | None,
+    async def artwork_layer(
+        self, request: Request, node_name: str, app_name: str, slot: ArtworkSlot,
+        digest: ImageVersion, if_none_match: str | None,
     ) -> Response:
         user, node = await self.workspace_access(request, node_name)
+        suffix = ARTWORK_LAYER.format(slot=slot.value, digest=digest)
         with node_request():
             response = await self._remote_stream_response_async(
                 node=node, app_name=app_name, user=user, scopes=(NodeApiScope.ARTWORK_READ,),
-                path=f"/apps/{quote(app_name, safe='')}{ARTWORK_ROUTE}{ARTWORK_IMAGE.format(slot=slot.value)}",
+                path=f"/apps/{quote(app_name, safe='')}{ARTWORK_ROUTE}{suffix}",
                 if_none_match=if_none_match, timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
             )
             response.headers["Content-Security-Policy"] = ARTWORK_IMAGE_POLICY
@@ -504,7 +506,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
             kill = KillControl(action="kill", label="Kill", disabled=kill_disabled(stats))
         return WorkspaceRuntime(
-            icon_version=stats.icon_version if stats else None,
+            icon=stats.icon if stats else None,
             banner=stats.banner if stats else None,
             enabled=stats.enabled if stats else None,
             state=status.state if status else None,

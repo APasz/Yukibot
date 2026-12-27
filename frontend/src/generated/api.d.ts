@@ -2175,15 +2175,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/image": {
+    "/api/workspace/{node_name}/{app_name}/artwork/{slot}/layers/{digest}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Image */
-        get: operations["workspace_artwork_image"];
+        /** Layer */
+        get: operations["workspace_artwork_layer"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3027,6 +3027,11 @@ export interface components {
             revision: components["schemas"]["Revision"];
             bindings: components["schemas"]["Bindings"];
             slot: components["schemas"]["ArtworkSlot"];
+            identity: components["schemas"]["ImageVersion"] | null;
+            /** Digests */
+            digests: components["schemas"]["ImageVersion"][];
+            /** Inline Svg Sources */
+            inline_svg_sources: string[];
             manifest: components["schemas"]["Manifest"] | null;
             /** Channels */
             channels: components["schemas"]["Channel"][];
@@ -3052,12 +3057,15 @@ export interface components {
         AttributionURL: string;
         /**
          * BannerImage
-         * @description An edit changes the revision. A live signal can change only the rendered version.
+         * @description A canvas change replaces assets. Edits and live values can change independently.
          */
         BannerImage: {
+            identity: components["schemas"]["ImageVersion"];
             revision: components["schemas"]["ImageVersion"];
-            version: components["schemas"]["ImageVersion"];
-            focus: components["schemas"]["Focus"];
+            /** Values */
+            values: {
+                [key: string]: components["schemas"]["Fraction"];
+            };
         };
         /** BeverageInput */
         BeverageInput: {
@@ -4489,7 +4497,7 @@ export interface components {
         };
         /** HomeApp */
         HomeApp: {
-            icon_version?: components["schemas"]["ImageVersion"] | null;
+            icon?: components["schemas"]["IconImage"] | null;
             update?: components["schemas"]["UpdateProgress"] | null;
             /** Name */
             name: string;
@@ -4624,6 +4632,15 @@ export interface components {
          */
         HomeUsage: {
             [key: string]: components["schemas"]["HomeMetrics"];
+        };
+        /**
+         * IconImage
+         * @description One static layer, ready to display without a separate manifest request.
+         */
+        IconImage: {
+            revision: components["schemas"]["ImageVersion"];
+            digest: components["schemas"]["ImageVersion"];
+            opacity: components["schemas"]["Fraction"];
         };
         Identifier: string;
         ImageVersion: string;
@@ -9216,7 +9233,7 @@ export interface components {
         };
         /** WorkspaceRuntime */
         WorkspaceRuntime: {
-            icon_version?: components["schemas"]["ImageVersion"] | null;
+            icon?: components["schemas"]["IconImage"] | null;
             banner?: components["schemas"]["BannerImage"] | null;
             state: components["schemas"]["AppState"] | null;
             /** Status */
@@ -13676,7 +13693,7 @@ export interface operations {
             };
         };
     };
-    workspace_artwork_image: {
+    workspace_artwork_layer: {
         parameters: {
             query?: never;
             header?: {
@@ -13686,6 +13703,7 @@ export interface operations {
                 node_name: string;
                 app_name: string;
                 slot: components["schemas"]["ArtworkSlot"];
+                digest: string;
             };
             cookie?: never;
         };
@@ -13701,14 +13719,14 @@ export interface operations {
                     "image/svg+xml": string;
                 };
             };
-            /** @description Unchanged artwork */
+            /** @description Unchanged layer */
             304: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description No custom artwork */
+            /** @description Layer not installed */
             404: {
                 headers: {
                     [name: string]: unknown;

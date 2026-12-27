@@ -411,7 +411,7 @@
   style:--tabs-height={`${tabsHeight}px`}
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
-  <Hero {config} {runtime} {nodeDown} {unavailable} />
+  <Hero {path} {config} {runtime} {nodeDown} {unavailable} />
   <InstanceInfo
     {config}
     {runtime}

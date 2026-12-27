@@ -38,7 +38,7 @@ from apps._logs import LogSource
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import App, AppRuntimeFault, AppVersionSource, ChatRelaySupport
-from apps._artwork import BannerImage, ImageVersion
+from apps._artwork import BannerImage, IconImage
 from apps._app_details import AppDetailsUpdate, AppFriendlyName
 from apps._config import (
     AppInstallProfile,
@@ -409,7 +409,7 @@ class NodeAppEntry:
     enabled: StrictBool
     supports_mods: StrictBool
     supports_configs: StrictBool
-    icon_version: ImageVersion | None = field(default=None, kw_only=True)
+    icon: IconImage | None = field(default=None, kw_only=True)
     scope: Annotated[NodeNonBlankString, AfterValidator(str.strip)] | None = None
     install_profile: Annotated[AppInstallProfile, PlainSerializer(_enum_value)] = field(
         default=AppInstallProfile.STANDARD, kw_only=True
@@ -556,7 +556,6 @@ class NodeAppEntry:
 
 
 _NODE_APP_ENTRY_ADAPTER = TypeAdapter(NodeAppEntry)
-_ICON_VERSION = TypeAdapter(ImageVersion)
 
 
 def _app_transition_state(
@@ -603,13 +602,13 @@ class NodeAppRuntimeSummary:
     transition_state: NodeAppTransitionState = NodeAppTransitionState.NONE
     connected_player_names: tuple[str, ...] = ()
     activity_providers: tuple[NodeAppActivityProviderEntry, ...] = ()
-    icon_version: ImageVersion | None = None
+    icon: IconImage | None = None
     banner: BannerImage | None = None
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeAppRuntimeSummary:
         running = payload.get("running")
-        icon_version = payload.get("icon_version")
+        icon = payload.get("icon")
         banner = payload.get("banner")
         enabled = payload.get("enabled")
         version = payload.get("version")
@@ -646,7 +645,7 @@ class NodeAppRuntimeSummary:
 
         return cls(
             running=running,
-            icon_version=_ICON_VERSION.validate_python(icon_version) if icon_version is not None else None,
+            icon=IconImage.model_validate(icon) if icon is not None else None,
             banner=BannerImage.model_validate(banner) if banner is not None else None,
             enabled=enabled,
             version=version,
@@ -672,7 +671,7 @@ class NodeAppRuntimeSummary:
     def to_mapping(self) -> dict[str, object]:
         return {
             "running": self.running,
-            "icon_version": self.icon_version,
+            "icon": self.icon.model_dump(mode="json") if self.icon else None,
             "banner": self.banner.model_dump(mode="json") if self.banner else None,
             "enabled": self.enabled,
             "version": self.version,

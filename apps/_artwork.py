@@ -1,7 +1,5 @@
 """Yukibot display slots, image import and instance-specific artwork bindings."""
 
-from base64 import b64encode
-from collections.abc import Mapping
 from enum import StrEnum
 from io import BytesIO
 from pathlib import Path
@@ -14,16 +12,15 @@ import ykart
 
 ARTWORK_ROUTE: Final = "/artwork"
 ARTWORK_UPLOAD: Final = "/{slot}/upload"
-ARTWORK_IMAGE: Final = "/{slot}/image"
+ARTWORK_LAYER: Final = "/{slot}/layers/{digest}"
 ARTWORK_BINDINGS: Final = "/banner/channels"
-ARTWORK_IMAGE_POLICY: Final = "default-src 'none'; img-src data:; sandbox"
+ARTWORK_IMAGE_POLICY: Final = "default-src 'none'; sandbox"
 _BANNER_RATIO = 5
 _MIN_BANNER_HEIGHT = 256
 _ICON_SIZE = 256
 MAX_BINDINGS = 128
 _WEBP_QUALITY = 92
 _MAX_GREY_16 = 0xFFFF
-type RenderedArtwork = tuple[bytes, Literal["image/webp", "image/svg+xml"]]
 type ImageVersion = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 type Revision = Literal["none"] | ImageVersion
 
@@ -82,17 +79,43 @@ class ArtworkMapping(_Model):
 
 class ArtworkState(ArtworkMapping):
     slot: ArtworkSlot
+    identity: ImageVersion | None
+    digests: tuple[ImageVersion, ...]
+    inline_svg_sources: tuple[str, ...]
     manifest: ykart.Manifest | None
     channels: tuple[ykart.Channel, ...]
     problem: Literal["invalid_package", "invalid_mapping"] | None = None
 
+    @model_validator(mode="after")
+    def check_assets(self) -> Self:
+        if (self.manifest is None) != (self.identity is None):
+            raise ValueError("Only installed artwork has a canvas identity.")
+        layers = self.manifest.layers if self.manifest else ()
+        if len(self.digests) != len(layers):
+            raise ValueError("Each layer requires a content digest.")
+        if self.inline_svg_sources:
+            available = {layer.source for layer in layers if layer.is_svg}
+            for source in self.inline_svg_sources:
+                if source not in available:
+                    raise ValueError("Each inline source must name a distinct installed SVG layer.")
+                available.remove(source)
+        return self
 
-class BannerImage(_Model):
-    """An edit changes the revision. A live signal can change only the rendered version."""
+
+class IconImage(_Model):
+    """One static layer, ready to display without a separate manifest request."""
 
     revision: ImageVersion
-    version: ImageVersion
-    focus: ykart.Focus
+    digest: ImageVersion
+    opacity: ykart.Fraction
+
+
+class BannerImage(_Model):
+    """A canvas change replaces assets. Edits and live values can change independently."""
+
+    identity: ImageVersion
+    revision: ImageVersion
+    values: Annotated[dict[ykart.Channel, ykart.Fraction], Field(max_length=MAX_BINDINGS)]
 
 
 class ArtworkUpload(NamedTuple):
@@ -191,31 +214,3 @@ def channel_values(bindings: Bindings, *, running: bool, player_count: int | Non
         item.channel: item.on if active else item.off
         for item in bindings if (active := signals[item.signal]) is not None
     }
-
-
-def render_artwork(canvas: ykart.Canvas, values: Mapping[str, float]) -> RenderedArtwork:
-    """Serve a single image directly, or composite isolated layers inside a self-contained SVG."""
-    manifest = canvas.manifest
-    output = BytesIO()
-    output.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {manifest.width} {manifest.height}">'.encode())
-    for layer, data in zip(manifest.layers, canvas.images, strict=True):
-        opacity = values.get(layer.channel, layer.opacity) if layer.channel else layer.opacity
-        if not 0 <= opacity <= 1:
-            raise ValueError("Invalid layer opacity.")
-        if not opacity:
-            continue
-        if layer.is_svg:
-            media = "image/svg+xml"
-            data = ykart.svg_image(data, values)
-        else:
-            media = "image/webp"
-        if len(manifest.layers) == 1 and opacity == 1:
-            return data, media
-        output.write(
-            f'<image width="{manifest.width}" height="{manifest.height}" opacity="{opacity}" '
-            f'href="data:{media};base64,'.encode()
-        )
-        output.write(b64encode(data))
-        output.write(b'"/>')
-    output.write(b"</svg>")
-    return output.getvalue(), "image/svg+xml"

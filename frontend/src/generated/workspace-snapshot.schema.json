@@ -13,45 +13,64 @@
     },
     "BannerImage": {
       "additionalProperties": false,
-      "description": "An edit changes the revision. A live signal can change only the rendered version.",
+      "description": "A canvas change replaces assets. Edits and live values can change independently.",
       "properties": {
+        "identity": {
+          "$ref": "#/$defs/ImageVersion"
+        },
         "revision": {
           "$ref": "#/$defs/ImageVersion"
         },
-        "version": {
-          "$ref": "#/$defs/ImageVersion"
-        },
-        "focus": {
-          "$ref": "#/$defs/Focus"
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Fraction"
+          },
+          "maxProperties": 128,
+          "propertyNames": {
+            "$ref": "#/$defs/Channel"
+          },
+          "title": "Values",
+          "type": "object"
         }
       },
       "required": [
+        "identity",
         "revision",
-        "version",
-        "focus"
+        "values"
       ],
       "title": "BannerImage",
       "type": "object"
     },
-    "Focus": {
-      "additionalProperties": false,
-      "properties": {
-        "x": {
-          "$ref": "#/$defs/Fraction",
-          "default": 0.5
-        },
-        "y": {
-          "$ref": "#/$defs/Fraction",
-          "default": 0.5
-        }
-      },
-      "title": "Focus",
-      "type": "object"
+    "Channel": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "type": "string"
     },
     "Fraction": {
       "maximum": 1,
       "minimum": 0,
       "type": "number"
+    },
+    "IconImage": {
+      "additionalProperties": false,
+      "description": "One static layer, ready to display without a separate manifest request.",
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "digest": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "opacity": {
+          "$ref": "#/$defs/Fraction"
+        }
+      },
+      "required": [
+        "revision",
+        "digest",
+        "opacity"
+      ],
+      "title": "IconImage",
+      "type": "object"
     },
     "ImageVersion": {
       "pattern": "^[0-9a-f]{64}$",
@@ -241,10 +260,10 @@
     "WorkspaceRuntime": {
       "additionalProperties": false,
       "properties": {
-        "icon_version": {
+        "icon": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ImageVersion"
+              "$ref": "#/$defs/IconImage"
             },
             {
               "type": "null"

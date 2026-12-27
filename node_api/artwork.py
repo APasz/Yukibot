@@ -1,11 +1,11 @@
 """Revision-checked instance artwork, stored only inside the installation."""
 
 import hashlib
-import json
 import os
 import stat
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import NamedTuple
 
 from fastapi import HTTPException
@@ -13,12 +13,14 @@ from fastapi import HTTPException
 import ykart
 from _file import FileStamp, atomic_write_bytes, has_linked_component
 from apps._artwork import (
-    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, BannerImage, Bindings, ImageVersion, RenderedArtwork, Revision,
-    channel_values, render_artwork, validate_artwork,
+    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, BannerImage, Bindings, IconImage, ImageVersion,
+    Revision, channel_values, validate_artwork,
 )
 
 _MAX_MAPPING_BYTES = 64 * 1024
 _CHANGED = "Artwork changed. Reload before editing."
+_METADATA_CACHE_SIZE = 64
+_CANVAS_LOCKS = tuple(Lock() for _ in range(_METADATA_CACHE_SIZE))
 
 
 def _stamp(directory: Path, path: Path) -> FileStamp | None:
@@ -46,9 +48,15 @@ def _read(path: Path, stamp: FileStamp, limit: int) -> bytes:
         return data
 
 
-@lru_cache(maxsize=4)
 def _canvas(path: Path, slot: ArtworkSlot, stamp: FileStamp) -> ykart.Canvas | None:
-    """Only decode assets when the underlying file changes."""
+    """Concurrent layer requests must share a cold decode, including after eviction."""
+    # Lock before the cache lookup. An lru_cache alone allows parallel misses.
+    with _CANVAS_LOCKS[hash(path) % len(_CANVAS_LOCKS)]:
+        return _decode_canvas(path, slot, stamp)
+
+
+@lru_cache(maxsize=4)
+def _decode_canvas(path: Path, slot: ArtworkSlot, stamp: FileStamp) -> ykart.Canvas | None:
     try:
         return validate_artwork(slot, _read(path, stamp, ykart.MAX_PACKAGE_BYTES))
     except ValueError:
@@ -64,26 +72,21 @@ def _known_channels(bindings: Bindings, channels: tuple[str, ...]) -> bool:
     return {binding.channel for binding in bindings}.issubset(channels)
 
 
-def image_version(revision: ImageVersion, values: dict[str, float]) -> ImageVersion:
-    if not values:
-        return revision
-    return hashlib.sha256(revision.encode() + json.dumps(values, sort_keys=True).encode()).hexdigest()
-
-
 def _unbound(slot: ArtworkSlot, canvas: ykart.Canvas) -> ArtworkState:
     return ArtworkState(
-        slot=slot, revision=canvas.identity, manifest=canvas.manifest, channels=canvas.channels, bindings=(),
+        slot=slot, revision=canvas.identity, identity=canvas.identity, digests=canvas.digests,
+        inline_svg_sources=canvas.inline_svg_sources, manifest=canvas.manifest, channels=canvas.channels, bindings=(),
     )
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=_METADATA_CACHE_SIZE)
 def _metadata(path: Path, slot: ArtworkSlot, stamp: FileStamp) -> ArtworkState | None:
     """Live status should not cycle through the much smaller decoded image cache."""
     canvas = _canvas(path, slot, stamp)
     return _unbound(slot, canvas) if canvas else None
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=_METADATA_CACHE_SIZE)
 def _mapping(path: Path, stamp: FileStamp, identity: ImageVersion, channels: tuple[str, ...]) -> ArtworkMapping | None:
     """Validate and fingerprint a binding file once per canvas and file change."""
     try:
@@ -128,7 +131,8 @@ class InstanceArtwork:
     def _empty(self, *, damaged: FileStamp | None = None) -> ArtworkState:
         return ArtworkState(
             slot=self.slot, revision="none" if damaged is None else _invalid_revision(self.slot.value, damaged),
-            manifest=None, channels=(), bindings=(), problem="invalid_package" if damaged else None,
+            identity=None, digests=(), inline_svg_sources=(), manifest=None, channels=(), bindings=(),
+            problem="invalid_package" if damaged else None,
         )
 
     def _installed(self) -> ArtworkSnapshot | None:
@@ -151,12 +155,12 @@ class InstanceArtwork:
             return None
         return snapshot.state if snapshot and not snapshot.state.problem else None
 
-    def render(self, stamp: FileStamp, values: dict[str, float]) -> RenderedArtwork:
-        """Load the exact file used to derive the ETag, only if a response body is needed."""
+    def layer(self, stamp: FileStamp, index: int) -> bytes:
+        """Read from the exact installation that authorised the layer digest."""
         canvas = _canvas(self.path, self.slot, stamp)
         if canvas is None:
             raise HTTPException(412, _CHANGED)
-        return render_artwork(canvas, values)
+        return canvas.images[index]
 
     def change(self, revision: Revision, change: ArtworkUpload | ArtworkMapping | None) -> ArtworkState:
         """Publish inside the manager's instance reservation. Reset keeps saved bindings."""
@@ -195,19 +199,19 @@ class InstanceArtwork:
         return self._bound(source)
 
 
-def icon_version(directory: Path) -> ImageVersion | None:
+def icon_image(directory: Path) -> IconImage | None:
     state = InstanceArtwork(directory, ArtworkSlot.ICON).display_state()
-    return state.revision if state else None
+    if not state or not state.manifest:
+        return None
+    return IconImage(revision=state.revision, digest=state.digests[0], opacity=state.manifest.layers[0].opacity)
 
 
 def workspace_images(
     directory: Path, running: bool, player_count: int | None,
-) -> tuple[ImageVersion | None, BannerImage | None]:
-    icon = icon_version(directory)
+) -> tuple[IconImage | None, BannerImage | None]:
+    icon = icon_image(directory)
     state = InstanceArtwork(directory, ArtworkSlot.BANNER).display_state()
-    if not state or not state.manifest:
+    if not state or not state.identity:
         return icon, None
     values = channel_values(state.bindings, running=running, player_count=player_count) if state.bindings else {}
-    return icon, BannerImage(
-        revision=state.revision, version=image_version(state.revision, values), focus=state.manifest.focus,
-    )
+    return icon, BannerImage(identity=state.identity, revision=state.revision, values=values)

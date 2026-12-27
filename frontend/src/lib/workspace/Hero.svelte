@@ -6,28 +6,28 @@
   import Icon from '../Icon.svelte';
   import Activity from './Activity.svelte';
   import { workspaceArtwork } from './artwork';
-  import { artworkImage } from './api';
+  import { artworkIcon, type InstancePath } from './api';
+  import Banner from './Banner.svelte';
   import type { Configuration, Runtime } from './model';
 
   let {
+    path,
     config,
     runtime,
     nodeDown,
     unavailable,
-  }: { config: Configuration; runtime: Runtime; nodeDown: boolean; unavailable: boolean } =
-    $props();
+  }: {
+    path: InstancePath;
+    config: Configuration;
+    runtime: Runtime;
+    nodeDown: boolean;
+    unavailable: boolean;
+  } = $props();
   const mode = $derived(config.mode);
   const art = $derived(workspaceArtwork(config, runtime, nodeDown));
-  const path = $derived({ node_name: config.node, app_name: config.app_name });
-  const icon = $derived(
-    runtime.icon_version && !nodeDown
-      ? artworkImage(path, 'icon', runtime.icon_version)
-      : undefined,
-  );
-  const banner = $derived(
-    runtime.banner && !nodeDown ? artworkImage(path, 'banner', runtime.banner.version) : undefined,
-  );
-  let custom = $derived(banner);
+  const icon = $derived(runtime.icon && !nodeDown ? artworkIcon(path, runtime.icon) : undefined);
+  const banner = $derived(nodeDown ? null : runtime.banner);
+  let failed = $state(false);
   let scroll = $state(0);
   let statusWidth = $state(0);
   // The strip follows the viewport even when the content snaps to its compact layout.
@@ -88,22 +88,14 @@
   style:--scroll={scroll}
   style:--progress={progress}
   style:--status-width={`${statusWidth}px`}
-  style:--art={art && !custom ? `url("${art.src}")` : undefined}
+  style:--art={art && (!banner || failed) ? `url("${art.src}")` : undefined}
   style:--position={art?.position}
   {@attach mode === 'auto' ? followScroll : undefined}
 >
-  {#if custom && runtime.banner}
-    {@const focus = runtime.banner.focus}
-    <img
-      class="override"
-      src={custom}
-      alt=""
-      decoding="async"
-      style:object-position={`${focus.x * 100}% ${focus.y * 100}%`}
-      onerror={(event) => {
-        if (event.currentTarget.getAttribute('src') === custom) custom = undefined;
-      }}
-    />
+  {#if banner}
+    <div class="override">
+      <Banner {path} {banner} bind:failed />
+    </div>
   {/if}
   <AppStateStrip state={runtime.state} stale={unavailable} orientation="horizontal" />
   <div class="identity">
@@ -172,9 +164,6 @@
   .override {
     position: absolute;
     inset: var(--strip-size) 0 0;
-    width: 100%;
-    height: calc(100% - var(--strip-size));
-    object-fit: cover;
     z-index: -1;
   }
   .hero::before {

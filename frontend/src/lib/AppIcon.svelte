@@ -16,11 +16,11 @@
   }: {
     scope: string | null | undefined;
     profile?: InstallProfile;
-    override?: string;
+    override?: { src: string; opacity: number };
     size?: AppIconSize;
   } = $props();
   const fallback = $derived(scope ? appIconSource(scope, profile) : null);
-  const source = $derived(override ?? fallback);
+  const source = $derived(override?.src ?? fallback);
   // Keep a failed image hidden across recipe refreshes until its URL changes.
   let visibleSource = $derived(source);
   const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
@@ -36,13 +36,14 @@
     {#if visibleSource}
       <img
         src={visibleSource}
+        style:opacity={visibleSource === override?.src ? override.opacity : undefined}
         alt=""
         width={pixels}
         height={pixels}
         decoding="async"
         onerror={(event) => {
           if (event.currentTarget.getAttribute('src') === visibleSource)
-            visibleSource = visibleSource === override ? fallback : null;
+            visibleSource = visibleSource === override?.src ? fallback : null;
         }}
       />
     {:else}

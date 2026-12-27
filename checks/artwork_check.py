@@ -1,14 +1,14 @@
 """YKArt v1 import, rendering, per-instance persistence and permissions."""
 
+import hashlib
 import json
-import os
 import stat
 import zipfile
-from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING
+from threading import Barrier
 from unittest.mock import AsyncMock, patch
 from xml.etree import ElementTree as ET
 
@@ -22,23 +22,17 @@ import ykart
 from _api_forms import MAX_JSON_FORM_BYTES
 from _security import Power_Level
 from apps._artwork import (
-    ARTWORK_IMAGE_POLICY,
     ArtworkBinding, ArtworkMapping, ArtworkSignal, ArtworkSlot, ArtworkState, channel_values, import_artwork,
-    prepare_artwork, render_artwork, validate_artwork,
+    prepare_artwork, validate_artwork,
 )
 from apps.factorio import Factorio
-from checks.browser_layout import browser as browser, page as page
 from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, workspace
 from checks.workspace_shell_check import BASE, NODE, USER, runtime_summary
 from node_api.artwork import InstanceArtwork, workspace_images
-from node_api.service import NodeApiService
 from node_auth import NodeApiScope
 from web_api.artwork_routes import create_artwork_router
 from web_api.browser import BrowserBodyLimitMiddleware
 from web_dash.service import ModWebService
-
-if TYPE_CHECKING:
-    from playwright.sync_api import Page
 
 _BANNER = ArtworkSlot.BANNER
 _ICON = ArtworkSlot.ICON
@@ -91,8 +85,9 @@ def test_direct_imports_require_slot_dimensions_and_preserve_framing(fmt: str) -
         assert (canvas.manifest.width, canvas.manifest.height) == size
         assert canvas.manifest.focus == ykart.Focus()
         assert canvas.manifest.layers[0].source == "layers/main.webp"
-        image, media = render_artwork(canvas, {})
-        assert media == "image/webp" and Image.open(BytesIO(image)).size == size
+        image, = canvas.images
+        assert Image.open(BytesIO(image)).size == size
+        assert canvas.digests == (hashlib.sha256(image).hexdigest(),)
     for width, height in ((1920, 1080), (1281, 256), (1275, 255)):
         with pytest.raises(ValueError, match=f"5:1.*1280 × 256.*{width} × {height}"):
             import_artwork(_BANNER, filename, raster(fmt, (width, height)))
@@ -184,7 +179,7 @@ def test_attribution_and_authored_focus_round_trip_without_changing_the_image() 
     assert ykart.unpack(ykart.pack(canvas.manifest, (svg(),))) == canvas
     raw = ykart.from_svg(svg())
     assert raw.manifest.focus == ykart.Focus()
-    assert render_artwork(canvas, {"lights": 1}) == render_artwork(raw, {"lights": 1})
+    assert canvas.images == raw.images and canvas.digests == raw.digests
     assert canvas.identity != ykart.unpack(archive(manifest(**credit, focus={"x": 0.2, "y": 0.7}), svg())).identity
 
 
@@ -283,6 +278,7 @@ def test_mixed_layers_and_dynamic_groups_are_independent() -> None:
     art = ykart.pack(document, (raster("WEBP"), svg()))
     canvas = validate_artwork(_BANNER, art)
     assert canvas.channels == ("lights", "sky")
+    assert canvas.inline_svg_sources == (_SOURCE,)
     bindings = (
         ArtworkBinding(channel="lights", signal=ArtworkSignal.OCCUPIED, on=0.8),
         ArtworkBinding(channel="sky", signal=ArtworkSignal.RUNNING, off=0.25),
@@ -290,27 +286,41 @@ def test_mixed_layers_and_dynamic_groups_are_independent() -> None:
     with pytest.raises(ValidationError):
         ArtworkMapping(revision="none", bindings=bindings * 2)
     for running, players, sky, lights in (
-        (True, 1, 1, 0.8), (True, None, 1, 0.4), (True, 0, 1, 0), (False, None, 0.25, 0),
+        (True, 1, 1, 0.8), (True, None, 1, None), (True, 0, 1, 0), (False, None, 0.25, 0),
     ):
-        data, media = render_artwork(canvas, channel_values(bindings, running=running, player_count=players))
-        assert media == "image/svg+xml"
-        base, overlay = ET.fromstring(data)
-        assert float(base.attrib["opacity"]) == sky
-        group, = ET.fromstring(b64decode(overlay.attrib["href"].split(",")[1]))
-        assert float(group.attrib["opacity"]) == lights
+        values = channel_values(bindings, running=running, player_count=players)
+        assert values["sky"] == sky
+        assert values.get("lights") == lights
+    assert canvas.digests == tuple(hashlib.sha256(data).hexdigest() for data in canvas.images)
+    assert canvas.digests[1] != hashlib.sha256(svg()).hexdigest()
 
 
-def test_node_authority_revisions_storage_and_live_images(tmp_path: Path) -> None:
+def test_slot_metadata_requires_matching_layer_assets() -> None:
+    layers = (ykart.Layer(source=_SOURCE), ykart.Layer(source="layers/base.webp"))
+    state = ArtworkState(
+        slot=_BANNER, identity="a" * 64, revision="a" * 64, bindings=(), channels=("lights",),
+        manifest=ykart.Manifest(version=1, width=1280, height=256, layers=layers),
+        digests=("b" * 64, "c" * 64), inline_svg_sources=(_SOURCE,),
+    ).model_dump()
+    with pytest.raises(ValidationError, match="canvas identity"):
+        ArtworkState.model_validate({**state, "identity": None})
+    with pytest.raises(ValidationError, match="content digest"):
+        ArtworkState.model_validate({**state, "digests": ("b" * 64,)})
+    for sources in ((_SOURCE, _SOURCE), ("layers/missing.svg",), (layers[1].source,)):
+        with pytest.raises(ValidationError, match="distinct installed SVG layer"):
+            ArtworkState.model_validate({**state, "inline_svg_sources": sources})
+
+
+def test_node_authority_revisions_storage_and_immutable_layers(tmp_path: Path) -> None:
     app = game(Factorio, tmp_path)
     root = f"{_NODE}/banner"
     upload = f"{root}/upload?revision=none"
     template = {"upload": ("scene.svg", svg())}
-    live = AsyncMock(return_value=replace(runtime_summary(), running=True, player_count=2))
-    with patch.object(NodeApiService, "build_live_app_runtime_summary", live), workspace(app) as (client, _, acl, access):
+    with workspace(app) as (client, _, acl, access):
         acl.level_of.return_value = Power_Level.visitor
         assert client.get(root).json()["revision"] == "none"
         assert access.call_args.kwargs["scopes"] == (NodeApiScope.ARTWORK_READ,)
-        assert client.get(f"{root}/image").status_code == 404
+        assert client.get(f"{root}/layers/{'a' * 64}").status_code == 404
         for level in (Power_Level.visitor, Power_Level.user):
             acl.level_of.return_value = level
             assert client.post(upload, content=b"bad").status_code == 403
@@ -324,6 +334,7 @@ def test_node_authority_revisions_storage_and_live_images(tmp_path: Path) -> Non
         assert access.call_args.kwargs["scopes"] == (NodeApiScope.ARTWORK_WRITE,)
         state = ArtworkState.model_validate(response.json())
         assert state.channels == ("lights",)
+        assert state.inline_svg_sources == (_SOURCE,)
         file = tmp_path / ".yukibot/banner.ykart"
         original = file.read_bytes()
         assert original == import_artwork(_BANNER, "scene.svg", svg())
@@ -338,16 +349,21 @@ def test_node_authority_revisions_storage_and_live_images(tmp_path: Path) -> Non
             assert oversized.status_code == 422
             assert "8192 px" in oversized.json()["detail"] and "10000 ×" in oversized.json()["detail"]
         assert file.read_bytes() == original
-        first = client.get(f"{root}/image").raise_for_status()
+        digest, = state.digests
+        url = f"{root}/layers/{digest}"
+        first = client.get(url).raise_for_status()
+        assert hashlib.sha256(first.content).hexdigest() == digest
+        assert first.headers["etag"] == f'"{digest}"'
+        assert first.headers["content-type"] == "image/svg+xml"
+        assert client.get(f"{root}/layers/not-a-digest").status_code == 422
         assert first.headers["cache-control"] == "private, no-cache"
         assert "sandbox" in first.headers["content-security-policy"]
         assert ET.fromstring(first.content)[0].get("opacity") == "0.4"
-        live.assert_not_awaited()
         headers = {"If-None-Match": first.headers["etag"]}
-        assert client.get(f"{root}/image", headers=headers).status_code == 304
-        tag = first.headers["etag"].removeprefix("W/")
+        assert client.get(f"{_NODE}/icon/layers/{digest}", headers=headers).status_code == 404
+        tag = first.headers["etag"]
         for value in ("*", tag, f'"outdated", W/{tag}'):
-            assert client.get(f"{root}/image", headers={"If-None-Match": value}).status_code == 304
+            assert client.get(url, headers={"If-None-Match": value}).status_code == 304
         binding = {"channel": "absent", "signal": "occupied"}
         payload = {"revision": state.revision, "bindings": [binding]}
         assert client.put(f"{root}/channels", json=payload).status_code == 422
@@ -357,16 +373,17 @@ def test_node_authority_revisions_storage_and_live_images(tmp_path: Path) -> Non
         assert client.put(f"{root}/channels", json=payload).status_code == 412
         assert client.delete(f"{root}?revision={state.revision}").status_code == 412
         acl.level_of.return_value = Power_Level.visitor
-        lit = client.get(f"{root}/image", headers=headers).raise_for_status()
-        assert lit.headers["etag"] != first.headers["etag"]
-        assert float(ET.fromstring(lit.content)[0].attrib["opacity"]) == 1
-        live.return_value = runtime_summary()
-        dim = client.get(f"{root}/image", headers={"If-None-Match": lit.headers["etag"]}).raise_for_status()
-        assert float(ET.fromstring(dim.content)[0].attrib["opacity"]) == 0
+        assert result["identity"] == state.identity and result["digests"] == [digest]
+        assert result["revision"] != state.revision
+        assert client.get(url, headers=headers).status_code == 304
+        assert client.get(url).content == first.content
+        acl.level_of.return_value = Power_Level.guest
+        assert client.get(url, headers=headers).status_code == 403
         acl.level_of.return_value = Power_Level.root
         icon = {"upload": ("icon.svg", svg("", "256 256"))}
         client.post(f"{_NODE}/icon/upload?revision=none", files=icon).raise_for_status()
         assert client.delete(f"{root}?revision={result['revision']}").raise_for_status().json()["manifest"] is None
+        assert client.get(url, headers=headers).status_code == 404
         assert not file.exists() and file.with_name("icon.ykart").is_file()
         assert len(list((file.parent / "banner.channels").glob("*.json"))) == 1
 
@@ -389,7 +406,7 @@ def test_paths_and_changes_during_publish(tmp_path: Path) -> None:
             assert response.status_code == 412
 
 
-def test_display_versions_follow_only_changes_to_rendered_artwork(tmp_path: Path) -> None:
+def test_workspace_images_separate_identity_edits_and_channel_values(tmp_path: Path) -> None:
     directory = tmp_path / ".yukibot"
     directory.mkdir()
     assert workspace_images(tmp_path, False, None) == (None, None)
@@ -398,44 +415,75 @@ def test_display_versions_follow_only_changes_to_rendered_artwork(tmp_path: Path
         document = manifest(focus={"x": 0.2, "y": 0.8}, author="Artist")
         response = client.post(f"{root}/upload?revision=none", files={"upload": ("banner.ykart", archive(document, svg()))})
         saved = ArtworkState.model_validate_json(response.raise_for_status().content)
-        icon = client.post(f"{_NODE}/icon/upload?revision=none", files={"upload": ("icon.svg", svg("", "256 256"))})
-        version, banner = workspace_images(tmp_path, False, None)
-        assert version == icon.raise_for_status().json()["revision"]
-        assert banner and banner.version == saved.revision and banner.focus == ykart.Focus(x=0.2, y=0.8)
-        assert workspace_images(tmp_path, True, 1) == (version, banner)
-        summary = replace(runtime_summary(), icon_version=version, banner=banner)
+        icon_source = raster("WEBP", (256, 256))
+        icon_manifest = ykart.Manifest(
+            version=1, width=256, height=256, layers=(ykart.Layer(source="layers/icon.webp", opacity=0.75),),
+        )
+        package = ykart.pack(icon_manifest, (icon_source,))
+        icon = client.post(f"{_NODE}/icon/upload?revision=none", files={"upload": ("icon.ykart", package)})
+        image, banner = workspace_images(tmp_path, False, None)
+        assert image and image.revision == icon.raise_for_status().json()["revision"]
+        assert image.digest == icon.json()["digests"][0] and image.opacity == 0.75
+        response = client.get(f"{_NODE}/icon/layers/{image.digest}").raise_for_status()
+        assert response.headers["content-type"] == "image/webp" and response.content == icon_source
+        assert banner and banner.identity == banner.revision == saved.revision and not banner.values
+        assert saved.manifest and saved.manifest.focus == ykart.Focus(x=0.2, y=0.8)
+        assert workspace_images(tmp_path, True, 1) == (image, banner)
+        summary = replace(runtime_summary(), icon=image, banner=banner)
         assert type(summary).from_mapping(summary.to_mapping()) == summary
         payload = {"revision": saved.revision, "bindings": [{"channel": "lights", "signal": "occupied"}]}
         bound = client.put(f"{root}/channels", json=payload).raise_for_status().json()
         dark = workspace_images(tmp_path, True, 0)
         lit = workspace_images(tmp_path, True, 1)
         assert dark[1] and lit[1] and dark[1].revision == lit[1].revision == bound["revision"]
-        assert dark != lit and lit == workspace_images(tmp_path, True, 5)
+        assert dark[1].identity == lit[1].identity == saved.identity
+        assert dark[1].values == {"lights": 0} and lit[1].values == {"lights": 1}
+        assert lit == workspace_images(tmp_path, True, 5)
         assert dark == workspace_images(tmp_path, False, None)
-        assert workspace_images(tmp_path, True, None) not in (dark, lit)
+        unknown = workspace_images(tmp_path, True, None)[1]
+        assert unknown and unknown.values == {}
         (directory / "banner.ykart").write_bytes(b"damaged")
-        assert workspace_images(tmp_path, True, 1) == (version, None)
+        assert workspace_images(tmp_path, True, 1) == (image, None)
 
 
 def test_metadata_and_etags_survive_canvas_eviction(tmp_path: Path) -> None:
     root = f"{_NODE}/banner"
-    live = AsyncMock(return_value=replace(runtime_summary(), running=True, player_count=1))
-    with patch.object(NodeApiService, "build_live_app_runtime_summary", live), workspace(game(Factorio, tmp_path)) as (client, *_):
+    with workspace(game(Factorio, tmp_path)) as (client, *_):
         saved = client.post(f"{root}/upload?revision=none", files={"upload": ("art.svg", svg())}).raise_for_status()
         payload = {"revision": saved.json()["revision"], "bindings": [{"channel": "lights", "signal": "occupied"}]}
         bound = client.put(f"{root}/channels", json=payload).raise_for_status().json()
         _, banner = workspace_images(tmp_path, True, 1)
         assert banner
-        headers = {"If-None-Match": f'W/"{banner.version}"'}
+        digest, = bound["digests"]
+        url = f"{root}/layers/{digest}"
+        headers = {"If-None-Match": f'W/"{digest}"'}
         with (
             patch("node_api.artwork._canvas", side_effect=AssertionError("Unexpected image read")),
             patch.object(ArtworkMapping, "model_dump_json", side_effect=AssertionError("Unchanged bindings")),
         ):
             assert workspace_images(tmp_path, True, 4) == (None, banner)
             assert client.get(root).raise_for_status().json() == bound
-            assert client.get(f"{root}/image", headers=headers).status_code == 304
-        live.return_value = runtime_summary()
-        assert client.get(f"{root}/image", headers=headers).status_code == 200
+            assert client.get(url, headers=headers).status_code == 304
+
+
+def test_parallel_layer_reads_share_one_cold_decode(tmp_path: Path) -> None:
+    artwork = InstanceArtwork(tmp_path, _BANNER)
+    artwork.path.parent.mkdir()
+    layers = tuple(ykart.Layer(source=f"layers/part{i}.webp") for i in range(8))
+    document = ykart.Manifest(version=1, width=1280, height=256, layers=layers)
+    images = (raster("WEBP"),) * len(layers)
+    artwork.path.write_bytes(ykart.pack(document, images))
+    start = Barrier(len(layers), timeout=5)
+
+    def read(index: int) -> bytes:
+        start.wait()
+        snapshot = artwork.read()
+        assert snapshot.stamp
+        return artwork.layer(snapshot.stamp, index)
+
+    with patch.object(ykart, "unpack", wraps=ykart.unpack) as unpack, ThreadPoolExecutor(len(layers)) as pool:
+        assert tuple(pool.map(read, range(len(layers)))) == images
+        assert unpack.call_count == 1
 
 
 def test_metadata_does_not_pin_large_canvases_or_hide_file_changes(tmp_path: Path) -> None:
@@ -513,7 +561,7 @@ def test_damaged_overrides_can_be_repaired_conditionally(tmp_path: Path) -> None
         mapping.write_bytes(b"unreadable")
         invalid = client.get(root).raise_for_status().json()
         assert invalid["problem"] == "invalid_mapping" and invalid["bindings"] == []
-        assert client.get(f"{root}/image").status_code == 409
+        assert client.get(f"{root}/layers/{saved['digests'][0]}").status_code == 409
         assert client.delete(f"{root}?revision={saved['revision']}").status_code == 412
         repaired = client.put(f"{root}/channels", json={"revision": invalid["revision"], "bindings": []})
         assert repaired.raise_for_status().json() == saved and not mapping.exists()
@@ -521,7 +569,7 @@ def test_damaged_overrides_can_be_repaired_conditionally(tmp_path: Path) -> None
         file.write_bytes(b"bad zip")
         damaged = client.get(root).raise_for_status().json()
         assert damaged["problem"] == "invalid_package" and damaged["revision"] != "none"
-        assert client.get(f"{root}/image").status_code == 409
+        assert client.get(f"{root}/layers/{saved['digests'][0]}").status_code == 409
         assert client.post(f"{root}/upload?revision=none", files=upload).status_code == 412
         replaced = client.post(f"{root}/upload?revision={damaged['revision']}", files=upload)
         assert replaced.raise_for_status().json() == saved
@@ -548,11 +596,12 @@ def test_channel_storage_rejects_linked_directories_and_large_updates(tmp_path: 
 def test_upload_does_not_reparse_sources_and_unchanged_reads_are_cached(tmp_path: Path) -> None:
     with workspace(game(Factorio, tmp_path)) as (client, *_), patch.object(ykart, "parse_svg", wraps=ykart.parse_svg) as parse:
         root = f"{_NODE}/banner"
-        client.post(f"{root}/upload?revision=none", files={"upload": ("a.svg", svg())}).raise_for_status()
+        response = client.post(f"{root}/upload?revision=none", files={"upload": ("a.svg", svg())}).raise_for_status()
+        digest, = response.json()["digests"]
         assert parse.call_count == 1
         for _ in range(3):
             client.get(root).raise_for_status()
-            client.get(f"{root}/image").raise_for_status()
+            client.get(f"{root}/layers/{digest}").raise_for_status()
         assert parse.call_count <= 2
 
 
@@ -589,7 +638,9 @@ def test_portal_actions_and_asset_access(tmp_path: Path) -> None:
         assert saved == payload and saved.manifest is not None
         assert saved.manifest.licence_url == "https://example.org/terms"
         assert saved.manifest.layers[0].attribution == ykart.Attribution.model_validate(credit)
-        assert client.get(f"{root}/image", headers={"If-None-Match": '"cached"'}).status_code == 404
+        url = f"{root}/layers/{saved.digests[0]}"
+        assert client.get(url, headers={"If-None-Match": '"cached"'}).status_code == 404
+        assert image.call_args.kwargs["path"] == f"/apps/example/artwork/banner/layers/{saved.digests[0]}"
         assert image.call_args.kwargs["if_none_match"] == '"cached"'
         assert image.call_args.kwargs["scopes"] == (NodeApiScope.ARTWORK_READ,)
         edit = {"revision": payload.revision, "bindings": [{"channel": "lights", "signal": "running"}]}
@@ -603,33 +654,11 @@ def test_bundled_banners_have_current_browser_fallbacks() -> None:
     root = Path(__file__).resolve().parents[1]
     generated = root / "frontend/src/generated"
     assert json.loads((generated / "ykart-v1.schema.json").read_text()) == ykart.Manifest.model_json_schema()
+    assert json.loads((generated / "artwork-svg.json").read_text()) == ykart.svg_profile()
     positions = json.loads((generated / "banner-positions.json").read_text())
     for scope in ("factorio", "sevendays"):
         path = root / "resources/artwork/apps" / f"{scope}.ykart"
         canvas = validate_artwork(_BANNER, path.read_bytes())
-        assert render_artwork(canvas, {}) == (path.with_suffix(".webp").read_bytes(), "image/webp")
+        assert canvas.images == (path.with_suffix(".webp").read_bytes(),)
         focus = canvas.manifest.focus
         assert positions[scope] == f"{focus.x * 100:g}% {focus.y * 100:g}%"
-
-
-@pytest.mark.skipif(os.environ.get("YUKIBOT_BROWSER_CHECKS") != "1", reason="Opt-in local Chromium check")
-def test_composite_displays_in_chromium(page: "Page") -> None:
-    layers = (ykart.Layer(source="layers/base.webp"), ykart.Layer(source=_SOURCE))
-    document = ykart.Manifest(version=1, width=1280, height=256, layers=layers)
-    overlay = svg('<rect width="640" height="256" data-yk-channel="light" opacity="0" fill="#f00"/>')
-    canvas = validate_artwork(_BANNER, ykart.pack(document, (raster("WEBP"), overlay)))
-    data, media = render_artwork(canvas, {"light": 1.0})
-    page.route("https://art.test/", lambda route: route.fulfill(content_type="text/html", body="<img src='/art'>"))
-    page.route("https://art.test/art", lambda route: route.fulfill(
-        body=data, content_type=media, headers={"Content-Security-Policy": ARTWORK_IMAGE_POLICY},
-    ))
-    page.goto("https://art.test/")
-    left, right = page.evaluate("""async () => {
-        const img = document.querySelector('img')
-        await img.decode()
-        const ctx = document.createElement('canvas').getContext('2d')
-        ctx.drawImage(img, 0, 0, 300, 60)
-        return [50, 250].map(x => Array.from(ctx.getImageData(x, 30, 1, 1).data))
-    }""")
-    assert left == [255, 0, 0, 255]
-    assert right[3] == 255 and right[0] < right[1] < right[2]

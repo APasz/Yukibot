@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from apps import _map_models as maps  # noqa: E402
-from apps._artwork import ARTWORK_EXTENSIONS, MAX_BINDINGS, ArtworkSlot, render_artwork, validate_artwork  # noqa: E402
+from apps._artwork import ARTWORK_EXTENSIONS, MAX_BINDINGS, ArtworkSlot, validate_artwork  # noqa: E402
 from web_api.theme import DEFAULT_PALETTE  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
@@ -33,7 +33,7 @@ from web_api.unit_routes import create_unit_router  # noqa: E402
 from web_api.map_routes import create_map_router  # noqa: E402
 from web_api.update_routes import create_update_router  # noqa: E402
 from web_api.artwork_routes import create_artwork_router  # noqa: E402
-from ykart import MAX_PACKAGE_BYTES, Manifest  # noqa: E402
+from ykart import MAX_PACKAGE_BYTES, Manifest, svg_profile  # noqa: E402
 from web_api.blueprint_routes import create_blueprint_router  # noqa: E402
 from web_api.recipe_routes import create_recipe_router  # noqa: E402
 from web_api.generation_routes import create_generation_router  # noqa: E402
@@ -106,9 +106,10 @@ def export_banners() -> dict[str, str]:
     directory = ROOT / "resources" / "artwork" / "apps"
     for path in sorted(directory.glob("*.ykart")):
         canvas = validate_artwork(ArtworkSlot.BANNER, path.read_bytes())
-        rendered, media = render_artwork(canvas, {})
-        if media != "image/webp":
+        layers = canvas.manifest.layers
+        if len(layers) != 1 or layers[0].is_svg or layers[0].opacity != 1:
             raise ValueError(f"Bundled banner {path.name} requires a single opaque WebP layer.")
+        rendered, = canvas.images
         output = path.with_suffix(".webp")
         if not output.exists() or output.read_bytes() != rendered:
             output.write_bytes(rendered)
@@ -167,6 +168,7 @@ def main() -> None:
     for name, schema in (
         ("ykart-v1.schema.json", Manifest.model_json_schema()),
         ("banner-positions.json", export_banners()),
+        ("artwork-svg.json", svg_profile()),
         ("artwork-import.json", {
             "accept": ",".join(ARTWORK_EXTENSIONS),
             "maxBindings": MAX_BINDINGS,

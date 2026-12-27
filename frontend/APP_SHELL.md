@@ -604,13 +604,13 @@ The [workspace contract](../web_api/workspace_shell.py) keeps the four named fie
 
 The [YKArt v1 guide](../resources/artwork/apps/README.md) covers the package, SVG channels, image importer and per-instance API. The frontend build exports static WebP fallbacks and focal positions from the bundled packages. [artwork.ts](src/lib/workspace/artwork.ts) tries `scope/install_profile`, then `scope`, then a subtle instance-colour gradient.
 
-Home cards show the instance icon. The workspace header shows both the icon and banner. Live snapshots carry image versions and banner focus. The browser requests a rendered image only for an active override, with a new URL when its version changes. Missing or failed images fall back to the bundled defaults. Standalone images use centred focus. Packaged banners keep the author's focus for cover alignment.
+Home cards show the instance icon. The workspace header shows both the icon and banner. The browser loads only active overrides. Missing or failed images fall back to the bundled defaults. Standalone images use centred focus. Packaged banners keep the author's focus for cover alignment.
 
 **Properties → Artwork** opens the [artwork manager](src/lib/workspace/Artwork.svelte) in a new tab at `/mod-web/nodes/{node_name}/artwork/{app_name}` so the workspace keeps its drafts. Admins and higher can replace or reset each slot independently and bind banner channels to live signals. Each write checks the slot revision. Changes from other Admins refresh idle slots. If you have a draft, the manager keeps it visible and blocks saving until you discard and reload. A signal change refreshes just the preview.
 
 The browser checks the upload limit from [the generated import rules](src/generated/artwork-import.json). The node validates dimensions after EXIF orientation. The standalone editor will own cropping, resizing and focal-point selection. Canvas and layer credits are plain metadata. Never request their URLs.
 
-The rendered image endpoint currently supports conditional requests. The [planned client renderer](../resources/artwork/apps/README.md#planned-client-side-rendering) would cache immutable layers and update channel values independently of the assets. Yukibot would still resolve bindings. Unknown readings stay distinct from zero players.
+The header and preview share [Banner.svelte](src/lib/workspace/Banner.svelte). The [client renderer](../resources/artwork/apps/README.md#client-side-rendering) caches layers by digest and applies resolved opacity values from the workspace stream. The node distinguishes an unknown player count from zero. Set `--artwork-fade` to customise the transition duration.
 
 ### Future artwork ideas
 

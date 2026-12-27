@@ -6,7 +6,7 @@ import re
 import stat
 import zipfile
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from operator import is_none
@@ -125,6 +125,20 @@ class Canvas:
     images: tuple[bytes, ...]
     channels: tuple[str, ...]
     identity: str
+    digests: tuple[str, ...]
+    inline_svg_sources: tuple[str, ...]
+
+    @classmethod
+    def _from_layers(
+        cls, manifest: Manifest, images: tuple[bytes, ...], channels: tuple[str, ...],
+        original_digests: Sequence[bytes], inline_svg_sources: tuple[str, ...],
+    ) -> Self:
+        """Mappings follow authored bytes. Asset URLs follow the sanitised bytes actually served."""
+        digests = tuple(
+            hashlib.sha256(image).hexdigest() if layer.is_svg else original.hex()
+            for layer, image, original in zip(manifest.layers, images, original_digests, strict=True)
+        )
+        return cls(manifest, images, channels, _identity(manifest, original_digests), digests, inline_svg_sources)
 
     @classmethod
     def from_validated_layer(
@@ -134,9 +148,9 @@ class Canvas:
         """Wrap a decoded or freshly encoded layer without reading its ZIP back."""
         width, height = size
         manifest = Manifest(version=1, width=width, height=height, layers=(Layer(source=f"layers/main.{extension}"),))
-        identity = _identity(manifest, (hashlib.sha256(data).digest(),))
         image = data if sanitised is None else sanitised
-        return cls(manifest, (image,), channels, identity)
+        inline = (manifest.layers[0].source,) if channels else ()
+        return cls._from_layers(manifest, (image,), channels, (hashlib.sha256(data).digest(),), inline)
 
 
 def _identity(manifest: Manifest, image_digests: Sequence[bytes]) -> str:
@@ -150,12 +164,13 @@ _SHAPES = frozenset("g path rect circle ellipse line polyline polygon".split())
 _GRADIENTS = frozenset(("linearGradient", "radialGradient"))
 _ALLOWED_ELEMENTS = frozenset(_SVG + name for name in _SHAPES | _GRADIENTS | {"defs", "stop"})
 _CHANNEL_ATTRIBUTE = "data-yk-channel"
+_PAINT_ATTRIBUTES = frozenset(("fill", "stroke", "stop-color"))
 _ATTRIBUTES = frozenset("""
     id transform d points x y width height cx cy r rx ry x1 y1 x2 y2 fx fy
-    opacity fill fill-rule fill-opacity stroke stroke-width stroke-opacity stroke-linecap
+    opacity fill-rule fill-opacity stroke-width stroke-opacity stroke-linecap
     stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit gradientUnits
-    gradientTransform spreadMethod offset stop-color stop-opacity
-""".split()) | {_CHANNEL_ATTRIBUTE}
+    gradientTransform spreadMethod offset stop-opacity
+""".split()) | {_CHANNEL_ATTRIBUTE} | _PAINT_ATTRIBUTES
 _ID = r"[a-zA-Z_][a-zA-Z0-9_-]{0,63}"
 _PAINT = re.compile(r"none|#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?|url\(#(" + _ID + r")\)")
 _VIEWBOX = re.compile(r"0 0 ([1-9][0-9]{0,8}) ([1-9][0-9]{0,8})")
@@ -215,7 +230,7 @@ def parse_svg(data: bytes) -> tuple[ET.Element, tuple[int, int], set[str]]:
                 ids.add(value)
                 if tag in _GRADIENTS:
                     gradients.add(value)
-            elif name in {"fill", "stroke", "stop-color"}:
+            elif name in _PAINT_ATTRIBUTES:
                 paint = _PAINT.fullmatch(value)
                 if paint is None:
                     raise ValueError("Use hex colours, none or a local SVG gradient.")
@@ -231,19 +246,16 @@ def _svg_bytes(root: ET.Element) -> bytes:
     return cast(bytes, ET.tostring(root, encoding="utf-8"))
 
 
-def svg_image(data: bytes, values: Mapping[str, float]) -> bytes:
-    """Apply overrides to a private copy of a validated SVG layer only when needed."""
-    if not values or _CHANNEL_ATTRIBUTE.encode() not in data:
-        return data
-    root = ET.fromstring(data)
-    for node in root.iter():
-        channel = node.get(_CHANNEL_ATTRIBUTE)
-        if channel is not None and channel in values:
-            opacity = values[channel]
-            if not 0 <= opacity <= 1:
-                raise ValueError("Invalid channel opacity.")
-            node.set("opacity", str(opacity))
-    return _svg_bytes(root)
+def svg_profile() -> dict[str, str | list[str]]:
+    """Share the SVG allowlist with the browser before it mounts a layer."""
+    return {
+        "elements": sorted(tag.removeprefix(_SVG) for tag in _ALLOWED_ELEMENTS),
+        "attributes": sorted(_ATTRIBUTES),
+        "channel": _CHANNEL_ATTRIBUTE,
+        "channelPattern": _CHANNEL,
+        "paints": sorted(_PAINT_ATTRIBUTES),
+        "paintPattern": _PAINT.pattern,
+    }
 
 
 def _unique_keys(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -329,6 +341,7 @@ def unpack(data: bytes) -> Canvas:
             images: list[bytes] = []
             image_digests: list[bytes] = []
             channels: set[str] = set()
+            inline: list[str] = []
             size = (manifest.width, manifest.height)
             for layer in manifest.layers:
                 if layer.is_svg and archive.getinfo(layer.source).file_size > _MAX_SVG_BYTES:
@@ -341,12 +354,16 @@ def unpack(data: bytes) -> Canvas:
                     root, dimensions, parts = parse_svg(raw)
                     if dimensions != size:
                         raise ValueError("SVG viewBox must match the canvas.")
-                    channels.update(parts)
+                    if parts:
+                        channels.update(parts)
+                        inline.append(layer.source)
                     raw = _svg_bytes(root)
                 else:
                     _validate_webp(raw, size)
                 images.append(raw)
-            return Canvas(manifest, tuple(images), tuple(sorted(channels)), _identity(manifest, image_digests))
+            return Canvas._from_layers(
+                manifest, tuple(images), tuple(sorted(channels)), image_digests, tuple(inline),
+            )
     except (zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError) as error:
         raise ValueError("Invalid artwork ZIP.") from error
 

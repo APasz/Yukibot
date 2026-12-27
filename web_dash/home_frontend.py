@@ -211,7 +211,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         status = runtime_status(entry)
         fault = entry.runtime_fault
         return HomeApp(
-            icon_version=entry.icon_version,
+            icon=entry.icon,
             update=entry.update_progress,
             name=entry.name,
             title=entry.friendly,

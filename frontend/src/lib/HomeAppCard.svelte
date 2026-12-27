@@ -19,13 +19,11 @@
   import TooltipControl from './TooltipControl.svelte';
   import { capabilityGroups, shortcutHref, type HomeApp, type HomeCapability } from './home';
   import { sectionInfo } from './workspace/model';
-  import { artworkImage } from './workspace/api';
+  import { artworkIcon } from './workspace/api';
 
   let { app, node, stale }: { app: HomeApp; node: string; stale: boolean } = $props();
   const icon = $derived(
-    app.icon_version && !stale
-      ? artworkImage({ node_name: node, app_name: app.name }, 'icon', app.icon_version)
-      : undefined,
+    app.icon && !stale ? artworkIcon({ node_name: node, app_name: app.name }, app.icon) : undefined,
   );
   const groups = $derived(capabilityGroups(app.capabilities));
   const status = $derived(stale ? `Last known · ${app.state_label}` : app.state_label);

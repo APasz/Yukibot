@@ -1,7 +1,7 @@
 """Actor-scoped, per-instance banner and icon access."""
 
 import errno
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -16,13 +16,12 @@ from _audit import audit_log
 from _security import ARTWORK_WRITE_ACCESS, Power_Level
 from apps._app import App
 from apps._artwork import (
-    ARTWORK_BINDINGS, ARTWORK_IMAGE, ARTWORK_IMAGE_POLICY, ARTWORK_ROUTE, ARTWORK_UPLOAD,
-    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, Revision, channel_values, prepare_artwork,
+    ARTWORK_BINDINGS, ARTWORK_LAYER, ARTWORK_IMAGE_POLICY, ARTWORK_ROUTE, ARTWORK_UPLOAD,
+    ArtworkMapping, ArtworkSlot, ArtworkState, ArtworkUpload, ImageVersion, Revision, prepare_artwork,
 )
 from apps._node_api import matches_etag
 from node_auth import NodeApiScope
-from .app_state import NodeAppRuntimeSummary
-from .artwork import InstanceArtwork, image_version
+from .artwork import InstanceArtwork
 from .route_contracts import NodeAuthenticatedRouteService
 
 if TYPE_CHECKING:
@@ -43,9 +42,33 @@ def _errors() -> Generator[None]:
         raise HTTPException(507 if error.errno == errno.ENOSPC else 503, "Artwork storage unavailable.") from None
 
 
+def _layer_response(artwork: InstanceArtwork, digest: ImageVersion, validator: str | None) -> Response:
+    """Check membership and read on the same worker, keeping conditional hits metadata-only."""
+    snapshot = artwork.read()
+    state = snapshot.state
+    if state.problem:
+        raise HTTPException(409, "Stored artwork is damaged. Ask an Admin to repair it.")
+    if snapshot.stamp is None or state.manifest is None:
+        raise HTTPException(404, "No installed artwork.")
+    try:
+        index = state.digests.index(digest)
+    except ValueError:
+        raise HTTPException(404, "No such layer in the installed artwork.") from None
+
+    etag = f'"{digest}"'
+    headers = {
+        "Cache-Control": "private, no-cache", "ETag": etag, "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": ARTWORK_IMAGE_POLICY,
+    }
+    if matches_etag(validator, etag):
+        return Response(status_code=304, headers=headers)
+    media = "image/svg+xml" if state.manifest.layers[index].is_svg else "image/webp"
+    return Response(artwork.layer(snapshot.stamp, index), media_type=media, headers=headers)
+
+
 def register_artwork_routes(
     api: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
-    manager: Callable[[], "App_Manager"], runtime: Callable[[App], Awaitable[NodeAppRuntimeSummary]], api_prefix: str,
+    manager: Callable[[], "App_Manager"], api_prefix: str,
     invalidate: Callable[[str], None],
 ) -> None:
     prefix = f"{api_prefix}/apps/{{app_name}}{ARTWORK_ROUTE}"
@@ -112,30 +135,12 @@ def register_artwork_routes(
         with _errors():
             return await publish(app, actor, slot, revision, None)
 
-    @assets.get(ARTWORK_IMAGE)
-    async def image(request: Request, app_name: str, slot: ArtworkSlot) -> Response:
+    @assets.get(ARTWORK_LAYER)
+    async def layer(request: Request, app_name: str, slot: ArtworkSlot, digest: ImageVersion) -> Response:
         app, _ = await access(request, app_name, write=False)
         with _errors():
             artwork = InstanceArtwork(app.directory, slot)
-            snapshot = await run_blocking(artwork.read)
-            state = snapshot.state
-            if state.problem:
-                raise HTTPException(409, "Stored artwork is damaged. Ask an Admin to repair it.")
-            if snapshot.stamp is None:
-                raise HTTPException(404, "No custom artwork for this slot.")
-            values: dict[str, float] = {}
-            if state.bindings:
-                live = await runtime(app)
-                values = channel_values(state.bindings, running=live.running, player_count=live.player_count)
-            key = image_version(state.revision, values)
-            headers = {
-                "Cache-Control": "private, no-cache", "ETag": f'W/"{key}"', "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": ARTWORK_IMAGE_POLICY,
-            }
-            if matches_etag(request.headers.get("if-none-match"), headers["ETag"]):
-                return Response(status_code=304, headers=headers)
-            content, media = await run_blocking(artwork.render, snapshot.stamp, values)
-            return Response(content, media_type=media, headers=headers)
+            return await run_blocking(_layer_response, artwork, digest, request.headers.get("if-none-match"))
 
     api.include_router(router)
     api.include_router(assets)

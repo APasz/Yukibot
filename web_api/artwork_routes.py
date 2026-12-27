@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, Header, Request, Response
 
 from apps._artwork import (
-    ARTWORK_BINDINGS, ARTWORK_IMAGE, ARTWORK_UPLOAD, ArtworkMapping, ArtworkSlot, ArtworkState, Revision,
+    ARTWORK_BINDINGS, ARTWORK_LAYER, ARTWORK_UPLOAD, ArtworkMapping, ArtworkSlot, ArtworkState, ImageVersion, Revision,
 )
 from .browser import ARTWORK_PREFIX, BINARY_FILE, SINGLE_FILE_UPLOAD, BrowserFormRoute, require_same_origin
 
@@ -44,19 +44,19 @@ def create_artwork_router(backend: "ModWebWorkspaceMixin | None" = None) -> APIR
         return await service().artwork_request(request, node_name, app_name, slot, revision)
 
     @assets.get(
-        ARTWORK_IMAGE, operation_id="workspace_artwork_image", response_class=Response,
+        ARTWORK_LAYER, operation_id="workspace_artwork_layer", response_class=Response,
         responses={
             200: {"content": {media: {"schema": BINARY_FILE} for media in ("image/webp", "image/svg+xml")}},
-            304: {"description": "Unchanged artwork"},
-            404: {"description": "No custom artwork"},
+            304: {"description": "Unchanged layer"},
+            404: {"description": "Layer not installed"},
             409: {"description": "Artwork needs repair"},
         },
     )
-    async def image(
-        request: Request, node_name: str, app_name: str, slot: ArtworkSlot,
+    async def layer(
+        request: Request, node_name: str, app_name: str, slot: ArtworkSlot, digest: ImageVersion,
         if_none_match: Annotated[str | None, Header()] = None,
     ) -> Response:
-        return await service().artwork_image(request, node_name, app_name, slot, if_none_match)
+        return await service().artwork_layer(request, node_name, app_name, slot, digest, if_none_match)
 
     router.include_router(assets)
     return router

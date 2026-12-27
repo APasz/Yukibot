@@ -16,11 +16,10 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 import config
-import ykart
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind, AppVersionSource, ChatRelaySupport
-from apps._artwork import BannerImage
+from apps._artwork import BannerImage, IconImage
 from apps._config import App_Config, AppVersion, Mod_Config
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from apps.satisfactory import Satisfactory, Satisfactory_Config
@@ -218,12 +217,13 @@ def _runtime_snapshots(initial: NodeAppRuntimeSummary, *updates: NodeAppRuntimeS
 
 def test_workspace_stream_publishes_artwork_only_changes() -> None:
     initial = runtime_summary()
-    banner = BannerImage(revision="a" * 64, version="b" * 64, focus=ykart.Focus(x=0.2))
-    installed = replace(initial, banner=banner, icon_version="c" * 64)
-    updates = (initial, installed, replace(installed, banner=None), initial)
+    banner = BannerImage(revision="a" * 64, identity="b" * 64, values={"lights": 0.2})
+    installed = replace(initial, banner=banner, icon=IconImage(revision="c" * 64, digest="d" * 64, opacity=1))
+    lit = replace(installed, banner=banner.model_copy(update={"values": {"lights": 1.0}}))
+    updates = (initial, installed, lit, replace(installed, banner=None), initial)
     for snapshot, stats in zip(_runtime_snapshots(*updates), updates, strict=True):
         assert snapshot.runtime.banner == stats.banner
-        assert snapshot.runtime.icon_version == stats.icon_version
+        assert snapshot.runtime.icon == stats.icon
 
 
 def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:

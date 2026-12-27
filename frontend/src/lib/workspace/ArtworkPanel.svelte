@@ -2,23 +2,24 @@
   import { onDestroy } from 'svelte';
   import type { components } from '../../generated/api';
   import rules from '../../generated/artwork-import.json';
-  import { api, ApiError, errorMessage, readSignal } from '../api';
+  import { api, ApiError, errorMessage } from '../api';
   import AppIcon from '../AppIcon.svelte';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import { dataSize } from '../metrics';
-  import { artworkPath, artworkImage, type ArtworkSlot, type InstancePath } from './api';
+  import { artworkPath, artworkLayer, type ArtworkSlot, type InstancePath } from './api';
   import { workspaceArtwork } from './artwork';
+  import { readArtwork, type InstalledArtwork } from './banner';
+  import Banner from './Banner.svelte';
   import ArtworkChannels from './ArtworkChannels.svelte';
   import type { Configuration, Runtime } from './model';
   import { result, singleUpload } from './requests';
 
-  type State = components['schemas']['ArtworkState'];
   type Credit = components['schemas']['Attribution'];
   type Change =
     | { kind: 'upload'; file: File }
     | { kind: 'reset' }
-    | { kind: 'channels'; bindings: State['bindings'] };
+    | { kind: 'channels'; bindings: InstalledArtwork['bindings'] };
 
   let {
     path,
@@ -35,7 +36,7 @@
   } = $props();
   const heading = $derived(slot === 'banner' ? 'Banner' : 'Icon');
   const params = $derived({ ...path, slot });
-  let installed = $state.raw<State>();
+  let installed = $state.raw<InstalledArtwork>();
   let pending = $state<'load' | Change['kind']>();
   let confirm = $state.raw<Exclude<Change, { kind: 'channels' }>>();
   let error = $state('');
@@ -51,41 +52,20 @@
     slot === 'banner' ? workspaceArtwork(config, runtime, unavailable) : null,
   );
   const liveRevision = $derived(
-    (slot === 'banner' ? runtime.banner?.revision : runtime.icon_version) ?? 'none',
+    (slot === 'banner' ? runtime.banner : runtime.icon)?.revision ?? 'none',
   );
-  const liveVersion = $derived(
-    slot === 'banner' ? (runtime.banner?.version ?? 'none') : liveRevision,
-  );
-  let preview = $state<string>();
+  const icon = $derived(slot === 'icon' ? installed?.digests[0] : undefined);
   let failed = $state(false);
 
-  function show(image: State) {
+  function show(image: InstalledArtwork) {
     installed = image;
-    // A write can finish before the stream catches up. Its preview must not reuse
-    // the URL for an unknown player count, which can also equal the edit revision.
-    const version =
-      image.revision === liveRevision
-        ? liveVersion
-        : image.bindings.length
-          ? `${image.revision}-preview`
-          : image.revision;
-    preview = image.manifest && !image.problem ? artworkImage(path, slot, version) : undefined;
     failed = conflict = dirty = false;
   }
 
-  // An echoed write already has a fresh preview. Only signal changes need a new image.
+  // The response to a write may arrive before its echo on the workspace stream.
   let observedRevision: string | undefined;
-  let observedVersion: string | undefined;
   $effect(() => {
-    if (unavailable || pending || conflict || observedVersion === liveVersion) return;
-    observedVersion = liveVersion;
-    if (observedRevision === liveRevision) {
-      if (installed?.revision === liveRevision) {
-        preview = artworkImage(path, slot, liveVersion);
-        failed = false;
-      }
-      return;
-    }
+    if (unavailable || pending || conflict || observedRevision === liveRevision) return;
     observedRevision = liveRevision;
     if (installed?.revision === liveRevision) return;
     if (dirty || confirm) {
@@ -115,13 +95,7 @@
     pending = 'load';
     error = notice = '';
     try {
-      const image = result(
-        await api.GET(`${artworkPath}/{slot}`, {
-          params: { path: params },
-          signal: readSignal(lifetime.signal),
-        }),
-      );
-      show(image);
+      show(await readArtwork(path, slot, lifetime.signal));
     } catch (cause) {
       if (lifetime.signal.aborted) return;
       conflict = !!installed;
@@ -138,7 +112,7 @@
     pending = edit.kind;
     error = notice = '';
     try {
-      let image: State;
+      let image: InstalledArtwork;
       switch (edit.kind) {
         case 'upload':
           image = result(
@@ -209,12 +183,16 @@
   </header>
   {#if installed}
     <div class="preview" class:square={slot === 'icon'}>
-      {#if preview && !failed}
+      {#if !failed && !installed.problem && installed.identity && slot === 'banner'}
+        <Banner {path} {installed} banner={runtime.banner} label="Current banner" bind:failed />
+      {:else if !failed && icon}
+        {@const src = artworkLayer(path, slot, icon)}
         <img
-          src={preview}
-          alt={`Current ${slot}`}
+          {src}
+          alt="Current icon"
+          style:opacity={manifest?.layers[0]?.opacity}
           onerror={(event) => {
-            if (event.currentTarget.getAttribute('src') === preview) failed = true;
+            if (event.currentTarget.getAttribute('src') === src) failed = true;
           }}
         />
       {:else if slot === 'icon'}
@@ -363,6 +341,7 @@
     color: var(--mod-muted);
   }
   .preview {
+    position: relative;
     display: grid;
     place-items: center;
     aspect-ratio: 5;
@@ -378,7 +357,7 @@
     aspect-ratio: 1;
     background: var(--mod-card-2);
   }
-  .square img {
+  .square:has(> img) {
     background: var(--transparency-grid);
   }
   img {

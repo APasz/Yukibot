@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from apps._artwork import BannerImage, ImageVersion
+from apps._artwork import BannerImage, IconImage
 from apps._console_hints import ConsoleHints
 from apps._install_types import AppInstallProfile
 from apps._names import NameGroups
@@ -70,7 +70,7 @@ type AppState = Literal["running", "starting", "stopping", "stopped", "disabled"
 
 
 class WorkspaceRuntime(WorkspaceModel):
-    icon_version: ImageVersion | None = None
+    icon: IconImage | None = None
     banner: BannerImage | None = None
     state: AppState | None
     status: str

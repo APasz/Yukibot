@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Browser, Locator, Route, expect, sync_playwright
 
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
+from apps._artwork import IconImage
 from apps._install_types import AppInstallProfile
 from checks.browser_layout import strip_directions
 from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
@@ -427,8 +428,8 @@ def test_dashboard_loads_only_overridden_icons_and_recovers_from_an_error(
     snapshot = replace(
         SNAPSHOT, availability=RemoteNodeAvailability.ONLINE,
         app_entries=(
-            replace(ENTRY, scope="sevendays", icon_version="a" * 64),
-            replace(ENTRY, scope="sevendays", name="broken", icon_version="b" * 64),
+            replace(ENTRY, scope="sevendays", icon=IconImage(revision="a" * 64, digest="c" * 64, opacity=0.5)),
+            replace(ENTRY, scope="sevendays", name="broken", icon=IconImage(revision="b" * 64, digest="d" * 64, opacity=0.3)),
             replace(ENTRY, scope="sevendays", name="default"),
         ),
     )
@@ -454,7 +455,9 @@ def test_dashboard_loads_only_overridden_icons_and_recovers_from_an_error(
         default = images.nth(2).get_attribute("src")
         assert default
         expect(images.nth(1)).to_have_attribute("src", default)
-        assert len(requests) == 2 and all("/artwork/icon/image?" in url for url in requests)
+        expect(images.first).to_have_css("opacity", "0.5")
+        expect(images.nth(1)).to_have_css("opacity", "1")
+        assert len(requests) == 2 and all("/artwork/icon/layers/" in url for url in requests)
 
 
 def test_dashboard_distinguishes_vanilla_and_overhaul_servers(

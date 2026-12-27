@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Power_Level
+from apps._artwork import IconImage
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
@@ -268,12 +269,13 @@ def test_home_app_preserves_scope_color_player_count_and_chat_link(
     home: tuple[TestClient, ModWebService], scope: str, color: str
 ) -> None:
     _, service = home
+    icon = IconImage(revision="a" * 64, digest="b" * 64, opacity=0.7)
     app = service._home_app_view(
-        replace(ENTRY, scope=scope, color_hex=None, icon_version="a" * 64),
+        replace(ENTRY, scope=scope, color_hex=None, icon=icon),
         level=Power_Level.user, node_name=NODE.node_name, api=False,
     )
     assert app.color == color
-    assert app.icon_version == "a" * 64
+    assert app.icon == icon
     assert (app.player_count, app.player_capacity) == (2, 20)
     chat = next(tab for tab in app.capabilities if tab.id == "chat")
     assert chat.popout_href == "/mod-web/nodes/erin/chat/survival"
