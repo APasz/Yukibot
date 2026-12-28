@@ -65,8 +65,47 @@ it('does not retry twice or combine bytes under a weak validator', async () => {
   expect(resume).toHaveBeenCalledTimes(1);
 });
 
+it.each(['"unterminated', '"one", "two"', '"has spaces"'])(
+  'does not resume an archive with a malformed validator %s',
+  async (etag) => {
+    const resume = vi.fn();
+    await expect(readArchive(firstPart(etag), resume)).rejects.toThrow('Incomplete');
+    expect(resume).not.toHaveBeenCalled();
+  },
+);
+
+it('does not compare decoded bytes with a compressed length or append a compressed range', async () => {
+  const decoded = firstPart();
+  decoded.headers.set('Content-Encoding', 'gzip');
+  const resume = vi.fn();
+  expect(await (await readArchive(decoded, resume)).text()).toBe('abc');
+  expect(resume).not.toHaveBeenCalled();
+  const next = remainder();
+  next.headers.set('Content-Encoding', 'br');
+  await expect(readArchive(firstPart(), async () => next)).rejects.toMatchObject({ status: 412 });
+});
+
 it('does not save a login page or an unsolicited range as an archive', async () => {
-  for (const reply of [new Response('<html>'), remainder()]) {
+  const partial = firstPart();
+  partial.headers.set('Content-Range', 'bytes 0-2/6');
+  for (const reply of [new Response('<html>'), remainder(), partial]) {
     await expect(readArchive(reply, vi.fn())).rejects.toThrow('Expected a mod archive');
   }
+});
+
+it.each(['0', 'invalid', '2', '9007199254740992'])(
+  'rejects inconsistent archive length %s without a retry',
+  async (length) => {
+    const initial = firstPart();
+    initial.headers.set('Content-Length', length);
+    const resume = vi.fn();
+    await expect(readArchive(initial, resume)).rejects.toThrow(/length/i);
+    expect(resume).not.toHaveBeenCalled();
+  },
+);
+
+it('checks the declared remainder length before accepting a resumed archive', async () => {
+  const next = remainder();
+  next.headers.set('Content-Length', '4');
+  await expect(readArchive(firstPart(), async () => next)).rejects.toMatchObject({ status: 412 });
 });

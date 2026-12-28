@@ -1,4 +1,5 @@
 import { byRelevance, groupRows } from './settings-list';
+import { checkedNumber } from './number-input';
 import type { ScalarEdit } from './ranges';
 import type { components } from '../../generated/api';
 
@@ -143,7 +144,7 @@ export function integerValue(text: string) {
 function numericValue(setting: Setting, text: string): bigint | number | undefined {
   if (setting.type_name === 'int') return integerValue(text);
   if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return;
-  const value = Number(text);
+  const value = checkedNumber(text);
   return Number.isFinite(value) ? value : undefined;
 }
 

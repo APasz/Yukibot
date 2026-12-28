@@ -17,10 +17,12 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, LogPreview
+from logging_support import LogTail, read_log_tail
 
 type LogId = Annotated[str, Field(pattern="^[a-f0-9]{24}$")]
 _CHUNK = 256 * 1024
 _MAX_INFLATED = 32 * 1024**2
+_LOG_CHANGED = "A log changed. Refresh the list."
 _ZIP_FIRST_DATE = (1980, 1, 1, 0, 0, 0)
 _ZIP_LAST_DATE = (2107, 12, 31, 23, 59, 58)
 
@@ -49,7 +51,7 @@ def _open(item: InstanceLog) -> BinaryIO:
     try:
         return item.open()
     except OSError:
-        raise HTTPException(409, "A log changed. Refresh the list.") from None
+        raise HTTPException(409, _LOG_CHANGED) from None
 
 
 def preview_log(item: InstanceLog, lines: int) -> LogPreview:
@@ -73,17 +75,13 @@ def preview_log(item: InstanceLog, lines: int) -> LogPreview:
                         )
             except OSError, EOFError, zlib.error:
                 raise HTTPException(409, "Unable to read the compressed log.") from None
-            shortened = inflated > len(data)
+            tail = LogTail.from_bytes(data, max_lines=lines, truncated=inflated > len(data))
         else:
-            offset = max(0, item.info.size - LOG_PREVIEW_BYTES)
-            handle.seek(offset)
-            data = handle.read(item.info.size - offset)
-            shortened = offset > 0
-    parts = data.splitlines()
-    return LogPreview(
-        lines=tuple(line.decode("utf-8", errors="replace") for line in parts[-lines:]),
-        truncated=shortened or len(parts) > lines,
-    )
+            try:
+                tail = read_log_tail(handle, end=item.info.size, max_lines=lines, max_bytes=LOG_PREVIEW_BYTES)
+            except OSError:
+                raise HTTPException(409, _LOG_CHANGED) from None
+    return LogPreview(lines=tail.lines, truncated=tail.truncated)
 
 
 def _chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:

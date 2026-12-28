@@ -506,6 +506,16 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         await self.settings.refresh_from_server()
         self.assertFalse(manager.has_pending_changes(42))
 
+    async def test_managed_save_schedules_live_apply_on_the_current_loop(self) -> None:
+        manager = Settings_Manager(self.cfg, self.settings)
+        self._running = True
+        interval = self._setting("FG.AutosaveInterval")
+        await manager.run_mutation(manager.save, 1, edits=[(interval, "123")], snapshot=manager.snapshot(1))
+        task = self.settings._apply_task
+        assert task is not None
+        await task
+        self.assertEqual(self.bridge.applied[0].server_options.autosave_interval_seconds, 123)
+
     async def test_offline_rule_edits_apply_once_and_preserve_in_game_changes(self) -> None:
         self._running = True
         await self.settings.refresh_from_server()

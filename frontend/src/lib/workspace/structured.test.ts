@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { sameValue } from '../json';
 import {
   poolIssues,
   replaceRule,
@@ -12,7 +13,6 @@ import {
   fieldProblems,
   fieldActive,
   positionLabel,
-  sameValue,
   selectVariant,
   shapeScale,
   startingValue,

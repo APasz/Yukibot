@@ -1879,6 +1879,9 @@ class NodeApiTests(unittest.TestCase):
         self.assertIsNone(delta(previous, truncated, max_lines=3))
         grown = replace(previous, lines=(*previous.lines, "fourth"))
         self.assertEqual(delta(previous, grown, max_lines=5), ("fourth",))
+        ticks = replace(updated, lines=("tick", "tick", "done"))
+        self.assertIsNone(delta(ticks, replace(ticks, lines=("tick",) * 3), max_lines=3))
+        self.assertEqual(delta(ticks, replace(ticks, lines=("tick", "done", "tick")), max_lines=3), ("tick",))
 
     def test_app_state_stream_event_round_trips_mapping(self) -> None:
         app_stats = NodeAppRuntimeSummary(

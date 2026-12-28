@@ -66,5 +66,3 @@ class BrowserIdentity(BaseModel):
     pinned_utilities_icon_only: bool = False
     tooltip_above_on_touch_device: bool = True
     css_variables: dict[str, str] = {}
-
-

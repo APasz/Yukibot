@@ -1,6 +1,6 @@
 """Publish complete saves and recover an interrupted group before the game can use it."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 import logging
 import os
 from pathlib import Path
@@ -40,6 +40,17 @@ class _Import(SaveModel):
     transaction: UploadId
     root: Path
     items: tuple[_Item, ...] = Field(min_length=1, max_length=MAX_SAVE_FILES)
+
+
+def _check_destinations(paths: Iterable[Path]) -> None:
+    """Validate the whole group before staging or replaying a journal."""
+    destinations: list[Path] = []
+    for path in paths:
+        if not path.parts or path.anchor or any(part.startswith(".") for part in path.parts):
+            raise ValueError("Invalid recovery destination.")
+        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in destinations):
+            raise ValueError("Overlapping save recovery destinations.")
+        destinations.append(path)
 
 
 def require_save_path(root: Path, target: Path) -> None:
@@ -96,11 +107,14 @@ def delete_save(root: Path, target: Path, reviewed: str | None) -> None:
         raise SaveChangedError("The save changed before deletion.")
     detached = target.with_name(f".yukibot-delete-{uuid4().hex}")
     target.rename(detached)
-    if _state(detached) != current:
-        if not target.exists() and not target.is_symlink():
+    try:
+        if _state(detached) != current:
+            raise SaveChangedError("The save changed during deletion.")
+        sync_directory(target.parent)
+    except BaseException:
+        if not target.exists(follow_symlinks=False):
             detached.rename(target)
-        raise SaveChangedError("The save changed during deletion.")
-    sync_directory(target.parent)
+        raise
     _remove_temporary(detached)
 
 
@@ -135,16 +149,12 @@ def _finish(pointer: Path, targets: Mapping[Path, Path]) -> None:
 def _rollback(pointer: Path, root: Path, record: _Import) -> None:
     if record.root != root.resolve():
         raise ValueError("Save storage moved since the import started.")
+    _check_destinations(Path(item.relative) for item in record.items)
     stages: dict[Path, Path] = {}
     undo: list[tuple[Path, Path]] = []
     for index, item in enumerate(record.items):
-        relative = Path(item.relative)
-        if relative.is_absolute() or any(part.startswith(".") for part in relative.parts):
-            raise ValueError("Invalid recovery destination.")
-        target = root / relative
+        target = root / item.relative
         require_save_path(root, target)
-        if any(target.is_relative_to(other) or other.is_relative_to(target) for other in stages):
-            raise ValueError("Overlapping save recovery destinations.")
         stage = stages[target] = _sibling(target, record.transaction, index, "stage")
         backup = _sibling(target, record.transaction, index, "rollback")
         current, staged, original = _state(target), _state(stage), _state(backup)
@@ -207,6 +217,9 @@ def commit_saves(
         raise SaveRecoveryError(RECOVERY_REQUIRED)
     if not files:
         raise ValueError("No files to install.")
+    if len(files) > MAX_SAVE_FILES:
+        raise ValueError("Too many save destinations.")
+    _check_destinations(target.relative_to(root) for target in files)
     existing: dict[Path, str] = {}
     for target, (source, save_id) in files.items():
         require_save_path(root, target)

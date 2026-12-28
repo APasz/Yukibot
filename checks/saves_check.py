@@ -22,6 +22,7 @@ import config
 from _manager import App_Manager
 from _security import Power_Level
 from apps._app import App
+from apps._save_files import AppSaveRoot, AppSaveRootMode, list_app_save_files
 from apps._save_models import SaveAction, SaveCatalogue, SaveKind, SavePreview, TerrainImport, WorldImport
 from apps._save_transactions import SaveChangedError, SaveRecoveryError, commit_saves, save_state
 from apps._settings import SettingsConflictError, Settings_Manager
@@ -69,6 +70,47 @@ def apply(client: TestClient, preview: SavePreview, *, replace: tuple[str, ...] 
         "revision": preview.revision, "destination": (destination or preview.suggested).model_dump(),
         "replace_ids": replace,
     })
+
+
+def test_save_listing_filters_and_orders_recursive_and_single_file_roots(tmp_path: Path) -> None:
+    path = tmp_path / "saves"
+    nested = path / "slot"
+    nested.mkdir(parents=True)
+    (nested / "b.sav").write_bytes(b"save")
+    (nested / "a.SAV").write_bytes(b"first")
+    (path / "Z.sav").write_bytes(b"last")
+    (path / "Z.bak").touch()
+    (path / ".hidden.sav").touch()
+    stage = path / ".yukibot-stage"
+    stage.mkdir()
+    (stage / "unpublished.sav").touch()
+    (path / "alias.sav").symlink_to(path / "Z.sav")
+    (path / "linked").symlink_to(nested, target_is_directory=True)
+    single = tmp_path / "single.sav"
+    single.touch()
+    roots = (
+        AppSaveRoot("main", "Saves", path, AppSaveRootMode.CHILDREN, recursive=True,
+                    suffixes=frozenset({".sav"}), include_directories=False),
+        AppSaveRoot("single", "Backup", single, AppSaveRootMode.CHILDREN),
+        AppSaveRoot("missing", "Missing", tmp_path / "missing", AppSaveRootMode.SELF),
+    )
+    assert [(entry.id, entry.size_bytes) for entry in list_app_save_files(roots)] == [
+        ("single/single.sav", 0), ("main/slot/a.SAV", 5), ("main/slot/b.sav", 4), ("main/Z.sav", 4),
+    ]
+
+
+def test_world_discovery_prunes_world_contents_and_ignores_hidden_and_linked_paths(tmp_path: Path) -> None:
+    app = game(Minecraft, tmp_path)
+    for folder in ("Z/world/backup", "Z/world", ".stage", "alpha"):
+        path = tmp_path / folder
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "level.dat").touch()
+    (tmp_path / "level.dat").touch()
+    (tmp_path / "alias").symlink_to(tmp_path / "Z", target_is_directory=True)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "level.dat").symlink_to(tmp_path / "alpha/level.dat")
+    assert [entry.relative_path for entry in app.list_save_files()] == ["alpha", "Z/world"]
 
 
 def test_nested_world_import_and_reviewed_delete(tmp_path: Path) -> None:

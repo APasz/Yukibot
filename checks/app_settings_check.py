@@ -23,7 +23,7 @@ from apps._structured_settings import (
 )
 from apps._settings import (
     BoolSettingSpec, ChoiceOption, ChoiceSpec, FloatSettingSpec, ForcedSettingState, IntSettingSpec,
-    Setting, SettingStateForceRule, StringSettingSpec,
+    Setting, SettingSpec, SettingStateForceRule, SettingsConflictError, StringSettingSpec,
 )
 from apps.minecraft import Minecraft_Setting_Group
 from checks.node_api_check import _attach_settings, _build_app, _DummyApp, _DummySettingsApp, _setting
@@ -628,12 +628,13 @@ def test_hidden_input_and_load_errors_do_not_echo_values(sensitive: bool, caplog
     assert "rejected-secret" not in caplog.text
 
 
-@pytest.mark.parametrize("invalid", ["nan", "-inf", "1e999"])
-def test_plain_float_settings_reject_nonfinite_values(invalid: str) -> None:
+@pytest.mark.parametrize("invalid", ["nan", "-inf", "1e999", "-1e-999"])
+def test_plain_float_settings_reject_unrepresentable_values(invalid: str) -> None:
     spec = FloatSettingSpec()
     for parse in (spec.parse_input, spec.parse_loaded_input):
         with pytest.raises(ValueError, match="finite"):
             parse(invalid)
+        assert parse("0e-999") == 0
 
 
 def test_setting_keys_are_unique_under_the_same_lookup_used_for_edits() -> None:
@@ -771,8 +772,7 @@ def test_batch_validation_permissions_disk_failure_and_conflicts() -> None:
     assert manager.value_for(name, 77) == "Independent"
 
 
-def test_direct_node_routes_never_return_submitted_values_on_bad_requests() -> None:
-    node, app = settings_fixture()
+def _settings_api(node: NodeApiService, app: _DummyApp) -> FastAPI:
     server = FastAPI()
     actor = Mock(require_actor_user_id=Mock(return_value=USER.discord_id))
     auth = Mock(require_actor=Mock(return_value=actor))
@@ -780,8 +780,61 @@ def test_direct_node_routes_never_return_submitted_values_on_bad_requests() -> N
         server, auth=auth, resolve_app=lambda _: app, operations=node._app_operations,
         api_prefix="/api", traffic_log=logging.getLogger(__name__),
     )
+    return server
+
+
+def test_settings_listing_keeps_choices_and_metadata_together_off_the_event_loop() -> None:
+    node, app = settings_fixture()
+    manager = app.settings
+    assert manager
+    hints_for = manager.app.hints_for
+
+    def read_hints(spec: SettingSpec[object]) -> SettingHints:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Settings discovery ran on the event loop")
+        try:
+            manager.snapshot(USER.discord_id)
+        except SettingsConflictError:
+            return hints_for(spec)
+        raise AssertionError("Choices could change while rendering the response")
+
+    with (
+        TestClient(_settings_api(node, app)) as client,
+        patch.object(manager.app, "hints_for", side_effect=read_hints) as read,
+    ):
+        response = client.get("/api/apps/example/settings")
+        assert response.status_code == 200 and read.called
+    assert manager.snapshot(USER.discord_id).revision == response.json()["revision"]
+
+
+@pytest.mark.parametrize("action", ["save", "reload"])
+def test_file_edits_and_returned_settings_run_off_the_event_loop(action: Literal["save", "reload"]) -> None:
+    node, app = settings_fixture()
+    manager = app.settings
+    assert manager
+    actor = USER.discord_id
+    edit = SettingsEdit(
+        revision=manager.revision(actor), action=action, values={"name": "New"} if action == "save" else {},
+    )
+    refresh = manager.app.refresh_choices
+
+    def discover() -> None:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        refresh()
+
+    with patch.object(manager.app, "refresh_choices", side_effect=discover) as discovery:
+        result = asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
+    assert discovery.called and manager.snapshot(actor).revision == result.revision
+
+
+def test_direct_node_routes_never_return_submitted_values_on_bad_requests() -> None:
     url = "/api/apps/example/settings"
-    with TestClient(server) as client:
+    with TestClient(_settings_api(*settings_fixture())) as client:
         listing = client.get(url)
         assert listing.status_code == 200 and "no-store" in listing.headers["cache-control"]
         payload = {"action": "reload", "revision": listing.json()["revision"], "values": {"password": "private-input"}}

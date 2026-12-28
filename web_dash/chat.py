@@ -243,9 +243,19 @@ class ModWebChatMixin(ModWebServiceSupport):
         *,
         viewer: ModWebUser | None = None,
         previous: ChatSnapshot | None = None,
+        updates: _ChatUpdates | None = None,
     ) -> ChatSnapshot:
-        # Incremental updates retain rendered messages, including their original grouping.
-        # A replacement snapshot always re-renders, e.g. when a name or a message changes.
+        status = runtime_status(stats).label if stats is not None else "Status unknown"
+        players = player_count_text(stats, require_capacity=True)
+        if previous is not None and updates is not None:
+            if updates.refresh_chat or updates.snapshot is not None:
+                # A replacement can change names or messages without advancing the revision.
+                previous = None
+            elif not updates.events:
+                if previous.status == status and previous.players == players:
+                    return previous
+                return previous.model_copy(update={"status": status, "players": players})
+
         cached = {message.id: message for message in previous.messages} if previous else {}
         prior: ChatEvent | None = None
         messages: list[ChatMessage] = []
@@ -259,8 +269,8 @@ class ModWebChatMixin(ModWebServiceSupport):
             messages=tuple(messages),
             endpoint_count=snapshot.endpoint_count,
             endpoints=tuple(endpoint.label for endpoint in snapshot.endpoint_summaries),
-            status=runtime_status(stats).label if stats is not None else "Status unknown",
-            players=player_count_text(stats, require_capacity=True),
+            status=status,
+            players=players,
             revision=snapshot.revision,
         )
 
@@ -381,24 +391,24 @@ class ModWebChatMixin(ModWebServiceSupport):
                     continue
                 batch, pending = pending, _ChatUpdates()
                 changed.clear()
-                # A resumed stream can have the same chat revision but a different game state.
-                if batch.snapshot is None and stats is not None and batch.stats is not None:
-                    if stats.running != batch.stats.running:
-                        batch.refresh_chat = True
                 if batch.refresh_chat and batch.runtime_changed and batch.stats is None:
                     snapshot, stats = await self._chat_state(node, app_name, user)
                 elif batch.refresh_chat or batch.runtime_changed:
                     with node_request():
+                        if batch.runtime_changed:
+                            latest = batch.stats or await self._remote_app_runtime_summary_async(node, app_name, user)
+                            # Starting or stopping changes the endpoints even at the same chat revision.
+                            if (
+                                batch.snapshot is None and stats is not None and latest is not None
+                                and stats.running != latest.running
+                            ):
+                                batch.refresh_chat = True
+                            stats = latest
                         if batch.refresh_chat:
                             snapshot = await self._remote_chat_snapshot_async(node, app_name, user)
-                        if batch.runtime_changed:
-                            stats = batch.stats or await self._remote_app_runtime_summary_async(node, app_name, user)
                 snapshot = batch.merge(snapshot)
                 payload = self._browser_chat_snapshot(
-                    snapshot,
-                    stats,
-                    viewer=current_user,
-                    previous=None if batch.refresh_chat or batch.snapshot is not None else previous,
+                    snapshot, stats, viewer=current_user, previous=previous, updates=batch,
                 )
                 if payload == previous:
                     yield "event: heartbeat\ndata: {}\n\n"

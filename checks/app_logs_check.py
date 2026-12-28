@@ -104,6 +104,53 @@ def test_managed_rotation_is_compressed_scoped_and_bounded(tmp_path: Path) -> No
     assert update.read_text() == "keep"
 
 
+def test_log_preview_reads_only_the_tail_of_the_listed_snapshot(tmp_path: Path) -> None:
+    app = _Instance(tmp_path)
+    output = app.dir_log / "stdout.log"
+    output.write_bytes(b"earlier\n" * 50_000 + b"one\r\ntwo")
+    item, = instance_logs(app, restricted=frozenset())
+    with output.open("ab") as stream:
+        stream.write(b" more\nnewer\n")
+    handle = io.BytesIO(output.read_bytes())
+    with patch.object(InstanceLog, "open", return_value=handle), patch.object(handle, "read", wraps=handle.read) as read:
+        preview = preview_log(item, 2)
+    assert preview.lines == ("one", "two") and preview.truncated
+    assert sum(call.args[0] for call in read.call_args_list) < item.info.size // 2
+    with (
+        patch.object(InstanceLog, "open", return_value=io.BytesIO(b"restarted")),
+        pytest.raises(HTTPException) as changed,
+    ):
+        preview_log(item, 2)
+    assert changed.value.status_code == 409
+
+
+def test_interrupted_compression_retries_a_partial_stage_in_one_pass(tmp_path: Path) -> None:
+    app = _Instance(tmp_path)
+    (app.dir_log / "stdout.log").write_bytes(b"intact")
+    rotate_captures(app.dir_log)
+    source, = (app.dir_log / "captures").iterdir()
+    stage = source.with_name(f".{source.name}.tmp")
+    stage.write_bytes(b"incomplete")
+    maintain_captures(app.dir_log, InstanceLogs())
+    assert not source.exists() and not stage.exists()
+    assert gzip.decompress(source.with_suffix(".log.gz").read_bytes()) == b"intact"
+
+
+def test_interrupted_compression_counts_a_capture_once(tmp_path: Path) -> None:
+    app = _Instance(tmp_path)
+    original = b"previous session\n" * 100
+    (app.dir_log / "stdout.log").write_bytes(original)
+    rotate_captures(app.dir_log)
+    maintain_captures(app.dir_log, InstanceLogs())
+    archive = next((app.dir_log / "captures").glob("*.gz"))
+    # Simulate a stop after publishing the archive but before unlinking the original.
+    source = archive.with_suffix("")
+    source.write_bytes(original)
+    maintain_captures(app.dir_log, InstanceLogs(retention_bytes=archive.stat().st_size + 1))
+    assert not source.exists()
+    assert gzip.decompress(archive.read_bytes()) == original
+
+
 def test_launch_preserves_previous_session_before_writers_truncate(
     tmp_path: Path,
 ) -> None:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
+import stat
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
-import stat
 
 from ._save_models import SaveKind
 
@@ -69,55 +71,65 @@ class AppSaveEntry:
     changed_ns: int | None = None
 
 
+def _save_children(directory: Path, recursive: bool) -> Iterator[tuple[Path, os.stat_result]]:
+    """Prune hidden staging trees and links before descending into them."""
+    pending = [directory]
+    while pending:
+        parent = pending.pop()
+        try:
+            children = os.scandir(parent)
+        except FileNotFoundError:
+            continue
+        with children:
+            for entry in children:
+                if entry.name.startswith(".") or entry.is_junction():
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                path = parent / entry.name
+                if recursive and stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                yield path, info
+
+
 def list_app_save_files(roots: tuple[AppSaveRoot, ...]) -> tuple[AppSaveEntry, ...]:
     files: list[AppSaveEntry] = []
     for root in roots:
         if root.path.is_symlink() or root.path.is_junction():
             continue
         root_path = root.resolved_path
-        if root.mode is AppSaveRootMode.SELF:
-            if not root_path.exists():
-                continue
-            if not _root_allows_path(root=root, path=root_path):
-                continue
-            files.append(describe_app_save_path(root=root, path=root_path, relative_path=root_path.name))
+        try:
+            info = root_path.lstat()
+        except FileNotFoundError:
             continue
-
-        if root_path.is_file():
-            if _root_allows_path(root=root, path=root_path):
-                files.append(describe_app_save_path(root=root, path=root_path, relative_path=root_path.name))
+        if root.mode is AppSaveRootMode.SELF or not stat.S_ISDIR(info.st_mode):
+            if _root_allows_path(root, root_path, info):
+                files.append(describe_app_save_path(root=root, path=root_path, relative_path=root_path.name, info=info))
             continue
-        if not root_path.is_dir():
-            continue
-        iterator = root_path.rglob("*") if root.recursive else root_path.glob("*")
-        for path in sorted(iterator, key=lambda item: item.relative_to(root_path).as_posix().casefold()):
-            if path.is_symlink() or path.is_junction() or path.name.startswith("."):
+        for path, info in _save_children(root_path, root.recursive):
+            if not _root_allows_path(root, path, info) or not path.resolve().is_relative_to(root_path):
                 continue
-            if not _root_allows_path(root=root, path=path):
-                continue
-            if not path.resolve().is_relative_to(root_path):
-                continue
-            files.append(describe_app_save_path(root=root, path=path, relative_path=path.relative_to(root_path).as_posix()))
-    return tuple(sorted(files, key=lambda item: (item.root_label.casefold(), item.relative_path.casefold())))
+            files.append(describe_app_save_path(
+                root=root, path=path, relative_path=path.relative_to(root_path).as_posix(), info=info,
+            ))
+    files.sort(key=lambda item: (item.root_label.casefold(), item.relative_path.casefold()))
+    return tuple(files)
 
 
-def _root_allows_path(*, root: AppSaveRoot, path: Path) -> bool:
-    if path.is_file():
-        if not root.include_files:
-            return False
-        if root.suffixes and path.suffix.casefold() not in root.suffixes:
-            return False
-        return True
-    if path.is_dir():
-        return root.include_directories
-    return False
+def _root_allows_path(root: AppSaveRoot, path: Path, info: os.stat_result) -> bool:
+    if stat.S_ISREG(info.st_mode):
+        return root.include_files and (not root.suffixes or path.suffix.casefold() in root.suffixes)
+    return root.include_directories and stat.S_ISDIR(info.st_mode)
 
 
 def describe_app_save_path(
     *, root: AppSaveRoot, path: Path, relative_path: str, selection: str | None = None, world: str | None = None,
-    warning: str | None = None, role: SaveKind | None = None,
+    warning: str | None = None, role: SaveKind | None = None, info: os.stat_result | None = None,
 ) -> AppSaveEntry:
-    info = path.stat()
+    if info is None:
+        info = path.stat()
     is_directory = stat.S_ISDIR(info.st_mode)
     return AppSaveEntry(
         id=root.entry_id(relative_path),

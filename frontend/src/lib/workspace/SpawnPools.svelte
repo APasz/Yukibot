@@ -2,6 +2,7 @@
   import SettingSlider from './SettingSlider.svelte';
   import FieldError from '../FieldError.svelte';
   import { untrack } from 'svelte';
+  import { readNumber, showNumber } from './number-input';
   import { initialValue, type Setting, type EditValues } from './settings';
   import {
     catalogueNames,
@@ -190,8 +191,8 @@
           {...shareScale}
           required
           {disabled}
-          value={Number.isFinite(retained) ? retained : ''}
-          oninput={(event) => override(enemy, event.currentTarget.valueAsNumber)}
+          {@attach showNumber(retained)}
+          oninput={(event) => override(enemy, readNumber(event.currentTarget) ?? NaN)}
         />%
         {#if inputError && errorId}
           <FieldError id={errorId} message={inputError} />

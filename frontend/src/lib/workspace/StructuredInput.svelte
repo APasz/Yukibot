@@ -2,7 +2,9 @@
   import { tick } from 'svelte';
   import StructuredInput from './StructuredInput.svelte';
   import Icon from '../Icon.svelte';
+  import { objectValue } from '../json';
   import { nullSliderStop } from './settings';
+  import { readNumber, showNumber } from './number-input';
   import { moveEndpoint, type Endpoints } from './ranges';
   import SettingSlider from './SettingSlider.svelte';
   import FieldError from '../FieldError.svelte';
@@ -10,7 +12,6 @@
     choiceText,
     fieldActive,
     numericPair,
-    objectValue,
     positionLabel,
     selectVariant,
     shapeScale,
@@ -237,19 +238,14 @@
           <input
             type="number"
             aria-label={label}
-            value={typeof value === 'number' && Number.isFinite(value) ? value : ''}
+            {@attach showNumber(typeof value === 'number' ? value : null)}
             placeholder={value === undefined ? 'Unset' : (shape.null_label ?? undefined)}
             aria-invalid={rejected || !!inputError}
             aria-describedby={inputError ? errorId : undefined}
             min={special ? undefined : scale.min}
             max={special ? undefined : scale.max}
             step={special ? 'any' : scale.step}
-            oninput={(e) => {
-              const input = e.currentTarget;
-              update(
-                namedNull && !input.value && !input.validity.badInput ? null : input.valueAsNumber,
-              );
-            }}
+            oninput={(e) => update(readNumber(e.currentTarget) ?? (namedNull ? null : NaN))}
           />
         </div>
         {#each specials as [raw, title]}

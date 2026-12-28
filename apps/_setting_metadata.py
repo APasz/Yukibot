@@ -91,6 +91,20 @@ class SettingValidationError(ValueError):
         return cls(SettingIssue(loc=("structured", "changes", key, "value", *path), msg=message))
 
 
+def parse_setting_float(raw: str | Decimal) -> float:
+    """Reject overflow and non-zero amounts that would silently become zero."""
+    value = float(raw)
+    if math.isfinite(value) and value:
+        return value
+    if value == 0:
+        try:
+            if Decimal(raw).is_zero():
+                return value
+        except InvalidOperation:
+            pass
+    raise ValueError("Expected a finite number within the supported range.")
+
+
 def _decimal(text: str) -> Decimal:
     if not re.fullmatch(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
         raise ValueError("Expected a decimal number.")
@@ -98,9 +112,7 @@ def _decimal(text: str) -> Decimal:
         value = Decimal(text)
     except InvalidOperation:
         raise ValueError("Expected a decimal number.") from None
-    approximate = float(value)
-    if not math.isfinite(approximate) or (value and not approximate):
-        raise ValueError("Expected a finite number.")
+    parse_setting_float(value)
     return value
 
 
@@ -113,11 +125,9 @@ def numeric_bounds(kind: str, lower: str | None, upper: str | None) -> NumericBo
         return None, None
     if kind not in {"int", "float"}:
         raise ValueError("Numeric limits require a numeric setting.")
-    parse = int if kind == "int" else float
+    parse = int if kind == "int" else parse_setting_float
     minimum = parse(lower) if lower is not None else None
     maximum = parse(upper) if upper is not None else None
-    if any(isinstance(bound, float) and not math.isfinite(bound) for bound in (minimum, maximum)):
-        raise ValueError("Numeric limits must be finite.")
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ValueError("Minimum setting value exceeds maximum.")
     return minimum, maximum

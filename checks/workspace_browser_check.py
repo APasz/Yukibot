@@ -4068,6 +4068,7 @@ def test_workspace_without_available_tabs(workspace_preview: str, page: Page) ->
                 "tabs": [],
                 "chat_url": None,
                 "properties": False,
+                "artwork": False,
                 "logs": False,
             },
         )
@@ -5050,6 +5051,11 @@ def test_startup_zero_is_independent_until_linked_or_cleared(
     ram = drawer.get_by_label("Startup RAM", exact=True)
     cpu_link = drawer.get_by_role("button", name="Link startup CPU to running CPU")
     ram_link = drawer.get_by_role("button", name="Link startup RAM to running RAM")
+    for invalid in ("1e-999", "9007199254740993"):
+        cpu.fill(invalid)
+        cpu.press("Tab")
+        expect(cpu).to_be_editable()
+        assert not cpu.evaluate("input => input.checkValidity()")
     cpu.fill("0")
     ram_link.click()
     ram.fill("0")
@@ -6576,9 +6582,10 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     boe = editor.get_by_label("Boe retained percentage")
     boe.focus()
     before = boe.bounding_box()
-    boe.fill("101")
-    expect(save).to_be_disabled()
-    expect(editor.get_by_role("alert")).to_contain_text("Boe needs a whole percentage")
+    for invalid in ("1e-999", "101"):
+        boe.fill(invalid)
+        expect(save).to_be_disabled()
+        expect(editor.get_by_role("alert")).to_contain_text("Boe needs a whole percentage")
     after = boe.bounding_box()
     assert before and after and before["y"] == after["y"]
     biome.select_option("desert")

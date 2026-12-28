@@ -10,11 +10,46 @@ import pytest
 
 from apps._save_models import SaveAction
 from apps._save_transactions import (
-    SaveRecoveryError, commit_saves, pending_import, recover_save_import, save_state,
+    SaveRecoveryError, commit_saves, delete_save, pending_import, recover_save_import, save_state,
 )
 from apps.ets import ETS
 from apps.minecraft import Minecraft
 from checks.saves_check import SAVES, archive, catalogue, game, workspace
+
+
+def test_failed_detached_save_inspection_restores_the_original(tmp_path: Path) -> None:
+    target = tmp_path / "world"
+    target.mkdir()
+    (target / "level.dat").write_bytes(b"world")
+    reviewed = save_state(target)
+    with (
+        patch("apps._save_transactions.save_state", side_effect=[reviewed, OSError("read failed")]),
+        pytest.raises(OSError, match="read failed"),
+    ):
+        delete_save(tmp_path, target, reviewed[1])
+    assert save_state(target) == reviewed
+    assert not list(tmp_path.glob(".yukibot-*"))
+
+
+def test_publication_rejects_destinations_that_cannot_be_recovered(tmp_path: Path) -> None:
+    source = tmp_path / "upload"
+    source.write_bytes(b"incoming")
+    with pytest.raises(ValueError, match="Invalid recovery destination"):
+        commit_saves({tmp_path / ".hidden": (source, "save")}, root=tmp_path, replacements={})
+    assert source.read_bytes() == b"incoming"
+    assert not pending_import(tmp_path)
+
+
+def test_overlapping_destinations_are_rejected_before_staging(tmp_path: Path) -> None:
+    source = tmp_path / "upload"
+    source.mkdir()
+    target = tmp_path / "world"
+    files = {target: (source, "world"), target / "nested/save": (source, "save")}
+    with patch.object(Path, "mkdir", side_effect=AssertionError("started staging")), pytest.raises(
+        ValueError, match="Overlapping",
+    ):
+        commit_saves(files, root=tmp_path, replacements={})
+    assert not target.exists() and not pending_import(tmp_path)
 
 
 def _package_files(root: Path) -> dict[Path, tuple[Path, str]]:

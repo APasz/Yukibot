@@ -67,6 +67,17 @@ function filename(header: string | null) {
   );
 }
 
+function contentLength(response: Response): number | undefined {
+  const raw = response.headers.get('content-length');
+  if (raw === null) return;
+  return /^\d+$/.test(raw) ? Number(raw) : NaN;
+}
+
+function identityEncoding(response: Response): boolean {
+  const encoding = response.headers.get('content-encoding');
+  return encoding === null || encoding.toLowerCase() === 'identity';
+}
+
 /** Stream into a browser-managed Blob, with at most one retry against the same archive. */
 export async function readArchive(
   first: Response,
@@ -75,14 +86,21 @@ export async function readArchive(
   if (
     first.status !== 200 ||
     !first.body ||
-    !/^attachment\b/i.test(first.headers.get('content-disposition') ?? '')
+    first.headers.has('content-range') ||
+    !/^attachment\s*(?:;|$)/i.test(first.headers.get('content-disposition') ?? '')
   ) {
     await first.body?.cancel();
     throw new Error('Expected a mod archive.');
   }
 
-  const tag = first.headers.get('etag');
-  let length = Number(first.headers.get('content-length'));
+  // Fetch decodes compressed responses. Byte offsets and lengths refer to the encoded body.
+  const identity = identityEncoding(first);
+  const tag = identity ? first.headers.get('etag') : null;
+  let length = identity ? contentLength(first) : undefined;
+  if (length !== undefined && (!Number.isSafeInteger(length) || length <= 0)) {
+    await first.body.cancel();
+    throw new Error('Invalid mod archive length.');
+  }
   let reader = first.body.getReader();
   let received = 0;
   let resumed = false;
@@ -92,16 +110,26 @@ export async function readArchive(
         try {
           const part = await reader.read();
           if (part.done) {
-            if (!received || (length && received !== length))
+            if (!received || (length !== undefined && received !== length))
               throw new Error('Incomplete mod download.');
             controller.close();
           } else {
             received += part.value.byteLength;
+            if (length !== undefined && received > length) {
+              await reader.cancel();
+              throw new Error('Mod archive exceeded its declared length.');
+            }
             controller.enqueue(part.value);
           }
           return;
         } catch (error) {
-          if (resumed || !tag?.startsWith('"') || !received || (length && received >= length))
+          if (
+            resumed ||
+            !tag ||
+            !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag) ||
+            !received ||
+            (length !== undefined && received >= length)
+          )
             throw error;
           resumed = true;
           const transfer = first.headers.get('x-transfer-id');
@@ -111,13 +139,16 @@ export async function readArchive(
             ...(transfer ? { 'X-Transfer-Id': transfer } : {}),
           });
           const range = next.headers.get('content-range') ?? '';
-          const total = length || Number(range.split('/')[1]);
+          const total = length ?? Number(range.split('/')[1]);
+          const remaining = contentLength(next);
           if (
             next.status !== 206 ||
             !next.body ||
+            !identityEncoding(next) ||
             next.headers.get('etag') !== tag ||
             !Number.isSafeInteger(total) ||
             total <= received ||
+            (remaining !== undefined && remaining !== total - received) ||
             range !== `bytes ${received}-${total - 1}/${total}`
           ) {
             await next.body?.cancel();

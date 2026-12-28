@@ -23,10 +23,10 @@ import _errors
 import config
 from _async_utils import run_blocking, run_blocking_owned
 from _discord import AM_Receiver as AM_Receiver
-from _file import LogTail as AppStdoutTail, read_log_tail
+from _file import FileStamp, LogTail as AppStdoutTail, read_log_tail
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
-from apps._logs import CAPTURES, LogPattern, maintain_captures, rotate_captures
+from apps._logs import CAPTURES, LOG_PREVIEW_BYTES, LogPattern, maintain_captures, rotate_captures
 from apps._config import (
     App_Config,
     AppInstallProfile,
@@ -349,6 +349,7 @@ class App(Generic[ConfigT], ABC):
     process: subprocess.Popen[str] | None = None
     file_stdout: Path
     file_errout: Path
+    _stdout_tail_cache: tuple[tuple[FileStamp, int, int], AppStdoutTail] | None = None
     act_err_counts: dict[str, int] = {}
     act_err_threshold: int = 25
     am_receiver: "AM_Receiver | None" = None
@@ -1468,7 +1469,22 @@ class App(Generic[ConfigT], ABC):
             return files.write(file_id, content, revision=None)
 
     def read_stdout_tail(self, *, max_lines: int = 200, max_bytes: int | None = None) -> AppStdoutTail:
-        return self._read_log_tail(self.file_stdout, max_lines=max_lines, max_bytes=max_bytes)
+        if max_bytes is None or not 0 < max_bytes <= LOG_PREVIEW_BYTES or max_lines < 1:
+            return self._read_log_tail(self.file_stdout, max_lines=max_lines, max_bytes=max_bytes)
+        # Bound retention to one preview per app. Pin the same file for the stamp and read across rotation.
+        try:
+            with self.file_stdout.open("rb") as handle:
+                stamp = FileStamp.from_stat(os.fstat(handle.fileno()))
+                key = stamp, max_lines, max_bytes
+                cached = self._stdout_tail_cache
+                if cached is not None and cached[0] == key:
+                    return cached[1]
+                tail = read_log_tail(handle, max_lines=max_lines, max_bytes=max_bytes, end=stamp.size)
+                self._stdout_tail_cache = key, tail
+                return tail
+        except FileNotFoundError:
+            self._stdout_tail_cache = None
+            return AppStdoutTail(lines=(), truncated=False)
 
     def read_stderr_tail(self, *, max_lines: int = 200) -> AppStdoutTail:
         return self._read_log_tail(self.file_errout, max_lines=max_lines)

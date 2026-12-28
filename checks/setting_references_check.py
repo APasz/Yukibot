@@ -119,6 +119,32 @@ def test_permissions_and_provider_lookups_skip_inline_discovery() -> None:
         assert page.choices[0].raw_value == "one"
 
 
+def test_reference_lookup_respects_read_only_fields_and_changes_during_authorisation() -> None:
+    node, app = settings_fixture()
+    item = _reference("item")
+    settings = _DummySettingsApp(Path(__file__), [item])
+    provider = Mock(return_value={"one": "First"})
+    settings.register_reference_source("items", provider)
+    _attach_settings(app, settings)
+    manager = app.settings
+    assert manager
+
+    def read() -> None:
+        asyncio.run(node._app_operations.setting_references(
+            app=app, actor_user_id=USER.discord_id, query=SettingReferenceQuery(key=item.key, source="items"),
+        ))
+
+    with patch.object(item, "edit_block_reason", "Read only"), pytest.raises(HTTPException) as blocked:
+        read()
+    assert blocked.value.status_code == 404
+    with patch.object(node._app_operations, "_require_access", side_effect=lambda *_: manager.load()), pytest.raises(
+        HTTPException,
+    ) as changed:
+        read()
+    assert changed.value.status_code == 409
+    provider.assert_not_called()
+
+
 def test_inline_lookup_discovers_only_the_bound_field_off_loop() -> None:
     node, app = settings_fixture()
     loop_thread = get_ident()

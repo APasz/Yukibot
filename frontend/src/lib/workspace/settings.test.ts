@@ -439,9 +439,9 @@ test('raw boolean, strict and editable choices keep their own wire values', () =
 
 test('numeric and text checks agree with the node on precision, bounds and Unicode', () => {
   const decimal = { ...slider, min_value: '-1.5', max_value: '2.5' };
-  for (const text of ['0x10', '1e999', '.', '-1.51', '2.51'])
+  for (const text of ['0x10', '1e999', '-1e-999', '.', '-1.51', '2.51'])
     expect(validationError(decimal, text)).toBeDefined();
-  for (const text of ['-1.5', '.125', '2.5', '1e-2'])
+  for (const text of ['-1.5', '.125', '2.5', '1e-2', '0e-999'])
     expect(validationError(decimal, text)).toBeUndefined();
   const message: Setting = {
     ...slider,

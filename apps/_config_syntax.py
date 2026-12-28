@@ -2,7 +2,6 @@
 
 import configparser
 import json
-import math
 import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
@@ -16,6 +15,7 @@ from pydantic import JsonValue
 import config
 
 from ._java_properties import parse_properties
+from ._setting_metadata import parse_setting_float
 
 
 _compose_yaml = cast(Callable[[str, type[yaml.SafeLoader]], Iterator[yaml.Node]], yaml.compose_all)
@@ -43,13 +43,6 @@ def _reject_constant(_: str) -> Never:
     raise ValueError("JSON requires finite numeric literals.")
 
 
-def _settings_float(raw: str) -> float:
-    value = float(raw)
-    if not math.isfinite(value):
-        raise ValueError("The structured editor cannot represent this JSON number.")
-    return value
-
-
 def _unique_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -60,7 +53,7 @@ def _unique_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
 def settings_json_object(source: str) -> dict[str, JsonValue]:
     """Reject objects that would lose entries or fail UTF-8 JSON transport on a structured save."""
     value = cast(JsonValue, json.loads(
-        source, object_pairs_hook=_unique_object, parse_constant=_reject_constant, parse_float=_settings_float,
+        source, object_pairs_hook=_unique_object, parse_constant=_reject_constant, parse_float=parse_setting_float,
     ))
     if not isinstance(value, dict):
         raise ValueError("Settings require a JSON object.")

@@ -224,12 +224,12 @@ def rotate_captures(directory: Path) -> None:
     with _directory(directory, Path()) as parent:
         for name in CAPTURES:
             try:
-                attrs = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                size = _capture_size(parent, name)
             except FileNotFoundError:
                 continue
-            if not stat.S_ISREG(attrs.st_mode) or attrs.st_nlink != 1:
+            if size is None:
                 raise OSError(f"Unsafe capture file: {name}")
-            if not attrs.st_size:
+            if not size:
                 continue
             try:
                 os.mkdir(_HISTORY, mode=0o700, dir_fd=parent)
@@ -239,6 +239,13 @@ def rotate_captures(directory: Path) -> None:
                 os.rename(
                     name, f"{timestamp}-{name}", src_dir_fd=parent, dst_dir_fd=history
                 )
+
+
+def _capture_size(parent: int, name: str) -> int | None:
+    attrs = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISREG(attrs.st_mode) or attrs.st_nlink != 1:
+        return None
+    return attrs.st_size
 
 
 def maintain_captures(directory: Path, settings: InstanceLogs) -> None:
@@ -251,44 +258,58 @@ def maintain_captures(directory: Path, settings: InstanceLogs) -> None:
     )
     remaining = settings.retention_bytes
     with _directory(directory, Path(_HISTORY)) as parent:
-        for name in sorted(os.listdir(parent), reverse=True):
+        names = set(os.listdir(parent))
+        for name in sorted(names, reverse=True):
             match = _CAPTURE.fullmatch(name)
             if not match:
                 continue
             try:
-                attrs = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISREG(attrs.st_mode) or attrs.st_nlink != 1:
+                size = _capture_size(parent, name)
+                if size is None:
                     continue
                 if match["timestamp"] < cutoff or remaining <= 0:
                     os.unlink(name, dir_fd=parent)
                     continue
-                if not name.endswith(".gz"):
-                    _compress_capture(parent, name)
+                if name.endswith(".gz"):
+                    # A crash after replace can leave both files. The original will republish this archive.
+                    original = name.removesuffix(".gz")
+                    if original in names and _capture_size(parent, original) is not None:
+                        continue
+                else:
+                    size = _compress_capture(parent, name)
                     name += ".gz"
-                    attrs = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                remaining -= attrs.st_size
+                remaining -= size
                 if remaining < 0:
                     os.unlink(name, dir_fd=parent)
             except OSError:
                 log.exception("Could not maintain archived capture %s", name)
 
 
-def _compress_capture(parent: int, name: str) -> None:
+def _compress_capture(parent: int, name: str) -> int:
     stage = f".{name}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     try:
-        with os.fdopen(
-            os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent), "rb"
-        ) as source:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            with os.fdopen(os.open(stage, flags, 0o600, dir_fd=parent), "wb") as target:
-                with gzip.GzipFile(
-                    filename=name, fileobj=target, mode="wb", compresslevel=1
-                ) as compressed:
-                    shutil.copyfileobj(source, compressed)
+        fd = os.open(stage, flags, 0o600, dir_fd=parent)
+    except FileExistsError:
+        # Maintenance is serialised per instance. A partial stage can survive a process exit.
+        if _capture_size(parent, stage) is None:
+            raise
+        os.unlink(stage, dir_fd=parent)
+        fd = os.open(stage, flags, 0o600, dir_fd=parent)
+    try:
+        with (
+            os.fdopen(fd, "wb") as target,
+            os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent), "rb") as source,
+        ):
+            with gzip.GzipFile(filename=name, fileobj=target, mode="wb", compresslevel=1) as compressed:
+                shutil.copyfileobj(source, compressed)
+            size = target.tell()
         os.replace(stage, name + ".gz", src_dir_fd=parent, dst_dir_fd=parent)
-        os.unlink(name, dir_fd=parent)
-    finally:
+    except BaseException:
         try:
             os.unlink(stage, dir_fd=parent)
         except FileNotFoundError:
             pass
+        raise
+    os.unlink(name, dir_fd=parent)
+    return size

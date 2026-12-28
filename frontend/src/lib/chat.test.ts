@@ -53,6 +53,35 @@ describe('chat history', () => {
     ).toThrow('invalid data');
   });
 
+  it('reuses the timeline for status changes and keeps validating every snapshot', () => {
+    const update = { ...structuredClone(history), players: '1 online', revision: 3 };
+    const snapshot = chatSnapshot(update, history);
+    expect(snapshot).toEqual(update);
+    expect(snapshot.messages).toBe(history.messages);
+    expect(() =>
+      chatSnapshot({ ...update, messages: [message('one'), message('one')] }, history),
+    ).toThrow('duplicate message IDs');
+  });
+
+  it('reuses unchanged rows by ID as history rolls, including after regrouping', () => {
+    const previous = { ...history, messages: [...history.messages, message('three')] };
+    const update = { ...history, messages: [message('two'), message('three'), message('four')] };
+    const snapshot = chatSnapshot(update, previous);
+    expect(snapshot).toEqual(update);
+    expect(snapshot.messages[0]).not.toBe(previous.messages[1]);
+    expect(snapshot.messages[1]).toBe(previous.messages[2]);
+    expect(previous.messages[1]?.group_with_previous).toBe(true);
+  });
+
+  it('picks up edits to the text and nested assets of existing messages', () => {
+    const previous = structuredClone(history);
+    previous.messages[1]!.assets.push({ label: 'map', url: null });
+    const update = structuredClone(previous);
+    update.messages[0]!.html = 'Updated';
+    update.messages[1]!.assets[0]!.label = 'world';
+    expect(chatSnapshot(update, previous)).toEqual(update);
+  });
+
   it('keeps the relay copy if the stream beats the send response', () => {
     expect(appendSent(history, message('two'), 2)).toBe(history);
   });

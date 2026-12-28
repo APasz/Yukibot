@@ -390,17 +390,42 @@ def test_stream_coalesces_deltas_and_skips_unchanged_runtime(chat: ChatFixture) 
     asyncio.run(exercise())
 
 
-def test_resume_refreshes_endpoints_if_the_game_changed_without_new_chat(chat: ChatFixture) -> None:
+def test_runtime_updates_reuse_history_until_a_replacement_arrives(chat: ChatFixture) -> None:
+    async def exercise() -> None:
+        stats = replace(runtime_summary(), running=True, player_count=1, player_capacity=8)
+        chat.read_stats.return_value = stats
+        stream = chat.stream()
+        initial = await next_snapshot(stream)
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=replace(stats, player_count=2)))
+        updated = await next_snapshot(stream)
+        assert updated.players == "2 / 8"
+        assert updated.messages == initial.messages
+        replacement = replace(chat.read_history.return_value, events=(event("Edited"),))
+        chat.callbacks[0](_ModWebChatPanelSignal.chat(snapshot=replacement))
+        edited = await next_snapshot(stream)
+        assert edited.revision == initial.revision
+        assert edited.messages[0].copy_text == "Edited"
+        assert edited.players == updated.players
+        chat.read_history.assert_awaited_once()
+        await stream.aclose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("inline_stats", [True, False])
+def test_resume_refreshes_endpoints_if_the_game_changed_without_new_chat(chat: ChatFixture, inline_stats: bool) -> None:
     async def exercise() -> None:
         chat.read_stats.return_value = stats = runtime_summary()
         stream = chat.stream()
         initial = await next_snapshot(stream)
         chat.read_history.return_value = replace(chat.read_history.return_value, endpoint_count=2)
-        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=replace(stats, running=True)))
+        chat.read_stats.return_value = running = replace(stats, running=True)
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=running if inline_stats else None))
         resumed = await next_snapshot(stream)
         assert resumed.revision == initial.revision
         assert resumed.endpoint_count == 2
         assert resumed.status == "Running"
+        assert chat.read_stats.await_count == (1 if inline_stats else 2)
         await stream.aclose()
 
     asyncio.run(exercise())

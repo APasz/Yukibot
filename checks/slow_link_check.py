@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
@@ -161,9 +161,15 @@ def test_retained_archive_resumes_same_bytes_and_is_scoped_to_owner_and_query(tm
     asyncio.run(exercise())
 
 
-def test_retained_archive_expiry_capacity_and_active_response_lifetime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("limit", ["count", "bytes"])
+def test_retained_archive_expiry_capacity_and_active_response_lifetime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: Literal["count", "bytes"],
+) -> None:
     monkeypatch.setattr(config, "DIR_ZIPS", tmp_path)
-    monkeypatch.setattr("node_api.downloads._MAX_ARCHIVES", 1)
+    if limit == "count":
+        monkeypatch.setattr("node_api.downloads._MAX_ARCHIVES", 1)
+    else:
+        monkeypatch.setattr("node_api.downloads._MAX_ARCHIVE_BYTES", len(b"old") + len(b"first.zip"))
     store = NodeDownloadStore()
     owner = NodeRequestContext(grant=None, web_user=_USER)
 
@@ -176,12 +182,25 @@ def test_retained_archive_expiry_capacity_and_active_response_lifetime(tmp_path:
         await response({"type": "http", "method": "GET", "headers": [], "extensions": {}}, _receive, AsyncMock())
 
     async def exercise() -> None:
+        idle_path = None
+        if limit == "bytes":
+            idle = await store.response(request=_request(path="/old"), context=owner, build=lambda: build("old"))
+            assert isinstance(idle, FileResponse)
+            idle_path = Path(idle.path)
+            await consume(idle)
         first = await store.response(request=_request(), context=owner, build=lambda: build("first.zip"))
         assert isinstance(first, FileResponse)
         first_path = Path(first.path)
         # Eviction must not unlink a response that has not opened its file yet.
         second = await store.response(request=_request(path="/second"), context=owner, build=lambda: build("second.zip"))
         assert first_path.exists()
+        # Neither retiring a reader nor dropping the idle file can make enough room.
+        if idle_path is not None:
+            assert idle_path.exists()
+        resume = _request(headers={"Range": "bytes=2-", "If-Range": first.headers["etag"]})
+        resumed = await store.response(request=resume, context=owner, build=AsyncMock(side_effect=AssertionError))
+        assert resumed.headers["etag"] == first.headers["etag"]
+        await consume(resumed)
         with patch("node_api.downloads.time", SimpleNamespace(monotonic=lambda: float("inf"), time=lambda: float("inf"))):
             await store.cleanup()
         assert first_path.exists()
@@ -191,6 +210,11 @@ def test_retained_archive_expiry_capacity_and_active_response_lifetime(tmp_path:
         assert not (tmp_path / "second.zip").exists()
         third = await store.response(request=_request(path="/third"), context=owner, build=lambda: build("third.zip"))
         await consume(third)
+        assert isinstance(third, FileResponse)
+        with patch.object(Path, "rename", side_effect=PermissionError("in use")):
+            uncached = await store.response(request=_request(), context=owner, build=lambda: build("fourth.zip"))
+        await consume(uncached)
+        assert Path(third.path).exists() and not (tmp_path / "fourth.zip").exists()
         with patch("node_api.downloads.time", SimpleNamespace(monotonic=lambda: float("inf"), time=lambda: 0)):
             await store.cleanup()
         assert not list(tmp_path.glob("resume-*"))
@@ -279,6 +303,7 @@ def test_same_size_and_timestamp_archives_keep_distinct_validators(tmp_path: Pat
     async def exercise() -> None:
         async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
             first = await client.get("/download")
+            retained, = tmp_path.glob("resume-*.zip")
             second = await client.get("/download")
             assert first.headers["etag"] != second.headers["etag"]
             resumed = await client.get("/download", headers={"Range": "bytes=1-", "If-Range": first.headers["etag"]})
@@ -286,6 +311,15 @@ def test_same_size_and_timestamp_archives_keep_distinct_validators(tmp_path: Pat
             # HTTP dates cannot distinguish generated revisions created in the same second.
             dated = await client.get("/download", headers={"Range": "bytes=1-", "If-Range": first.headers["last-modified"]})
             assert dated.status_code == 200 and dated.content == b"bbbb"
+            # The same cache filename can also be replaced after publication.
+            replacement = tmp_path / "replacement.zip"
+            replacement.write_bytes(b"cccc")
+            timestamp = retained.stat().st_mtime_ns
+            os.utime(replacement, ns=(timestamp, timestamp))
+            replacement.replace(retained)
+            changed = await client.get("/download", headers={"Range": "bytes=1-", "If-Range": first.headers["etag"]})
+            assert changed.status_code == 200 and changed.content == b"bbbb"
+            assert changed.headers["etag"] != first.headers["etag"]
         store.close()
     asyncio.run(exercise())
 

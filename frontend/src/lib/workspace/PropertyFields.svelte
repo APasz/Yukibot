@@ -2,6 +2,7 @@
   import Icon, { type IconName } from '../Icon.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
   import { activityIcon } from './model';
+  import { readNumber, showNumber } from './number-input';
   import {
     type controls,
     resources,
@@ -22,6 +23,18 @@
   let previous: Partial<Record<Resource['startup'], number>> = {};
   let previousDraft: Values | undefined;
 
+  function showPoints(value: number) {
+    return (input: HTMLInputElement) => {
+      showNumber(value)(input);
+      // NaN would travel as null and silently link a startup override to its running value.
+      input.setCustomValidity(
+        Number.isSafeInteger(value)
+          ? ''
+          : 'Enter a whole number of points within the supported range.',
+      );
+    };
+  }
+
   function toggleLink({ startup, running }: Resource) {
     if (draft !== previousDraft) {
       previousDraft = draft;
@@ -31,7 +44,7 @@
     if (override == null) {
       draft[startup] = previous[startup] ?? draft[running];
     } else {
-      if (Number.isInteger(override) && override >= 0) previous[startup] = override;
+      if (Number.isSafeInteger(override) && override >= 0) previous[startup] = override;
       draft[startup] = null;
     }
   }
@@ -80,8 +93,8 @@
               inputmode="numeric"
               min="0"
               required
-              value={draft[running]}
-              oninput={(e) => (draft[running] = e.currentTarget.valueAsNumber)}
+              {@attach showPoints(draft[running])}
+              oninput={(e) => (draft[running] = readNumber(e.currentTarget) ?? NaN)}
             />
           </label>
         {/each}
@@ -111,8 +124,8 @@
               inputmode="numeric"
               min="0"
               readonly={linked}
-              value={linked ? draft[running] : draft[startup]}
-              oninput={(e) => (draft[startup] = e.currentTarget.valueAsNumber)}
+              {@attach showPoints(draft[startup] ?? draft[running])}
+              oninput={(e) => (draft[startup] = readNumber(e.currentTarget) ?? NaN)}
               onblur={(e) => {
                 const input = e.currentTarget;
                 if (!input.validity.badInput && input.value === '') draft[startup] = null;

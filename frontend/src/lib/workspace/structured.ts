@@ -1,5 +1,6 @@
 import type { components } from '../../generated/api';
 import type { ValidationIssue } from '../api';
+import { objectValue, sameValue } from '../json';
 import { numericScale, numericError, type Settings, type StructuredSetting } from './settings';
 import { endpointLabels } from './ranges';
 import { poolId, poolIssues, rulesByPool } from './spawn-pools';
@@ -7,10 +8,6 @@ import { poolId, poolIssues, rulesByPool } from './spawn-pools';
 type Schemas = components['schemas'];
 export type Shape = Schemas['SettingShape'];
 export type Data = Schemas['SettingValue-Output'];
-
-export function objectValue(value: Data | undefined): value is Record<string, Data> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 export function fieldActive(shape: Shape, name: string, entries: Record<string, Data>) {
   if (!shape.conditions || !Object.hasOwn(shape.conditions, name)) return true;
@@ -54,18 +51,6 @@ export function withEntry(
   const copy = next === undefined ? { ...entries } : { ...entries, [name]: next };
   if (next === undefined) delete copy[name];
   return shape ? applyConditions(shape, copy) : copy;
-}
-
-export function sameValue(a: Data | undefined, b: Data | undefined): boolean {
-  if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b))
-    return a.length === b.length && a.every((entry, i) => sameValue(entry, b[i]));
-  if (!objectValue(a) || !objectValue(b)) return false;
-  const keys = Object.keys(a);
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
-  );
 }
 
 export function unchanged(before: StructuredSetting, next: StructuredSetting) {

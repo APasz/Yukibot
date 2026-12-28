@@ -1116,6 +1116,8 @@ def _advanced_game_toggle(group: SatisfactorySettingGroup, key: str, label: str,
 class SatisfactorySettings(App_Settings):
     """Caches desired Satisfactory API settings locally and applies them when the server is reachable."""
 
+    # Saving schedules a live API update on the current loop.
+    mutations_require_event_loop = True
     default_hints = SettingHints(applies=ApplyTiming.IMMEDIATE)
 
     def __init__(

@@ -204,7 +204,10 @@ class NodeConsoleStdoutSnapshot:
 def console_tail_delta(previous: tuple[str, ...], updated: tuple[str, ...]) -> tuple[str, ...] | None:
     """Return the suffix needed by a viewer that trims to the new tail length."""
     for overlap in range(min(len(previous), len(updated)), 0, -1):
-        if previous[-overlap] == updated[0] and previous[-overlap:] == updated[:overlap]:
+        # Repeated log messages often match the first line but not the last. Avoid copying both slices.
+        if previous[-overlap] != updated[0] or previous[-1] != updated[overlap - 1]:
+            continue
+        if previous[-overlap:] == updated[:overlap]:
             return updated[overlap:]
     return None
 

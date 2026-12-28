@@ -21,13 +21,15 @@ from starlette.types import Receive, Scope, Send
 
 import config
 from _async_utils import run_blocking, run_blocking_cancellable
-from _file import require_free_disk_space
+from _file import FileStamp, require_free_disk_space
 from .request_auth import NodeRequestContext
 
 _RETENTION_SECONDS = 24 * 60 * 60
 _MAX_ARCHIVES = 64
 _MAX_ARCHIVE_BYTES = 32 * 1024**3
 log = logging.getLogger(__name__)
+
+type _ArchiveKey = tuple[str, str, str]
 
 
 @dataclass(slots=True)
@@ -37,6 +39,16 @@ class _RetainedArchive:
     size: int
     readers: int = 0
     retired: bool = False
+
+    def unchanged(self) -> bool:
+        expected = self.response.stat_result
+        if expected is None:
+            return False
+        try:
+            current = Path(self.response.path).lstat()
+        except FileNotFoundError:
+            return False
+        return FileStamp.from_stat(current) == FileStamp.from_stat(expected)
 
 
 class _RetainedFileResponse(FileResponse):
@@ -69,7 +81,7 @@ class NodeDownloadStore:
     """Keep immutable generated files scoped to their authenticated owner and request."""
 
     def __init__(self) -> None:
-        self._archives: dict[tuple[str, str, str], _RetainedArchive] = {}
+        self._archives: dict[_ArchiveKey, _RetainedArchive] = {}
         self._lock = RLock()
         self._retired: dict[Path, _RetainedArchive] = {}
         self._closed = False
@@ -141,21 +153,24 @@ class NodeDownloadStore:
             return f"web:{context.web_user.discord_id}"
         return "local"
 
-    def _prune(self, now: float, *, required_bytes: int | None = None) -> None:
-        total_bytes = self._retained_bytes()
+    def _prune(self, now: float) -> None:
         for key, archive in tuple(self._archives.items()):
-            has_capacity = required_bytes is None or (
-                len(self._archives) + len(self._retired) < _MAX_ARCHIVES and total_bytes + required_bytes <= _MAX_ARCHIVE_BYTES
-            )
-            if archive.expires_at > now and has_capacity:
-                continue
-            self._archives.pop(key)
-            self._retire(archive)
-            if archive.readers == 0:
-                total_bytes -= archive.size
+            if archive.expires_at <= now:
+                self._retire(self._archives.pop(key))
 
-    def _retained_bytes(self) -> int:
-        return sum(archive.size for archive in self._archives.values()) + sum(archive.size for archive in self._retired.values())
+    def _evictions(self, size: int) -> list[_ArchiveKey] | None:
+        """Plan eviction of the oldest idle files without discarding them before publication."""
+        count = len(self._archives) + len(self._retired) + 1
+        total = size + sum(item.size for item in self._retired.values()) + sum(item.size for item in self._archives.values())
+        idle = (key for key, archive in self._archives.items() if not archive.readers)
+        evict: list[_ArchiveKey] = []
+        while count - len(evict) > _MAX_ARCHIVES or total > _MAX_ARCHIVE_BYTES:
+            key = next(idle, None)
+            if key is None:
+                return None
+            evict.append(key)
+            total -= self._archives[key].size
+        return evict
 
     @staticmethod
     def _write_response_file(path: Path, body: bytes | memoryview, cancelled: Event) -> None:
@@ -185,7 +200,7 @@ class NodeDownloadStore:
             self._prune(now)
             if validator is not None:
                 cached = self._archives.get((owner, resource, validator))
-                if cached is not None and Path(cached.response.path).is_file():
+                if cached is not None and cached.unchanged():
                     log.info("Download archive resumed: path=%s bytes=%s retained_seconds=%.1f",
                              request.url.path, cached.size, _RETENTION_SECONDS - (cached.expires_at - now))
                     return self._lease(cached)
@@ -224,14 +239,24 @@ class NodeDownloadStore:
         with self._lock:
             if self._closed:
                 return self._uncached_response(response, stat.st_size)
-            self._prune(now, required_bytes=stat.st_size)
-            if (len(self._archives) + len(self._retired) >= _MAX_ARCHIVES
-                    or self._retained_bytes() + stat.st_size > _MAX_ARCHIVE_BYTES):
+            self._prune(now)
+            evictions = self._evictions(stat.st_size)
+            if evictions is None:
                 log.info("Download resume cache occupied by active readers: path=%s bytes=%s", request.url.path, stat.st_size)
                 return self._uncached_response(response, stat.st_size)
             retained_path = source.with_name(f"resume-{download_id}{source.suffix}")
-            source.rename(retained_path)
+            try:
+                source.rename(retained_path)
+            except FileNotFoundError:
+                raise
+            except OSError:
+                log.warning("Could not retain download for resume: path=%s", request.url.path, exc_info=True)
+                return self._uncached_response(response, stat.st_size)
             response.path = retained_path
+            # Renaming can change ctime. Validate retries against the published file.
+            response.stat_result = retained_path.stat()
+            for key in evictions:
+                self._retire(self._archives.pop(key))
             key = owner, resource, response.headers["etag"]
             previous = self._archives.pop(key, None)
             if previous is not None:

@@ -192,7 +192,7 @@
 {/snippet}
 
 {#snippet markup(source: string)}
-  <!-- Snapshots replace every message object. Only reattach when the HTML changes. -->
+  <!-- Only reattach timestamps when the HTML changes. -->
   {@const html = source}
   <div class="markup" {@attach timestamps(html)}>{@html html}</div>
 {/snippet}

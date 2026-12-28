@@ -7,14 +7,61 @@ import stat
 import traceback
 import uuid
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final, Self
 
 from file_locking import exclusive_file_lock
 
 LOG_SESSION_COUNT: Final[int] = 3
 LOG_SESSION_ID: Final[str] = uuid.uuid4().hex
+
+
+@dataclass(frozen=True, slots=True)
+class LogTail:
+    lines: tuple[str, ...]
+    truncated: bool
+
+    @classmethod
+    def from_bytes(cls, data: bytes, *, max_lines: int, truncated: bool) -> Self:
+        # Split physical lines before decoding. JSON strings may contain Unicode line separators.
+        lines = data.splitlines()
+        return cls(
+            lines=tuple(line.decode("utf-8", errors="replace") for line in lines[-max_lines:]),
+            truncated=truncated or len(lines) > max_lines,
+        )
+
+
+def read_log_tail(
+    path: Path | BinaryIO, *, max_lines: int, max_bytes: int | None = None, end: int | None = None,
+) -> LogTail:
+    """Read backwards from EOF or a snapshot boundary, leaving borrowed handles open."""
+    if max_lines < 1:
+        raise ValueError("Log tail line limit must be at least 1.")
+    if max_bytes is not None and max_bytes < 1:
+        raise ValueError("Log tail byte limit must be at least 1.")
+    if end is not None and end < 0:
+        raise ValueError("Log tail end must not be negative.")
+    source = path.open("rb") if isinstance(path, Path) else nullcontext(path)
+    with source as handle:
+        position = handle.seek(0, os.SEEK_END) if end is None else end
+        start = max(0, position - max_bytes) if max_bytes is not None else 0
+        chunks: list[bytes] = []
+        newline_count = 0
+        while position > start and newline_count <= max_lines:
+            read_size = min(8192, position - start)
+            position -= read_size
+            handle.seek(position)
+            chunk = handle.read(read_size)
+            if end is not None and len(chunk) != read_size:
+                raise OSError("The log was truncated while reading the snapshot.")
+            if not chunk:
+                break
+            chunks.append(chunk)
+            newline_count += chunk.count(b"\n")
+
+    return LogTail.from_bytes(b"".join(reversed(chunks)), max_lines=max_lines, truncated=position > 0)
 
 
 class HumanLogFormatter(logging.Formatter):

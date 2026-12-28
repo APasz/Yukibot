@@ -4,6 +4,7 @@ import asyncio
 import enum
 import json
 import logging
+import os
 import re
 import shlex
 import tomllib
@@ -72,7 +73,7 @@ from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describ
 from apps._save_models import SaveDestination, SaveFormat, SavePolicy, WorldImport
 from apps._save_transactions import commit_saves, require_save_path
 from apps._save_storage import (
-    PreparedSave, extract_save_member, open_save_archive, raise_walk_error, save_archive_root,
+    PreparedSave, extract_save_member, open_save_archive, save_archive_root,
 )
 from apps._setting_metadata import NEW_WORLD_HINTS, ZERO_DISABLED, SettingHints
 from apps._setting_models import SettingCondition
@@ -1910,16 +1911,22 @@ def _valid_world_name(level: str) -> bool:
 def _world_folders(directory: Path) -> tuple[str, ...]:
     """Share recursive discovery with Level Name, pruning installed worlds and managed files."""
     worlds: list[str] = []
-    for parent, children, files in directory.walk(on_error=raise_walk_error):
-        if parent != directory and "level.dat" in files and (parent / "level.dat").is_file(follow_symlinks=False):
-            relative = parent.relative_to(directory).as_posix()
-            if _valid_world_name(relative):
-                worlds.append(relative)
-            children.clear()
-        else:
-            children[:] = [
-                name for name in children if not name.startswith(".") and not (parent / name).is_junction()
-            ]
+    root = os.fspath(directory)
+    pending = [root]
+    while pending:
+        parent = pending.pop()
+        children: list[str] = []
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name == "level.dat" and parent != root and entry.is_file(follow_symlinks=False):
+                    relative = Path(parent).relative_to(directory).as_posix()
+                    if _valid_world_name(relative):
+                        worlds.append(relative)
+                    break
+                if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".") and not entry.is_junction():
+                    children.append(entry.path)
+            else:
+                pending.extend(children)
     return tuple(sorted(worlds, key=lambda value: (value.casefold(), value)))
 
 

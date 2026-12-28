@@ -101,7 +101,7 @@
       return data.heartbeat_seconds;
     },
     receive(value) {
-      snapshot = chatSnapshot(value);
+      snapshot = chatSnapshot(value, snapshot);
       connection = 'live';
     },
     onDisconnect() {

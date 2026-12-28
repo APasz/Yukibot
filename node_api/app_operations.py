@@ -11,12 +11,13 @@ from typing import Literal, Protocol
 
 from pydantic import ValidationError
 
-from _async_utils import run_blocking, run_blocking_owned, run_on_loop
+from _async_utils import run_blocking, run_on_loop
 from _security import LOG_ACCESS, Access_Control, Power_Level
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_metadata import SettingValidationError
 from apps._setting_models import (
-    SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingsEdit, StructuredSettings, supports_edit,
+    SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingsEdit, StructuredSetting, StructuredSettings,
+    supports_edit,
 )
 from apps._app import App
 from apps._config import App_Config
@@ -28,7 +29,8 @@ from apps._console import (
 )
 from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, LogSource, instance_logs
 from apps._settings import (
-    FloatSettingSpec, IntSettingSpec, Setting, Settings_Manager, SettingsConflictError, SettingsSnapshot, StringSettingSpec,
+    DraftState, FloatSettingSpec, IntSettingSpec, Setting, Settings_Manager, SettingsConflictError, SettingsSnapshot,
+    StringSettingSpec,
 )
 from apps.sevendays import SevenDays
 from apps.sevendays.sandbox import SANDBOX_CODE_KEY
@@ -121,13 +123,18 @@ class NodeAppOperationsService:
         )
         return result
 
-    def _settings_snapshot(
-        self, manager: Settings_Manager, actor: int, revision: str | None = None,
-    ) -> SettingsSnapshot:
+    @contextmanager
+    def _settings_conflicts(self) -> Generator[None]:
         try:
-            snapshot = manager.snapshot(actor)
+            yield
         except SettingsConflictError as error:
             raise self._http_exception(409, str(error)) from None
+
+    async def _settings_snapshot(
+        self, manager: Settings_Manager, actor: int, revision: str | None = None,
+    ) -> SettingsSnapshot:
+        with self._settings_conflicts():
+            snapshot = await run_blocking(manager.snapshot, actor)
         if revision is not None and revision != snapshot.revision:
             raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
         return snapshot
@@ -136,7 +143,7 @@ class NodeAppOperationsService:
         self, app: SevenDays, actor: int, edit: SandboxCodeEdit | None = None,
     ) -> SandboxCodeSettings:
         if edit is None:
-            snapshot = await run_blocking(self._settings_snapshot, self.require_settings_manager(app), actor)
+            snapshot = await self._settings_snapshot(self.require_settings_manager(app), actor)
         else:
             snapshot = await self.save_single_setting(
                 app, actor, SANDBOX_CODE_KEY, edit.code, revision=edit.revision, return_snapshot=True,
@@ -154,9 +161,14 @@ class NodeAppOperationsService:
         )
 
     def build_setting_list(self, *, app: App, actor_user_id: int) -> NodeSettingList:
-        acl = self._require_acl()
         settings_manager = self.require_settings_manager(app)
-        snapshot = self._settings_snapshot(settings_manager, actor_user_id)
+        with self._settings_conflicts(), settings_manager.read_snapshot(actor_user_id) as snapshot:
+            return self._setting_list(app, actor_user_id, settings_manager, snapshot)
+
+    def _setting_list(
+        self, app: App, actor_user_id: int, settings_manager: Settings_Manager, snapshot: SettingsSnapshot,
+    ) -> NodeSettingList:
+        acl = self._require_acl()
         entries = tuple(
             self._setting_entry(
                 setting,
@@ -223,32 +235,46 @@ class NodeAppOperationsService:
         manager = self.require_settings_manager(app)
         settings = manager.app
         unavailable = "Unknown or unavailable setting reference."
-        item = settings.get_setting(query.key)
-        if item is not None and item.key == query.key:
-            reference = item.spec.hints.reference
-            if not item.show_in_settings or item.redact_value or reference is None or query.source != reference.source:
-                raise self._http_exception(404, unavailable)
-            await self._require_access(actor_user_id, item.power_level)
-            if settings.get_setting(query.key) is not item:
-                raise self._http_exception(404, unavailable)
-        else:
-            item = None
-            field = settings.structured_by_key().get(query.key)
-            if field is None or query.source not in field.shape.reference_sources:
-                raise self._http_exception(404, unavailable)
-            await self._require_access(actor_user_id, Power_Level[field.permission_level])
-            if not supports_edit(field):
-                raise self._http_exception(404, unavailable)
 
-        if not manager.is_active(actor_user_id, query.key):
-            raise self._http_exception(404, unavailable)
+        def binding() -> tuple[Setting[object] | StructuredSetting, DraftState]:
+            with manager.reserve_storage(read_only=True):
+                settings.require_loaded()
+                expected = manager.draft_state(actor_user_id)
+                item = settings.get_setting(query.key)
+                if item is not None and item.key == query.key:
+                    reference = item.spec.hints.reference
+                    if (
+                        not item.show_in_settings or item.redact_value
+                        or reference is None or query.source != reference.source
+                    ):
+                        raise self._http_exception(404, unavailable)
+                    return item, expected
+                field = settings.structured_by_key().get(query.key)
+                if field is None or query.source not in field.shape.reference_sources:
+                    raise self._http_exception(404, unavailable)
+                return field, expected
 
         def lookup() -> SettingReferencePage:
-            inline = item.spec.read_choices() if item is not None else None
-            options = inline.labels if inline is not None else settings.reference_options(query.source)
-            return SettingReferencePage.search(query, options.items())
+            with manager.reserve_storage(read_only=True):
+                settings.require_loaded()
+                if manager.draft_state(actor_user_id) != expected:
+                    raise SettingsConflictError("Settings changed during reference lookup.")
+                if not manager.is_active(actor_user_id, query.key):
+                    raise self._http_exception(404, unavailable)
+                inline = None
+                if isinstance(field, Setting):
+                    if settings.get_setting(query.key) is not field or field.edit_block_reason is not None:
+                        raise self._http_exception(404, unavailable)
+                    inline = field.spec.read_choices()
+                elif not supports_edit(field):
+                    raise self._http_exception(404, unavailable)
+                options = inline.labels if inline is not None else settings.reference_options(query.source)
+                return SettingReferencePage.search(query, options.items())
 
         try:
+            field, expected = await run_blocking(binding)
+            level = field.power_level if isinstance(field, Setting) else Power_Level[field.permission_level]
+            await self._require_access(actor_user_id, level)
             return await run_blocking(lookup)
         except (ValueError, OSError):
             raise self._http_exception(409, "The reference catalogue is unavailable.") from None
@@ -273,17 +299,14 @@ class NodeAppOperationsService:
         self, *, app: App, actor_user_id: int, edit: SettingsEdit,
     ) -> NodeSettingList:
         manager = self.require_settings_manager(app)
-        snapshot = self._settings_snapshot(manager, actor_user_id, edit.revision)
+        snapshot = await self._settings_snapshot(manager, actor_user_id, edit.revision)
         if edit.action == "reload":
             await self._require_access(actor_user_id, snapshot.required_level)
             with self._settings_errors("reload"):
                 await manager.reload(actor_user_id, snapshot=snapshot)
         else:
-            save = await self._authorised_save(manager, actor_user_id, snapshot, edit, snapshot.page_options)
-            with self._settings_errors("save"):
-                # Live settings adapters can schedule changes on the current event loop.
-                save()
-        return self.build_setting_list(app=app, actor_user_id=actor_user_id)
+            await self._save_edits(manager, actor_user_id, snapshot, edit, snapshot.page_options)
+        return await run_blocking(self.build_setting_list, app=app, actor_user_id=actor_user_id)
 
     async def save_single_setting(
         self, app: App, actor_user_id: int, key: str, value: str, *, revision: str | None = None,
@@ -291,18 +314,18 @@ class NodeAppOperationsService:
     ) -> SettingsSnapshot | None:
         """Apply one dedicated editor's change without committing pending Settings drafts."""
         manager = self.require_settings_manager(app)
-        snapshot = await run_blocking(self._settings_snapshot, manager, actor_user_id, revision)
+        snapshot = await self._settings_snapshot(manager, actor_user_id, revision)
         if snapshot.pending_keys:
             raise self._http_exception(409, "Resolve pending Settings edits first.")
         edit = SettingsEdit(revision=snapshot.revision, action="save", values={key: value})
-        save = await self._authorised_save(manager, actor_user_id, snapshot, edit, snapshot.options)
-        with self._settings_errors("save"):
-            return await run_blocking_owned(save, return_snapshot=return_snapshot)
+        return await self._save_edits(
+            manager, actor_user_id, snapshot, edit, snapshot.options, return_snapshot=return_snapshot,
+        )
 
-    async def _authorised_save(
+    async def _save_edits(
         self, manager: Settings_Manager, actor_user_id: int, snapshot: SettingsSnapshot, edit: SettingsEdit,
-        settings: tuple[Setting[object], ...],
-    ) -> partial[SettingsSnapshot | None]:
+        settings: tuple[Setting[object], ...], *, return_snapshot: bool = False,
+    ) -> SettingsSnapshot | None:
         edits = [
             (item, item.spec.hints.submitted_text(edit.values[item.key]))
             for item in settings if item.key in edit.values
@@ -317,10 +340,11 @@ class NodeAppOperationsService:
                 raise self._http_exception(400, "Unknown or unavailable structured setting.")
             levels.append(Power_Level[field.permission_level])
         await self._require_access(actor_user_id, max(levels))
-        return partial(
-            manager.save, actor_user_id, edits=edits, structured=changes, snapshot=snapshot,
-            allow_reference_labels=False,
-        )
+        with self._settings_errors("save"):
+            return await manager.run_mutation(
+                manager.save, actor_user_id, edits=edits, structured=changes, snapshot=snapshot,
+                allow_reference_labels=False, return_snapshot=return_snapshot,
+            )
 
     async def update_setting(
         self,
@@ -336,8 +360,8 @@ class NodeAppOperationsService:
         await self._require_access(actor_user_id, setting.power_level)
 
         try:
-            settings_manager.update_setting(
-                actor_user_id, setting, setting.spec.hints.submitted_text(value),
+            await settings_manager.run_mutation(
+                settings_manager.update_setting, actor_user_id, setting, setting.spec.hints.submitted_text(value),
                 remember_input=True, allow_reference_labels=False, expected=expected,
             )
         except SettingsConflictError as error:
@@ -354,30 +378,35 @@ class NodeAppOperationsService:
             setting.key,
             actor_user_id,
         )
-        snapshot = self._settings_snapshot(settings_manager, actor_user_id)
-        return NodeSettingMutationResult(
-            app_name=app.name,
-            app_friendly=app.friendly,
-            node=self._node_name(),
-            setting_key=setting.key,
-            message=setting.update_message(app.friendly, snapshot.value_for(setting)),
-            setting=self._setting_entry(
-                setting,
-                acl=self._require_acl(),
-                actor_user_id=actor_user_id,
-                settings_manager=settings_manager,
-                snapshot=snapshot,
-            ),
-        )
+        return await run_blocking(self._setting_result, app, settings_manager, setting, actor_user_id)
+
+    def _setting_result(
+        self, app: App, settings_manager: Settings_Manager, setting: Setting[object], actor_user_id: int,
+    ) -> NodeSettingMutationResult:
+        with self._settings_conflicts(), settings_manager.read_snapshot(actor_user_id) as snapshot:
+            return NodeSettingMutationResult(
+                app_name=app.name,
+                app_friendly=app.friendly,
+                node=self._node_name(),
+                setting_key=setting.key,
+                message=setting.update_message(app.friendly, snapshot.value_for(setting)),
+                setting=self._setting_entry(
+                    setting,
+                    acl=self._require_acl(),
+                    actor_user_id=actor_user_id,
+                    settings_manager=settings_manager,
+                    snapshot=snapshot,
+                ),
+            )
 
     async def save_settings(
         self, *, app: App, actor_user_id: int
     ) -> NodeSettingsActionResult:
         settings_manager = self.require_settings_manager(app)
-        snapshot = self._settings_snapshot(settings_manager, actor_user_id)
+        snapshot = await self._settings_snapshot(settings_manager, actor_user_id)
         await self._require_access(actor_user_id, snapshot.required_level)
         with self._settings_errors("save"):
-            settings_manager.save(actor_user_id, snapshot=snapshot)
+            await settings_manager.run_mutation(settings_manager.save, actor_user_id, snapshot=snapshot)
         self._traffic_log.info(
             "Node API settings saved: node=%s app=%s actor=%s",
             self._node_name(),

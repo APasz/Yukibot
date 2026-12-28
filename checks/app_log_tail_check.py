@@ -1,11 +1,33 @@
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from apps._app import App, AppStdoutTail
+from apps.sevendays import SevenDays
 
 
 class AppLogTailTests(unittest.TestCase):
+    def test_bounded_stdout_reuses_only_an_unchanged_tail(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = object.__new__(SevenDays)
+            path = app.file_stdout = Path(tmp) / "stdout.log"
+            path.write_bytes(b"one\ntwo\n")
+            tail = app.read_stdout_tail(max_lines=2, max_bytes=64)
+            self.assertIs(app.read_stdout_tail(max_lines=2, max_bytes=64), tail)
+            self.assertEqual(app.read_stdout_tail(max_lines=1, max_bytes=64).lines, ("two",))
+            self.assertEqual(app.read_stdout_tail(max_lines=1, max_bytes=2).lines, ("o",))
+            stamp = path.stat().st_mtime_ns
+            path.rename(path.with_suffix(".old"))
+            path.write_bytes(b"one\nnew\n")
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(app.read_stdout_tail(max_lines=1, max_bytes=2).lines, ("w",))
+            with path.open("ab") as stream:
+                stream.write(b"end\n")
+            self.assertEqual(app.read_stdout_tail(max_lines=1, max_bytes=2).lines, ("d",))
+            path.unlink()
+            self.assertEqual(app.read_stdout_tail(max_lines=1, max_bytes=2).lines, ())
+
     def test_truncation_counts_lines_with_or_without_a_final_newline(self) -> None:
         for suffix in ("", "\n", "\r\n"):
             with self.subTest(suffix=suffix), TemporaryDirectory() as tmp:

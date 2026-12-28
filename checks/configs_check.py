@@ -334,6 +334,7 @@ def test_extended_json_fields_are_never_stringified_by_settings(tmp_path: Path, 
 @pytest.mark.parametrize("raw", [
     '{"future":{"key":1,"key":2}}',
     '{"future":1e999}',
+    '{"future":1e-999}',
     r'{"name":"\ud800"}',
 ])
 def test_factorio_keeps_valid_json_that_structured_editors_cannot_rewrite(tmp_path: Path, raw: str) -> None:

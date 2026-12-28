@@ -8,6 +8,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, FastAPI, Request
 
 from _api_forms import PrivateFormRoute
+from _async_utils import run_blocking
 from apps._setting_metadata import SettingsBadRequest
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._app import App
@@ -41,7 +42,11 @@ def register_settings_routes(
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
-        return operations.build_setting_list(app=app, actor_user_id=actor_user_id).to_mapping()
+
+        def listing() -> dict[str, object]:
+            return operations.build_setting_list(app=app, actor_user_id=actor_user_id).to_mapping()
+
+        return await run_blocking(listing)
 
     @router.post("/references")
     async def _setting_references(

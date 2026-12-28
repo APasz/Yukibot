@@ -26,6 +26,7 @@ from apps._settings import (
     Setting_Group,
     Setting_Label,
     SettingStateForceRule,
+    SettingsConflictError,
     Settings_Manager,
     StringSettingSpec,
 )
@@ -1780,6 +1781,24 @@ class SettingTests(unittest.TestCase):
             self.assertEqual(snapshot.revision, manager.revision(42))
             (userdata / "Saves" / "Navezgane" / "Another").mkdir(parents=True)
             self.assertNotEqual(snapshot.revision, manager.revision(42))
+
+    def test_save_rechecks_discovered_worlds_after_authorisation(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            pointer, _ = _write_sevendays_xml_files(
+                root, server_properties={"UserDataFolder": "userdata", "GameWorld": "Navezgane", "GameName": "Current"}
+            )
+            save = root / "userdata/Saves/Navezgane/Another"
+            save.mkdir(parents=True)
+            manager = _sevendays_settings_manager(SevenDays_Settings(pointer))
+            world = manager.app.get_setting("GameWorld")
+            assert world is not None
+            snapshot = manager.snapshot(42)
+            original = pointer.read_bytes()
+            save.rmdir()
+            with self.assertRaisesRegex(SettingsConflictError, "Configuration changed"):
+                manager.save(42, edits=[(world, "save:Navezgane/Another")], snapshot=snapshot)
+            self.assertEqual(pointer.read_bytes(), original)
 
     def test_sevendays_selection_labels_cannot_shadow_real_saves(self) -> None:
         with TemporaryDirectory() as temp:

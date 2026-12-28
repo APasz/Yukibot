@@ -12,12 +12,13 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import Generic, Never, Protocol, TypeAlias, TypeVar, cast
+from typing import ClassVar, Generic, Never, Protocol, TypeAlias, TypeVar, cast
 from xml.etree.ElementTree import ParseError
 
 import hikari
 from pydantic import TypeAdapter
 
+from _async_utils import run_blocking_owned
 from _audit import audit_log
 from _errors import require_type
 from _file import FileStamp, atomic_write_files, file_stamp, optional_file_stamp
@@ -26,7 +27,7 @@ from apps._config import App_Config, AppVersion, normalise_app_version
 from apps._save_transactions import RECOVERY_REQUIRED, pending_import
 from apps._setting_metadata import (
     DEFAULT_HINTS, RESTART_HINTS, SETTING_SOURCE_LABEL, ReferenceOptions, ReferenceResolver, ReferenceSourceName, SettingHints,
-    SettingsConflictError as SettingsConflictError, SettingValidationError, validate_input_unit,
+    SettingsConflictError as SettingsConflictError, SettingValidationError, parse_setting_float, validate_input_unit,
 )
 from apps._setting_models import SettingCondition, StructuredSetting, validate_change
 from apps._structured_settings import SettingChange
@@ -623,7 +624,7 @@ class FloatSettingSpec(SettingSpec[float]):
         self._validate_slider_choices()
 
     def parse(self, raw_value: str) -> float:
-        return float(raw_value)
+        return parse_setting_float(raw_value)
 
     def validate_value(self, value: float) -> None:
         if not math.isfinite(value):
@@ -927,6 +928,7 @@ class Setting(Generic[T]):
 
 
 class App_Settings:
+    mutations_require_event_loop: ClassVar[bool] = False
     _loaded_files: tuple[bytes, ...] = ()
     _live_update: Callable[[Callable[[], None]], None] | None = None
     config_warning: str | None = None
@@ -1531,9 +1533,15 @@ class Settings_Manager:
         return not any(key in rule.targets for rule in inactive)
 
     def snapshot(self, actor_user_id: int) -> SettingsSnapshot:
+        with self.read_snapshot(actor_user_id) as snapshot:
+            return snapshot
+
+    @contextmanager
+    def read_snapshot(self, actor_user_id: int) -> Generator[SettingsSnapshot]:
+        """Keep mutable choices and conditions stable while rendering a snapshot."""
         with self.reserve_storage(read_only=True):
             self.app.require_loaded()
-            return self._snapshot(actor_user_id)
+            yield self._snapshot(actor_user_id)
 
     def _snapshot(self, actor_user_id: int) -> SettingsSnapshot:
         options = self._current_options()
@@ -1742,17 +1750,22 @@ class Settings_Manager:
         if snapshot is None:
             return
         if isinstance(snapshot, SettingsSnapshot):
-            changed = snapshot.revision != self.revision(
-                actor, options=snapshot.options, structured=snapshot.structured_by_key.values(),
-            )
+            # A world, map or supported game version can change without a settings write.
+            changed = snapshot.revision != self.revision(actor)
         else:
             changed = snapshot != self.draft_state(actor)
         if changed:
             raise SettingsConflictError("Configuration changed. Review the latest settings before continuing.")
 
+    async def run_mutation[R, **P](self, operation: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        """Keep file I/O off the event loop and retain ownership through cancellation."""
+        if self.app.mutations_require_event_loop:
+            return operation(*args, **kwargs)
+        return await run_blocking_owned(operation, *args, **kwargs)
+
     async def reload(self, actor_user_id: int, *, snapshot: SettingsSnapshot | DraftState) -> None:
         update = await self.app.prepare_live_reload()
-        self.load(actor_user_id, snapshot=snapshot, live_update=update)
+        await self.run_mutation(self.load, actor_user_id, snapshot=snapshot, live_update=update)
 
     def load(
         self, actor_user_id: int | None = None, *, snapshot: SettingsSnapshot | DraftState | None = None,
