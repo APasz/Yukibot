@@ -6,10 +6,12 @@ import json
 import sys
 from dataclasses import asdict, replace
 from http import HTTPStatus
+from io import BytesIO
 from pathlib import Path
 from textwrap import dedent
 
 from fastapi import FastAPI
+from PIL import Image
 from pydantic import TypeAdapter
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,6 +102,22 @@ def http_error_templates() -> dict[str, object]:
     }
 
 
+def write_asset(path: Path, data: bytes) -> None:
+    """Leave unchanged artwork alone so file watchers do not reload it."""
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
+def export_about_avatar() -> None:
+    """Provide a high-density thumbnail for the About credits, preserving transparency."""
+    directory = ROOT / "resources" / "AiviA"
+    with Image.open(directory / "nekomimi20250224.png") as avatar:
+        avatar.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        avatar.save(output, "WEBP", quality=90)
+    write_asset(directory / "avatar.webp", output.getvalue())
+
+
 def export_banners() -> dict[str, str]:
     """Build the static browser fallbacks from the same packages the node accepts."""
     positions: dict[str, str] = {}
@@ -110,9 +128,7 @@ def export_banners() -> dict[str, str]:
         if len(layers) != 1 or layers[0].is_svg or layers[0].opacity != 1:
             raise ValueError(f"Bundled banner {path.name} requires a single opaque WebP layer.")
         rendered, = canvas.images
-        output = path.with_suffix(".webp")
-        if not output.exists() or output.read_bytes() != rendered:
-            output.write_bytes(rendered)
+        write_asset(path.with_suffix(".webp"), rendered)
         focus = canvas.manifest.focus
         positions[path.stem] = f"{focus.x * 100:g}% {focus.y * 100:g}%"
     return positions
@@ -164,6 +180,7 @@ def main() -> None:
     application.include_router(create_save_router())
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)
+    export_about_avatar()
     (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")
     for name, schema in (
         ("ykart-v1.schema.json", Manifest.model_json_schema()),

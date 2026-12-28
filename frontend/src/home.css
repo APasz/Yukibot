@@ -110,6 +110,11 @@
 .home-node[data-availability='online'] .tooltip-title > span {
   color: var(--mod-positive);
 }
+.home-node-reading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 .home-node-bar:hover,
 .home-app-identity:hover,
 a.home-summary:is(:hover, :focus-visible) {

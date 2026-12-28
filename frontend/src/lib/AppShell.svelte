@@ -101,41 +101,37 @@
     const nav = accountNav;
     const pinned = shortcuts;
     if (!nav || !pinned) return;
-    const links = Array.from(pinned.querySelectorAll<HTMLAnchorElement>('a'));
-    let frame = 0;
-    let active = true;
+    const links = pinned.querySelectorAll('a');
+    const first = links[0];
+    const canCompact = first?.querySelector('.shortcut-label') != null;
 
     const fitShortcuts = (): void => {
-      frame = 0;
-      const root = nav.getRootNode();
-      const focused = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
       // Measure the full row before hiding overflow so shortcuts can return after a resize.
+      pinned.classList.remove('compact');
       for (const link of links) {
         if (link.hidden) link.hidden = false;
       }
-      const right = pinned.getBoundingClientRect().right;
+      const right = pinned.getBoundingClientRect().right + 0.5;
+      // Keep labels whenever at least one shortcut fits at its full width.
+      if (canCompact && first.getBoundingClientRect().right > right)
+        pinned.classList.add('compact');
       let overflow = false;
       for (const link of links) {
-        overflow ||= link.getBoundingClientRect().right > right + 0.5;
+        overflow ||= link.getBoundingClientRect().right > right;
         if (!overflow) continue;
+        if (link.matches(':focus')) utilities?.querySelector('summary')?.focus();
         link.hidden = true;
-        if (link === focused) utilities?.querySelector('summary')?.focus();
       }
     };
 
-    function schedule(): void {
-      if (active && !frame) frame = requestAnimationFrame(fitShortcuts);
-    }
-
-    const observer = new ResizeObserver(schedule);
+    // Only observe the permanent controls. Fitting the links does not resize either box.
+    const observer = new ResizeObserver(fitShortcuts);
     observer.observe(nav);
     const account = nav.querySelector('.account-identity');
     if (account) observer.observe(account);
-    void document.fonts.ready.then(schedule);
-    fitShortcuts();
+    document.fonts.addEventListener('loadingdone', fitShortcuts);
     return () => {
-      active = false;
-      cancelAnimationFrame(frame);
+      document.fonts.removeEventListener('loadingdone', fitShortcuts);
       observer.disconnect();
     };
   });
@@ -196,7 +192,8 @@
 />
 
 {#snippet utilityLink(utility: Utility, pinned: boolean)}
-  {@const iconOnly = pinned && identity?.pinned_utilities_icon_only && utility.icon != null}
+  {@const pinnedIcon = pinned && utility.icon != null}
+  {@const iconOnly = pinnedIcon && identity?.pinned_utilities_icon_only}
   <a
     class:icon-button={iconOnly}
     href={utility.href}
@@ -205,11 +202,11 @@
     target={utility.new_tab ? '_blank' : undefined}
     rel={utility.new_tab ? 'noopener' : undefined}
     aria-current={utility.href === currentPage ? 'page' : undefined}
-    aria-label={iconOnly ? utility.label : undefined}
+    aria-label={pinnedIcon ? utility.label : undefined}
     data-tooltip={iconOnly ? utility.label : utility.new_tab ? 'Opens in a new tab' : undefined}
   >
     {#if utility.icon}<Icon name={utility.icon} />{/if}
-    {#if !iconOnly}{utility.label}{/if}
+    {#if !iconOnly}<span class:shortcut-label={pinnedIcon}>{utility.label}</span>{/if}
   </a>
 {/snippet}
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import aiviaAvatar from '../../resources/AiviA/avatar.webp?url';
   import aboutIllustration from '../../resources/artwork/cats/pages/about.svg?url';
   import type { components } from './generated/api';
   import { signInHref } from './lib/signin';
@@ -117,8 +118,12 @@
             </div>
           {/if}
         </div>
-        <p class="about-description">
-          This project was started by NaiTechie, also known as AiviA, and completed by APasz.
+        <p class="about-description about-credits">
+          <img src={aiviaAvatar} alt="" loading="lazy" decoding="async" />
+          <span
+            >Started by <strong>NaiTechie</strong> (AiviA)<br />Completed by
+            <strong>APasz</strong></span
+          >
         </p>
       </section>
     </div>
@@ -153,6 +158,23 @@
     color: var(--mod-muted);
     font-size: 0.85rem;
     line-height: 1.5;
+  }
+  .about-credits {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .about-credits img {
+    flex: none;
+    align-self: end;
+    width: clamp(68px, 7vw, 84px);
+    aspect-ratio: 1;
+    margin-inline-start: calc(-0.5 * var(--panel-padding));
+    margin-block-end: calc(-1 * var(--panel-padding));
+  }
+  .about-credits strong {
+    color: var(--mod-text);
+    font-weight: 600;
   }
   .about-capabilities {
     display: block;

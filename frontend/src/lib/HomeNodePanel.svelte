@@ -12,6 +12,7 @@
   import HomeAppCard from './HomeAppCard.svelte';
   import Icon from './Icon.svelte';
   import HomePing from './HomePing.svelte';
+  import LatencyBars from './LatencyBars.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import { pointTone, type ProbeSettings } from './node-status';
 
@@ -48,7 +49,15 @@
               </span>
               {#each view.details as detail (detail.label)}
                 <span class="tooltip-row">
-                  <span>{detail.label}</span> <strong>{detail.value}</strong>
+                  <span>{detail.label}</span>
+                  <span class="home-node-reading">
+                    <strong>{detail.value}</strong>
+                    {#if 'signal' in detail}
+                      <LatencyBars signal={detail.signal} />
+                    {:else if detail.icon}
+                      <Icon name={detail.icon} />
+                    {/if}
+                  </span>
                 </span>
               {/each}
             </span>

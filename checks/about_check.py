@@ -206,8 +206,12 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             expect(page.locator("main h1")).to_have_count(0)
             assert_connected(page.locator(".site-header"), page.get_by_role("region", name="What Yukibot does"), stacked=True)
             project = page.get_by_role("region", name="Project", exact=True)
-            for contributor in ("NaiTechie", "AiviA", "APasz"):
-                expect(project).to_contain_text(contributor)
+            expect(project).to_contain_text("Started by NaiTechie (AiviA)")
+            expect(project).to_contain_text("Completed by APasz")
+            avatar = project.locator(".about-credits img")
+            expect(avatar).to_be_visible()
+            expect(avatar).to_have_js_property("naturalWidth", 256)
+            expect(avatar).to_have_js_property("naturalHeight", 256)
             build_chip = page.get_by_role("button", name="Build abcdef1", exact=True)
             tooltip = page.get_by_role("tooltip")
             expect(build_chip).to_be_visible()
@@ -242,6 +246,13 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
                     assert "undead_legacy" in (icon.get_attribute("src") or "")
             for font_size in ("100%", "200%"):
                 page.evaluate("size => document.documentElement.style.fontSize = size", font_size)
+                assert avatar.evaluate("""image => {
+                    const panel = image.closest('section');
+                    const avatar = image.getBoundingClientRect();
+                    const credits = image.nextElementSibling.getBoundingClientRect();
+                    const bottom = panel.getBoundingClientRect().bottom - parseFloat(getComputedStyle(panel).borderBottomWidth);
+                    return avatar.right < credits.left && Math.abs(avatar.bottom - bottom) < 0.5;
+                }"""), f"Avatar must sit beside the credits against the panel bottom at {font_size} text size"
                 assert page.locator(".about-apps > li").evaluate_all("""chips => chips.every(chip => {
                     const icon = chip.querySelector('.app-icon').getBoundingClientRect();
                     const bounds = chip.getBoundingClientRect();

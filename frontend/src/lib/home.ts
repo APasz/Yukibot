@@ -1,6 +1,6 @@
 import type { components } from '../generated/api';
 import { validateHomeSnapshot, validateHomeUsage } from '../generated/home-validator';
-import { nodeStates, nodeStatus } from './node-status';
+import { latencySignal, nodeStates, nodeStatus } from './node-status';
 
 export type HomeConfiguration = components['schemas']['HomeConfiguration'];
 export type HomeUsage = components['schemas']['HomeUsage'];
@@ -72,11 +72,23 @@ function alertDuration(since: number, now: number) {
   return { text: parts.join(' ') || '<1m', refreshAt: now + interval - (elapsed % interval) };
 }
 
+const latencyRows = [
+  { key: 'latency_ms', label: 'Portal to node' },
+  { key: 'discord_latency_ms', label: 'Discord' },
+] as const;
+const uptimeRows = [
+  { key: 'system_uptime', label: 'System uptime', icon: 'schedule' },
+  { key: 'bot_uptime', label: 'Bot uptime', icon: 'timer' },
+] as const;
+type NodeDetail = { label: string; value: string } & (
+  { signal: ReturnType<typeof latencySignal> } | { icon?: (typeof uptimeRows)[number]['icon'] }
+);
+
 function nodePresentation(node: HomeNode, connected: boolean, now: number) {
   const status = connected ? nodeStatus(node.availability, node.high_latency) : 'cached';
   const state = nodeStates[status];
   const { label, stale } = state;
-  const details: { label: string; value: string }[] = [];
+  const details: NodeDetail[] = [];
   let caption = status === 'online' ? '' : label;
   let refreshAt = Infinity;
   if (state.alert) {
@@ -99,12 +111,14 @@ function nodePresentation(node: HomeNode, connected: boolean, now: number) {
     details.push({ label: 'Last updated', value: exactTimeFormat.format(updated) });
   }
   if (!stale) {
-    if (node.latency_ms != null)
-      details.push({ label: 'Portal to node', value: `${node.latency_ms} ms` });
-    if (node.discord_latency_ms != null)
-      details.push({ label: 'Discord', value: `${node.discord_latency_ms} ms` });
-    if (node.system_uptime) details.push({ label: 'System uptime', value: node.system_uptime });
-    if (node.bot_uptime) details.push({ label: 'Bot uptime', value: node.bot_uptime });
+    for (const { key, label } of latencyRows) {
+      const ms = node[key];
+      if (ms != null) details.push({ label, value: `${ms} ms`, signal: latencySignal(ms) });
+    }
+    for (const { key, label, icon } of uptimeRows) {
+      const value = node[key];
+      if (value) details.push({ label, value, icon });
+    }
   }
   const running = node.apps.filter((app) => app.state === 'running');
   return { node, status, ...state, caption, details, refreshAt, running };

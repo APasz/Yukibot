@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { browserPing, pointTone, validateProbeSettings } from './node-status';
+import { browserPing, latencySignal, pointTone, validateProbeSettings } from './node-status';
+
+describe('Displayed latency', () => {
+  it.each([-1, -Infinity, NaN, Infinity, 0.5])('rejects invalid milliseconds %s', (ms) => {
+    expect(() => latencySignal(ms)).toThrow(RangeError);
+  });
+});
 
 describe('Browser latency signal', () => {
   const timing = { target_id: 'erin', hidden: false, offset_ms: 0, browser_delay_ms: 0 };

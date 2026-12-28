@@ -502,14 +502,34 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
             expect(tooltip).to_be_in_viewport(ratio=1)
             page.keyboard.press("Escape")
             expect(tooltip).not_to_be_visible()
-            for viewport_width in dict.fromkeys((width, 1440, 601, 600, 320)):
+            settings_pin = nav.locator(".account-shortcuts").get_by_role("link", name="Settings", exact=True)
+            if width == 320:
+                page.set_viewport_size({"width": 340, "height": 640})
+                expect(settings_pin).to_have_text("", use_inner_text=True)
+                history.focus()
+                page.keyboard.press("Tab")
+                expect(settings_pin).to_be_focused()
+                expect(page.get_by_role("tooltip")).to_have_text("Settings")
+                page.set_viewport_size({"width": 600, "height": 640})
+                expect(settings_pin).to_have_text("Settings", use_inner_text=True)
+                expect(settings_pin).to_be_focused()
+                expect(page.get_by_role("tooltip")).not_to_be_visible()
+
+                page.set_viewport_size({"width": width, "height": 320})
+                page.evaluate("document.documentElement.style.fontSize = '200%'")
+                menu.press("Enter")
+                expect(nav.locator(".utility-menu-items")).to_be_in_viewport(ratio=1)
+                page.keyboard.press("Escape")
+                page.evaluate("document.documentElement.style.removeProperty('font-size')")
+
+            for viewport_width in dict.fromkeys((width, 1440, 600, 720, 320)):
                 page.set_viewport_size({"width": viewport_width, "height": 1000})
                 expect(menu).to_be_in_viewport(ratio=1)
                 expect(page.locator(".header-page-title")).to_be_in_viewport(ratio=1)
                 if viewport_width == 320:
                     expect(nav.locator(".account-shortcuts a[hidden]").first).to_be_attached()
-                elif viewport_width >= 760:
-                    expect(nav.locator(".account-shortcuts a:not([hidden])").first).to_be_visible()
+                else:
+                    expect(settings_pin).to_have_text("Settings", use_inner_text=True)
                 page.wait_for_function("""() => {
                     const nav = document.querySelector('.account-nav');
                     const history = nav.querySelector('button.header-control');
@@ -517,12 +537,10 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
                     const pins = [...nav.querySelectorAll('.account-shortcuts a:not([hidden])')];
                     const items = [history, ...pins, menu].map(item => item.getBoundingClientRect());
                     const bounds = nav.getBoundingClientRect();
-                    const title = document.querySelector('.header-page-title').getBoundingClientRect();
-                    const overlapsTitle = title.right > bounds.left && title.top < bounds.bottom &&
-                        bounds.top < title.bottom;
+                    const title = document.querySelector('.header-location').getBoundingClientRect();
                     return items.every(item => Math.abs(item.top - items[0].top) < 1 &&
                         item.height === items[0].height && item.right <= bounds.right + 1) &&
-                        !overlapsTitle &&
+                        title.top === bounds.top && title.right <= bounds.left &&
                         document.documentElement.scrollWidth <= innerWidth;
                 }""")
                 history.focus()

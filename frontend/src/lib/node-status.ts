@@ -39,18 +39,31 @@ export function validateProbeSettings(settings: ProbeSettings): void {
   }
 }
 
+type MeasuredSignal = {
+  bars: 1 | 2 | 3 | 4;
+  tone: 'positive' | 'warning' | 'negative';
+  failed?: false;
+};
 const pingBands = [
   { belowMs: 100, bars: 4, tone: 'positive' },
   { belowMs: 200, bars: 3, tone: 'positive' },
   { belowMs: 500, bars: 2, tone: 'warning' },
   { belowMs: Infinity, bars: 1, tone: 'negative' },
-] as const satisfies readonly {
-  belowMs: number;
-  bars: 1 | 2 | 3 | 4;
-  tone: 'positive' | 'warning' | 'negative';
-}[];
+] as const satisfies readonly (MeasuredSignal & { belowMs: number })[];
 const missingPing = { milliseconds: null, bars: 0, tone: 'dim', failed: false } as const;
 const failedPing = { ...missingPing, tone: 'negative', failed: true } as const;
+
+export type LatencySignal = MeasuredSignal | typeof missingPing | typeof failedPing;
+
+/** Use the displayed latency so the bars always agree with the reading, including 0 ms. */
+export function latencySignal(milliseconds: number): Readonly<MeasuredSignal> {
+  if (!Number.isInteger(milliseconds) || milliseconds < 0)
+    throw new RangeError(`Invalid latency: ${milliseconds} ms`);
+  for (const band of pingBands) {
+    if (milliseconds < band.belowMs) return band;
+  }
+  throw new Error('Missing latency band.');
+}
 
 /** Classify the displayed browser round trip independently of Portal's node health. */
 export function browserPing(probe: Probe | null) {
@@ -59,8 +72,6 @@ export function browserPing(probe: Probe | null) {
   if (!Number.isFinite(probe.rtt_ms) || probe.rtt_ms < 0)
     throw new RangeError(`Invalid browser round trip: ${probe.rtt_ms} ms`);
   const milliseconds = Math.max(1, Math.round(probe.rtt_ms));
-  for (const { belowMs, bars, tone } of pingBands) {
-    if (milliseconds < belowMs) return { milliseconds, bars, tone, failed: false } as const;
-  }
-  throw new Error('Missing browser latency band.');
+  const { bars, tone } = latencySignal(milliseconds);
+  return { milliseconds, bars, tone, failed: false } as const;
 }

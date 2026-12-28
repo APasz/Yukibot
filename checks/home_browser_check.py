@@ -220,9 +220,14 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(tooltip.locator(".tooltip-title")).to_have_text("Erin Online")
         rows = tooltip.locator(".tooltip-row")
         expect(rows).to_have_text(["Portal to node 1 ms", "Discord 226 ms", "System uptime 1h 2m", "Bot uptime 8m"])
+        expect(rows.locator('strong + svg[aria-hidden="true"]')).to_have_count(4)
+        expect(rows.nth(0).locator("path:not(.inactive)")).to_have_count(4)
+        expect(rows.nth(1).locator("path:not(.inactive)")).to_have_count(2)
         assert rows.evaluate_all("""rows => rows.every((row, index) => {
-            const value = row.lastElementChild.getBoundingClientRect();
-            return value.right === rows[0].lastElementChild.getBoundingClientRect().right &&
+            const value = row.querySelector('strong').getBoundingClientRect();
+            const icon = row.querySelector('svg').getBoundingClientRect();
+            return value.right === rows[0].querySelector('strong').getBoundingClientRect().right &&
+                value.right < icon.left && icon.right === row.getBoundingClientRect().right &&
                 (!index || row.getBoundingClientRect().top >= rows[index - 1].getBoundingClientRect().bottom);
         })""")
         tooltip.screenshot(path=str(tmp_path / "node-tooltip.png"))
@@ -711,15 +716,22 @@ def test_touch_hints_and_degraded_node(
                 f"Portal to node {NODE_LATENCY_WARNING_MS} ms"
             )
             position = tooltip.bounding_box()
-            anchor = status.bounding_box()
+            anchor = page.locator(".home-node-title").bounding_box()
             assert position and anchor
-            assert 0 <= position["x"] <= 320 - position["width"]
+            # The full node details cannot fit above the first node with a single-row header.
+            assert position["height"] > anchor["y"]
+            assert position["y"] >= anchor["y"] + anchor["height"]
+            expect(tooltip).to_be_in_viewport(ratio=1)
+            runtime = page.locator(".home-runtime")
+            hold(runtime)
+            expect(tooltip).to_have_text("Running")
+            position = tooltip.bounding_box()
+            anchor = runtime.bounding_box()
+            assert position and anchor
             if above:
                 assert position["y"] + position["height"] <= anchor["y"]
             else:
                 assert position["y"] >= anchor["y"] + anchor["height"]
-            hold(page.locator(".home-runtime"))
-            expect(tooltip).to_have_text("Running")
             hold(page.locator(".home-players"))
             expect(tooltip).to_have_text("Finch, Moss")
             hold(page.get_by_role("link", name="Mods", exact=True))

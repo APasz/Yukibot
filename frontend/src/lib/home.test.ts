@@ -73,8 +73,8 @@ describe('Home presentation contracts', () => {
   it('keeps healthy status in the tooltip and does not count the portal', () => {
     const online = {
       ...node,
-      latency_ms: 2,
-      discord_latency_ms: 93,
+      latency_ms: 0,
+      discord_latency_ms: 228,
       system_uptime: '1h 2m',
       bot_uptime: '37m',
     };
@@ -94,10 +94,10 @@ describe('Home presentation contracts', () => {
           stale: false,
           label: 'Online',
           details: [
-            { label: 'Portal to node', value: '2 ms' },
-            { label: 'Discord', value: '93 ms' },
-            { label: 'System uptime', value: '1h 2m' },
-            { label: 'Bot uptime', value: '37m' },
+            { label: 'Portal to node', value: '0 ms', signal: { bars: 4, tone: 'positive' } },
+            { label: 'Discord', value: '228 ms', signal: { bars: 2, tone: 'warning' } },
+            { label: 'System uptime', value: '1h 2m', icon: 'schedule' },
+            { label: 'Bot uptime', value: '37m', icon: 'timer' },
           ],
         },
       ],
@@ -151,7 +151,7 @@ describe('Home presentation contracts', () => {
           caption: 'Degraded for 2h 2m',
           details: [
             { label: 'Since', value: expect.any(String) },
-            { label: 'Portal to node', value: '650 ms' },
+            { label: 'Portal to node', value: '650 ms', signal: { bars: 1, tone: 'negative' } },
           ],
         },
         {
