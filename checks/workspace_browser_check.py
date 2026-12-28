@@ -2078,6 +2078,12 @@ def _serve_saves(
     return catalogue
 
 
+def _track_save_scans(page: Page) -> list[str]:
+    scans: list[str] = []
+    page.on("request", lambda req: scans.append(req.url) if req.url.endswith("/saves/catalogue") else None)
+    return scans
+
+
 @pytest.mark.parametrize("width", [320, 390, 1280])
 def test_workspace_saves(workspace_preview: str, page: Page, width: int) -> None:
     from urllib.parse import parse_qs, urlsplit
@@ -2138,6 +2144,91 @@ def test_workspace_saves(workspace_preview: str, page: Page, width: int) -> None
     expect(bar).not_to_be_visible()
     expect(error_toast(page)).to_contain_text("Review again.")
     assert not errors
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_saves_offscreen_selection_survives_refresh(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps.factorio import Factorio
+
+    count = 300
+    page.set_viewport_size({"width": width, "height": 800})
+    catalogue = _serve_saves(
+        page, Factorio.save_policy, *(_save_row(f"Factory {i}.zip") for i in range(count - 1)),
+        _save_row("long-name-" * 8 + ".zip"),
+    )
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    rows = page.locator(".saves .entry")
+    expect(rows).to_have_count(count)
+    last = rows.last.locator(".choose")
+    last.focus()
+    expect(last).to_be_in_viewport()
+    page.keyboard.press("Enter")
+    expect(last).to_have_attribute("aria-pressed", "true")
+    apply = page.get_by_role("button", name="Apply change")
+    expect(apply).to_be_in_viewport()
+
+    link = rows.last.locator("a.download")
+    href = link.get_attribute("href")
+    assert href
+    link.evaluate("element => element.dataset.preserved = 'yes'")
+    refresh = page.get_by_role("button", name="Refresh catalogue")
+    pending = _hold_request(page, "**/saves/catalogue", refresh.click)
+    expect(apply).to_be_disabled()
+    expect(link).to_have_attribute("aria-disabled", "true")
+    assert link.get_attribute("href") is None
+    pending.fulfill(json=catalogue.model_dump(mode="json"))
+    expect(link).to_have_attribute("href", href)
+    expect(link).to_have_attribute("data-preserved", "yes")
+    expect(last).to_have_attribute("aria-pressed", "true")
+    expect(apply).to_be_enabled()
+    if width == 390:
+        page.set_viewport_size({"width": 1280, "height": 800})
+        visible, offscreen = cast(list[int], rows.evaluate_all("rows => [rows[0].offsetHeight, rows.at(-1).offsetHeight]"))
+        assert offscreen == visible
+
+
+def test_saves_refresh_revokes_actions_at_the_same_revision(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._save_models import SaveAction
+    from apps.factorio import Factorio
+
+    target = _save_row("Main.zip")
+    _serve_saves(page, Factorio.save_policy, target)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    page.get_by_role("button", name="Preview next start with Main.zip").click()
+    expect(page.locator(".saves a.download")).to_have_count(1)
+    restricted = target.model_copy(update={"actions": (), "disabled": {SaveAction.DOWNLOAD: "Unavailable."}})
+    _serve_saves(page, Factorio.save_policy, restricted)
+    page.get_by_role("button", name="Refresh catalogue").click()
+    expect(page.get_by_role("button", name="Download Main.zip")).to_be_disabled()
+    expect(page.locator(".saves a.download")).to_have_count(0)
+    expect(page.get_by_role("button", name="Apply change")).to_have_count(0)
+    expect(error_toast(page)).to_contain_text("Saves changed")
+
+
+def test_saves_wait_for_selection_before_refreshing_on_return(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps.factorio import Factorio
+
+    _serve_saves(page, Factorio.save_policy, _save_row("Main.zip"))
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    page.get_by_role("button", name="Preview next start with Main.zip").click()
+    apply = page.get_by_role("button", name="Apply change")
+    pending = _hold_request(page, "**/saves/select", apply.click)
+    _serve_saves(page, Factorio.save_policy, _save_row("Main.zip", configured=True), revision="b" * 64)
+    scans = _track_save_scans(page)
+    page.get_by_role("tab", name="Settings").click()
+    page.get_by_role("tab", name="Saves").click()
+    expect(apply).to_be_disabled()
+    with page.expect_response("**/saves/catalogue"):
+        pending.fulfill(json={"message": "Selected."})
+    expect(page.get_by_role("button", name="Details for Main.zip")).to_contain_text("Next start")
+    expect(error_toast(page)).to_have_count(0)
+    assert len(scans) == 1
 
 
 def test_save_comparison_keeps_actions_visible_with_long_names(workspace_preview: str, page: Page) -> None:
@@ -2271,6 +2362,27 @@ def test_save_packages_require_two_non_empty_files(workspace_preview: str, page:
     expect(inspect).to_be_enabled()
 
 
+def test_save_upload_can_close_while_loading(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps.minecraft import Minecraft
+
+    _serve_saves(page, Minecraft.save_policy)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    upload = page.get_by_role("button", name="Upload", exact=True)
+    script = "**/assets/Upload-*.js"
+    pending = _hold_request(page, script, upload.click)
+    dialog = page.get_by_role("dialog", name="Upload saves")
+    expect(dialog.get_by_role("status")).to_contain_text("Loading Upload saves")
+    page.keyboard.press("Escape")
+    expect(upload).to_be_focused()
+    with page.expect_response(script):
+        pending.continue_()
+    expect(dialog).to_have_count(0)
+    upload.click()
+    expect(dialog.get_by_label("Save files")).to_be_visible()
+
+
 def test_workspace_save_upload(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -2346,8 +2458,7 @@ def test_workspace_save_reuse_terrain(workspace_preview: str, page: Page) -> Non
     page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
     dialog = _stage_save(page, catalogue, TerrainImport(world=world, save="Base"))
     expect(dialog.get_by_label("World", exact=True)).not_to_be_editable()
-    scans: list[str] = []
-    page.on("request", lambda req: scans.append(req.url) if req.url.endswith("/saves/catalogue") else None)
+    scans = _track_save_scans(page)
     apply = dialog.get_by_role("button", name="Apply upload")
     expect(apply).to_be_disabled()
     dialog.get_by_text("Reuse matching terrain").click()

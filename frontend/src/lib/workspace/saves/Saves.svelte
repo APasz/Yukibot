@@ -5,10 +5,13 @@
   import { notificationsFor, truncateMessage, useNotificationBar } from '../../notifications';
   import { resource } from '../../resource.svelte';
   import { savesPath, type InstancePath } from '../api';
+  import DeferredPanel from '../DeferredPanel.svelte';
   import { result } from '../requests';
   import {
-    groupCatalogue,
+    reconcileListing,
+    selectable,
     type Change,
+    type Operation,
     type Row,
     type Run,
     type Panel,
@@ -17,7 +20,6 @@
   import SaveList from './SaveList.svelte';
   import Details from './Details.svelte';
   import Targets from './Targets.svelte';
-  import Upload from './Upload.svelte';
   import Icon from '../../Icon.svelte';
 
   let {
@@ -42,7 +44,10 @@
   const notificationBar = useNotificationBar();
   let panel = $state.raw<Panel>();
   let proposed = $state<string>();
-  let writing = $state(false);
+  let operation = $state<Operation>();
+  const writing = $derived(operation !== undefined);
+  // An open upload review can retry a rejected destination without a catalogue scan.
+  const waitForWrite = $derived(writing && (operation !== 'apply' || panel?.kind !== 'upload'));
   let error = $state('');
   let refreshVersion = $state(0);
 
@@ -58,7 +63,7 @@
 
   const listing = resource<Listing>(
     'saves',
-    () => active && !unavailable,
+    () => active && !unavailable && !waitForWrite,
     async (signal) => {
       // A power transition or a completed Settings write can change the available actions.
       void refreshVersion;
@@ -70,12 +75,13 @@
         proposed = undefined;
         close();
       }
-      const catalogue = result(reply);
-      const view = groupCatalogue(catalogue);
-      const changed = listing.data?.catalogue.revision !== catalogue.revision;
-      const staleSelection =
-        proposed && (changed || !view.byId.get(proposed)?.row.actions.includes('select'));
-      const staleDetails = changed && panel && panel.kind !== 'upload';
+      const previous = listing.data;
+      const next = reconcileListing(result(reply), previous);
+      const changed = previous?.catalogue.revision !== next.catalogue.revision;
+      const target = proposed && next.view.byId.get(proposed)?.row;
+      const staleSelection = proposed && (changed || !target || !selectable(target));
+      const staleDetails =
+        panel && panel.kind !== 'upload' && (changed || !next.view.byId.has(panel.id));
       if (staleSelection || staleDetails) {
         proposed = undefined;
         if (panel?.kind !== 'upload') {
@@ -83,7 +89,7 @@
           error = 'Saves changed. Review the updated list before continuing.';
         }
       }
-      return { catalogue, view };
+      return next;
     },
   );
   const data = $derived(listing.data);
@@ -99,7 +105,7 @@
 
   const run: Run = async (action, request) => {
     if (blocked || (action === 'select' && selectionBlock)) return;
-    writing = true;
+    operation = action;
     selecting = action === 'select';
     error = '';
     try {
@@ -127,7 +133,7 @@
       }
     } finally {
       selecting = false;
-      writing = false;
+      operation = undefined;
     }
   };
 
@@ -197,7 +203,16 @@
     {#if panel}
       {@const dialog = { path, catalogue, blocked, writing, feedback, close }}
       {#if panel.kind === 'upload'}
-        <Upload {...dialog} {run} refresh={invalidate} refreshing={listing.loading} />
+        <DeferredPanel
+          active
+          label="Upload saves"
+          load={() => import('./Upload.svelte')}
+          dialog={{ onclose: close }}
+        >
+          {#snippet children(Upload)}
+            <Upload {...dialog} {run} refresh={invalidate} refreshing={listing.loading} />
+          {/snippet}
+        </DeferredPanel>
       {:else if detail}
         <Details
           {...dialog}

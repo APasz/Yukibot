@@ -27,7 +27,7 @@ from _file import InsufficientDiskSpaceError, artifact_state, require_free_disk_
 from _manager import App_Manager
 from _security import Access_Control
 from apps._app import App
-from apps._save_files import AppSaveEntry, SaveApiUnavailable
+from apps._save_files import AppSaveEntry, AppSaveEntryKind, SaveApiUnavailable
 from apps._save_models import (
     FileImport, SaveAction, SaveApply, SaveCatalogue, SaveFormat, SaveKind, SavePolicy,
     SavePreview, SaveResult, SaveRow, SaveSelection,
@@ -222,8 +222,10 @@ def _files(app: App) -> tuple[tuple[AppSaveEntry, ...], frozenset[str]]:
     for entry in app.list_save_files():
         if entry.path is None:
             raise ValueError("Missing filesystem save location.")
-        size, revision = save_state(entry.path)
-        entries.append(replace(entry, size_bytes=size, storage_revision=revision))
+        if entry.kind is AppSaveEntryKind.DIRECTORY or entry.storage_revision is None:
+            size, revision = save_state(entry.path)
+            entry = replace(entry, size_bytes=size, storage_revision=revision)
+        entries.append(entry)
     return tuple(entries), app.configured_save_ids(entries)
 
 

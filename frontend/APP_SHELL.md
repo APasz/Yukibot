@@ -169,9 +169,11 @@ If HTTP 428 requests consent for an older server, warn that console Lua can disa
 
 The [Saves panel](src/lib/workspace/saves/Saves.svelte) loads on first use at `?tab=saves`. Saves appear newest first within each world, session or file group. The [catalogue view](src/lib/workspace/saves/catalogue.ts) uses the game’s save format and row kinds. Factorio identifies numbered autosaves and temporary archives on the node. Generated terrain appears in its world header and counts once towards storage. Live saves omit unknown sizes.
 
+Returning to Saves fetches a fresh catalogue. Refresh reuses unchanged rows and checks permissions even when the storage revision stays the same. Direct download links stay disabled until the refresh succeeds. The browser can defer layout for offscreen rows while keeping the full list available to keyboard users and browser search.
+
 Select a row to compare the proposed next start with the current one. **Apply change** updates Settings. Local Settings drafts and pending edits on the node must be resolved first. Open **Manage** for details, the available actions and reasons for disabled actions. Downloads stream directly to the browser. When terrain is available, choose whether to include it before downloading.
 
-**Upload** inspects files before showing a destination and any replacements. Changing the world folder resets replacement consent. Closing the review discards the preview. An expired preview or a changed revision requires a fresh upload.
+**Upload** loads its editor on demand and inspects files before showing a destination and any replacements. Changing the world folder resets replacement consent. Closing the review discards the preview. An expired preview or a changed revision requires a fresh upload.
 
 ## Saves API
 

@@ -137,57 +137,65 @@
       {@const reason = row.warning || row.disabled.download}
       {@const title = (canSelect ? 'Preview next start with ' : 'Details for ') + label}
       <div class="entry" class:current={row.configured} class:pending>
-        <button
-          class="choose"
-          data-tooltip={title}
-          aria-label={title}
-          aria-pressed={canSelect ? pending : undefined}
-          disabled={writing || (blocked && canSelect)}
-          onclick={() => (canSelect ? preview(row) : details())}
-        >
-          <Icon
-            name={row.configured || pending
-              ? 'radio'
-              : canSelect
-                ? 'circle'
-                : rowType(row, format).icon}
-          />
-          <span class="identity">
-            <strong>{displayName(row)}</strong>
-            <small>
-              <time datetime={row.modified_at}>{formatModified(modified)}</time>
-              {#if sizeText !== null}<span class="narrow"> · {sizeText}</span>{/if}
-            </small>
-          </span>
-          {#if row.configured || pending}
-            <span class="state">
-              {#if row.configured}<Icon name="marker" />Next start{:else}Pending{/if}
-            </span>
-          {/if}
-          {#if sizeText !== null}<span class="wide">{sizeText}</span>{/if}
-        </button>
-        <div class="action-group">
-          {#if offered(row, 'download')}
-            {@const downloadTitle = 'Download ' + label}
-            {#if blocked || !row.actions.includes('download') || terrain}
-              <button
-                class="download"
-                aria-label={downloadTitle}
-                data-tooltip={row.disabled.download ?? downloadTitle}
-                disabled={blocked || !row.actions.includes('download')}
-                onclick={() => open({ kind: 'download', id: row.id })}
-              >
-                <Icon name="download" />
-              </button>
-            {:else}
-              <a class="download" aria-label={downloadTitle} href={downloadUrl(path, row)} download
-                ><Icon name="download" /></a
-              >
-            {/if}
-          {/if}
-          <button disabled={writing} aria-label={'Manage ' + label} onclick={details}
-            ><Icon name="more" /></button
+        <div class="row">
+          <button
+            class="choose"
+            data-tooltip={title}
+            aria-label={title}
+            aria-pressed={canSelect ? pending : undefined}
+            disabled={writing || (blocked && canSelect)}
+            onclick={() => (canSelect ? preview(row) : details())}
           >
+            <Icon
+              name={row.configured || pending
+                ? 'radio'
+                : canSelect
+                  ? 'circle'
+                  : rowType(row, format).icon}
+            />
+            <span class="identity">
+              <strong>{displayName(row)}</strong>
+              <small>
+                <time datetime={row.modified_at}>{formatModified(modified)}</time>
+                {#if sizeText !== null}<span class="narrow"> · {sizeText}</span>{/if}
+              </small>
+            </span>
+            {#if row.configured || pending}
+              <span class="state">
+                {#if row.configured}<Icon name="marker" />Next start{:else}Pending{/if}
+              </span>
+            {/if}
+            {#if sizeText !== null}<span class="wide">{sizeText}</span>{/if}
+          </button>
+          <div class="action-group">
+            {#if offered(row, 'download')}
+              {@const downloadTitle = 'Download ' + label}
+              {@const canDownload = row.actions.includes('download')}
+              {#if terrain || !canDownload}
+                <button
+                  class="download"
+                  aria-label={downloadTitle}
+                  data-tooltip={row.disabled.download ?? downloadTitle}
+                  disabled={blocked || !canDownload}
+                  onclick={() => open({ kind: 'download', id: row.id })}
+                >
+                  <Icon name="download" />
+                </button>
+              {:else}
+                {@const href = downloadUrl(path, row)}
+                <a
+                  class="download"
+                  aria-label={downloadTitle}
+                  aria-disabled={blocked}
+                  href={blocked ? undefined : href}
+                  download><Icon name="download" /></a
+                >
+              {/if}
+            {/if}
+            <button disabled={writing} aria-label={'Manage ' + label} onclick={details}
+              ><Icon name="more" /></button
+            >
+          </div>
         </div>
       </div>
       {#if reason}<div class="notice warning"><Icon name="alert" />{reason}</div>{/if}
@@ -217,7 +225,7 @@
   }
   .toolbar,
   header,
-  .entry {
+  .row {
     display: flex;
     align-items: stretch;
   }
@@ -319,9 +327,18 @@
   }
   .entry {
     min-height: 61px;
-    border-top: 1px solid var(--mod-border);
     --state: var(--mod-muted);
     font-variant-numeric: tabular-nums;
+  }
+  .row {
+    min-height: inherit;
+    border-top: 1px solid var(--mod-border);
+  }
+  /* Use separate layout boxes so mobile row heights aren't reused on desktop. */
+  @media screen and (width > 600px) {
+    .entry {
+      content-visibility: auto;
+    }
   }
   .entry.current {
     --state: var(--save-current);
@@ -339,6 +356,10 @@
   }
   .entry .action-group > .download {
     color: var(--mod-accent-text);
+  }
+  .download[aria-disabled='true'] {
+    opacity: 0.45;
+    pointer-events: none;
   }
   .choose {
     display: grid;
@@ -399,6 +420,11 @@
     border-top: 1px solid var(--mod-border);
   }
   @media (max-width: 600px) {
+    @media screen {
+      .row {
+        content-visibility: auto;
+      }
+    }
     .wide,
     .summary :global(.icon),
     .terrain :global(.icon:first-child) {

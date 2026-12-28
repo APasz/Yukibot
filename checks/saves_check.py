@@ -46,6 +46,22 @@ from web_dash.service import ModWebService
 SAVES = "/api/node/apps/example/saves"
 
 
+def _save_settings(app: Factorio | Minecraft, *, factorio_save: str | None = None) -> Settings_Manager:
+    """Initialise the config and settings omitted by the lightweight game fixture."""
+    if isinstance(app, Factorio):
+        settings, cfg, _ = _factorio_settings_with_instance_config(app.directory)
+        if factorio_save is not None:
+            cfg.factorio_save_file = factorio_save
+            cfg.factorio_create_fresh_world = False
+    else:
+        assert factorio_save is None
+        cfg = minecraft_config(app.directory)
+        settings = Minecraft_Settings(app.directory / "server.properties")
+    object.__setattr__(app, "cfg", cfg)
+    app.settings = Settings_Manager(cfg, settings)
+    return app.settings
+
+
 def archive(files: dict[str, str]) -> bytes:
     output = BytesIO()
     with ZipFile(output, "w") as zipped:
@@ -94,9 +110,13 @@ def test_save_listing_filters_and_orders_recursive_and_single_file_roots(tmp_pat
         AppSaveRoot("single", "Backup", single, AppSaveRootMode.CHILDREN),
         AppSaveRoot("missing", "Missing", tmp_path / "missing", AppSaveRootMode.SELF),
     )
-    assert [(entry.id, entry.size_bytes) for entry in list_app_save_files(roots)] == [
+    entries = list_app_save_files(roots)
+    assert [(entry.id, entry.size_bytes) for entry in entries] == [
         ("single/single.sav", 0), ("main/slot/a.SAV", 5), ("main/slot/b.sav", 4), ("main/Z.sav", 4),
     ]
+    for entry in entries:
+        assert entry.path is not None
+        assert (entry.size_bytes, entry.storage_revision) == save_state(entry.path)
 
 
 def test_world_discovery_prunes_world_contents_and_ignores_hidden_and_linked_paths(tmp_path: Path) -> None:
@@ -226,14 +246,57 @@ def test_save_recovery_invalidates_the_upload(tmp_path: Path) -> None:
         assert apply(client, preview).status_code == 404
 
 
+def test_archive_catalogue_uses_fresh_discovery_metadata_once(tmp_path: Path) -> None:
+    app = game(Factorio, tmp_path)
+    path = tmp_path / "saves" / "Example.ZIP"
+    path.parent.mkdir()
+    path.write_bytes(b"original")
+    entry, = app.list_save_files()
+    assert (entry.size_bytes, entry.storage_revision) == save_state(path)
+
+    with workspace(app) as (client, _, _, _), patch("node_api.saves.save_state", wraps=save_state) as scan:
+        first = catalogue(client)
+        info = path.stat()
+        replacement = path.with_suffix(".new")
+        replacement.write_bytes(b"replaced")
+        os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+        replacement.replace(path)
+        second = catalogue(client)
+        scan.assert_not_called()
+        assert first.rows == second.rows
+        assert first.revision != second.revision
+        delete = {"id": entry.id, "revision": first.revision}
+        assert client.post(f"{SAVES}/delete", json=delete).status_code == 412
+        assert path.read_bytes() == b"replaced"
+
+
+def test_factorio_discovery_skips_rotated_archives(tmp_path: Path) -> None:
+    app = game(Factorio, tmp_path)
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    first = saves / "alpha.zip"
+    second = saves / "Factory.zip"
+    removed = saves / "_autosave1.zip"
+    replaced = saves / "_autosave2.zip"
+    for path in (second, first, removed, replaced):
+        path.touch()
+        os.utime(path, (1, 1))
+    discovered = sorted(saves.iterdir())
+    removed.unlink()
+    replaced.unlink()
+    replaced.mkdir()
+    with patch.object(Path, "iterdir", side_effect=lambda: iter(discovered)):
+        assert [entry.label for entry in app.list_save_files()] == [first.name, second.name]
+        assert app._latest_save() == first.name
+
+
 def test_factorio_selection_uses_settings_permission_and_round_trips(tmp_path: Path) -> None:
     app = game(Factorio, tmp_path)
     saves = tmp_path / "saves"
     saves.mkdir()
     for name in ("one.zip", "two.zip"):
         (saves / name).write_bytes(b"save")
-    settings, app.cfg, _ = _factorio_settings_with_instance_config(tmp_path)
-    app.settings = Settings_Manager(app.cfg, settings)
+    manager = _save_settings(app)
     app.save_file_write_level_override = Power_Level.root
     with workspace(app) as (client, _, _, access):
         current = catalogue(client)
@@ -241,24 +304,24 @@ def test_factorio_selection_uses_settings_permission_and_round_trips(tmp_path: P
         first, second = current.rows
         assert SaveAction.SELECT in first.actions and SaveAction.DELETE not in first.actions
         select = {"id": first.id, "revision": current.revision}
-        with patch.object(app.settings, "snapshot", wraps=app.settings.snapshot) as snapshot:
+        with patch.object(manager, "snapshot", wraps=manager.snapshot) as snapshot:
             result = client.post(f"{SAVES}/select", json=select)
             snapshot.assert_called_once_with(USER.discord_id)
         assert result.is_success, result.text
         assert NodeApiScope.SAVES_WRITE not in access.call_args.kwargs["scopes"]
         assert app.cfg.factorio_save_file == "one.zip"
         assert catalogue(client).rows[0].configured
-        setting = settings.get_setting("factorio_save_selection")
+        setting = manager.app.get_setting("factorio_save_selection")
         assert setting
         value = app.save_entry(second.id).selection
         assert value is not None
-        app.settings.update_setting(USER.discord_id, setting, value)
+        manager.update_setting(USER.discord_id, setting, value)
         pending = catalogue(client)
         assert SaveAction.SELECT in pending.rows[0].disabled
         blocked = client.post(f"{SAVES}/select", json={"id": first.id, "revision": pending.revision})
         assert blocked.status_code == 409
-        assert app.settings.pending_change_count(USER.discord_id) == 1
-        app.settings.save(USER.discord_id)
+        assert manager.pending_change_count(USER.discord_id) == 1
+        manager.save(USER.discord_id)
         assert catalogue(client).rows[1].configured
         assert client.post(f"{SAVES}/select", json=select).status_code == 412
 
@@ -636,20 +699,16 @@ def test_delete_requires_a_different_launch_target(tmp_path: Path, game_type: ty
     if isinstance(app, Minecraft):
         properties = tmp_path / "server.properties"
         properties.write_text("level-name=folder/alpha\n")
-        app.cfg = minecraft_config(tmp_path)
         for name in ("alpha", "beta"):
             path = tmp_path / "folder" / name
             path.mkdir(parents=True)
             (path / "level.dat").write_bytes(b"save")
-        app.settings = Settings_Manager(app.cfg, Minecraft_Settings(properties))
+        _save_settings(app)
     elif isinstance(app, Factorio):
         (tmp_path / "saves").mkdir()
         for name in ("alpha.zip", "beta.zip"):
             (tmp_path / "saves" / name).write_bytes(b"save")
-        settings, app.cfg, _ = _factorio_settings_with_instance_config(tmp_path)
-        app.cfg.factorio_save_file = "alpha.zip"
-        app.cfg.factorio_create_fresh_world = False
-        app.settings = Settings_Manager(app.cfg, settings)
+        _save_settings(app, factorio_save="alpha.zip")
     else:
         assert isinstance(app, SevenDays)
         app._profile_storage_lock = Lock()
@@ -711,8 +770,7 @@ def test_settings_cannot_change_during_save_deletion(tmp_path: Path) -> None:
     path = tmp_path / "saves/map.zip"
     path.parent.mkdir()
     path.write_bytes(b"save")
-    settings, app.cfg, _ = _factorio_settings_with_instance_config(tmp_path)
-    app.settings = manager = Settings_Manager(app.cfg, settings)
+    manager = _save_settings(app)
     with workspace(app) as (client, _, _, _):
         listing = catalogue(client)
         row, = listing.rows
@@ -732,8 +790,7 @@ def test_factorio_latest_skips_temporary_files_and_warns_before_start(tmp_path: 
         path = saves / name
         path.write_bytes(name.encode())
         os.utime(path, (index, index))
-    settings, app.cfg, _ = _factorio_settings_with_instance_config(tmp_path)
-    app.settings = Settings_Manager(app.cfg, settings)
+    _save_settings(app)
     with workspace(app) as (client, _, _, _):
         rows = {row.name: row for row in catalogue(client).rows}
         assert set(rows) == set(names)
@@ -754,8 +811,7 @@ def test_raw_config_changes_cannot_race_a_save_write(tmp_path: Path) -> None:
     app = game(Minecraft, tmp_path)
     pointer = tmp_path / "server.properties"
     pointer.write_text("level-name=world\n")
-    app.cfg = minecraft_config(tmp_path)
-    app.settings = Settings_Manager(app.cfg, Minecraft_Settings(pointer))
+    _save_settings(app)
     with app.reserve_save_settings(), pytest.raises(SettingsConflictError):
         app.write_config_file("server/server.properties", "level-name=other\n")
     assert pointer.read_text() == "level-name=world\n"

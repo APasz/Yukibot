@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from _file import artifact_state, has_linked_component, require_free_disk_space, sync_directory
+from _file import artifact_state, has_linked_component, rename_stable_file_revision, require_free_disk_space, sync_directory
 from ._save_models import MAX_SAVE_FILES, Revision, SaveModel, UploadId
 
 log = logging.getLogger(__name__)
@@ -69,10 +69,12 @@ def save_state(path: Path) -> tuple[int, str]:
 
 def _state(path: Path) -> str | None:
     try:
-        mode = path.lstat().st_mode
+        info = path.lstat()
     except FileNotFoundError:
         return None
-    if path.is_junction() or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+    if stat.S_ISREG(info.st_mode):
+        return rename_stable_file_revision(info)
+    if not stat.S_ISDIR(info.st_mode) or path.is_junction():
         raise ValueError("Expected a regular save file or directory.")
     return save_state(path)[1]
 

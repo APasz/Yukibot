@@ -342,7 +342,8 @@ def _normalise_factorio_save_filename(value: object) -> str:
     filename = str(value).strip()
     if not filename:
         raise ValueError("Factorio save filename must not be blank.")
-    if Path(filename).name != filename or Path(filename).suffix.casefold() != ".zip":
+    path = Path(filename)
+    if path.name != filename or path.suffix.casefold() != ".zip":
         raise ValueError("Factorio save filename must be a .zip file without directories.")
     return filename
 
@@ -360,15 +361,33 @@ def _save_kind(name: str) -> SaveKind:
     return SaveKind.SAVE
 
 
-def _factorio_saves(directory: Path, *, include_temporary: bool = False) -> tuple[Path, ...]:
-    if not directory.is_dir() or directory.is_symlink() or directory.is_junction():
-        return ()
-    return tuple(sorted((
-        path for path in directory.iterdir()
-        if path.suffix.casefold() == ".zip" and not path.name.startswith(".")
-        and (include_temporary or not _temporary_save(path.name))
-        and path.name == path.name.strip() and path.info.is_file(follow_symlinks=False)
-    ), key=lambda p: (p.name.casefold(), p.name)))
+def _save_name_key(name: str) -> tuple[str, str]:
+    return name.casefold(), name
+
+
+def _factorio_save_paths(directory: Path, *, include_temporary: bool = False) -> Iterator[Path]:
+    if not directory.is_dir(follow_symlinks=False) or directory.is_junction():
+        return
+    try:
+        for path in directory.iterdir():
+            name = path.name
+            if name.startswith(".") or path.suffix.casefold() != ".zip" or name != name.strip():
+                continue
+            if include_temporary or not _temporary_save(name):
+                yield path
+    except FileNotFoundError:
+        return
+
+
+def _factorio_saves(directory: Path, *, include_temporary: bool = False) -> Iterator[tuple[Path, os.stat_result]]:
+    """Use one fresh stat for both type and metadata as the game rotates archives."""
+    for path in _factorio_save_paths(directory, include_temporary=include_temporary):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            yield path, info
 
 
 def _normalise_factorio_fresh_save_filename(value: object) -> str:
@@ -385,10 +404,9 @@ def _permanent_save_filename(name: str) -> str:
     return filename
 
 
-def _factorio_save_selection(filename: str | None) -> str:
-    if filename is None:
-        return _FACTORIO_LOAD_LATEST_SELECTION
-    return f"{_FACTORIO_SAVE_SELECTION_PREFIX}{_normalise_factorio_save_filename(filename)}"
+def _factorio_save_selection(filename: str) -> str:
+    """Encode a discovered or validated archive name for Settings."""
+    return f"{_FACTORIO_SAVE_SELECTION_PREFIX}{filename}"
 
 
 def _factorio_save_filename_from_selection(selection: object) -> str | None:
@@ -1107,7 +1125,10 @@ class Factorio_Settings(App_Settings):
 
     def _save_choices(self) -> ChoiceSpec:
         configured_filename = self._cfg.factorio_save_file if self._cfg is not None else None
-        filenames = {path.name for path in _factorio_saves(self._saves_directory)}
+        filenames = {
+            path.name for path in _factorio_save_paths(self._saves_directory)
+            if path.info.is_file(follow_symlinks=False)
+        }
         missing: str | None = None
         if configured_filename is not None and self._cfg is not None and not self._cfg.factorio_create_fresh_world:
             filename = _normalise_factorio_save_filename(configured_filename)
@@ -1118,7 +1139,7 @@ class Factorio_Settings(App_Settings):
         if cached is not None and cached[0] == filenames and cached[1] == missing:
             return cached[2]
         choices = list(_FACTORIO_SAVE_MODES)
-        for filename in sorted(filenames, key=lambda name: (name.casefold(), name)):
+        for filename in sorted(filenames, key=_save_name_key):
             label = f"{filename} (missing)" if filename == missing else filename
             choices.append(ChoiceOption(_factorio_save_selection(filename), label))
         catalogue = ChoiceSpec.discovered(*choices)
@@ -1155,11 +1176,12 @@ class Factorio_Settings(App_Settings):
     def load_save_selection(self) -> None:
         """Synchronise the launch target without reloading unrelated game settings or drafts."""
         self.refresh_choices()
-        selection = (
-            _FACTORIO_CREATE_FRESH_WORLD_SELECTION
-            if self._cfg is not None and self._cfg.factorio_create_fresh_world
-            else _factorio_save_selection(self._cfg.factorio_save_file if self._cfg is not None else None)
-        )
+        if self._cfg is not None and self._cfg.factorio_create_fresh_world:
+            selection = _FACTORIO_CREATE_FRESH_WORLD_SELECTION
+        elif self._cfg is not None and self._cfg.factorio_save_file is not None:
+            selection = _factorio_save_selection(_normalise_factorio_save_filename(self._cfg.factorio_save_file))
+        else:
+            selection = _FACTORIO_LOAD_LATEST_SELECTION
         self._save_selection_setting.load_value(selection)
         self._fresh_save_file_setting.load_value(
             self._cfg.factorio_fresh_save_file if self._cfg is not None else self._fresh_save_file_setting.default
@@ -1907,14 +1929,15 @@ class Factorio(RconApp[App_Config, "Players", "FactorioActivities"]):
     def list_save_files(self) -> tuple[AppSaveEntry, ...]:
         root, = self.save_file_roots
         entries: list[AppSaveEntry] = []
-        for path in _factorio_saves(root.path, include_temporary=True):
+        for path, info in _factorio_saves(root.path, include_temporary=True):
             role = _save_kind(path.name)
             temporary = role is SaveKind.TEMPORARY
             entries.append(describe_app_save_path(
-                root=root, path=path, relative_path=path.name, role=role,
+                root=root, path=path, relative_path=path.name, role=role, info=info,
                 selection=None if temporary else _factorio_save_selection(path.name),
                 warning=_FACTORIO_TEMPORARY_SAVE_WARNING if temporary else None,
             ))
+        entries.sort(key=lambda entry: _save_name_key(entry.label))
         return tuple(entries)
 
     def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
@@ -1963,10 +1986,14 @@ class Factorio(RconApp[App_Config, "Players", "FactorioActivities"]):
         return await run_blocking_owned(self._latest_save)
 
     def _latest_save(self) -> str:
-        saves = _factorio_saves(self.directory / "saves")
-        if not saves:
+        latest = min(
+            _factorio_saves(self.directory / "saves"),
+            key=lambda item: (-item[1].st_mtime_ns, _save_name_key(item[0].name)),
+            default=None,
+        )
+        if latest is None:
             raise FileNotFoundError("No Factorio saves are available. Upload a save or select Create Fresh World in Settings.")
-        return max(saves, key=lambda path: path.stat(follow_symlinks=False).st_mtime_ns).name
+        return latest[0].name
 
     async def start(self) -> bool:
         log.info(f"{__name__}.start")

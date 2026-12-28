@@ -4,6 +4,7 @@ import {
   displayName,
   fullName,
   groupCatalogue,
+  reconcileListing,
   type Catalogue,
   type Preview,
   type Row,
@@ -46,6 +47,46 @@ function catalogue(format: Catalogue['policy']['format'], rows: Row[]): Catalogu
 }
 
 describe('save groups', () => {
+  it('reuses unchanged saves and applies permission changes at the same revision', () => {
+    const current = save('Base.zip', { configured: true });
+    const other = save('Other.zip', { actions: ['download', 'select'] });
+    const initial = reconcileListing(catalogue('archive', [current, other]), null);
+    const refresh = structuredClone(initial.catalogue);
+    expect(reconcileListing(refresh, initial)).toBe(initial);
+
+    const restricted = save(other.name, { disabled: { select: 'Pending edits' } });
+    refresh.rows[1] = restricted;
+    const updated = reconcileListing(refresh, initial);
+    expect(updated.view.current).toBe(current);
+    expect(updated.catalogue.rows[0]).toBe(current);
+    expect(updated.view.byId.get(current.id)).toBe(initial.view.byId.get(current.id));
+    expect(updated.view.byId.get(other.id)?.row).toBe(restricted);
+    expect(initial.view.byId.get(other.id)?.row).toBe(other);
+  });
+
+  it('keeps metadata fresh without regrouping identical rows', () => {
+    const initial = reconcileListing(catalogue('archive', [save('Base.zip')]), null);
+    const next = structuredClone(initial.catalogue);
+    next.upload_allowed = true;
+    const updated = reconcileListing(next, initial);
+    expect(updated.catalogue.upload_allowed).toBe(true);
+    expect(updated.view).toBe(initial.view);
+    const world = reconcileListing(catalogue('world', next.rows), updated);
+    expect(world.view.groups[0]?.name).toBe('World folders');
+  });
+
+  it('updates companion terrain even when the save itself is unchanged', () => {
+    const world = 'Moon';
+    const terrain = save(world, { world, kind: 'terrain' });
+    const base = save('Base', { world });
+    const initial = reconcileListing(catalogue('terrain', [terrain, base]), null);
+    const changed = { ...terrain, size_bytes: 42 };
+    const { view } = reconcileListing(catalogue('terrain', [changed, { ...base }]), initial);
+    expect(view.groups[0]?.terrain).toBe(changed);
+    expect(view.byId.get(base.id)?.terrain).toBe(changed);
+    expect(view.size).toBe(43);
+  });
+
   it('uses archive roles independently of warnings and sorts by instant', () => {
     const older = save('_autosave1.zip', {
       kind: 'autosave',
@@ -117,6 +158,13 @@ describe('save groups', () => {
   it('rejects ambiguous identifiers across groups', () => {
     const rows = [save('Main', { world: 'Moon' }), save('Main', { world: 'Earth' })];
     expect(() => groupCatalogue(catalogue('terrain', rows))).toThrow('Duplicate save ID');
+  });
+
+  it('rejects invalid timestamps before rendering a partial catalogue', () => {
+    const invalid = save('Main', { modified_at: 'invalid' });
+    expect(() => groupCatalogue(catalogue('world', [invalid]))).toThrow(
+      'Invalid modification time',
+    );
   });
 
   it('highlights just one changed character within the same world', () => {

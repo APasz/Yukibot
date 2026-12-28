@@ -1,6 +1,7 @@
 import type { Snippet } from 'svelte';
 import type { components } from '../../../generated/api';
 import type { IconName } from '../../Icon.svelte';
+import { sameValue } from '../../json';
 import { workspaceUrl, type InstancePath } from '../api';
 import { quantity } from '../files';
 export { formatModified, quantity } from '../files';
@@ -11,10 +12,11 @@ export type Row = Schema['SaveRow'];
 export type Preview = Schema['SavePreview'];
 export type Destination = Preview['suggested'];
 export type Change = Exclude<Schema['SaveAction'], 'download'>;
+export type Operation = Change | 'apply';
 export type Panel = { kind: 'upload' } | { kind: 'details' | 'download'; id: string };
 export type Listing = { catalogue: Catalogue; view: ReturnType<typeof groupCatalogue> };
 export type Run = (
-  action: Change | 'apply',
+  action: Operation,
   request: () => Promise<Schema['SaveResult']>,
 ) => Promise<void>;
 type Format = Schema['SaveFormat'];
@@ -132,7 +134,28 @@ function groupRows(format: Format, rows: Row[]): Group[] {
   }
 }
 
-export function groupCatalogue({ rows, policy: { format } }: Catalogue) {
+export function reconcileListing(catalogue: Catalogue, previous: Listing | null): Listing {
+  if (!previous) return { catalogue, view: groupCatalogue(catalogue) };
+
+  // Permissions can change independently of the storage revision.
+  const rows = catalogue.rows.map((row) => {
+    const prior = previous.view.byId.get(row.id)?.row;
+    return prior && sameValue(prior, row) ? prior : row;
+  });
+  const prior = previous.catalogue;
+  const unchanged =
+    rows.length === prior.rows.length && rows.every((row, i) => row === prior.rows[i]);
+  const next = { ...catalogue, rows: unchanged ? prior.rows : rows };
+  if (unchanged && prior.policy.format === next.policy.format) {
+    return sameValue(prior, next) ? previous : { catalogue: next, view: previous.view };
+  }
+  return { catalogue: next, view: groupCatalogue(next, previous.view.byId) };
+}
+
+export function groupCatalogue(
+  { rows, policy: { format } }: Catalogue,
+  previous?: ReadonlyMap<string, Entry>,
+) {
   const unit = format === 'live' ? 'session' : format === 'terrain' ? 'world' : null;
   const byId = new Map<string, Entry>();
   let current: Row | undefined;
@@ -140,7 +163,13 @@ export function groupCatalogue({ rows, policy: { format } }: Catalogue) {
 
   function index(row: Row, terrain?: Row): Entry {
     if (byId.has(row.id)) throw new Error('Duplicate save ID for ' + row.name);
-    const entry = { row, terrain, modified: Date.parse(row.modified_at) };
+    const prior = previous?.get(row.id);
+    const entry =
+      prior?.row === row && prior.terrain === terrain
+        ? prior
+        : { row, terrain, modified: Date.parse(row.modified_at) };
+    if (!Number.isFinite(entry.modified))
+      throw new Error('Invalid modification time for ' + row.name);
     byId.set(row.id, entry);
     if (row.configured && row.kind !== 'terrain') current = row;
     return entry;

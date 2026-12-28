@@ -113,6 +113,21 @@ def _stage_file_bytes(pointer: Path, contents: bytes, permissions: int | Windows
     return temporary
 
 
+def _artifact_record(name: str | None, info: os.stat_result) -> bytes:
+    # A rename-stable root omits its name and ctime. On XFS a moved directory can change size too.
+    changed_at = info.st_ctime_ns if name is not None and stat.S_ISREG(info.st_mode) else None
+    size = None if name is None and stat.S_ISDIR(info.st_mode) else info.st_size
+    identity = (name, info.st_dev, info.st_ino, info.st_mode, size, info.st_mtime_ns, changed_at)
+    return repr(identity).encode("utf-8", "surrogateescape")
+
+
+def rename_stable_file_revision(info: os.stat_result) -> str:
+    """Use a regular file's discovery stat for the same revision as a rename-stable scan."""
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular file.")
+    return hashlib.sha256(_artifact_record(None, info)).hexdigest()
+
+
 def artifact_state(
     path: Path, *, follow_file_links: bool = True, rename_stable: bool = False,
 ) -> tuple[int, str]:
@@ -124,12 +139,7 @@ def artifact_state(
             info = pointer.stat(follow_symlinks=follow_file_links)
         except FileNotFoundError:
             return 0
-        # On XFS even the byte size of an intact directory can change with its parent inode.
-        movable = rename_stable and pointer is path
-        changed_at = info.st_ctime_ns if stat.S_ISREG(info.st_mode) and not movable else None
-        size = None if movable and stat.S_ISDIR(info.st_mode) else info.st_size
-        identity = (None if movable else pointer.name, info.st_dev, info.st_ino, info.st_mode, size, info.st_mtime_ns, changed_at)
-        digest.update(repr(identity).encode("utf-8", "surrogateescape"))
+        digest.update(_artifact_record(None if rename_stable and pointer is path else pointer.name, info))
         if stat.S_ISREG(info.st_mode):
             return info.st_size
         if not stat.S_ISDIR(info.st_mode) or (follow_file_links and pointer.is_symlink()) or pointer.is_junction():

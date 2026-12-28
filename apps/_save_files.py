@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 
+from _file import rename_stable_file_revision
 from ._save_models import SaveKind
 
 
@@ -84,11 +85,12 @@ def _save_children(directory: Path, recursive: bool) -> Iterator[tuple[Path, os.
             for entry in children:
                 if entry.name.startswith(".") or entry.is_junction():
                     continue
+                path = parent / entry.name
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    # Windows DirEntry.stat omits the file identity used by save revisions.
+                    info = path.lstat()
                 except FileNotFoundError:
                     continue
-                path = parent / entry.name
                 if recursive and stat.S_ISDIR(info.st_mode):
                     pending.append(path)
                 yield path, info
@@ -129,16 +131,17 @@ def describe_app_save_path(
     warning: str | None = None, role: SaveKind | None = None, info: os.stat_result | None = None,
 ) -> AppSaveEntry:
     if info is None:
-        info = path.stat()
+        info = path.lstat()
     is_directory = stat.S_ISDIR(info.st_mode)
     return AppSaveEntry(
         id=root.entry_id(relative_path),
-        label=Path(relative_path).name,
+        label=path.name,
         relative_path=relative_path,
         root_id=root.id,
         root_label=root.label,
         kind=AppSaveEntryKind.DIRECTORY if is_directory else AppSaveEntryKind.FILE,
         size_bytes=0 if is_directory else info.st_size,
+        storage_revision=None if is_directory else rename_stable_file_revision(info),
         modified_at=datetime.fromtimestamp(info.st_mtime, timezone.utc),
         changed_ns=info.st_ctime_ns,
         path=path,
