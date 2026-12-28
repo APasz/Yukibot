@@ -430,13 +430,16 @@ def test_dashboard_loads_only_overridden_icons_and_recovers_from_an_error(
     home_server: tuple[str, ModWebService], browser: Browser,
 ) -> None:
     base_url, service = home_server
+    default_app = replace(ENTRY, scope="sevendays")
+    custom = replace(default_app, icon=IconImage(revision="a" * 64, digest="c" * 64, opacity=0.5))
+    entries = (
+        custom,
+        replace(default_app, name="broken", icon=IconImage(revision="b" * 64, digest="d" * 64, opacity=0.3)),
+        *(replace(default_app, name=f"default-{i}") for i in range(80)),
+        replace(custom, name="last"),
+    )
     snapshot = replace(
-        SNAPSHOT, availability=RemoteNodeAvailability.ONLINE,
-        app_entries=(
-            replace(ENTRY, scope="sevendays", icon=IconImage(revision="a" * 64, digest="c" * 64, opacity=0.5)),
-            replace(ENTRY, scope="sevendays", name="broken", icon=IconImage(revision="b" * 64, digest="d" * 64, opacity=0.3)),
-            replace(ENTRY, scope="sevendays", name="default"),
-        ),
+        SNAPSHOT, availability=RemoteNodeAvailability.ONLINE, app_entries=entries,
     )
     with (
         patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
@@ -456,13 +459,28 @@ def test_dashboard_loads_only_overridden_icons_and_recovers_from_an_error(
         page.goto(base_url)
         images = page.locator(".home-art img")
         expect(images.first).to_have_js_property("naturalWidth", 256)
-        expect(images).to_have_count(3)
+        expect(images).to_have_count(len(entries))
         default = images.nth(2).get_attribute("src")
         assert default
         expect(images.nth(1)).to_have_attribute("src", default)
         expect(images.first).to_have_css("opacity", "0.5")
         expect(images.nth(1)).to_have_css("opacity", "1")
         assert len(requests) == 2 and all("/artwork/icon/layers/" in url for url in requests)
+        cards = page.locator(".home-app")
+        desktop_height = cast(int, cards.nth(1).evaluate("card => card.offsetHeight"))
+        last = cards.last
+        last.locator("h3 a").focus()
+        expect(images.last).to_have_js_property("naturalWidth", 256)
+        expect(last.locator("h3 a")).to_be_in_viewport()
+        assert len(requests) == 3 and "/last/" in requests[-1]
+
+        # The first cards are offscreen while the layout switches to stacked shortcuts.
+        page.set_viewport_size({"width": 390, "height": 690})
+        assert cards.nth(1).evaluate("card => card.offsetHeight") > desktop_height
+        last.locator("h3 a").scroll_into_view_if_needed()
+        page.evaluate("window.scrollTo(0, 0)")
+        page.set_viewport_size({"width": 1280, "height": 720})
+        assert last.evaluate("card => card.offsetHeight") == desktop_height
 
 
 def test_dashboard_distinguishes_vanilla_and_overhaul_servers(

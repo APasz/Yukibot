@@ -36,7 +36,7 @@ from node_api.node import (
     NodeDiskManagementState,
 )
 from node_api.request_auth import NodeRequestContext
-from node_api.route_contracts import NODE_LATENCY_WARNING_MS
+from node_api.route_contracts import NODE_LATENCY_WARNING_MS, DiscordServiceState
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_api.system import (
     NodeRestartRecord,
@@ -412,6 +412,38 @@ def test_portal_streams_local_readings(
     ):
         asyncio.run(read_streams())
     unsubscribed.assert_called_once_with("local")
+
+
+def test_monitor_stream_publishes_discord_state_without_latency_change(
+    home: tuple[TestClient, ModWebService], monitor: Monitor
+) -> None:
+    _, service = home
+    request = Request(
+        {"type": "http", "method": "GET", "headers": [(b"x-test-auth", b"yes")]}
+    )
+    monitor.set_online(True)
+    ready = PortalNodeLatencyProbe(10, 20, DiscordServiceState.READY)
+
+    async def exercise() -> None:
+        access = service.monitor_access(request, NODE.node_name)
+        with (
+            patch.object(
+                service._node_api, "portal_node_latency_probes_async",
+                return_value={NODE.node_name: ready},
+            ) as probes,
+            patch("web_dash.home_frontend._HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS", 0.01),
+            patch("web_dash.monitoring.HOME_UPDATE_INTERVAL_SECONDS", 0),
+        ):
+            async with aclosing(service.monitor_events(request, access)) as stream:
+                await anext(stream)
+                for state in (DiscordServiceState.READY, DiscordServiceState.FAILED):
+                    probes.return_value = {NODE.node_name: replace(ready, discord_service_state=state)}
+                    event = await anext(stream)
+                    snapshot = MonitorSnapshot.model_validate_json(event.split("data: ", 1)[1])
+                    assert snapshot.hardware and snapshot.hardware.discord_state == state
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))
+    assert not monitor.listeners
 
 
 def test_node_history_and_threshold_permissions(tmp_path: Path) -> None:

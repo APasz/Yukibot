@@ -10,23 +10,24 @@
   import { validateProbeSettings, type ProbeSettings } from './lib/node-status';
   import { provideRecovery } from './lib/notifications';
   import {
+    applyHomePatch,
     checkedHomeSnapshot,
     checkedHomeUsage,
     homeOverview,
     type HomeConfiguration,
     type HomeSnapshot,
-    type HomeUsage,
   } from './lib/home';
 
   let identity = $state.raw<HomeConfiguration['identity'] | null>(null);
   let snapshot = $state.raw<HomeSnapshot | null>(null);
   let settings = $state.raw<ProbeSettings | null>(null);
-  let usage = $state.raw<HomeUsage>({});
+  const nodes = $derived(snapshot?.nodes);
+  const usage = $derived(snapshot?.usage);
   let stopReason = $state<string | null>(null);
   let connected = $state(false);
   const recovery = provideRecovery(() => identity?.user_id ?? null);
   let now = $state(Date.now());
-  const overview = $derived(snapshot && homeOverview(snapshot, connected, now));
+  const overview = $derived(nodes && homeOverview(nodes, connected, now));
   const refreshAt = $derived(overview?.refreshAt ?? Infinity);
   const accessDenied = 'You no longer have access to the dashboard.';
   const devApi = new URLSearchParams(window.location.search).getAll('dev_api').at(-1);
@@ -41,17 +42,11 @@
     return () => clearTimeout(timeout);
   });
 
-  function applySnapshot(value: unknown): void {
-    snapshot = checkedHomeSnapshot(value);
-    usage = snapshot.usage ?? {};
-    now = Date.now();
-  }
-
   onMount(() => {
     const live = watchLive({
       ...recovery.stream('Dashboard'),
       url: streamUrl,
-      events: ['snapshot', 'usage'],
+      events: ['snapshot', 'patch', 'usage'],
       denied: accessDenied,
       async prepare(signal) {
         const data = requireData(await api.GET('/api/home/config', { params: { query }, signal }), {
@@ -60,7 +55,10 @@
         });
         signal.throwIfAborted();
         validateProbeSettings(data);
-        applySnapshot(data.snapshot);
+        snapshot = checkedHomeSnapshot(data.snapshot);
+        now = Date.now();
+        if (data.snapshot_revision) streamUrl.searchParams.set('revision', data.snapshot_revision);
+        else streamUrl.searchParams.delete('revision');
         settings = {
           probe_interval_ms: data.probe_interval_ms,
           probe_timeout_ms: data.probe_timeout_ms,
@@ -69,8 +67,14 @@
         return data.heartbeat_seconds;
       },
       receive(value, event) {
-        if (event === 'usage') usage = checkedHomeUsage(value);
-        else applySnapshot(value);
+        if (!snapshot) throw new Error('Missing dashboard configuration.');
+        if (event === 'usage') {
+          snapshot = { nodes: snapshot.nodes, usage: checkedHomeUsage(value) };
+        } else {
+          snapshot =
+            event === 'patch' ? applyHomePatch(snapshot, value) : checkedHomeSnapshot(value);
+          now = Date.now();
+        }
         connected = true;
       },
       onDisconnect() {
@@ -79,7 +83,6 @@
       onStop(message) {
         identity = null;
         snapshot = null;
-        usage = {};
         settings = null;
         stopReason = message;
       },
@@ -93,7 +96,7 @@
 <AppShell {identity} pageTitle="Dashboard" currentPage="/mod-web">
   <div class="home-overview">
     {#if stopReason}<div class="notice error" role="alert">{stopReason}</div>
-    {:else if !snapshot}<section class="panel" role="status">Loading dashboard…</section>
+    {:else if !nodes}<section class="panel" role="status">Loading dashboard…</section>
     {:else if overview && settings}
       <svelte:element
         this={overview.portal ? 'a' : 'div'}
@@ -124,7 +127,7 @@
       </svelte:element>
       <div class="home-nodes">
         {#each overview.nodes as view (view.node.name)}
-          <HomeNodePanel {view} readings={usage[view.node.name]} {settings} />
+          <HomeNodePanel {view} readings={usage?.[view.node.name]} {settings} />
         {:else}<section class="panel">No application nodes available.</section>{/each}
       </div>
     {/if}

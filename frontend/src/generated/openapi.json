@@ -14522,6 +14522,9 @@
           "snapshot": {
             "$ref": "#/components/schemas/HomeSnapshot"
           },
+          "snapshot_revision": {
+            "$ref": "#/components/schemas/HomeRevision"
+          },
           "heartbeat_seconds": {
             "type": "number",
             "exclusiveMinimum": 0.0,
@@ -14544,6 +14547,7 @@
         "required": [
           "identity",
           "snapshot",
+          "snapshot_revision",
           "probe_interval_ms",
           "probe_timeout_ms"
         ],
@@ -14779,6 +14783,10 @@
           "capacity"
         ],
         "title": "HomePoints"
+      },
+      "HomeRevision": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
       },
       "HomeSnapshot": {
         "properties": {

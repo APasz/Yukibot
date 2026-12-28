@@ -5,9 +5,12 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
+from hashlib import sha256
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
+from pydantic import TypeAdapter
 
 from _async_utils import run_blocking
 from _security import Power_Level
@@ -24,10 +27,11 @@ from web_api.home_models import (
     HomeMetrics,
     HomeNode,
     HomePoints,
+    HomeRevision,
     HomeSnapshot,
     HomeUsage,
 )
-from web_api.workspace_shell import WorkspaceSection
+from web_api.workspace_shell import WorkspaceSection, WorkspaceTab
 
 from .constants import (
     _APP_SECTION_QUERY_PARAM,
@@ -36,7 +40,7 @@ from .constants import (
     _PORTAL_HEALTH_PATH,
     log,
 )
-from .links import node_proxy_apps_path
+from .links import mod_web_node_app_path, mod_web_node_chat_path, node_proxy_apps_path
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
@@ -45,6 +49,8 @@ from .workspace import workspace_tabs
 from .workspace_activity import player_count_text, runtime_status
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
+_HOME_LINK_CACHE_SIZE = 512
+_HOME_NODES = TypeAdapter(tuple[HomeNode, ...])
 _API_SECTIONS = (WorkspaceSection.MODS, WorkspaceSection.CONFIGS, WorkspaceSection.SAVES, WorkspaceSection.SETTINGS)
 
 
@@ -55,6 +61,9 @@ class _NodeHeader:
     link: ModWebNodeLink
     avatar_href: str | None
     color_hex: str | None
+
+
+type _NodeStates = tuple[tuple[_NodeHeader, RemoteNodeMonitorSnapshot], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +94,7 @@ def _same_latencies(
     previous: Mapping[str, PortalNodeLatencyProbe],
     current: Mapping[str, PortalNodeLatencyProbe],
 ) -> bool:
-    """Only publish changes to displayed fields."""
+    """Wake Home and Monitoring when a reading used by either page changes."""
     return previous.keys() == current.keys() and all(
         reading.latency_ms == previous[name].latency_ms
         and reading.discord_latency_ms == previous[name].discord_latency_ms
@@ -141,19 +150,69 @@ class DashboardProbes:
         self.readings = {}
 
 
-def _same_view(previous: HomeSnapshot, current: HomeSnapshot) -> bool:
-    """Usage has its own event. Live timestamps alone never require resending cards."""
+def _comparable_node(node: HomeNode, previous: HomeNode | None = None) -> HomeNode:
+    """Ignore the sample time while online, but retain last-seen times during outages."""
+    timestamp = previous.updated_at if previous else None
+    if node.availability is HomeAvailability.ONLINE and node.updated_at != timestamp:
+        return node.model_copy(update={"updated_at": timestamp})
+    return node
+
+
+def _snapshot_revision(snapshot: HomeSnapshot) -> HomeRevision:
+    """The opening event always refreshes usage, so only compare the authorised node list."""
+    nodes = tuple(_comparable_node(node) for node in snapshot.nodes)
+    return sha256(_HOME_NODES.dump_json(nodes)).hexdigest()
+
+
+def _node_changes(previous: HomeSnapshot, current: HomeSnapshot) -> tuple[HomeNode, ...] | None:
+    """Return replacement headings and changed cards, or require a fresh list."""
     if len(previous.nodes) != len(current.nodes):
-        return False
+        return None
+    changes: list[HomeNode] = []
     for old, new in zip(previous.nodes, current.nodes, strict=True):
+        if old == _comparable_node(new, old):
+            continue
         if (
-            new.availability is HomeAvailability.ONLINE
-            and old.updated_at != new.updated_at
+            old.name != new.name or old.is_portal != new.is_portal
+            or old.avatar_href != new.avatar_href or len(old.apps) != len(new.apps)
         ):
-            new = new.model_copy(update={"updated_at": old.updated_at})
-        if old != new:
-            return False
-    return True
+            return None
+        apps: list[HomeApp] = []
+        for before, after in zip(old.apps, new.apps, strict=True):
+            if before is after:
+                continue
+            if before.name != after.name:
+                return None
+            if before != after:
+                apps.append(after)
+        changes.append(new.model_copy(update={"apps": tuple(apps)}))
+    return tuple(changes)
+
+
+def _home_event(
+    previous: HomeSnapshot | None, current: HomeSnapshot, revision: HomeRevision | None
+) -> str | None:
+    """Only clients that supply their initial revision understand patches."""
+    if previous is None:
+        same_view = revision is not None and revision == _snapshot_revision(current)
+        changes = () if same_view else None
+    else:
+        changes = _node_changes(previous, current)
+    if changes is None or (changes and revision is None):
+        return f"event: snapshot\ndata: {current.model_dump_json()}\n\n"
+    same_usage = previous is not None and previous.usage == current.usage
+    if changes:
+        patch = HomeSnapshot(nodes=changes, usage=current.usage)
+        # Fallback avatars can be large inline images. They only travel with full lists.
+        exclude: dict[str, bool | dict[str, set[str]]] = {"nodes": {"__all__": {"avatar_href"}}}
+        if same_usage:
+            exclude["usage"] = True
+        payload = patch.model_dump_json(exclude=exclude)
+        return f"event: patch\ndata: {payload}\n\n"
+    if same_usage:
+        return None
+    # Even an unchanged bootstrap needs an initial event to establish liveness.
+    return f"event: usage\ndata: {current.usage.model_dump_json()}\n\n"
 
 
 def _points(available: int | None, capacity: int | None) -> HomePoints | None:
@@ -172,16 +231,18 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             request=request, required_level=Power_Level.visitor
         )
 
-    def _home_app_view(
-        self, entry: NodeAppEntry, *, level: Power_Level, node_name: str, api: bool
-    ) -> HomeApp:
-        href = self._app_list_view_url(
-            self.node_app_path(node_name, entry.name), show_api_actions=api
+    @classmethod
+    @lru_cache(maxsize=_HOME_LINK_CACHE_SIZE)
+    def _home_links(
+        cls, node_name: str, app_name: str, api: bool, tabs: tuple[WorkspaceTab, ...]
+    ) -> tuple[str, tuple[HomeCapability, ...], tuple[HomeCapability, ...]]:
+        """Share immutable URLs only after resolving the viewer's permitted tabs."""
+        href = cls._app_list_view_url(
+            mod_web_node_app_path(node_name, app_name), show_api_actions=api
         )
-        tabs = workspace_tabs(entry, level)
         api_links: tuple[HomeCapability, ...] = ()
         if api:
-            root = f"{node_proxy_apps_path(node_name)}/{quote(entry.name, safe='')}"
+            root = f"{node_proxy_apps_path(node_name)}/{quote(app_name, safe='')}"
             labels = {tab.id: tab.label for tab in tabs}
             api_links = tuple(
                 HomeCapability(id=section, label=labels[section], href=f"{root}/{section}")
@@ -191,22 +252,30 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
 
         def popout(section: WorkspaceSection) -> str | None:
             if section is WorkspaceSection.CHAT:
-                return self._app_list_view_url(self.node_app_chat_path(node_name, entry.name), show_api_actions=api)
+                return cls._app_list_view_url(mod_web_node_chat_path(node_name, app_name), show_api_actions=api)
             if section is WorkspaceSection.MAP:
-                return self._request_url_with_query_values(href, param_name="popout", values=(section,))
+                return cls._request_url_with_query_values(href, param_name="popout", values=(section,))
             return None
 
         capabilities = tuple(
             HomeCapability(
                 id=tab.id,
                 label=tab.label,
-                href=self._request_url_with_query_values(
+                href=cls._request_url_with_query_values(
                     href, param_name=_APP_SECTION_QUERY_PARAM, values=(tab.id,)
                 ),
                 popout_href=popout(tab.id),
                 featured=tab.featured,
             )
             for tab in tabs
+        )
+        return href, capabilities, api_links
+
+    def _home_app_view(
+        self, entry: NodeAppEntry, *, level: Power_Level, node_name: str, api: bool
+    ) -> HomeApp:
+        href, capabilities, api_links = self._home_links(
+            node_name, entry.name, api, workspace_tabs(entry, level)
         )
         status = runtime_status(entry)
         fault = entry.runtime_fault
@@ -236,6 +305,28 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             capabilities=capabilities,
             api_links=api_links,
         )
+
+    def _home_cards(
+        self, entries: tuple[NodeAppEntry, ...], previous: _AppViews | None,
+        *, level: Power_Level, node_name: str, api: bool,
+    ) -> _AppViews:
+        """A node publishes its entire app list even when only one player count changes."""
+        if previous is not None and previous.level != level:
+            previous = None
+        if previous is not None and previous.entries is entries:
+            return previous
+        reusable = {
+            entry.name: (entry, app)
+            for entry, app in zip(previous.entries, previous.apps, strict=True)
+        } if previous is not None else {}
+        apps: list[HomeApp] = []
+        for entry in entries:
+            cached = reusable.get(entry.name)
+            if cached is not None and cached[0] == entry:
+                apps.append(cached[1])
+            else:
+                apps.append(self._home_app_view(entry, level=level, node_name=node_name, api=api))
+        return _AppViews(entries, level, tuple(apps))
 
     def _home_nodes(self) -> tuple[tuple[_NodeHeader, ...], HomeNode | None]:
         headers: list[_NodeHeader] = []
@@ -267,7 +358,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         user: ModWebUser,
         *,
         api: bool,
-        states: tuple[tuple[_NodeHeader, RemoteNodeMonitorSnapshot], ...],
+        states: _NodeStates,
         portal: HomeNode | None,
         latencies: Mapping[str, PortalNodeLatencyProbe],
         cards: dict[str, _AppViews],
@@ -289,20 +380,11 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             latency = probe.latency_ms if probe else None
             since = probe.high_latency_since_epoch_ms if probe else None
             live_summary = summary if online else None
-            entries = snapshot.app_entries or ()
-            views = cards.get(node.node_name)
-            if views is None or views.entries is not entries or views.level != level:
-                views = _AppViews(
-                    entries,
-                    level,
-                    tuple(
-                        self._home_app_view(
-                            entry, level=level, node_name=node.node_name, api=api
-                        )
-                        for entry in entries
-                    ),
-                )
-                cards[node.node_name] = views
+            views = self._home_cards(
+                snapshot.app_entries or (), cards.get(node.node_name),
+                level=level, node_name=node.node_name, api=api,
+            )
+            cards[node.node_name] = views
             nodes.append(
                 HomeNode(
                     name=node.node_name,
@@ -342,39 +424,42 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             nodes.append(portal)
         return HomeSnapshot(nodes=tuple(nodes), usage=HomeUsage(usage))
 
-    def _home_states(
-        self, headers: tuple[_NodeHeader, ...]
-    ) -> tuple[tuple[_NodeHeader, RemoteNodeMonitorSnapshot], ...]:
+    def _home_states(self, headers: tuple[_NodeHeader, ...]) -> _NodeStates:
         # Monitors must start on the server loop. Registry and presentation work can block.
         return tuple(
             (header, self._remote_node_monitor_snapshot(node=header.link))
             for header in headers
         )
 
-    async def home_configuration(self, request: Request) -> HomeConfiguration:
-        user = await run_blocking(self.authorize_home, request)
+    async def _initial_home_view(self, user: ModWebUser, *, api: bool) -> tuple[HomeSnapshot, HomeRevision]:
         headers, portal = await run_blocking(self._home_nodes)
         states = self._home_states(headers)
-        identity, snapshot = await asyncio.gather(
+
+        def render() -> tuple[HomeSnapshot, HomeRevision]:
+            snapshot = self._home_snapshot(
+                user, api=api, states=states, portal=portal, latencies={}, cards={}
+            )
+            return snapshot, _snapshot_revision(snapshot)
+
+        return await run_blocking(render)
+
+    async def home_configuration(self, request: Request) -> HomeConfiguration:
+        user = await run_blocking(self.authorize_home, request)
+        identity, (snapshot, revision) = await asyncio.gather(
             run_blocking(self.browser_identity_for, user),
-            run_blocking(
-                self._home_snapshot,
-                user,
-                api=self._app_list_api_actions_enabled(request),
-                states=states,
-                portal=portal,
-                latencies={},
-                cards={},
-            ),
+            self._initial_home_view(user, api=self._app_list_api_actions_enabled(request)),
         )
         return HomeConfiguration(
             identity=identity,
             snapshot=snapshot,
+            snapshot_revision=revision,
             probe_interval_ms=round(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000),
             probe_timeout_ms=round(_HOME_NODE_LATENCY_TIMEOUT_SECONDS * 1000),
         )
 
-    async def home_events(self, request: Request) -> AsyncGenerator[str]:
+    async def home_events(
+        self, request: Request, *, revision: HomeRevision | None = None
+    ) -> AsyncGenerator[str]:
         """Coalesce monitor changes and recheck access before publishing each update."""
         loop = asyncio.get_running_loop()
         changed = asyncio.Event()
@@ -390,6 +475,15 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
 
         def updated(_: RemoteNodeMonitorSnapshot) -> None:
             loop.call_soon_threadsafe(changed.set)
+
+        def render(
+            user: ModWebUser, states: _NodeStates,
+            latencies: Mapping[str, PortalNodeLatencyProbe],
+        ) -> tuple[HomeSnapshot, str | None]:
+            snapshot = self._home_snapshot(
+                user, api=api, states=states, portal=portal, latencies=latencies, cards=cards
+            )
+            return snapshot, _home_event(previous, snapshot, revision)
 
         try:
             while True:
@@ -437,21 +531,9 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     if state.availability is HomeAvailability.ONLINE
                 }
                 await probes.watch(active)
-                snapshot = await run_blocking(
-                    self._home_snapshot,
-                    user,
-                    api=api,
-                    states=states,
-                    portal=portal,
-                    latencies=probes.readings,
-                    cards=cards,
-                )
-                if previous is None or not _same_view(previous, snapshot):
-                    previous = snapshot
-                    yield f"event: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
-                elif previous.usage != snapshot.usage:
-                    previous = snapshot
-                    yield f"event: usage\ndata: {snapshot.usage.model_dump_json()}\n\n"
+                previous, event = await run_blocking(render, user, states, probes.readings)
+                if event is not None:
+                    yield event
                 elif heartbeat:
                     yield "event: heartbeat\ndata: {}\n\n"
         finally:

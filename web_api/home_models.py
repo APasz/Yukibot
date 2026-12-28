@@ -1,6 +1,7 @@
 """Presentation contracts for the standalone dashboard overview."""
 
 from enum import Enum
+from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
@@ -12,6 +13,7 @@ from .browser_contracts import BrowserIdentity, Percent
 from .workspace_shell import AppState, WorkspaceTab
 
 HOME_HEARTBEAT_SECONDS = 15.0
+type HomeRevision = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
 class HomeModel(BaseModel):
@@ -96,6 +98,7 @@ class HomeSnapshot(HomeModel):
 class HomeConfiguration(HomeModel):
     identity: BrowserIdentity
     snapshot: HomeSnapshot
+    snapshot_revision: HomeRevision
     heartbeat_seconds: float = Field(default=HOME_HEARTBEAT_SECONDS, gt=0)
     probe_interval_ms: int = Field(gt=0)
     probe_timeout_ms: int = Field(gt=0)

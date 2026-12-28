@@ -7,10 +7,12 @@ import json
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
+from typing import Literal
 from unittest.mock import Mock, patch
 
 import pytest
@@ -31,9 +33,11 @@ from node_api.route_contracts import NODE_LATENCY_WARNING_MS
 from node_api.service import PortalNodeLatencyProbe
 from node_api.system import NodeSystemSummary
 from web_api.browser import BROWSER_UTILITY_DIALOGS, BrowserIdentity
+from web_api.home_models import HomeSnapshot, HomeUsage
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
 from web_api.monitor_routes import create_monitor_router
-from web_dash.home_frontend import _same_view
+from web_api.workspace_shell import WorkspaceSection
+from web_dash.home_frontend import _home_event
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitor,
@@ -314,14 +318,12 @@ def test_latency_and_uptime_are_presented_without_extra_probes(
         assert node.discord_latency_ms == 93
         assert node.system_uptime == "1h 2m" and node.bot_uptime == "8m"
         updated = node.model_copy(update={"updated_at": UPDATED.replace(minute=1)})
-        assert _same_view(snapshot, snapshot.model_copy(update={"nodes": (updated,)}))
+        assert _home_event(snapshot, snapshot.model_copy(update={"nodes": (updated,)}), None) is None
         if high:
             restarted = node.model_copy(
                 update={"degraded_since": UPDATED.replace(minute=1)}
             )
-            assert not _same_view(
-                snapshot, snapshot.model_copy(update={"nodes": (restarted,)})
-            )
+            assert _home_event(snapshot, snapshot.model_copy(update={"nodes": (restarted,)}), None)
 
 
 def test_portal_uses_browser_health_probe_without_a_self_subscription(
@@ -606,6 +608,12 @@ def _stream_request() -> Request:
     )
 
 
+def _home_payload(message: str, event: Literal["usage", "snapshot", "patch"]) -> str:
+    prefix = f"event: {event}\ndata: "
+    assert message.startswith(prefix)
+    return message.removeprefix(prefix)
+
+
 def test_stream_rechecks_access_and_unsubscribes(
     home: tuple[TestClient, ModWebService],
 ) -> None:
@@ -636,6 +644,105 @@ def test_stream_rechecks_access_and_unsubscribes(
             unsubscribe.assert_called_once_with()
 
     asyncio.run(exercise())
+
+
+def test_home_bootstrap_ignores_only_independent_readings_and_live_timestamps(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+    request = _stream_request()
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    sample = replace(
+        online, updated_at=UPDATED.replace(second=12),
+        system_summary=replace(SUMMARY, cpu_percent=75),
+    )
+
+    async def exercise() -> None:
+        with (
+            patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
+            patch.object(service, "_remote_node_monitor_snapshot", return_value=online) as monitor,
+        ):
+            config = await service.home_configuration(request)
+            monitor.return_value = sample
+            async with aclosing(service.home_events(request, revision=config.snapshot_revision)) as stream:
+                usage = HomeUsage.model_validate_json(_home_payload(await anext(stream), "usage"))
+                assert usage.root[NODE.node_name].cpu_percent == 75
+
+            monitor.return_value = SNAPSHOT
+            offline = await service.home_configuration(request)
+            monitor.return_value = replace(SNAPSHOT, updated_at=sample.updated_at)
+            async with aclosing(service.home_events(request, revision=offline.snapshot_revision)) as stream:
+                fresh = HomeSnapshot.model_validate_json(_home_payload(await anext(stream), "snapshot"))
+                assert fresh.nodes[0].updated_at == sample.updated_at
+
+    asyncio.run(exercise())
+
+
+def test_dashboard_stream_sends_only_changed_cards_and_replaces_reordered_lists(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+    other = replace(ENTRY, name="creative", friendly="Creative")
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE, app_entries=(ENTRY, other))
+    request = _stream_request()
+
+    async def exercise() -> None:
+        with (
+            patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()) as subscribe,
+            patch.object(service, "_remote_node_monitor_snapshot", return_value=online) as monitor,
+            patch.object(service, "_user_level", return_value=Power_Level.admin) as level,
+            patch("web_dash.home_frontend.HOME_UPDATE_INTERVAL_SECONDS", 0),
+        ):
+            config = await service.home_configuration(request)
+            async with aclosing(service.home_events(request, revision=config.snapshot_revision)) as stream:
+                async def update(
+                    state: RemoteNodeMonitorSnapshot, event: Literal["patch", "snapshot"] = "patch"
+                ) -> HomeSnapshot:
+                    monitor.return_value = state
+                    subscribe.call_args.kwargs["on_update"](state)
+                    return HomeSnapshot.model_validate_json(_home_payload(await anext(stream), event))
+
+                initial = HomeUsage.model_validate_json(_home_payload(await anext(stream), "usage"))
+                assert initial == config.snapshot.usage
+                with patch.object(service, "_home_app_view", wraps=service._home_app_view) as cards:
+                    summary = replace(SUMMARY, cpu_points_available=6, cpu_percent=35)
+                    sample = replace(online, system_summary=summary)
+                    data = await update(sample)
+                    (node,) = data.nodes
+                    assert node.cpu_points and node.cpu_points.available == 6
+                    assert not node.apps and "avatar_href" not in node.model_fields_set
+                    assert data.usage.root[NODE.node_name].cpu_percent == 35
+                    cards.assert_not_called()
+
+                    changed = replace(other, player_count=0, connected_player_names=())
+                    sample = replace(sample, app_entries=(replace(ENTRY), changed))
+                    data = await update(sample)
+                    (app,) = data.nodes[0].apps
+                    assert app.name == changed.name and app.player_label == "0 / 20"
+                    assert "usage" not in data.model_fields_set
+                    assert cards.call_count == 1
+
+                    sample = replace(sample, app_entries=(changed, ENTRY))
+                    (node,) = (await update(sample, "snapshot")).nodes
+                    assert [app.name for app in node.apps] == [changed.name, ENTRY.name]
+                    assert node.avatar_href == "/avatar.png"
+                    assert any(link.id is WorkspaceSection.CONFIGS for link in node.apps[0].api_links)
+                    assert cards.call_count == 1
+
+                    level.return_value = Power_Level.visitor
+                    restricted = await update(sample)
+                    assert len(restricted.nodes[0].apps) == 2
+                    for card in restricted.nodes[0].apps:
+                        assert [link.id for link in card.api_links] == [WorkspaceSection.MODS]
+                        assert all(link.id is not WorkspaceSection.CONFIGS for link in card.capabilities)
+                    assert cards.call_count == 3
+
+            # A change between the config read and subscription must supersede the bootstrap.
+            async with aclosing(service.home_events(request, revision=config.snapshot_revision)) as refreshed:
+                fresh = HomeSnapshot.model_validate_json(_home_payload(await anext(refreshed), "snapshot"))
+                assert fresh.nodes[0].apps == restricted.nodes[0].apps
+
+    asyncio.run(asyncio.wait_for(exercise(), 3))
 
 
 @pytest.mark.parametrize("coalesced", [False, True])

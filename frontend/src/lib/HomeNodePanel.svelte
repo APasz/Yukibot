@@ -26,9 +26,12 @@
     settings: ProbeSettings;
   } = $props();
   const node = $derived(view.node);
-  const headingId = $derived(`home-node-${encodeURIComponent(node.name)}`);
+  const name = $derived(node.name);
+  const apps = $derived(node.apps);
+  const stale = $derived(view.stale);
+  const headingId = $derived(`home-node-${encodeURIComponent(name)}`);
   let headingHeight = $state(0);
-  const prefix = $derived(view.stale ? 'Last known · ' : '');
+  const prefix = $derived(stale ? 'Last known · ' : '');
   const runningNames = $derived(view.running.map((app) => app.title).join(', '));
 </script>
 
@@ -109,7 +112,7 @@
       {/if}
     </div>
     {#if readings || view.running.length}
-      <div class="home-stats" data-stale={view.stale}>
+      <div class="home-stats" data-stale={stale}>
         {#if view.running.length}
           <TooltipControl class="home-running" tooltip={`${prefix}Running · ${runningNames}`}>
             <Icon name="activity" /><span
@@ -135,8 +138,8 @@
       </div>
     {/if}
   </header>
-  {#each node.apps as app (app.name)}
-    <HomeAppCard {app} node={node.name} stale={view.stale} />
+  {#each apps as app (app.name)}
+    <HomeAppCard {app} node={name} {stale} />
   {:else}
     <p class="home-empty muted">
       {node.availability === 'online'

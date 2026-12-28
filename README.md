@@ -133,7 +133,7 @@ Home groups apps into connected node panels with sticky headings. Select the Por
 
 Portal monitors node health independently. Offline and degraded warnings replace the ping and show elapsed time when known. Hover, focus or long-press the heading for the exact time, Portal and Discord latency, and available uptimes. Touch tooltips respect the saved placement preference.
 
-CPU and RAM points show free capacity over the total. The row below shows running apps and CPU, RAM and disk usage. Usage changes stream separately from the app list. Hidden tabs stop browser probes until the dashboard reconnects.
+CPU and RAM points show free capacity over the total. The row below shows running apps and CPU, RAM and disk usage. Home compares the initial snapshot with the live stream and updates only changed headings and app cards. Changes to list membership or order trigger a fresh snapshot. Usage readings can update independently. Hidden tabs stop browser probes until the dashboard reconnects.
 
 Select anywhere in the app's main row, from its colour strip through the space beside its name, to open the app. Hover, focus or long-press the runtime icon or player count for details. Mods and Chat appear beside the app when available, or below it on narrow screens. The remaining shortcuts follow the workspace tab order in a separate row. Shift-click Map or Chat to open a popout. The `?dev_api=1` option adds developer API links independently.
 

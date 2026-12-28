@@ -4562,6 +4562,7 @@ export interface components {
         HomeConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
             snapshot: components["schemas"]["HomeSnapshot"];
+            snapshot_revision: components["schemas"]["HomeRevision"];
             /**
              * Heartbeat Seconds
              * @default 15
@@ -4627,6 +4628,7 @@ export interface components {
             /** Capacity */
             capacity: number;
         };
+        HomeRevision: string;
         /** HomeSnapshot */
         HomeSnapshot: {
             /** Nodes */

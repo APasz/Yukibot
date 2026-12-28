@@ -13,11 +13,13 @@
     profile,
     override,
     size = 'medium',
+    loading,
   }: {
     scope: string | null | undefined;
     profile?: InstallProfile;
     override?: { src: string; opacity: number };
     size?: AppIconSize;
+    loading?: 'eager' | 'lazy';
   } = $props();
   const fallback = $derived(scope ? appIconSource(scope, profile) : null);
   const source = $derived(override?.src ?? fallback);
@@ -35,6 +37,7 @@
   {#key source}
     {#if visibleSource}
       <img
+        {loading}
         src={visibleSource}
         style:opacity={visibleSource === override?.src ? override.opacity : undefined}
         alt=""

@@ -6,7 +6,7 @@ export type HomeConfiguration = components['schemas']['HomeConfiguration'];
 export type HomeUsage = components['schemas']['HomeUsage'];
 export type HomeMetrics = components['schemas']['HomeMetrics'];
 export type HomeSnapshot = components['schemas']['HomeSnapshot'];
-export type HomeNode = components['schemas']['HomeNode'];
+export type HomeNode = Readonly<components['schemas']['HomeNode']>;
 export type HomeApp = components['schemas']['HomeApp'];
 export type HomeCapability = components['schemas']['HomeCapability'];
 
@@ -19,16 +19,68 @@ function invalidTimestamp(value: string | null | undefined): boolean {
   return value != null && !Number.isFinite(Date.parse(value));
 }
 
+function hasDuplicateKey<K extends string>(items: readonly Record<K, string>[], key: K): boolean {
+  if (items.length < 2) return false;
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item[key])) return true;
+    seen.add(item[key]);
+  }
+  return false;
+}
+
+/** Reject invalid keys before they can break a keyed list during Svelte's next render. */
 export function checkedHomeSnapshot(value: unknown): HomeSnapshot {
   if (
     !validateHomeSnapshot(value) ||
+    hasDuplicateKey(value.nodes, 'name') ||
     value.nodes.some(
-      (node) => invalidTimestamp(node.updated_at) || invalidTimestamp(node.degraded_since),
+      (node) =>
+        invalidTimestamp(node.updated_at) ||
+        invalidTimestamp(node.degraded_since) ||
+        hasDuplicateKey(node.apps, 'name') ||
+        node.apps.some(
+          (app) => hasDuplicateKey(app.capabilities, 'id') || hasDuplicateKey(app.api_links, 'id'),
+        ),
     )
   ) {
     throw new Error('The dashboard received invalid node state.');
   }
   return value;
+}
+
+function replaceByName<T extends { name: string }>(
+  items: T[],
+  changes: T[],
+  replace: (item: T, change: T) => T,
+): T[] {
+  if (!changes.length) return items;
+  const pending = new Map<string, T>();
+  for (const item of changes) pending.set(item.name, item);
+  const result = items.map((item) => {
+    const change = pending.get(item.name);
+    if (!change) return item;
+    pending.delete(item.name);
+    return replace(item, change);
+  });
+  if (pending.size) throw new Error('Dashboard update does not match the current list.');
+  return result;
+}
+
+/** Patches replace headings and individual cards. Only snapshots can change membership or order. */
+export function applyHomePatch(previous: HomeSnapshot, value: unknown): HomeSnapshot {
+  const patch = checkedHomeSnapshot(value);
+  if (!patch.nodes.length) throw new Error('Empty dashboard update.');
+  const nodes = replaceByName(previous.nodes, patch.nodes, (node, change) => {
+    if (node.is_portal !== change.is_portal || 'avatar_href' in change)
+      throw new Error('Unexpected dashboard node change.');
+    return {
+      ...change,
+      avatar_href: node.avatar_href,
+      apps: replaceByName(node.apps, change.apps, (_, app) => app),
+    };
+  });
+  return { nodes, usage: patch.usage ?? previous.usage };
 }
 
 export function capabilityGroups(capabilities: readonly HomeCapability[]) {
@@ -126,7 +178,10 @@ function nodePresentation(node: HomeNode, connected: boolean, now: number) {
 
 export type HomeNodeView = ReturnType<typeof nodePresentation>;
 
-export function homeOverview(snapshot: HomeSnapshot, connected: boolean, now = Date.now()) {
+// Online headings have no clock-dependent text. Patches retain unchanged node objects.
+const onlineViews = new WeakMap<HomeNode, HomeNodeView>();
+
+export function homeOverview(source: readonly HomeNode[], connected: boolean, now = Date.now()) {
   const nodes: HomeNodeView[] = [];
   let portal: HomeNode | undefined;
   let total = 0;
@@ -134,12 +189,16 @@ export function homeOverview(snapshot: HomeSnapshot, connected: boolean, now = D
   let alerts = 0;
   let connecting = false;
   let refreshAt = Infinity;
-  for (const node of snapshot.nodes) {
+  for (const node of source) {
     if (node.is_portal) {
       portal = node;
       continue;
     }
-    const view = nodePresentation(node, connected, now);
+    let view = connected ? onlineViews.get(node) : undefined;
+    if (!view) {
+      view = nodePresentation(node, connected, now);
+      if (view.status === 'online') onlineViews.set(node, view);
+    }
     nodes.push(view);
     refreshAt = Math.min(refreshAt, view.refreshAt);
     if (view.alert) alerts++;

@@ -241,10 +241,29 @@ a.home-summary {
   padding: var(--panel-padding);
 }
 .home-app {
+  --home-shortcut-height: 36px;
   position: relative;
   min-width: 0;
   background: var(--mod-card);
   padding-inline-start: var(--strip-size);
+}
+@media screen {
+  /* Separate boxes keep remembered card heights from crossing the stacked layout breakpoint. */
+  @container home-node (width > 28rem) {
+    .home-app {
+      content-visibility: auto;
+      contain-intrinsic-block-size: calc(var(--home-tile-size) + var(--home-shortcut-height));
+    }
+    .home-app:not(:has(> .home-capabilities)) {
+      contain-intrinsic-block-size: var(--home-tile-size);
+    }
+  }
+  @container home-node (width <= 28rem) {
+    .home-capabilities {
+      content-visibility: auto;
+      contain-intrinsic-block-size: var(--home-shortcut-height);
+    }
+  }
 }
 .home-app + .home-app {
   border-top: 1px solid var(--mod-border-hot);
@@ -386,7 +405,7 @@ a.home-summary {
 .home-capabilities > a {
   flex: 1 1 0;
   min-width: max-content;
-  min-height: 36px;
+  min-height: var(--home-shortcut-height);
   gap: 6px;
   padding: 5px 4px;
   border-top: var(--home-divider);
@@ -436,6 +455,9 @@ a.home-summary {
   }
 }
 @container home-node (max-width: 28rem) {
+  .home-app {
+    --home-shortcut-height: 50px;
+  }
   .home-node-heading {
     --home-usage-width: 3.5rem;
     --home-stats-height: 40px;
@@ -488,7 +510,6 @@ a.home-summary {
   }
   .home-capabilities > a {
     flex-direction: column;
-    min-height: 50px;
     gap: 3px;
     padding: 6px 2px;
     font-size: 0.7rem;
@@ -539,7 +560,7 @@ a.home-summary {
   }
 }
 @media (pointer: coarse) {
-  .home-capabilities > a {
-    min-height: 44px;
+  .home-app {
+    --home-shortcut-height: 44px;
   }
 }

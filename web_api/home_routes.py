@@ -25,7 +25,7 @@ from .browser import (
     no_browser_cache,
     sign_in_url,
 )
-from .home_models import HomeConfiguration
+from .home_models import HomeConfiguration, HomeRevision
 
 LEGACY_UTILITIES_PATH = "/mod-web/legacy-utilities"
 type DeveloperApiQuery = Annotated[str | None, Query(max_length=16)]
@@ -35,7 +35,9 @@ class HomeBackend(Protocol):
     def signed_in(self, request: Request) -> bool: ...
     def authorize_home(self, request: Request) -> object: ...
     async def home_configuration(self, request: Request) -> HomeConfiguration: ...
-    def home_events(self, request: Request) -> AsyncGenerator[str]: ...
+    def home_events(
+        self, request: Request, *, revision: HomeRevision | None = None
+    ) -> AsyncGenerator[str]: ...
 
 
 def _utility_bookmark(request: Request) -> bool:
@@ -88,9 +90,10 @@ def create_home_router(
 
     @router.get("/api/home/events", include_in_schema=False)
     async def events(
-        request: Request, dev_api: DeveloperApiQuery = None
+        request: Request, dev_api: DeveloperApiQuery = None,
+        revision: HomeRevision | None = None,
     ) -> EventStream:
         await run_blocking(service().authorize_home, request)
-        return EventStream(request, service().home_events(request))
+        return EventStream(request, service().home_events(request, revision=revision))
 
     return router

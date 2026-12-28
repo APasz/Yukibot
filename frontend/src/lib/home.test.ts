@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyHomePatch,
   checkedHomeSnapshot,
   checkedHomeUsage,
   capabilityGroups,
@@ -40,6 +41,20 @@ describe('Home presentation contracts', () => {
     expect(() => checkedHomeSnapshot({ nodes: [{ ...node, degraded_since: 'bad' }] })).toThrow();
   });
 
+  it('rejects duplicate render keys in full snapshots and patches', () => {
+    const shortcut: HomeCapability = { id: 'mods', label: 'Mods', href: '/mods', featured: true };
+    const duplicates = [shortcut, { ...shortcut, label: 'Other' }];
+    for (const nodes of [
+      [node, { ...node, label: 'Other' }],
+      [{ ...node, apps: [app, { ...app, title: 'Other' }] }],
+      [{ ...node, apps: [{ ...app, capabilities: duplicates }] }],
+      [{ ...node, apps: [{ ...app, api_links: duplicates }] }],
+    ]) {
+      expect(() => checkedHomeSnapshot({ nodes })).toThrow();
+      expect(() => applyHomePatch({ nodes: [node] }, { nodes })).toThrow();
+    }
+  });
+
   it('validates usage samples independently and within snapshots', () => {
     const usage = { test: { cpu_percent: 0, ram_percent: 100, storage_percent: null } };
     expect(checkedHomeUsage(usage)).toBe(usage);
@@ -48,6 +63,49 @@ describe('Home presentation contracts', () => {
       expect(() => checkedHomeUsage(bad)).toThrow();
       expect(() => checkedHomeSnapshot({ nodes: [node], usage: bad })).toThrow();
     }
+  });
+
+  it('preserves untouched panels, apps and readings across live patches', () => {
+    const other = { ...node, name: 'other' };
+    const second = { ...app, name: 'second' };
+    const apps = [app, second];
+    const usage = { test: { cpu_percent: 30, ram_percent: 40, storage_percent: null } };
+    const original = { nodes: [{ ...node, avatar_href: '/avatar', apps }, other], usage };
+    const previous = homeOverview(original.nodes, true);
+    const heading = { ...node, latency_ms: 15, apps: [] };
+    const update = applyHomePatch(original, { nodes: [heading] });
+    expect(update.nodes[0]).toMatchObject({ latency_ms: 15, avatar_href: '/avatar' });
+    expect(update.nodes[0]?.apps).toBe(apps);
+    expect(update.nodes[1]).toBe(other);
+    expect(homeOverview(update.nodes, true).nodes[1]).toBe(previous.nodes[1]);
+    expect(homeOverview(update.nodes, false).nodes[1]?.status).toBe('cached');
+    expect(update.usage).toBe(usage);
+
+    const changed = { ...second, state: 'stopped' };
+    const result = applyHomePatch(update, { nodes: [{ ...node, apps: [changed] }], usage: {} });
+    expect(result.nodes[0]?.apps[0]).toBe(app);
+    expect(result.nodes[0]?.apps[1]).toBe(changed);
+    expect(result.nodes[0]?.latency_ms).toBeUndefined();
+    expect(result.usage).toEqual({});
+    expect(homeOverview(result.nodes, true).running).toBe(2);
+    expect(original.nodes[0]?.apps[1]).toBe(second);
+  });
+
+  it('rejects invalid patches without modifying the last good snapshot', () => {
+    const snapshot = { nodes: [node] };
+    for (const nodes of [
+      [],
+      [{ ...node, name: 'missing' }],
+      [{ ...node, is_portal: true }],
+      [{ ...node, avatar_href: '/unexpected' }],
+      [{ ...node, apps: [{ ...app, name: 'missing' }] }],
+      [{ ...node, apps: [{ ...app, players: null }] }],
+      [{ ...node, updated_at: 'bad' }],
+    ]) {
+      expect(() => applyHomePatch(snapshot, { nodes })).toThrow();
+    }
+    expect(snapshot.nodes[0]).toBe(node);
+    expect(node.apps).toEqual([app]);
   });
 
   it.each(['players', 'api_links'])('requires the %s array used by cards', (field) => {
@@ -78,10 +136,7 @@ describe('Home presentation contracts', () => {
       system_uptime: '1h 2m',
       bot_uptime: '37m',
     };
-    const view = homeOverview(
-      { nodes: [online, { ...node, name: 'portal', is_portal: true }] },
-      true,
-    );
+    const view = homeOverview([online, { ...node, name: 'portal', is_portal: true }], true);
     expect(view).toMatchObject({
       total: 1,
       running: 1,
@@ -109,7 +164,7 @@ describe('Home presentation contracts', () => {
       { ...node, availability: 'offline' },
       { ...node, high_latency: true, updated_at: '2026-12-19T03:04:00Z' },
     ];
-    const view = homeOverview({ nodes }, true);
+    const view = homeOverview(nodes, true);
     expect(view.nodes.map(({ caption }) => caption)).toEqual(['Offline', 'Degraded']);
     expect(view.nodes.map(({ details }) => details)).toEqual([[], []]);
     expect(view.refreshAt).toBe(Infinity);
@@ -127,7 +182,7 @@ describe('Home presentation contracts', () => {
   ] as const)('formats an outage after %i seconds', (elapsed, duration) => {
     const updated_at = '2026-12-19T03:04:00Z';
     const nodes: HomeNode[] = [{ ...node, availability: 'offline', updated_at }];
-    const view = homeOverview({ nodes }, true, Date.parse(updated_at) + elapsed * 1000);
+    const view = homeOverview(nodes, true, Date.parse(updated_at) + elapsed * 1000);
     expect(view.nodes[0]?.caption).toBe(`Offline for ${duration}`);
   });
 
@@ -138,7 +193,7 @@ describe('Home presentation contracts', () => {
       { ...node, updated_at, degraded_since, high_latency: true, latency_ms: 650 },
       { ...node, name: 'other', availability: 'offline', updated_at },
     ];
-    const view = homeOverview({ nodes }, true, Date.parse('2026-12-19T03:05:15Z'));
+    const view = homeOverview(nodes, true, Date.parse('2026-12-19T03:05:15Z'));
     expect(view).toMatchObject({
       alerts: 2,
       running: 1,
@@ -162,7 +217,7 @@ describe('Home presentation contracts', () => {
         },
       ],
     });
-    const paused = homeOverview({ nodes }, false);
+    const paused = homeOverview(nodes, false);
     expect(paused.running).toBe(0);
     expect(paused.refreshAt).toBe(Infinity);
     for (const cached of paused.nodes) {
