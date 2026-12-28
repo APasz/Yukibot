@@ -8,10 +8,11 @@ import subprocess
 import threading
 import unittest
 from datetime import datetime, timezone
+from functools import cached_property
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import psutil
@@ -19,6 +20,7 @@ from pydantic import ValidationError
 from satisfactory_api_client.data.response import Response as SatisfactoryAPIResponse
 from satisfactory_api_client.exceptions import APIError
 
+from _json_data import decode_json, is_dict
 from apps._app import App
 from apps._config import AppVersion
 from apps._console import ConsoleResponseSource, execute_console_action
@@ -31,8 +33,6 @@ from apps.satisfactory import (
     SatisfactoryAPIClient,
     Satisfactory_Config,
     SatisfactoryNetworkQuality,
-    SatisfactoryPlayers,
-    SatisfactoryPlayerSessionMatcher,
     SatisfactoryBridge,
     SatisfactoryBridgeConfig,
     SatisfactorySaveHeader,
@@ -43,7 +43,6 @@ from apps.satisfactory import (
     SatisfactorySettings,
     SatisfactorySettingsSnapshot,
     _SATISFACTORY_SERVER_SAVE_ROOT,
-    _build_satisfactory_activity_providers,
     _normalise_active_schematic_label,
     _parse_api_endpoint,
     _satisfactory_start_command,
@@ -173,25 +172,8 @@ class _FakeBridge:
         return "shutdown requested"
 
 
-class _DummyProcess:
-    def __init__(self) -> None:
-        self.terminated = False
-        self.killed = False
-        self._returncode: int | None = None
-
-    def terminate(self) -> None:
-        self.terminated = True
-        self._returncode = 0
-
-    def wait(self, timeout: float | None = None) -> int:
-        return 0
-
-    def poll(self) -> int | None:
-        return self._returncode
-
-    def kill(self) -> None:
-        self.killed = True
-        self._returncode = -9
+async def _blocked_stderr_reader() -> None:
+    await asyncio.Event().wait()
 
 
 class _DummyApp(App):
@@ -321,13 +303,17 @@ class SatisfactoryBridgeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        self._temp_dir = TemporaryDirectory()
-        self.temp_path = Path(self._temp_dir.name)
-        self.apps_path = self.temp_path / "apps"
-        self.apps_path.mkdir()
-        self.instances_path = self.apps_path / "instances.json"
-        self.instances_path.write_text(
+    _running = False
+
+    @cached_property
+    def temp_path(self) -> Path:
+        return Path(self.enterContext(TemporaryDirectory()))
+
+    @cached_property
+    def instances_path(self) -> Path:
+        path = self.temp_path / "apps" / "instances.json"
+        path.parent.mkdir()
+        path.write_text(
             json.dumps(
                 {
                     "alpha": {
@@ -339,8 +325,12 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             ),
             encoding="utf-8",
         )
-        self.cache_path = self.temp_path / "settings.json"
-        self.cache_path.write_text(
+        return path
+
+    @cached_property
+    def cache_path(self) -> Path:
+        path = self.temp_path / "settings.json"
+        path.write_text(
             """{
     "auto_load_session_name": "ALPHA",
     "auto_pause": true,
@@ -354,22 +344,29 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
 }""",
             encoding="utf-8",
         )
-        self.bridge = _FakeBridge()
-        self._running = False
-        self.cfg = Satisfactory_Config.model_validate(
-            {
-                "name": "satisfactory_alpha",
-                "instance_key": "alpha",
-                "friendly_name": "Satisfactory",
-                "directory": self.temp_path / "server",
-                "apps_dir": self.apps_path,
-                "scope": "satisfactory",
-                "api_host": "127.0.0.1",
-                "join_port": 7777,
-                "admin_password": "secret",
-            }
+        return path
+
+    @cached_property
+    def bridge(self) -> _FakeBridge:
+        return _FakeBridge()
+
+    @cached_property
+    def cfg(self) -> Satisfactory_Config:
+        return Satisfactory_Config(
+            name="satisfactory_alpha",
+            instance_key="alpha",
+            friendly_name="Satisfactory",
+            directory=self.temp_path / "server",
+            apps_dir=self.instances_path.parent,
+            scope="satisfactory",
+            api_host="127.0.0.1",
+            join_port=7777,
+            admin_password="secret",
         )
-        self.settings = SatisfactorySettings(
+
+    @cached_property
+    def settings(self) -> SatisfactorySettings:
+        return SatisfactorySettings(
             self.cache_path,
             self.bridge,
             lambda: self._running,
@@ -377,40 +374,32 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             self.instances_path,
         )
 
-    def tearDown(self) -> None:
-        self._temp_dir.cleanup()
-
     def _setting(self, key: str) -> Setting:
         setting = self.settings.get_setting(key)
         if setting is None:
             raise AssertionError(f"Missing setting: {key}")
         return setting
 
-    @staticmethod
-    def _player_session_app() -> Satisfactory:
-        app = object.__new__(Satisfactory)
-        app.name = "satisfactory_alpha"
-        app.friendly = "Satisfactory"
-        app.scope = "satisfactory"
-        app.cfg = SimpleNamespace(relay_notice_player_session=True)
-        return app
+    def _app(self) -> Satisfactory:
+        with (
+            patch("apps.satisfactory.config.DIR_LOG", self.temp_path / "logs"),
+            patch("apps.satisfactory.SatisfactoryBridge", return_value=self.bridge),
+        ):
+            return Satisfactory(Mock(), Mock(), self.cfg)
 
     def _console_app(self) -> Satisfactory:
-        app = object.__new__(Satisfactory)
-        app.name = "satisfactory_alpha"
-        app.friendly = "Satisfactory"
-        app.scope = "satisfactory"
-        app.cfg = self.cfg
-        app._bridge = self.bridge
-        app._players = SimpleNamespace(state=self.bridge.state.model_copy(deep=True))
-        app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
+        app = self._app()
+        app._players._state = self.bridge.state.model_copy(deep=True)
+        self.enterContext(patch.object(app, "check_running", return_value=True))
         return app
 
-    def _activity_app(self) -> Satisfactory:
-        app = self._console_app()
-        app.activity_manager = Mock()
-        app.set_activity_providers(_build_satisfactory_activity_providers(app))
-        return app
+    def test_settings_group_order_and_advanced_options(self) -> None:
+        self.assertEqual(
+            [group for group, _ in groupby(item.group for item in self.settings.settings_page_options)],
+            ["Server", "Session & Saves", "Game Rules", "Progression"],
+        )
+        self.assertEqual(self._setting("FG.NoUnlockCost").group, "Game Rules")
+        self.assertEqual(self._setting("FG.GiveAllTiers").group, "Progression")
 
     def test_live_settings_preserve_restart_exceptions(self) -> None:
         interval = self.settings.hints_for(self._setting("FG.AutosaveInterval").spec)
@@ -532,7 +521,9 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         await self.settings.apply_current_values()
         self.assertEqual(self.bridge.applied[0].advanced_game_settings.rules(), {"no_power": True, "give_items": "Cable 10"})
         self.assertEqual(self._setting("FG.SetGamePhase").value, 5)
-        self.assertNotIn("pending_rules", json.loads(self.cache_path.read_text()))
+        cache = decode_json(self.cache_path.read_bytes())
+        assert is_dict(cache)
+        self.assertNotIn("pending_rules", cache)
         self.settings.load()
         self.bridge.snapshot.advanced_game_settings.no_power = False
         self._setting("FG.AutosaveInterval").update("423")
@@ -732,8 +723,9 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         listed = app.list_blueprint_files()
         self.assertEqual(len(listed), 1)
         self.assertEqual(listed[0].uploaded_by_user_id, 101)
-        self.assertIsNotNone(listed[0].config_file)
-        self.assertEqual(listed[0].config_file.uploaded_by_user_id, 101)
+        config_file = listed[0].config_file
+        assert config_file is not None
+        self.assertEqual(config_file.uploaded_by_user_id, 101)
         self.assertTrue((self.temp_path / "blueprints" / "Session Alpha").is_symlink())
         self.assertTrue((self.temp_path / "blueprints-shared" / "Shared" / "Awesome.sbp").exists())
         self.assertTrue((self.temp_path / "blueprints-shared" / "Shared" / "Awesome.sbpcfg").exists())
@@ -791,14 +783,12 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.blueprints._load().owners, {})
 
     def test_default_blueprint_session_name_is_shared(self) -> None:
-        app = blueprint_game(self.temp_path)
-        app._players = SimpleNamespace(  # type: ignore[attr-defined]
-            state=SatisfactoryServerState(
-                active_session_name="Active Session",
-                auto_load_session_name="Configured Session",
-            )
+        app = self._app()
+        app._players._state = SatisfactoryServerState(
+            active_session_name="Active Session",
+            auto_load_session_name="Configured Session",
         )
-        app._settings = self.settings  # type: ignore[attr-defined]
+        app._settings._apply_snapshot(self.bridge.snapshot)
 
         self.assertEqual(app.default_blueprint_session_name, "Shared")
 
@@ -889,7 +879,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((original.label, original.uploaded_by_user_id), ("Original.sbp", 101))
 
     async def test_player_session_matcher_emits_join_and_leave_notices(self) -> None:
-        matcher = SatisfactoryPlayerSessionMatcher(self._player_session_app())
+        matcher = self._app()._player_session_matcher
         login_line = (
             "[2026.06.18-07.58.00:510][638]LogNet: Login request: "
             "?Name=asdblackmea userId: Steam:2 "
@@ -926,7 +916,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(leave_message.notice.action, PlayerSessionAction.LEFT)
 
     async def test_player_session_matcher_deduplicates_connection_close_lines(self) -> None:
-        matcher = SatisfactoryPlayerSessionMatcher(self._player_session_app())
+        matcher = self._app()._player_session_matcher
         login_line = (
             "[2026.06.18-07.58.00:510][638]LogNet: Login request: "
             "?Name=asdblackmea userId: Steam:2 "
@@ -962,7 +952,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(leave_message.notice.action, PlayerSessionAction.LEFT)
 
     async def test_player_session_matcher_ignores_close_without_join(self) -> None:
-        matcher = SatisfactoryPlayerSessionMatcher(self._player_session_app())
+        matcher = self._app()._player_session_matcher
         login_line = (
             "[2026.06.18-07.58.00:510][638]LogNet: Login request: "
             "?Name=asdblackmea userId: Steam:2 "
@@ -993,16 +983,23 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
 
         payload = self.settings.save()
 
-        self.assertEqual(payload["server_options"]["autosave_interval_seconds"], 900)
-        self.assertIs(payload["advanced_game_settings"]["no_power"], True)
         self.assertNotIn("admin_password", payload)
         self.assertEqual(self.bridge.applied, [])
         self.assertEqual(self.cfg.admin_password, "new-secret")
-        instances_payload = json.loads(self.instances_path.read_text(encoding="utf-8"))
-        self.assertEqual(instances_payload["alpha"]["admin_password"], "new-secret")
-        cache_payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        self.assertEqual(cache_payload["server_options"]["autosave_interval_seconds"], 900)
-        self.assertIs(cache_payload["advanced_game_settings"]["no_power"], True)
+        instances = decode_json(self.instances_path.read_bytes())
+        assert is_dict(instances)
+        instance = instances[self.cfg.instance_key]
+        assert is_dict(instance)
+        self.assertEqual(instance["admin_password"], "new-secret")
+        cache_payload = decode_json(self.cache_path.read_bytes())
+        assert is_dict(cache_payload)
+        self.assertEqual(payload, cache_payload)
+        for data in (payload, cache_payload):
+            options = data["server_options"]
+            rules = data["advanced_game_settings"]
+            assert is_dict(options) and is_dict(rules)
+            self.assertEqual(options["autosave_interval_seconds"], 900)
+            self.assertIs(rules["no_power"], True)
 
     def test_required_admin_password_cannot_be_cleared(self) -> None:
         password = self._setting("admin_password")
@@ -1052,7 +1049,9 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
     def test_password_save_preserves_concurrent_instance_edits(self) -> None:
         self._setting("admin_password").update("new-secret")
         original_cache = self.cache_path.read_bytes()
-        changed = self.instances_path.read_bytes().replace(b"ALPHA", b"RENAMED")
+        original = self.instances_path.read_bytes()
+        changed = original.replace(b"Satisfactory", b"Renamed")
+        self.assertNotEqual(changed, original)
         with concurrent_edit(self.instances_path, changed), self.assertRaises(SettingsConflictError):
             self.settings.save()
         self.assertEqual(self.cfg.admin_password, "secret")
@@ -1184,9 +1183,10 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_console_actions_raise_runtime_error_when_api_is_unavailable(self) -> None:
         app = self._console_app()
         actions = {action.key: action for action in app.console_actions}
-        app._bridge.run_command = AsyncMock(side_effect=OSError("offline"))  # type: ignore[method-assign]
-
-        with self.assertRaisesRegex(RuntimeError, "Satisfactory API is unavailable."):
+        with (
+            patch.object(self.bridge, "run_command", side_effect=OSError("offline")),
+            self.assertRaisesRegex(RuntimeError, "Satisfactory API is unavailable."),
+        ):
             await execute_console_action(
                 app=app,
                 is_running=app.check_running,
@@ -1196,91 +1196,72 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refresh_from_server_raises_runtime_error_when_api_is_unavailable(self) -> None:
         self._running = True
-        self.bridge.read_settings = AsyncMock(side_effect=OSError("offline"))  # type: ignore[method-assign]
-
-        with self.assertRaisesRegex(RuntimeError, "Satisfactory API is unavailable."):
+        with (
+            patch.object(self.bridge, "read_settings", side_effect=OSError("offline")),
+            self.assertRaisesRegex(RuntimeError, "Satisfactory API is unavailable."),
+        ):
             await self.settings.refresh_from_server()
 
     async def test_warm_bridge_raises_when_api_never_becomes_ready(self) -> None:
-        class _FailingBridge:
-            async def query_server_state(self) -> SatisfactoryServerState:
-                raise RuntimeError("offline")
-
-        app = object.__new__(Satisfactory)
-        app.friendly = "Satisfactory"
-        app._bridge = _FailingBridge()
-        app._players = Mock()
-
+        app = self._app()
         with (
+            patch.object(self.bridge, "query_server_state", side_effect=RuntimeError("offline")) as query,
+            patch.object(app._players, "set_state") as set_state,
             patch("apps.satisfactory._API_READY_RETRIES", 2),
             patch("apps.satisfactory._API_READY_SLEEP_SECONDS", 0.0),
             self.assertRaisesRegex(TimeoutError, "Satisfactory API did not become ready after startup."),
         ):
             await app._warm_bridge()
 
-        app._players.set_state.assert_not_called()
+        self.assertEqual(query.await_count, 2)
+        set_state.assert_not_called()
 
     async def test_runtime_api_waits_for_in_game_claim_then_activates_management(self) -> None:
-        app = cast(Any, object.__new__(Satisfactory))
-        app.friendly = "Satisfactory"
+        app = self._console_app()
         app._running = True
-        app._api_claim_pending = False
-        app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
-        app._warm_bridge = AsyncMock(side_effect=(TimeoutError("unclaimed"), None))  # type: ignore[method-assign]
-        app._settings = SimpleNamespace(
-            apply_current_values=AsyncMock(),
-            refresh_from_server=AsyncMock(),
-        )
-        app._players = SimpleNamespace(start=AsyncMock())
-        app.register_enabled_activity_providers = Mock()  # type: ignore[method-assign]
-
-        with patch("apps.satisfactory._API_RETRY_AFTER_UNAVAILABLE_SECONDS", 0.0):
+        with (
+            patch.object(app, "_warm_bridge", side_effect=(TimeoutError("unclaimed"), None)) as warm,
+            patch.object(app._settings, "apply_current_values") as apply,
+            patch.object(app._settings, "refresh_from_server") as refresh,
+            patch.object(app._players, "start") as start,
+            patch.object(app, "register_enabled_activity_providers") as register,
+            patch("apps.satisfactory._API_RETRY_AFTER_UNAVAILABLE_SECONDS", 0.0),
+        ):
             await app._wait_for_runtime_api()
 
-        self.assertEqual(app._warm_bridge.await_count, 2)
-        app._settings.apply_current_values.assert_awaited_once_with()
-        app._settings.refresh_from_server.assert_not_awaited()
-        app._players.start.assert_awaited_once_with()
-        app.register_enabled_activity_providers.assert_called_once_with()
+        self.assertEqual(warm.await_count, 2)
+        apply.assert_awaited_once_with()
+        refresh.assert_not_awaited()
+        start.assert_awaited_once_with()
+        register.assert_called_once_with()
         self.assertFalse(app._api_claim_pending)
 
     async def test_start_returns_while_the_runtime_api_waits_for_a_claim(self) -> None:
-        app = cast(Any, object.__new__(Satisfactory))
-        app.name = "satisfactory_alpha"
-        app.friendly = "Satisfactory"
-        app._runtime_api_task = None
-        app._process_lock = asyncio.Lock()
-        app._player_session_matcher = SimpleNamespace(reset=Mock())
-        app._std_launch = AsyncMock()
-        app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
-        app.server_log = None
-        app.process = SimpleNamespace(stdout=object())
-        app.file_stdout = self.temp_path / "stdout.log"
-        app._tail_matchers = set()
-        app._running = False
-        app._api_claim_pending = False
+        app = self._shutdown_app()
+        self.addAsyncCleanup(app._cancel_runtime_api_task)
         api_wait_started = asyncio.Event()
 
         async def wait_for_runtime_api() -> None:
             api_wait_started.set()
             await asyncio.Event().wait()
 
-        app._wait_for_runtime_api = wait_for_runtime_api  # type: ignore[method-assign]
-        tailer = SimpleNamespace(start=AsyncMock())
-        with patch("apps.satisfactory.Tailer", return_value=tailer):
-            result = await Satisfactory.start(app)
-            await api_wait_started.wait()
+        tailer = Mock(spec=Tailer)
+        with (
+            patch.object(app, "_std_launch") as launch,
+            patch.object(app, "_wait_for_runtime_api", side_effect=wait_for_runtime_api),
+            patch("apps.satisfactory.Tailer", return_value=tailer),
+        ):
+            async with asyncio.timeout(2):
+                result = await app.start()
+                await api_wait_started.wait()
 
         self.assertTrue(result)
         self.assertTrue(app._running)
-        app._std_launch.assert_awaited_once_with()
+        launch.assert_awaited_once_with()
         tailer.start.assert_awaited_once_with(app._tail_matchers, wait_for_app=False)
-        await app._cancel_runtime_api_task()
 
     def _shutdown_app(self) -> Satisfactory:
-        with patch("apps.satisfactory.config.DIR_LOG", self.temp_path / "logs"):
-            app = Satisfactory(Mock(), Mock(), self.cfg)
-        self.enterContext(patch.object(app, "_bridge", self.bridge))
+        app = self._app()
         app.process = Mock(spec=subprocess.Popen, pid=123, poll=Mock(return_value=None), stdout=Mock())
         app._tail = Mock(spec=Tailer)
         self.enterContext(patch("apps._process.os.killpg", create=True))
@@ -1459,13 +1440,9 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
                 ), matches)
 
     async def test_players_stop_cancels_cross_loop_poll_task(self) -> None:
-        app = object.__new__(Satisfactory)
-        app.name = "satisfactory_alpha"
-        app.friendly = "Satisfactory"
-        app._bridge = cast(SatisfactoryBridge, self.bridge)
-        app._prepare_blueprints = AsyncMock()
-        app._sync_provider_text = Mock()  # type: ignore[method-assign]
-        players = SatisfactoryPlayers(app)
+        app = self._app()
+        self.enterContext(patch.object(app, "_prepare_blueprints"))
+        players = app._players
         task_ready = threading.Event()
         loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
 
@@ -1574,23 +1551,19 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.save_file_roots[0].path, _SATISFACTORY_SERVER_SAVE_ROOT)
 
     async def test_save_files_are_empty_when_server_is_not_running(self) -> None:
-        app = self._console_app()
-        app.check_running = Mock(return_value=False)  # type: ignore[method-assign]
-        app._bridge.enumerate_sessions = AsyncMock(side_effect=AssertionError("bridge should not be used"))  # type: ignore[method-assign]
-
-        saves = await app.list_save_files_async()
+        app = self._app()
+        with patch.object(self.bridge, "enumerate_sessions") as enumerate_sessions:
+            saves = await app.list_save_files_async()
 
         self.assertEqual(saves, ())
-        app._bridge.enumerate_sessions.assert_not_awaited()
+        enumerate_sessions.assert_not_awaited()
 
     async def test_save_download_upload_and_delete_use_https_api(self) -> None:
         app = self._console_app()
         listed = await app.list_save_files_async()
 
-        filename, content = await app.download_save_content(listed[0].id)
-
-        self.assertEqual(filename, "SERVER-SESSION_autosave_0.sav")
-        self.assertEqual(content, b"save:SERVER-SESSION_autosave_0.sav")
+        download = await app.download_save_content(listed[0].id)
+        self.assertEqual(download, ("SERVER-SESSION_autosave_0.sav", b"save:SERVER-SESSION_autosave_0.sav"))
 
         upload_source = self.temp_path / "NewUpload.sav"
         upload_source.write_bytes(b"satisfactory-save")
@@ -1603,7 +1576,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.deleted_save_names, ["NewUpload.sav"])
 
     async def test_activity_providers_report_day_counter_and_stage(self) -> None:
-        app = self._activity_app()
+        app = self._console_app()
         entries = app.activity_provider_entries
 
         self.assertEqual(
@@ -1636,40 +1609,37 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             "Modded Schematic",
         )
 
+    def _terminating_app(self) -> _DummyApp:
+        with patch("apps._app.config.DIR_LOG", self.temp_path / "logs"):
+            app = _DummyApp(Mock(), Mock(), self.cfg)
+        process = Mock(spec=subprocess.Popen)
+        process.poll.side_effect = lambda: 0 if process.terminate.called else None
+        process.wait.return_value = 0
+        app.process = process
+        return app
+
     async def test_shared_terminate_cancels_stuck_stderr_task(self) -> None:
-        app = object.__new__(_DummyApp)
-        app.name = "dummy"
-        app.proc_name = ""
-        app.proc_cmd = []
-        app.process = cast(subprocess.Popen[str], _DummyProcess())
-        app._stderr_task = cast(asyncio.Task[None], asyncio.create_task(asyncio.Event().wait()))
+        app = self._terminating_app()
+        stderr_task = asyncio.create_task(_blocked_stderr_reader())
+        app._stderr_task = stderr_task
 
         await app._terminate()
 
         self.assertIsNone(app.process)
-        stderr_task = app._stderr_task
-        self.assertIsNotNone(stderr_task)
         self.assertTrue(stderr_task.cancelled())
 
     async def test_shared_terminate_handles_process_cleared_during_wait(self) -> None:
-        class _ClearingProcess(_DummyProcess):
-            def __init__(self, app: _DummyApp) -> None:
-                super().__init__()
-                self._app = app
+        app = self._terminating_app()
+        assert app.process is not None
 
-            def wait(self, timeout: float | None = None) -> int:
-                self._app.process = None
-                return super().wait(timeout)
+        def clear_process(timeout: float | None = None) -> int:
+            app.process = None
+            return 0
 
-        app = object.__new__(_DummyApp)
-        app.name = "dummy"
-        app.proc_name = ""
-        app.proc_cmd = []
-        app.process = cast(subprocess.Popen[str], _ClearingProcess(app))
-        app._stderr_task = None
+        with patch.object(app.process, "wait", side_effect=clear_process) as wait:
+            await app._terminate()
 
-        await app._terminate()
-
+        wait.assert_called_once()
         self.assertIsNone(app.process)
 
     def test_leftover_process_cleanup_matches_case_insensitively_and_requires_all_command_parts(self) -> None:
@@ -1752,6 +1722,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(process.kill_calls, 1)
 
     async def test_shared_terminate_cancels_cross_loop_stderr_task(self) -> None:
+        app = self._terminating_app()
         task_ready = threading.Event()
         foreign_task_holder: dict[str, asyncio.Task[None]] = {}
 
@@ -1759,7 +1730,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             try:
-                foreign_task_holder["task"] = loop.create_task(asyncio.Event().wait())
+                foreign_task_holder["task"] = loop.create_task(_blocked_stderr_reader())
                 task_ready.set()
                 loop.run_forever()
             finally:
@@ -1775,11 +1746,6 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(task_ready.wait(timeout=1.0))
         foreign_task = foreign_task_holder["task"]
 
-        app = object.__new__(_DummyApp)
-        app.name = "dummy"
-        app.proc_name = ""
-        app.proc_cmd = []
-        app.process = cast(subprocess.Popen[str], _DummyProcess())
         app._stderr_task = foreign_task
 
         try:

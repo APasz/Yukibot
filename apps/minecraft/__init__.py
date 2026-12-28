@@ -77,6 +77,7 @@ from apps._save_storage import (
 from apps._setting_metadata import NEW_WORLD_HINTS, ZERO_DISABLED, SettingHints
 from apps._setting_models import SettingCondition
 from apps._settings import (
+    SERVER_ACCESS_GROUP_LABEL,
     App_Settings,
     BoolSettingSpec,
     ChoiceOption,
@@ -484,7 +485,11 @@ class MinecraftLoader(enum.StrEnum):
 
 
 class Minecraft_Setting_Group(Setting_Group):
-    computercraft = computercraft.SOURCE_LABEL
+    SERVER_ACCESS = SERVER_ACCESS_GROUP_LABEL
+    WORLD = "World"
+    GAMEPLAY = "Gameplay"
+    HTTP_PROXY = "HTTP & Proxy"
+    PERIPHERALS = "Peripherals"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1956,6 +1961,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.http.enabled",
             [],
             default=True,
+            group=Minecraft_Setting_Group.HTTP_PROXY,
             desc="Enables ComputerCraft's HTTP API, including wget and pastebin.",
             power_level=computercraft.ACCESS,
         ),
@@ -1965,6 +1971,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.http.websocket_enabled",
             [],
             default=True,
+            group=Minecraft_Setting_Group.HTTP_PROXY,
             power_level=computercraft.ACCESS,
         ),
         Setting[str](
@@ -1973,6 +1980,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.http.proxy.type",
             [],
             default="HTTP",
+            group=Minecraft_Setting_Group.HTTP_PROXY,
             power_level=computercraft.ACCESS,
         ),
         Setting[str](
@@ -1981,6 +1989,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.http.proxy.host",
             [],
             default="",
+            group=Minecraft_Setting_Group.HTTP_PROXY,
             power_level=computercraft.ACCESS,
         ),
         Setting[int](
@@ -1989,6 +1998,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.http.proxy.port",
             [],
             default=8080,
+            group=Minecraft_Setting_Group.HTTP_PROXY,
             power_level=computercraft.ACCESS,
         ),
         Setting[bool](
@@ -1997,6 +2007,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.peripheral.command_block_enabled",
             [],
             default=False,
+            group=Minecraft_Setting_Group.PERIPHERALS,
             power_level=computercraft.ACCESS,
         ),
         Setting[int](
@@ -2005,6 +2016,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.peripheral.modem_range",
             [],
             default=64,
+            group=Minecraft_Setting_Group.PERIPHERALS,
             desc="Wireless modem range at low altitude in clear weather, in metres.",
             power_level=computercraft.ACCESS,
         ),
@@ -2014,6 +2026,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.peripheral.modem_high_altitude_range",
             [],
             default=384,
+            group=Minecraft_Setting_Group.PERIPHERALS,
             desc="Wireless modem range at maximum altitude in clear weather, in metres.",
             power_level=computercraft.ACCESS,
         ),
@@ -2023,6 +2036,7 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.peripheral.modem_range_during_storm",
             [],
             default=64,
+            group=Minecraft_Setting_Group.PERIPHERALS,
             desc="Wireless modem range at low altitude in stormy weather, in metres.",
             power_level=computercraft.ACCESS,
         ),
@@ -2032,12 +2046,12 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             "computercraft.peripheral.modem_high_altitude_range_during_storm",
             [],
             default=384,
+            group=Minecraft_Setting_Group.PERIPHERALS,
             desc="Wireless modem range at maximum altitude in stormy weather, in metres.",
             power_level=computercraft.ACCESS,
         ),
     )
     for setting in settings:
-        setting.group = Minecraft_Setting_Group.computercraft
         setting.source_label = computercraft.SOURCE_LABEL
     return settings
 
@@ -2053,6 +2067,7 @@ class Minecraft_Settings(App_Settings):
             "level-name",
             [],
             default=_DEFAULT_WORLD,
+            group=Minecraft_Setting_Group.WORLD,
             desc="World folder relative to the instance directory. Nested folders are allowed.",
             power_level=Power_Level.sudo,
         )
@@ -2067,6 +2082,7 @@ class Minecraft_Settings(App_Settings):
                 "max-players",
                 [],
                 default=20,
+                group=Minecraft_Setting_Group.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
             ),
             Setting[bool](
@@ -2075,6 +2091,7 @@ class Minecraft_Settings(App_Settings):
                 "allow-flight",
                 [],
                 default=False,
+                group=Minecraft_Setting_Group.GAMEPLAY,
                 power_level=Power_Level.sudo,
             ),
             Setting[bool](
@@ -2083,6 +2100,7 @@ class Minecraft_Settings(App_Settings):
                 "enable-command-block",
                 [],
                 default=False,
+                group=Minecraft_Setting_Group.GAMEPLAY,
                 power_level=Power_Level.sudo,
             ),
             Setting[bool](
@@ -2091,6 +2109,7 @@ class Minecraft_Settings(App_Settings):
                 "force-gamemode",
                 [],
                 default=False,
+                group=Minecraft_Setting_Group.GAMEPLAY,
                 power_level=Power_Level.sudo,
             ),
             Setting[str](
@@ -2099,6 +2118,7 @@ class Minecraft_Settings(App_Settings):
                 "gamemode",
                 [],
                 default="survival",
+                group=Minecraft_Setting_Group.GAMEPLAY,
                 power_level=Power_Level.sudo,
             ),
             self._level_name,
@@ -2108,6 +2128,7 @@ class Minecraft_Settings(App_Settings):
                 "level-seed",
                 [],
                 default="",
+                group=Minecraft_Setting_Group.WORLD,
                 desc="Only used when generating a new world.",
                 power_level=Power_Level.sudo,
             ),
@@ -2117,6 +2138,7 @@ class Minecraft_Settings(App_Settings):
                 "motd",
                 [],
                 default="A Minecraft Server",
+                group=Minecraft_Setting_Group.SERVER_ACCESS,
                 paragraph=True,
             ),
             Setting[bool](
@@ -2125,6 +2147,7 @@ class Minecraft_Settings(App_Settings):
                 "white-list",
                 [],
                 default=False,
+                group=Minecraft_Setting_Group.SERVER_ACCESS,
             ),
             Setting[bool](
                 BoolSettingSpec(),
@@ -2132,6 +2155,7 @@ class Minecraft_Settings(App_Settings):
                 "enforce-whitelist",
                 [],
                 default=False,
+                group=Minecraft_Setting_Group.SERVER_ACCESS,
             ),
             Setting[bool](
                 BoolSettingSpec(),
@@ -2139,6 +2163,7 @@ class Minecraft_Settings(App_Settings):
                 "pvp",
                 [],
                 default=True,
+                group=Minecraft_Setting_Group.GAMEPLAY,
                 power_level=Power_Level.sudo,
             ),
             Setting[int](
@@ -2147,6 +2172,7 @@ class Minecraft_Settings(App_Settings):
                 "spawn-protection",
                 [],
                 default=16,
+                group=Minecraft_Setting_Group.WORLD,
                 power_level=Power_Level.sudo,
             ),
             Setting[int](
@@ -2155,6 +2181,7 @@ class Minecraft_Settings(App_Settings):
                 "view-distance",
                 [],
                 default=10,
+                group=Minecraft_Setting_Group.WORLD,
                 power_level=Power_Level.sudo,
             ),
             Setting[str](
@@ -2163,6 +2190,7 @@ class Minecraft_Settings(App_Settings):
                 "difficulty",
                 [],
                 default="easy",
+                group=Minecraft_Setting_Group.GAMEPLAY,
             ),
         ]
         self._server_setting_keys = frozenset(setting.key for setting in options)
@@ -2228,7 +2256,7 @@ class Minecraft_Settings(App_Settings):
         document = computercraft.ComputerCraftConfig(computer_craft_pointer)
         for key, setting in self._computer_craft.items():
             setting.load_value(document.scalar_input(key))
-        self._computer_craft_rules = document.rules_field(Minecraft_Setting_Group.computercraft.value)
+        self._computer_craft_rules = document.rules_field(Minecraft_Setting_Group.HTTP_PROXY.value)
         self._computer_craft_source = level_name, computer_craft_pointer
         self._loaded_computer_craft_values = self._computer_craft_values()
         self.conditions = (
@@ -2266,7 +2294,7 @@ class Minecraft_Settings(App_Settings):
                 "value": [], "source_revision": "",
             }),)
         self._computer_craft_rules = document.rules_field(
-            Minecraft_Setting_Group.computercraft.value, self._computer_craft_rules,
+            Minecraft_Setting_Group.HTTP_PROXY.value, self._computer_craft_rules,
         )
         return (self._computer_craft_rules,)
 

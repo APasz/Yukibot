@@ -373,13 +373,15 @@ Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) togeth
 
 ## Game settings
 
-[Settings](src/lib/workspace/AppSettings.svelte) shows saved values alongside editable drafts. Search by label, key, group, source or description. The default order keeps groups together and ranks exact key matches first when searching. Select a group and a source independently, or sort by name or source.
+[Settings](src/lib/workspace/AppSettings.svelte) shows saved values alongside editable drafts. Search by label, key, group, source or description. **By group** shows a heading for each topic when results span multiple groups, repeating the heading at the top of a new page. Searching ranks exact key matches first and hides headings. You can also sort by name or source.
+
+**Source** selects the base game or a mod. **Settings group** filters by topic across the selected sources. Changing source keeps the chosen group if it still applies and otherwise clears it. Each dropdown appears only when there are multiple choices.
 
 The table starts with 32 rows per page. Set the account default in Settings → Appearance or change the row count for the current workspace in the table footer. Changing the row count keeps the first setting from the previous page in view. Switching pages and tabs preserves edits in memory.
 
 Click the setting name, saved value or space around the controls to open details. **Reset to** stages the adapter default as a draft. The row’s Undo restores the value from before local edits. The connected cells along the bottom show the key, group, source, edit permission and when the change applies. Hover, focus or tap a cell for its label. A separate request checks permission before revealing a hidden value. Switching tabs hides revealed values.
 
-Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, Spawn Abundance supplies the **Outdoor Enemy Abundance** group. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.
+Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, **Spawning** brings together the base game’s population limits, Undead Legacy’s Heat Map Screamers and the Spawn Abundance sliders and outdoor pools. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.
 
 **Changed** shows local edits and your pending node settings. **Discard** only removes browser edits. **Save all** also writes your existing pending changes on the node. **Reload** reads from disk and clears both sets of changes after confirmation. A stale revision blocks writes. **Discard & load latest** fetches current values without reloading the node from disk.
 

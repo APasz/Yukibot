@@ -2,6 +2,8 @@
 
 from apps._setting_metadata import ZERO_DISABLED, SettingHints
 from apps._settings import (
+    PROGRESSION_GROUP_LABEL,
+    SERVER_ACCESS_GROUP_LABEL,
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
@@ -10,6 +12,7 @@ from apps._settings import (
     Setting_Group,
 )
 
+UNDEAD_LEGACY_SOURCE = "Undead Legacy"
 MIN_WANDERING_HORDE_ENEMIES = 2
 MAX_WANDERING_HORDE_ENEMIES = 64
 HORDE_TIME_EXTRA = "WanderingHordeRange"
@@ -18,9 +21,17 @@ NEGATIVE_ONE_DISABLED = SettingHints(special_values={"-1": "Disabled"})
 
 
 class SevenDaysSettingGroup(Setting_Group):
-    UNDEAD_LEGACY = "Undead Legacy"
-    BAG_TIMERS = "Bag Timers"
-    SPAWN_ABUNDANCE = "Outdoor Enemy Abundance"
+    SERVER_ACCESS = SERVER_ACCESS_GROUP_LABEL
+    WORLD_SAVES = "World & Saves"
+    TIME_WEATHER = "Time & Weather"
+    PLAYERS_PVP = "Players & PvP"
+    CLAIMS_BEDROLLS = "Claims & Bedrolls"
+    PROGRESSION = PROGRESSION_GROUP_LABEL
+    LOOT_DROPS = "Loot & Drops"
+    DIFFICULTY_DAMAGE = "Difficulty & Damage"
+    SPAWNING = "Spawning"
+    ZOMBIE_AI = "Zombie AI"
+    HORDES = "Hordes"
 
 
 def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
@@ -42,6 +53,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "RecipeFilter",
             [],
             default=0,
+            group=SevenDaysSettingGroup.PROGRESSION,
             desc="Which recipes players can see.",
         ),
         Setting[int](
@@ -53,6 +65,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "WanderingHordeFrequency",
             [],
             default=16,
+            group=SevenDaysSettingGroup.HORDES,
             desc="In-game hours between wandering hordes, before random delay and spawn conditions.",
         ),
         Setting[int](
@@ -61,6 +74,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             HORDE_TIME_EXTRA,
             [],
             default=8,
+            group=SevenDaysSettingGroup.HORDES,
             desc="Additional random in-game hours added to the wandering horde interval.",
         ),
         Setting[int](
@@ -74,6 +88,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "WanderingHordeEnemyCount",
             [],
             default=5,
+            group=SevenDaysSettingGroup.HORDES,
             desc="Base wandering horde size. Base plus random range must not exceed 64 zombies.",
         ),
         Setting[int](
@@ -86,6 +101,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             HORDE_ENEMY_EXTRA,
             [],
             default=10,
+            group=SevenDaysSettingGroup.HORDES,
             desc="Additional random zombies. Base plus random range must not exceed 64 zombies.",
         ),
         Setting[int](
@@ -101,6 +117,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "DeathPenalty2",
             [],
             default=3,
+            group=SevenDaysSettingGroup.PLAYERS_PVP,
             desc="Undead Legacy's additional death consequences, separate from the base game's Death Penalty.",
         ),
         Setting[int](
@@ -109,6 +126,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "POITierLootScale",
             [],
             default=0,
+            group=SevenDaysSettingGroup.LOOT_DROPS,
             desc="POI tier influence on loot stage: 0 disables it; 100 uses vanilla scaling.",
         ),
         Setting[bool](
@@ -117,6 +135,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "BasicSurvivalChallenges",
             [],
             default=True,
+            group=SevenDaysSettingGroup.PROGRESSION,
             desc="Give new players the tutorial challenges on their first spawn.",
         ),
         Setting[int](
@@ -125,6 +144,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "DawnTime",
             [],
             default=7,
+            group=SevenDaysSettingGroup.TIME_WEATHER,
             desc="In-game hour when daylight begins (0–23).",
         ),
         Setting[int](
@@ -133,6 +153,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "DuskTime",
             [],
             default=20,
+            group=SevenDaysSettingGroup.TIME_WEATHER,
             desc="In-game hour when night begins (0–24); 24 is midnight.",
         ),
         Setting[int](
@@ -141,6 +162,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "AmbientLightLevel",
             [],
             default=40,
+            group=SevenDaysSettingGroup.TIME_WEATHER,
             desc="Undead Legacy ambient light level, as a percentage.",
         ),
         Setting[int](
@@ -152,6 +174,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "OverrideBrightness",
             [],
             default=-1,
+            group=SevenDaysSettingGroup.TIME_WEATHER,
             desc="Server brightness override. -1 leaves the client brightness setting in control.",
         ),
         Setting[int](
@@ -160,6 +183,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "ActionSkillXPMultiplier",
             [],
             default=100,
+            group=SevenDaysSettingGroup.PROGRESSION,
             desc="Action-skill experience percentage. Independent of the base game's XP Multiplier.",
         ),
         Setting[int](
@@ -171,6 +195,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "TraderMissionCooldown",
             [],
             default=30,
+            group=SevenDaysSettingGroup.PROGRESSION,
             desc="In-game days before a completed mission's POI can be offered again by traders.",
         ),
         Setting[int](
@@ -179,6 +204,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "AIZombieRageChance",
             [],
             default=25,
+            group=SevenDaysSettingGroup.ZOMBIE_AI,
             desc="Chance for zombie rage, as a percentage.",
         ),
         Setting[bool](
@@ -187,6 +213,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "AIHeatMapScoutsEnabled",
             [],
             default=True,
+            group=SevenDaysSettingGroup.SPAWNING,
             desc="Allow heat map buildup to spawn screamer scouts.",
         ),
         Setting[int](
@@ -201,6 +228,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "AIZombieDiggingEnabled",
             [],
             default=2,
+            group=SevenDaysSettingGroup.ZOMBIE_AI,
             desc="When zombies can dig through terrain.",
         ),
         Setting[int](
@@ -209,10 +237,10 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "AIGroupDamageBoost",
             [],
             default=20,
+            group=SevenDaysSettingGroup.DIFFICULTY_DAMAGE,
             desc="Additional group damage boost, as a percentage.",
         ),
     )
     for setting in settings:
-        setting.group = SevenDaysSettingGroup.UNDEAD_LEGACY
-        setting.source_label = SevenDaysSettingGroup.UNDEAD_LEGACY.value
+        setting.source_label = UNDEAD_LEGACY_SOURCE
     return settings

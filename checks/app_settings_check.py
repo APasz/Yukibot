@@ -505,7 +505,7 @@ def settings_fixture() -> tuple[NodeApiService, _DummyApp]:
                                   ChoiceOption("200", "Double"), strict=False), min_value=0, slider=True, input_unit="%"),
         "XP multiplier", "xp", [], default=100, desc="Experience gained from kills.",
         power_level=Power_Level.user,
-        group=Minecraft_Setting_Group.computercraft,
+        group=Minecraft_Setting_Group.GAMEPLAY,
     )
     speed.update("100")
     render = Setting(

@@ -84,6 +84,7 @@ from apps._save_transactions import require_save_path
 from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
 from apps._setting_models import SettingCondition
 from apps._settings import (
+    SERVER_ACCESS_GROUP_LABEL,
     App_Settings,
     BoolSettingSpec,
     ChoiceOption,
@@ -91,6 +92,7 @@ from apps._settings import (
     ForcedSettingState,
     IntSettingSpec,
     Setting,
+    Setting_Group,
     Setting_Label,
     SettingSpec,
     SettingStateForceRule,
@@ -761,6 +763,14 @@ class Mod_Factorio(Mod):
             updated.save(self.mod_list_path)
 
 
+class FactorioSettingGroup(Setting_Group):
+    SERVER_ACCESS = SERVER_ACCESS_GROUP_LABEL
+    SAVES = "Saves"
+    PAUSING = "Pausing"
+    NETWORK = "Network"
+    FACTORIO_ACCOUNT = "Factorio Account"
+
+
 @dataclass(frozen=True, slots=True)
 class FactorioSettingDefinition(Generic[_FactorioSettingValue]):
     label: str | Setting_Label
@@ -768,6 +778,7 @@ class FactorioSettingDefinition(Generic[_FactorioSettingValue]):
     path: tuple[str, ...]
     spec: SettingSpec[_FactorioSettingValue]
     default: _FactorioSettingValue
+    group: FactorioSettingGroup
     power_level: Power_Level = Power_Level.admin
     desc: str | None = None
     paragraph: bool = False
@@ -782,6 +793,7 @@ class FactorioSettingDefinition(Generic[_FactorioSettingValue]):
             self.key,
             self.path,
             default=self.default,
+            group=self.group,
             power_level=self.power_level,
             desc=self.desc,
             paragraph=self.paragraph,
@@ -826,6 +838,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         StringSettingSpec(allow_blank=True),
         "",
+        group=FactorioSettingGroup.SERVER_ACCESS,
     ),
     FactorioSettingDefinition[str](
         Setting_Label.serv_desc,
@@ -833,6 +846,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         StringSettingSpec(allow_blank=True),
         "",
+        group=FactorioSettingGroup.SERVER_ACCESS,
         paragraph=True,
     ),
     FactorioSettingDefinition[int](
@@ -843,6 +857,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             (2, 4, 8, 12, 16, 24, 32, 48, 64, 128, 256), min_value=0, hints=_ZERO_UNLIMITED, input_unit="players",
         ),
         0,
+        group=FactorioSettingGroup.SERVER_ACCESS,
         power_level=Power_Level.sudo,
     ),
     FactorioSettingDefinition[bool](
@@ -851,6 +866,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         ("visibility",),
         BoolSettingSpec(_FACTORIO_PUBLIC_VISIBILITY_CHOICES),
         False,
+        group=FactorioSettingGroup.SERVER_ACCESS,
         comment_key="visibility",
         forced_state_rules=(
             SettingStateForceRule(
@@ -869,6 +885,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             do_hide=Power_Level.user,
         ),
         "",
+        group=FactorioSettingGroup.SERVER_ACCESS,
         power_level=Power_Level.sudo,
     ),
     FactorioSettingDefinition[bool](
@@ -877,6 +894,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         False,
+        group=FactorioSettingGroup.SERVER_ACCESS,
     ),
     FactorioSettingDefinition[int](
         "Max Upload (KiB/s)",
@@ -886,6 +904,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             (256, 512, 1024, 2048, 4096, 8192, 16384, 32768), hints=_ZERO_UNLIMITED, input_unit="KiB/s",
         ),
         0,
+        group=FactorioSettingGroup.NETWORK,
     ),
     FactorioSettingDefinition[int](
         "Max Upload Slots",
@@ -893,6 +912,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         IntSettingSpec.with_slider((*range(1, 9), 10, 12, 16, 24, 32), hints=_ZERO_UNLIMITED, input_unit="slots"),
         5,
+        group=FactorioSettingGroup.NETWORK,
     ),
     FactorioSettingDefinition[int](
         "Minimum Latency Ticks",
@@ -902,6 +922,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             (*range(1, 11), 12, 15, 20, 30, 60), hints=SettingHints(special_values={"0": "None"}), input_unit="ticks",
         ),
         0,
+        group=FactorioSettingGroup.NETWORK,
     ),
     FactorioSettingDefinition[int](
         "Max Heartbeats / Second",
@@ -912,6 +933,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             max_value=240,
         ),
         60,
+        group=FactorioSettingGroup.NETWORK,
     ),
     FactorioSettingDefinition[int](
         "Autosave Interval",
@@ -921,6 +943,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             (1, 2, 5, 10, 15, 20, 30, 45, 60, 120), hints=SettingHints(editor="duration"), input_unit="minutes",
         ),
         10,
+        group=FactorioSettingGroup.SAVES,
     ),
     FactorioSettingDefinition[bool](
         "Ignore Returning Player Limit",
@@ -928,6 +951,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         False,
+        group=FactorioSettingGroup.SERVER_ACCESS,
     ),
     FactorioSettingDefinition[int](
         "AFK Autokick Interval",
@@ -938,6 +962,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             hints=SettingHints(editor="duration", special_values={"0": "Never"}), input_unit="minutes",
         ),
         0,
+        group=FactorioSettingGroup.SERVER_ACCESS,
     ),
     FactorioSettingDefinition[bool](
         "Auto Pause",
@@ -945,6 +970,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         True,
+        group=FactorioSettingGroup.PAUSING,
     ),
     FactorioSettingDefinition[bool](
         "Pause On Connect",
@@ -952,6 +978,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         False,
+        group=FactorioSettingGroup.PAUSING,
     ),
     FactorioSettingDefinition[bool](
         "Admins Pause Only",
@@ -959,6 +986,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         True,
+        group=FactorioSettingGroup.PAUSING,
     ),
     FactorioSettingDefinition[bool](
         "Autosave Server Only",
@@ -966,6 +994,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         True,
+        group=FactorioSettingGroup.SAVES,
     ),
     FactorioSettingDefinition[str](
         "Factorio Username",
@@ -976,6 +1005,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             do_hide=Power_Level.admin,
         ),
         "",
+        group=FactorioSettingGroup.FACTORIO_ACCOUNT,
         power_level=Power_Level.root,
         desc="Factorio account username used for mod portal authentication.",
         comment_key="credentials",
@@ -990,6 +1020,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             do_hide=Power_Level.root,
         ),
         "",
+        group=FactorioSettingGroup.FACTORIO_ACCOUNT,
         power_level=Power_Level.root,
         desc="Factorio account password used for mod portal authentication.",
         comment_key="credentials",
@@ -1005,6 +1036,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
             do_hide=Power_Level.root,
         ),
         "",
+        group=FactorioSettingGroup.FACTORIO_ACCOUNT,
         power_level=Power_Level.root,
     ),
     FactorioSettingDefinition[bool](
@@ -1013,6 +1045,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         BoolSettingSpec(),
         False,
+        group=FactorioSettingGroup.SAVES,
         power_level=Power_Level.root,
         desc="On UNIX systems, server will fork itself to create an autosave.",
     ),
@@ -1039,6 +1072,7 @@ class Factorio_Settings(App_Settings):
             "factorio_save_selection",
             [],
             default=_FACTORIO_LOAD_LATEST_SELECTION,
+            group=FactorioSettingGroup.SAVES,
             power_level=Power_Level.sudo,
             desc="Choose an existing save, load the latest save, or create a fresh world when the server next starts.",
         )
@@ -1050,6 +1084,7 @@ class Factorio_Settings(App_Settings):
             "factorio_fresh_save_file",
             [],
             default=FACTORIO_DEFAULT_SAVE_FILE,
+            group=FactorioSettingGroup.SAVES,
             power_level=Power_Level.sudo,
             desc="Used only when Create Fresh World is selected. The .zip suffix is optional.",
         )

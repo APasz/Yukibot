@@ -6,7 +6,7 @@ from collections.abc import Callable, Generator, Iterable, KeysView, Mapping, Se
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 from hashlib import blake2b, file_digest
 from logging import Logger
 from pathlib import Path
@@ -101,10 +101,14 @@ class Setting_Label(StrEnum):
     difficulty = "Difficulty"
 
 
+SERVER_ACCESS_GROUP_LABEL = "Server & Access"
+PROGRESSION_GROUP_LABEL = "Progression"
+
+
 class Setting_Group(StrEnum):
     """Extensible base for app-specific setting groups."""
 
-    @property
+    @cached_property
     def sort_order(self) -> int:
         """Return this group's declaration order within its app-specific enum."""
         return tuple(type(self)).index(self)
@@ -957,7 +961,7 @@ class App_Settings:
         self._swap_groups: dict[str, list[Setting[object]]] = {}
         self._version_getter = version_getter
 
-        self._options = sorted(option._as_option() for option in options)
+        self._options = sorted((option._as_option() for option in options), key=lambda setting: setting._sort_key)
         for setting in self._options:
             key = setting.key.casefold()
             if not key.strip() or key in self._settings_by_key:

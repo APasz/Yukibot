@@ -6,10 +6,11 @@ import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, MutableMapping
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 from _security import Access_Control, Power_Level
 from apps._config import App_Config, AppVersion
@@ -35,9 +36,9 @@ from apps.ets import ETS_Settings
 from apps.factorio import Factorio_Settings
 from apps.gmod import Gmod_Settings
 from apps.minecraft import Minecraft_Settings
-from apps.sevendays import SevenDays_Settings, _world_directories
+from apps.sevendays import SevenDays, SevenDays_Settings, _world_directories
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
-from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
+from apps.sevendays.overhaul_settings import UNDEAD_LEGACY_SOURCE, SevenDaysSettingGroup
 from node_api.app_operations import NodeAppOperationsService
 from node_api.settings import NodeSettingEntry
 
@@ -88,12 +89,19 @@ def _write_sevendays_xml_files(
     return server_pointer, rwgmixer_pointer
 
 
+def _sevendays_config(root: Path) -> App_Config:
+    return App_Config(name="sevendays_alpha", instance_key="alpha", directory=root, apps_dir=root, scope="sevendays")
+
+
 def _sevendays_settings_manager(settings: SevenDays_Settings) -> Settings_Manager:
-    root = settings.pointer.parent
-    return Settings_Manager(
-        App_Config(name="sevendays_alpha", instance_key="alpha", directory=root, apps_dir=root, scope="sevendays"),
-        settings,
-    )
+    return Settings_Manager(_sevendays_config(settings.pointer.parent), settings)
+
+
+def _sevendays_startup_app(root: Path, version: str) -> SevenDays:
+    cfg = _sevendays_config(root)
+    cfg.version = AppVersion(main=version)
+    with patch("apps._app.config.DIR_LOG", root / "logs"), patch("apps._app.Mod_Manager"):
+        return SevenDays(Mock(), Mock(), cfg)
 
 
 def _read_sevendays_properties(pointer: Path) -> dict[str, str]:
@@ -325,6 +333,16 @@ class SettingTests(unittest.TestCase):
             persisted = {node.get("name"): node.get("value") for node in ET.parse(pointer).getroot()}
             self.assertEqual(persisted["GameDifficulty"], "5")
             self.assertNotIn("TraderRektBiome", persisted)
+
+    def test_trader_biomes_only_use_the_world_generator_config(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer, _ = _write_sevendays_xml_files(Path(temporary), server_properties={"TraderRektBiome": "unknown"})
+            settings = SevenDays_Settings(pointer)
+            trader = settings.get_setting("TraderRektBiome")
+            assert trader is not None
+            self.assertEqual(trader.value, "forest")
+            settings.save()
+            self.assertIn('name="TraderRektBiome" value="unknown"', pointer.read_text())
 
     def test_duplicate_managed_properties_fail_on_load_and_save(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -879,6 +897,22 @@ class SettingTests(unittest.TestCase):
             self.assertIs(settings.get_setting("password"), exact_key_setting)
             self.assertIs(settings.get_setting("game_password"), label_alias_setting)
 
+    def test_settings_group_order_for_base_games(self) -> None:
+        truck_groups = ["Server & Access", "Traffic", "Driving & Collisions", "Visibility"]
+        for adapter, config, groups in (
+            (ETS_Settings, "max_players: 8\n", truck_groups),
+            (ATS_Settings, "max_players: 8\n", truck_groups),
+            (Factorio_Settings, "{}", ["Server & Access", "Saves", "Pausing", "Network", "Factorio Account"]),
+            (Minecraft_Settings, "level-name=world\n", ["Server & Access", "World", "Gameplay"]),
+            (BeamMP_Settings, "[General]\n", [None]),
+            (Gmod_Settings, "{}", [None]),
+        ):
+            with self.subTest(game=adapter.__name__), TemporaryDirectory() as temp:
+                pointer = Path(temp) / "settings"
+                pointer.write_text(config, encoding="utf-8")
+                settings = adapter(pointer).settings_page_options
+                self.assertEqual([group for group, _ in groupby(item.group for item in settings)], groups)
+
     def test_truck_player_sliders_reject_unsupported_values_on_load_and_edit(self) -> None:
         for settings_type in (ETS_Settings, ATS_Settings):
             with self.subTest(game=settings_type.__name__), TemporaryDirectory() as temp:
@@ -1083,6 +1117,11 @@ class SettingTests(unittest.TestCase):
             original_properties = pointer.read_bytes()
             original_computercraft = computer_craft_pointer.read_bytes()
             field, = settings.structured_fields()
+            self.assertEqual((field.group_label, field.source_label), ("HTTP & Proxy", "ComputerCraft"))
+            self.assertEqual(
+                {option.group for option in settings.options if option.source_label == field.source_label},
+                {"HTTP & Proxy", "Peripherals"},
+            )
             changes = {field.key: SetValue(op="set", value=[
                 {"source_index": 0, "host": "10.0.0.0/8", "action": "allow"},
                 {"source_index": 1, "host": "*.example.test", "action": "deny"},
@@ -2625,17 +2664,15 @@ class UndeadLegacySettingTests(unittest.TestCase):
             self.assertEqual(persisted["BiomeProgression"], "true")
             self.assertEqual(persisted["GameDifficulty"], "1")
 
-    def test_ul_group_is_only_available_for_managed_overhaul_instances(self) -> None:
+    def test_ul_source_is_only_available_for_managed_overhaul_instances(self) -> None:
         with TemporaryDirectory() as temp:
             root = Path(temp)
             settings = self._settings(root)
-            grouped = [
-                setting
-                for setting in settings.settings_page_options
-                if setting.group is SevenDaysSettingGroup.UNDEAD_LEGACY
-            ]
-            self.assertEqual(len(grouped), 18)
-            self.assertEqual({setting.type_name for setting in grouped}, {"int", "bool"})
+            options = settings.settings_page_options
+            legacy = [item for item in options if item.source_label == UNDEAD_LEGACY_SOURCE]
+            self.assertEqual(len(legacy), 18)
+            self.assertEqual([group for group, _ in groupby(item.group for item in options)], list(SevenDaysSettingGroup))
+            self.assertEqual({item.type_name for item in legacy}, {"int", "bool"})
             (root / UNDEAD_LEGACY_MANIFEST).unlink()
             vanilla = SevenDays_Settings(settings.pointer, version_getter=lambda: AppVersion(main="2.6"))
             self.assertIsNone(vanilla.get_setting("ActionSkillXPMultiplier"))
@@ -2743,8 +2780,10 @@ class UndeadLegacySettingTests(unittest.TestCase):
             jen = settings.get_setting("TraderJenBiome")
             bob = settings.get_setting("TraderBobBiome")
             assert world is not None and name is not None and jen is not None and bob is not None
+            selection = world.require_value()
+            assert isinstance(selection, str)
             with self.assertRaisesRegex(ValueError, "fresh-world"):
-                manager.save(42, edits=[(name, "Ignored"), (world, world.require_value())])
+                manager.save(42, edits=[(name, "Ignored"), (world, selection)])
             with self.assertRaisesRegex(ValueError, "each biome exactly once"):
                 manager.save(42, edits=[(jen, "desert"), (bob, "desert")])
             self.assertFalse(manager.has_pending_changes(42))
@@ -2757,7 +2796,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
             settings = self._settings(Path(temp))
             settings.save()
             stored_keys = {node.get("name") for node in ET.parse(settings.pointer).getroot()}
-            ul_keys = {setting.key for setting in settings.options if setting.group is SevenDaysSettingGroup.UNDEAD_LEGACY}
+            ul_keys = {setting.key for setting in settings.options if setting.source_label == UNDEAD_LEGACY_SOURCE}
             self.assertFalse(stored_keys & ul_keys)
 
     def test_ul_horde_size_and_cooldown_overrides_are_saved_against_native_defaults(self) -> None:
@@ -2841,8 +2880,12 @@ class UndeadLegacySettingTests(unittest.TestCase):
             tree = ET.parse(settings.pointer)
             ET.SubElement(tree.getroot(), "property", {"name": "ActionSkillXPMultiplier", "value": "100"})
             tree.write(settings.pointer)
-            with self.assertRaisesRegex(ValueError, "Duplicate Undead Legacy setting"):
-                settings.load()
+            original = settings.pointer.read_bytes()
+            for operation in (settings.load, settings.save):
+                with self.subTest(operation=operation.__name__):
+                    with self.assertRaisesRegex(ValueError, "Duplicate Undead Legacy setting.*ActionSkillXPMultiplier"):
+                        operation()
+                    self.assertEqual(settings.pointer.read_bytes(), original)
 
 
 if __name__ == "__main__":

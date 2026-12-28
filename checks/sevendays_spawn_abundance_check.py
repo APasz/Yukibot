@@ -4,7 +4,6 @@ import asyncio
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from decimal import Decimal
-from threading import Lock
 from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
@@ -19,7 +18,7 @@ from apps._setting_metadata import SETTING_ISSUES, SettingValidationError
 from apps._setting_models import SettingsEdit
 from apps._spawn_models import SpawnPoolsField
 from apps._settings import IntSettingSpec, Setting, Settings_Manager
-from apps.sevendays import Mod_7D2D, SevenDays, SevenDays_Settings
+from apps.sevendays import Mod_7D2D, SevenDays_Settings
 from apps.sevendays.bag_timers import BAG_TIMER_CONFIG_PATH, BAG_TIMER_MOD, BagTimerKey, bag_timer_files
 from apps.sevendays.installation import UndeadLegacyInstallation
 from apps.sevendays.managed_mods import ManagedModDefinition
@@ -39,7 +38,7 @@ from apps.sevendays.spawn_abundance import (
 )
 from checks import settings_check as settings_fixtures
 from checks.node_api_check import _DummyApp, _build_app
-from checks.settings_check import _read_sevendays_properties, _sevendays_settings_manager
+from checks.settings_check import _read_sevendays_properties, _sevendays_settings_manager, _sevendays_startup_app
 from node_api.app_operations import NodeAppOperationsService
 from node_api.mod_service import NodeModService
 from node_api.service import NodeApiService
@@ -163,6 +162,7 @@ def test_horde_range_keys_survive_transport_and_require_compatible_settings(ul_r
     base = by_key["WanderingHordeFrequency"]
     extra = by_key["WanderingHordeRange"]
     assert base.source_label == extra.source_label == "Undead Legacy"
+    assert base.group_label == extra.group_label == "Hordes"
     assert by_key["ChuckAbundance"].source_label == "Spawn Abundance"
     with pytest.raises(ValidationError, match="string_pattern_mismatch"):
         replace(base, source_label=" ")
@@ -172,6 +172,7 @@ def test_horde_range_keys_survive_transport_and_require_compatible_settings(ul_r
         (base,), (base, replace(extra, input_unit="minutes")), (base, replace(extra, min_value="1")),
         (base, replace(extra, is_sensitive=True, uses_slider=False, default_input_value=None)),
         (base, replace(extra, source_label="Other mod")),
+        (base, replace(extra, group_label="Other group")),
         (base, extra, replace(base, key="duplicate")),
     ):
         with pytest.raises(ValueError, match="random range"):
@@ -193,6 +194,10 @@ def test_outdoor_settings_contract_and_mixed_save(ul_root: Path) -> None:
     assert decoded.structured and decoded.structured.version == 1
     field, = decoded.structured.fields
     assert isinstance(field, SpawnPoolsField) and field.can_edit
+    assert field.group_label == "Spawning" and field.source_label == "Spawn Abundance"
+    assert {item.source_label for item in decoded.settings if item.group_label == field.group_label} == {
+        None, "Undead Legacy", field.source_label,
+    }
     assert field.shape.kind == "list" and field.shape.optional and not field.shape.ordered
     assert field.shape.items and field.shape.items.kind == "object"
     properties = field.shape.items.fields
@@ -413,7 +418,9 @@ def test_sliders_save_reload_revert_and_default_independently(ul_root: Path) -> 
 
 
 def test_controls_are_only_exposed_for_ul(ul_root: Path) -> None:
-    assert {setting.key for setting in _settings(ul_root).options if setting.group is SevenDaysSettingGroup.SPAWN_ABUNDANCE} == set(SpawnAbundanceKey)
+    controls = [setting for setting in _settings(ul_root).options if setting.source_label == SPAWN_ABUNDANCE_MOD.label]
+    assert {setting.key for setting in controls} == set(SpawnAbundanceKey)
+    assert all(setting.group is SevenDaysSettingGroup.SPAWNING for setting in controls)
     (ul_root / ".yukibot/undead-legacy.json").unlink()
     assert not any(setting.key in SpawnAbundanceKey for setting in _settings(ul_root).options)
     assert not _settings(ul_root).structured_fields()
@@ -719,12 +726,8 @@ def test_launch_regenerates_files_and_skips_unchanged_writes(ul_root: Path) -> N
 
 
 def test_start_rejects_bad_spawn_configuration_before_launch(ul_root: Path) -> None:
-    app = object.__new__(SevenDays)
-    app.cfg = _manager(_settings(ul_root)).config
+    app = _sevendays_startup_app(ul_root, "2.6")
     (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text('{"abundance":{"ChuckAbundance":-1}}')
-    app._profile_storage_lock = Lock()
-    app.directory = ul_root
-    app._maintenance_lock = asyncio.Lock()
     app._prepare_startup_platform_config = AsyncMock()
     with pytest.raises(ValidationError):
         asyncio.run(app.start())

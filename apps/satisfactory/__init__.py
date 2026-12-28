@@ -57,12 +57,14 @@ from apps._save_models import SaveFormat, SavePolicy
 from apps._save_files import AppSaveEntry, AppSaveEntryKind, AppSaveRoot, AppSaveRootMode, SaveApiUnavailable
 from apps._setting_metadata import RESTART_HINTS, ZERO_DISABLED, ApplyTiming, SettingHints, SettingsConflictError
 from apps._settings import (
+    PROGRESSION_GROUP_LABEL,
     App_Settings,
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
     IntSettingSpec,
     Setting,
+    Setting_Group,
     StringSettingSpec,
     watch_settings_files,
 )
@@ -1095,39 +1097,20 @@ class SatisfactorySettingsBridge(Protocol):
     async def apply_settings(self, settings: SatisfactorySettingsSnapshot) -> None: ...
 
 
+class SatisfactorySettingGroup(Setting_Group):
+    SERVER = "Server"
+    SESSION_SAVES = "Session & Saves"
+    GAME_RULES = "Game Rules"
+    PROGRESSION = PROGRESSION_GROUP_LABEL
+
+
 SettingValueT = TypeVar("SettingValueT")
-_SATISFACTORY_ADVANCED_GAME_BOOL_SETTINGS: tuple[tuple[str, str, str, str], ...] = (
-    ("no_power", "FG.NoPower", "No Power", "Disable power requirements. Server 1.2.6 may ignore switching this off."),
-    (
-        "disable_arachnid_creatures",
-        "FG.DisableArachnidCreatures",
-        "Disable Arachnid Creatures",
-        "Disable arachnid creatures for the loaded save.",
-    ),
-    ("no_unlock_cost", "FG.NoUnlockCost", "No Unlock Cost", "Remove unlock costs for milestones and research."),
-    ("give_all_tiers", "FG.GiveAllTiers", "Give All Tiers", "Unlock all HUB tiers for the loaded save."),
-    (
-        "unlock_all_research_schematics",
-        "FG.UnlockAllResearchSchematics",
-        "Unlock All Research Schematics",
-        "Unlock all MAM research schematics.",
-    ),
-    (
-        "unlock_instant_alt_recipes",
-        "FG.UnlockInstantAltRecipes",
-        "Unlock Instant Alt Recipes",
-        "Unlock alternate recipes immediately.",
-    ),
-    (
-        "unlock_all_resource_sink_schematics",
-        "FG.UnlockAllResourceSinkSchematics",
-        "Unlock All Resource Sink Schematics",
-        "Unlock all AWESOME Shop schematics.",
-    ),
-    ("no_build_cost", "FG.NoBuildCost", "No Build Cost", "Remove build costs for construction."),
-    ("god_mode", "FG.GodMode", "God Mode", "Prevent player damage."),
-    ("flight_mode", "FG.FlightMode", "Flight Mode", "Allow free flight for players."),
-)
+
+
+def _advanced_game_toggle(group: SatisfactorySettingGroup, key: str, label: str, desc: str) -> Setting[bool]:
+    return Setting(
+        BoolSettingSpec(), label, key, [], default=False, group=group, desc=desc, power_level=Power_Level.sudo,
+    )
 
 
 class SatisfactorySettings(App_Settings):
@@ -1159,6 +1142,7 @@ class SatisfactorySettings(App_Settings):
             "auto_load_session_name",
             [],
             default="",
+            group=SatisfactorySettingGroup.SESSION_SAVES,
             desc="Session name that should load automatically when the server starts.",
             power_level=Power_Level.sudo,
         )
@@ -1168,6 +1152,7 @@ class SatisfactorySettings(App_Settings):
             "FG.DSAutoPause",
             [],
             default=False,
+            group=SatisfactorySettingGroup.SESSION_SAVES,
             desc="Pause the simulation when no players are connected.",
             power_level=Power_Level.sudo,
         )
@@ -1177,6 +1162,7 @@ class SatisfactorySettings(App_Settings):
             "FG.DSAutoSaveOnDisconnect",
             [],
             default=True,
+            group=SatisfactorySettingGroup.SESSION_SAVES,
             desc="Save automatically when a player disconnects.",
             power_level=Power_Level.sudo,
         )
@@ -1189,6 +1175,7 @@ class SatisfactorySettings(App_Settings):
             "FG.AutosaveInterval",
             [],
             default=300,
+            group=SatisfactorySettingGroup.SESSION_SAVES,
             desc="Seconds between automatic saves.",
         )
         self._send_gameplay_data: Setting[bool] = Setting[bool](
@@ -1197,6 +1184,7 @@ class SatisfactorySettings(App_Settings):
             "FG.SendGameplayData",
             [],
             default=True,
+            group=SatisfactorySettingGroup.SERVER,
             desc="Allow gameplay telemetry to be sent.",
             power_level=Power_Level.sudo,
         )
@@ -1209,25 +1197,50 @@ class SatisfactorySettings(App_Settings):
             "FG.NetworkQuality",
             [],
             default=SatisfactoryNetworkQuality.MEDIUM.value,
+            group=SatisfactorySettingGroup.SERVER,
             desc="Higher values can improve network responsiveness at the cost of server performance.",
         )
-        self._advanced_game_bool_settings: dict[str, Setting[bool]] = {}
-        for field_name, key, label, desc in _SATISFACTORY_ADVANCED_GAME_BOOL_SETTINGS:
-            self._advanced_game_bool_settings[field_name] = Setting[bool](
-                BoolSettingSpec(),
-                label,
-                key,
-                [],
-                default=False,
-                desc=desc,
-                power_level=Power_Level.sudo,
-            )
+        rules = SatisfactorySettingGroup.GAME_RULES
+        progression = SatisfactorySettingGroup.PROGRESSION
+        self._advanced_game_bool_settings = {
+            "no_power": _advanced_game_toggle(
+                rules, "FG.NoPower", "No Power", "Disable power requirements. Server 1.2.6 may ignore switching this off.",
+            ),
+            "disable_arachnid_creatures": _advanced_game_toggle(
+                rules, "FG.DisableArachnidCreatures", "Disable Arachnid Creatures",
+                "Disable arachnid creatures for the loaded save.",
+            ),
+            "no_unlock_cost": _advanced_game_toggle(
+                rules, "FG.NoUnlockCost", "No Unlock Cost", "Remove unlock costs for milestones and research.",
+            ),
+            "give_all_tiers": _advanced_game_toggle(
+                progression, "FG.GiveAllTiers", "Give All Tiers", "Unlock all HUB tiers for the loaded save.",
+            ),
+            "unlock_all_research_schematics": _advanced_game_toggle(
+                progression, "FG.UnlockAllResearchSchematics", "Unlock All Research Schematics",
+                "Unlock all MAM research schematics.",
+            ),
+            "unlock_instant_alt_recipes": _advanced_game_toggle(
+                progression, "FG.UnlockInstantAltRecipes", "Unlock Instant Alt Recipes",
+                "Unlock alternate recipes immediately.",
+            ),
+            "unlock_all_resource_sink_schematics": _advanced_game_toggle(
+                progression, "FG.UnlockAllResourceSinkSchematics", "Unlock All Resource Sink Schematics",
+                "Unlock all AWESOME Shop schematics.",
+            ),
+            "no_build_cost": _advanced_game_toggle(
+                rules, "FG.NoBuildCost", "No Build Cost", "Remove build costs for construction.",
+            ),
+            "god_mode": _advanced_game_toggle(rules, "FG.GodMode", "God Mode", "Prevent player damage."),
+            "flight_mode": _advanced_game_toggle(rules, "FG.FlightMode", "Flight Mode", "Allow free flight for players."),
+        }
         self._set_game_phase: Setting[int] = Setting[int](
             IntSettingSpec.with_slider(range(8), min_value=0),
             "Set Game Phase",
             "FG.SetGamePhase",
             [],
             default=0,
+            group=progression,
             desc="Set the Project Assembly phase. Server 1.2.6 may ignore a reset to phase 0.",
             power_level=Power_Level.sudo,
         )
@@ -1237,6 +1250,7 @@ class SatisfactorySettings(App_Settings):
             "FG.GiveItems",
             [],
             default="",
+            group=progression,
             desc="Item grant payload forwarded to Satisfactory advanced game settings.",
             power_level=Power_Level.sudo,
         )
@@ -1246,6 +1260,7 @@ class SatisfactorySettings(App_Settings):
             "admin_password",
             [],
             default="",
+            group=SatisfactorySettingGroup.SERVER,
             desc="Local API login password stored in the instance config.",
             power_level=Power_Level.sudo,
         )

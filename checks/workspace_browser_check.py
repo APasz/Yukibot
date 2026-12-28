@@ -5851,6 +5851,20 @@ def test_settings_page_size_override_is_local_to_the_workspace(workspace_preview
     expect(rows).to_have_count(16)
 
 
+def test_settings_toolbar_keeps_filters_together_at_tablet_width(workspace_preview: str, page: Page) -> None:
+    page.set_viewport_size({"width": 900, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
+    toolbar = page.get_by_role("tabpanel", name="Settings").locator(".toolbar")
+    source = toolbar.get_by_label("Source", exact=True)
+    source.wait_for()
+    assert_connected(toolbar.locator(".search"), toolbar.get_by_role("button", name="Reload"), divider=1)
+    group = toolbar.get_by_label("Settings group")
+    filters = toolbar.get_by_label("Filter settings"), toolbar.get_by_label("Order")
+    assert_connected(source, group, *filters, divider=1)
+    source.select_option(label="Bag Timers")
+    assert_connected(source, *filters, divider=1)
+
+
 @pytest.mark.parametrize("width", [360, 1280])
 def test_settings_table_navigation_and_connected_details(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
@@ -5863,6 +5877,8 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     size = editor.get_by_label("Rows per page")
     expect(size).to_have_value("32")
     expect(rows).to_have_count(32)
+    headings = editor.get_by_role("heading", level=3)
+    expect(headings).to_have_text(["Server & Access", "World & Saves", "Time & Weather", "Players & PvP"])
     assert_connected(
         page.get_by_role("tablist"), editor.locator(".toolbar"), editor.get_by_role("group", name="Game settings"), stacked=True
     )
@@ -5876,6 +5892,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     assert first
     editor.get_by_role("button", name="Next page").click()
     expect(rows.first).not_to_have_attribute("data-setting", first)
+    expect(headings).to_have_text(["Server & Access", "World & Saves"])
     for count in ("32", "16", "all"):
         anchor = rows.first.get_attribute("data-setting")
         assert anchor
@@ -5890,11 +5907,27 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
         }""")
         if count != "all":
             editor.get_by_role("button", name="Next page").press("Enter")
-    editor.get_by_label("Source", exact=True).select_option(label="Spawn Abundance")
+    order = editor.get_by_label("Order", exact=True)
+    order.select_option("label")
+    expect(headings).to_have_count(0)
+    order.select_option("group")
+    search = editor.get_by_label("Search settings")
+    search.fill("zombie")
+    expect(headings).to_have_count(0)
+    search.clear()
+    source = editor.get_by_label("Source", exact=True)
     group = editor.get_by_label("Settings group")
-    group.select_option(label="Undead Legacy")
-    expect(rows).to_have_count(0)
-    group.select_option(label="Outdoor Enemy Abundance")
+    group.select_option(label="Spawning")
+    expect(rows).to_have_count(7)
+    expect(headings).to_have_count(0)
+    source.select_option(label="Undead Legacy")
+    expect(group).to_have_value("Spawning")
+    expect(group.get_by_role("option", name="Server & Access")).to_have_count(0)
+    expect(rows).to_have_count(1)
+    expect(rows).to_have_attribute("data-setting", "AIHeatMapScoutsEnabled")
+    group.select_option(label="Loot & Drops")
+    source.select_option(label="Spawn Abundance")
+    expect(group).to_have_count(0)
     expect(rows).to_have_count(3)
     row = editor.locator('[data-setting="ChuckAbundance"]')
     exact = row.get_by_label("Chuck Abundance numeric value")
@@ -5928,7 +5961,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     expect(reset).to_be_enabled()
     cells = row.locator(".facts").get_by_role("button")
     expect(cells).to_have_text([
-        "ChuckAbundance", "Outdoor Enemy Abundance", "Spawn Abundance", "Admin to edit", "On restart",
+        "ChuckAbundance", "Spawning", "Spawn Abundance", "Admin to edit", "On restart",
     ])
     tooltip = row.get_by_role("tooltip")
     expect(tooltip).to_have_count(0)
@@ -5949,7 +5982,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     expect(rows).to_have_count(1)
     expect(exact).to_have_value("31")
     editor.get_by_role("button", name="Show all", exact=True).click()
-    editor.get_by_label("Search settings").fill("WorldGenSeed")
+    search.fill("WorldGenSeed")
     seed = editor.locator('[data-setting="WorldGenSeed"]')
     note = seed.locator(".note")
     if width == 1280:
@@ -6862,10 +6895,19 @@ def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview:
     editor.get_by_role("button", name="Discard conflicting edits").click()
     expect(host).to_have_value("$private")
     expect(enabled).to_be_checked()
+    source = editor.get_by_label("Source", exact=True)
+    group = editor.get_by_label("Settings group")
+    source.select_option(label="ComputerCraft")
+    group.select_option(label="HTTP & Proxy")
+    expect(enabled).to_be_visible()
+    expect(host).to_be_visible()
     edit = _submit_settings(page, save)
     assert edit.values == {"level-name": "other", "max-players": "25"} and edit.structured is None
     expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(enabled).to_have_count(0)
+    expect(source).to_have_count(0)
+    expect(group.locator("option:checked")).to_have_text("All groups")
+    expect(level).to_have_value("other")
 
 
 def _open_structured_editor(workspace_preview: str, page: Page, field: StructuredField) -> Locator:

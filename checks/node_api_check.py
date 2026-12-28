@@ -2058,8 +2058,8 @@ class NodeApiTests(unittest.TestCase):
             strict_choice=False,
             choices=(),
             recent_inputs=(),
-            group_id="computercraft",
-            group_label="ComputerCraft",
+            group_id="WORLD",
+            group_label="World",
         )
 
         mapped = result.to_mapping()
@@ -2135,7 +2135,7 @@ class NodeApiTests(unittest.TestCase):
             )
             server_name: Setting[object] | None = settings_app.get_setting("server_name")
             assert server_name is not None
-            server_name.group = Minecraft_Setting_Group.computercraft
+            server_name.group = Minecraft_Setting_Group.SERVER_ACCESS
             _attach_settings(app, settings_app)
             assert app.settings is not None
             app.settings.update_setting(42, server_name, "Beta", remember_input=True)
@@ -2162,8 +2162,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.settings[1].default_text, "Alpha")
         self.assertEqual(result.settings[1].current_input_value, "Beta")
         self.assertEqual(result.settings[1].recent_inputs, ("Beta",))
-        self.assertEqual(result.settings[1].group_id, "computercraft")
-        self.assertEqual(result.settings[1].group_label, "ComputerCraft")
+        self.assertEqual(result.settings[1].group_id, "SERVER_ACCESS")
+        self.assertEqual(result.settings[1].group_label, "Server & Access")
 
     def test_build_setting_list_omits_source_owned_settings(self) -> None:
         with TemporaryDirectory() as temp_dir:

@@ -1606,7 +1606,7 @@ _SEVENDAYS_MOD_INFO_FILENAMES: Mapping[ModPlacement, str] = {
 _SEVENDAYS_MANAGED_MODS = {
     definition.directory_name: definition for definition in (BAG_TIMER_MOD, SPAWN_ABUNDANCE_MOD, PROFILE_MIGRATION_MOD)
 }
-_SEVENDAYS_MANAGED_SETTING_KEYS = BAG_TIMER_KEYS | SPAWN_ABUNDANCE_KEYS
+_NON_SERVERCONFIG_KEYS = TRADER_BIOME_KEYS | BAG_TIMER_KEYS | SPAWN_ABUNDANCE_KEYS
 
 
 class Mod_7D2D(Mod):
@@ -1918,6 +1918,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerName",
                 [],
                 default="My Game Host",
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 desc="Name shown in the server browser.",
             ),
             Setting[str](
@@ -1926,6 +1927,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerDescription",
                 [],
                 default="A 7 Days to Die server",
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 desc="Description shown in the server browser.",
                 paragraph=True,
             ),
@@ -1939,6 +1941,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerPassword",
                 [],
                 default="",
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Password required to join. Leave blank for no password.",
             ),
@@ -1948,6 +1951,7 @@ class SevenDays_Settings(App_Settings):
                 "EACEnabled",
                 [],
                 default=True,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Require Easy Anti-Cheat for connecting clients.",
             ),
@@ -1957,6 +1961,7 @@ class SevenDays_Settings(App_Settings):
                 "Region",
                 [],
                 default="NorthAmericaEast",
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 desc="Server browser region.",
             ),
             Setting[int](
@@ -1965,6 +1970,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerVisibility",
                 [],
                 default=2,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 desc="How the server appears in the browser.",
             ),
             Setting[int](
@@ -1973,6 +1979,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerMaxWorldTransferSpeedKiBs",
                 [],
                 default=512,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Maximum first-time world download rate per client in KiB/s. Game networking may impose a lower effective rate.",
             ),
@@ -1982,6 +1989,7 @@ class SevenDays_Settings(App_Settings):
                 _MAX_PLAYERS_KEY,
                 [],
                 default=8,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 desc="Maximum concurrent players.",
             ),
             Setting[int](
@@ -1992,6 +2000,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerReservedSlots",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Slots reserved for players with the required permission level.",
             ),
@@ -2001,6 +2010,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerAdminSlots",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Extra admin-only slots available after normal slots are full.",
             ),
@@ -2010,6 +2020,7 @@ class SevenDays_Settings(App_Settings):
                 "PlayerSafeZoneLevel",
                 [],
                 default=5,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="Spawn protection applies while the player is at or below this level.",
             ),
             Setting[int](
@@ -2018,6 +2029,7 @@ class SevenDays_Settings(App_Settings):
                 "PlayerSafeZoneHours",
                 [],
                 default=5,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="In-world hours that spawn protection remains active.",
             ),
             Setting[bool](
@@ -2026,6 +2038,7 @@ class SevenDays_Settings(App_Settings):
                 "BuildCreate",
                 [],
                 default=False,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 power_level=Power_Level.sudo,
                 desc="Enable creative build mode cheats.",
             ),
@@ -2035,6 +2048,7 @@ class SevenDays_Settings(App_Settings):
                 "PersistentPlayerProfiles",
                 [],
                 default=False,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="Require players to keep the character profile they first joined with.",
             ),
             Setting[int](
@@ -2043,6 +2057,7 @@ class SevenDays_Settings(App_Settings):
                 "BedrollDeadZoneSize",
                 [],
                 default=15,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Radius of the no-spawn zone around a bedroll.",
             ),
             Setting[int](
@@ -2051,6 +2066,7 @@ class SevenDays_Settings(App_Settings):
                 "BedrollExpiryTime",
                 [],
                 default=45,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Real-world days a bedroll remains active after the owner was last online.",
             ),
             Setting[int](
@@ -2062,6 +2078,7 @@ class SevenDays_Settings(App_Settings):
                 "MaxChunkAge",
                 [],
                 default=-1,
+                group=SevenDaysSettingGroup.WORLD_SAVES,
                 desc="In-game days before unvisited, unprotected chunks reset to their original state. -1 disables resets.",
             ),
             Setting[int](
@@ -2070,6 +2087,7 @@ class SevenDays_Settings(App_Settings):
                 "AllowSpawnNearFriend",
                 [],
                 default=2,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="Control whether first-time joins may spawn near online friends.",
                 min_app_version=AppVersion(main="2.0"),
             ),
@@ -2079,6 +2097,7 @@ class SevenDays_Settings(App_Settings):
                 "MaxSpawnedZombies",
                 [],
                 default=64,
+                group=SevenDaysSettingGroup.SPAWNING,
                 desc="World-wide zombie population cap.",
             ),
             Setting[int](
@@ -2087,6 +2106,7 @@ class SevenDays_Settings(App_Settings):
                 "MaxSpawnedAnimals",
                 [],
                 default=50,
+                group=SevenDaysSettingGroup.SPAWNING,
                 desc="World-wide wildlife population cap.",
             ),
             Setting[int](
@@ -2095,6 +2115,7 @@ class SevenDays_Settings(App_Settings):
                 "ServerMaxAllowedViewDistance",
                 [],
                 default=12,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 desc="Highest client view distance the server allows.",
             ),
             Setting[int](
@@ -2103,6 +2124,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimCount",
                 [],
                 default=5,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Maximum active land claims per player.",
             ),
             Setting[int](
@@ -2111,6 +2133,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimSize",
                 [],
                 default=41,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Protected keystone area size in blocks.",
             ),
             Setting[int](
@@ -2119,6 +2142,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimDeadZone",
                 [],
                 default=30,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Minimum block distance between unrelated land claims.",
             ),
             Setting[int](
@@ -2127,6 +2151,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimExpiryTime",
                 [],
                 default=7,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Real-world offline days before land claims expire.",
             ),
             Setting[int](
@@ -2135,6 +2160,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimDecayMode",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Choose how protection changes while claim owners are offline.",
             ),
             Setting[int](
@@ -2143,6 +2169,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimOnlineDurabilityModifier",
                 [],
                 default=4,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Protected block durability multiplier while the owner is online. `0` is infinite.",
             ),
             Setting[int](
@@ -2151,6 +2178,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimOfflineDurabilityModifier",
                 [],
                 default=4,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Protected block durability multiplier while the owner is offline. `0` is infinite.",
             ),
             Setting[int](
@@ -2159,6 +2187,7 @@ class SevenDays_Settings(App_Settings):
                 "LandClaimOfflineDelay",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.CLAIMS_BEDROLLS,
                 desc="Minutes after logout before offline land-claim durability applies.",
             ),
             Setting[str](
@@ -2169,6 +2198,7 @@ class SevenDays_Settings(App_Settings):
                 _SEVENDAYS_GAME_WORLD_SETTING_KEY,
                 [],
                 default=_sevendays_existing_save_selection(game_world="Navezgane", game_name="MyGame"),
+                group=SevenDaysSettingGroup.WORLD_SAVES,
                 power_level=Power_Level.sudo,
                 desc="Choose an existing world/save pair, or choose Generate Fresh Random World below.",
             ),
@@ -2178,6 +2208,7 @@ class SevenDays_Settings(App_Settings):
                 "WorldGenSeed",
                 [],
                 default="MyGame",
+                group=SevenDaysSettingGroup.WORLD_SAVES,
                 power_level=Power_Level.sudo,
                 desc="Seed used only when generating a fresh random world.",
             ),
@@ -2190,6 +2221,7 @@ class SevenDays_Settings(App_Settings):
                 "WorldGenSize",
                 [],
                 default=6144,
+                group=SevenDaysSettingGroup.WORLD_SAVES,
                 power_level=Power_Level.sudo,
                 desc="RWG world size in blocks, including the advanced generator's presets.",
             ),
@@ -2201,6 +2233,7 @@ class SevenDays_Settings(App_Settings):
                 _SEVENDAYS_GAME_NAME_SETTING_KEY,
                 [],
                 default="MyGame",
+                group=SevenDaysSettingGroup.WORLD_SAVES,
                 power_level=Power_Level.sudo,
                 desc=(
                     "Used with fresh-world options. Existing world/save selections set this automatically. "
@@ -2214,6 +2247,7 @@ class SevenDays_Settings(App_Settings):
                     definition.key,
                     [],
                     default=definition.default_biome,
+                    group=SevenDaysSettingGroup.WORLD_SAVES,
                     swap_group="trader-biomes",
                     desc="RWG unique biome assigned to this trader.",
                     power_level=Power_Level.sudo,
@@ -2226,6 +2260,7 @@ class SevenDays_Settings(App_Settings):
                 "GameDifficulty",
                 [],
                 default=1,
+                group=SevenDaysSettingGroup.DIFFICULTY_DAMAGE,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[str](
@@ -2244,6 +2279,7 @@ class SevenDays_Settings(App_Settings):
                 "BlockDamagePlayer",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.DIFFICULTY_DAMAGE,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2252,6 +2288,7 @@ class SevenDays_Settings(App_Settings):
                 "BlockDamageAI",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.DIFFICULTY_DAMAGE,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2260,6 +2297,7 @@ class SevenDays_Settings(App_Settings):
                 "BlockDamageAIBM",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.DIFFICULTY_DAMAGE,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2268,6 +2306,7 @@ class SevenDays_Settings(App_Settings):
                 "XPMultiplier",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.PROGRESSION,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2281,6 +2320,7 @@ class SevenDays_Settings(App_Settings):
                 "DayNightLength",
                 [],
                 default=60,
+                group=SevenDaysSettingGroup.TIME_WEATHER,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2289,6 +2329,7 @@ class SevenDays_Settings(App_Settings):
                 "DayLightLength",
                 [],
                 default=DEFAULT_DAYLIGHT_LENGTH,
+                group=SevenDaysSettingGroup.TIME_WEATHER,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[bool](
@@ -2297,6 +2338,7 @@ class SevenDays_Settings(App_Settings):
                 "BiomeProgression",
                 [],
                 default=True,
+                group=SevenDaysSettingGroup.PROGRESSION,
                 min_app_version=AppVersion(main="2.0"),
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2306,6 +2348,7 @@ class SevenDays_Settings(App_Settings):
                 "WebDashboardEnabled",
                 [],
                 default=False,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Enable the built-in web dashboard.",
             ),
@@ -2315,6 +2358,7 @@ class SevenDays_Settings(App_Settings):
                 "EnableMapRendering",
                 [],
                 default=False,
+                group=SevenDaysSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Render explored areas to map image tiles. Enables Webdashboard.",
                 forced_state_rules=(SettingStateForceRule(True, ForcedSettingState("WebDashboardEnabled", True)),),
@@ -2328,6 +2372,7 @@ class SevenDays_Settings(App_Settings):
                 "StormFreq",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.TIME_WEATHER,
                 min_app_version=AppVersion(main="2.0"),
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2337,6 +2382,7 @@ class SevenDays_Settings(App_Settings):
                 "DeathPenalty",
                 [],
                 default=1,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2345,6 +2391,7 @@ class SevenDays_Settings(App_Settings):
                 "DropOnDeath",
                 [],
                 default=1,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2353,6 +2400,7 @@ class SevenDays_Settings(App_Settings):
                 "DropOnQuit",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2361,6 +2409,7 @@ class SevenDays_Settings(App_Settings):
                 "CameraRestrictionMode",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="Allow both camera modes or restrict players to one.",
                 min_app_version=AppVersion(main="2.0"),
             ),
@@ -2370,6 +2419,7 @@ class SevenDays_Settings(App_Settings):
                 "JarRefund",
                 [],
                 default=60,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 min_app_version=AppVersion(main="2.0"),
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2379,6 +2429,7 @@ class SevenDays_Settings(App_Settings):
                 "EnemySpawnMode",
                 [],
                 default=True,
+                group=SevenDaysSettingGroup.SPAWNING,
                 desc="Enable zombie spawning in the world.",
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2388,6 +2439,7 @@ class SevenDays_Settings(App_Settings):
                 "EnemyDifficulty",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.DIFFICULTY_DAMAGE,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2396,6 +2448,7 @@ class SevenDays_Settings(App_Settings):
                 "ZombieFeralSense",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.ZOMBIE_AI,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2404,6 +2457,7 @@ class SevenDays_Settings(App_Settings):
                 "ZombieMove",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.ZOMBIE_AI,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2412,6 +2466,7 @@ class SevenDays_Settings(App_Settings):
                 "ZombieMoveNight",
                 [],
                 default=3,
+                group=SevenDaysSettingGroup.ZOMBIE_AI,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2420,6 +2475,7 @@ class SevenDays_Settings(App_Settings):
                 "ZombieFeralMove",
                 [],
                 default=3,
+                group=SevenDaysSettingGroup.ZOMBIE_AI,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2428,6 +2484,7 @@ class SevenDays_Settings(App_Settings):
                 "ZombieBMMove",
                 [],
                 default=3,
+                group=SevenDaysSettingGroup.HORDES,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2436,6 +2493,7 @@ class SevenDays_Settings(App_Settings):
                 "AISmellMode",
                 [],
                 default=3,
+                group=SevenDaysSettingGroup.ZOMBIE_AI,
                 min_app_version=AppVersion(main="2.0"),
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2449,6 +2507,7 @@ class SevenDays_Settings(App_Settings):
                 "BloodMoonFrequency",
                 [],
                 default=7,
+                group=SevenDaysSettingGroup.HORDES,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2459,6 +2518,7 @@ class SevenDays_Settings(App_Settings):
                 "BloodMoonRange",
                 [],
                 default=0,
+                group=SevenDaysSettingGroup.HORDES,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2470,6 +2530,7 @@ class SevenDays_Settings(App_Settings):
                 "BloodMoonWarning",
                 [],
                 default=8,
+                group=SevenDaysSettingGroup.HORDES,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2480,6 +2541,7 @@ class SevenDays_Settings(App_Settings):
                 "BloodMoonEnemyCount",
                 [],
                 default=8,
+                group=SevenDaysSettingGroup.HORDES,
                 desc="Maximum simultaneous Blood Moon zombies per player, limited by game stage and Max Spawned Zombies.",
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2492,6 +2554,7 @@ class SevenDays_Settings(App_Settings):
                 "LootAbundance",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2503,6 +2566,7 @@ class SevenDays_Settings(App_Settings):
                 "LootRespawnDays",
                 [],
                 default=7,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2514,6 +2578,7 @@ class SevenDays_Settings(App_Settings):
                 "AirDropFrequency",
                 [],
                 default=72,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[bool](
@@ -2522,6 +2587,7 @@ class SevenDays_Settings(App_Settings):
                 "AirDropMarker",
                 [],
                 default=True,
+                group=SevenDaysSettingGroup.LOOT_DROPS,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
@@ -2530,6 +2596,7 @@ class SevenDays_Settings(App_Settings):
                 "PartySharedKillRange",
                 [],
                 default=100,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="Distance for party shared kill XP and quest credit.",
             ),
             Setting[int](
@@ -2538,6 +2605,7 @@ class SevenDays_Settings(App_Settings):
                 "PlayerKillingMode",
                 [],
                 default=3,
+                group=SevenDaysSettingGroup.PLAYERS_PVP,
                 desc="Controls who players can damage in PvP.",
             ),
             Setting[int](
@@ -2551,6 +2619,7 @@ class SevenDays_Settings(App_Settings):
                 "QuestProgressionDailyLimit",
                 [],
                 default=4,
+                group=SevenDaysSettingGroup.PROGRESSION,
                 desc="Daily quests that count toward trader tier progression. -1 disables the limit; later quests still give rewards.",
                 max_app_version=AppVersion(main="2.6"),
             ),
@@ -2759,36 +2828,42 @@ class SevenDays_Settings(App_Settings):
         self._require_no_maintenance()
         return super().load()
 
-    def _load(self) -> None:
-        data = ET.parse(self.pointer).getroot().findall("property")
+    def _serverconfig_settings(
+        self, root: ET.Element[str],
+    ) -> Generator[tuple[Setting[object], ET.Element[str] | None]]:
+        """Match active serverconfig settings with their optional XML properties."""
         settings_by_key = {
-            setting.key: setting for setting in self.available_options if setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS
+            setting.key: setting for setting in self.available_options if setting.key not in _NON_SERVERCONFIG_KEYS
         }
-        seen_keys: set[str] = set()
+        properties: dict[str, ET.Element[str]] = {}
+        for element in root.iterfind("property"):
+            key = element.get("name")
+            if key is None or key not in settings_by_key:
+                continue
+            if key in properties:
+                label = settings_by_key[key].source_label or "7D2D"
+                raise ValueError(f"Duplicate {label} setting in serverconfig.xml: {key}")
+            properties[key] = element
         for setting in settings_by_key.values():
-            setting.value = setting.default
+            yield setting, properties.get(setting.key)
 
+    def _load(self) -> None:
         stored_world: str | None = None
         stored_name: str | None = None
-        for element in data:
-            property_name = element.attrib.get("name")
-            raw_value = element.attrib.get("value")
-            opt = settings_by_key.get(property_name) if property_name is not None else None
-            if opt is None:
+        for setting, element in self._serverconfig_settings(ET.parse(self.pointer).getroot()):
+            setting.value = setting.default
+            if element is None:
                 continue
-            if opt.key in seen_keys:
-                label = "Undead Legacy" if opt.group is SevenDaysSettingGroup.UNDEAD_LEGACY else "7D2D"
-                raise ValueError(f"Duplicate {label} setting in serverconfig.xml: {opt.key}")
-            seen_keys.add(opt.key)
-            if property_name == _SEVENDAYS_GAME_WORLD_SETTING_KEY:
+            raw_value = element.get("value")
+            if setting.key == _SEVENDAYS_GAME_WORLD_SETTING_KEY:
                 stored_world = raw_value
                 continue
-            if property_name == _SEVENDAYS_GAME_NAME_SETTING_KEY:
+            if setting.key == _SEVENDAYS_GAME_NAME_SETTING_KEY:
                 if raw_value is None:
                     raise ValueError("7D2D setting GameName is missing its value.")
                 stored_name = raw_value
                 continue
-            self._load_serverconfig_setting(opt, raw_value)
+            self._load_serverconfig_setting(setting, raw_value)
 
         name_setting = self._setting_for_key(_SEVENDAYS_GAME_NAME_SETTING_KEY)
         game_world = _normalise_sevendays_save_segment(stored_world or "Navezgane", label="Game world")
@@ -2903,34 +2978,22 @@ class SevenDays_Settings(App_Settings):
         }
 
         root = _editable_serverconfig(self.pointer)
-        data = root.findall("property")
-        settings_by_key = {
-            setting.key: setting for setting in self.available_options
-            if setting.key not in TRADER_BIOME_KEYS and setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS
-        }
-        seen_keys: set[str] = set()
-        for element in data:
-            property_name = element.attrib.get("name")
-            setting = settings_by_key.get(property_name) if property_name is not None else None
-            if setting is not None:
-                if setting.key in seen_keys:
-                    raise ValueError(f"Duplicate 7D2D setting in serverconfig.xml: {setting.key}")
-                seen_keys.add(setting.key)
-            if setting is not None and setting.key not in server_world_values:
+        for setting, element in self._serverconfig_settings(root):
+            if setting.key in server_world_values:
+                value = server_world_values[setting.key]
+            else:
                 if isinstance(setting.value, hikari.UndefinedType):
                     # Version discovery can expose settings skipped during the initial load.
-                    self._load_serverconfig_setting(setting, element.attrib.get("value"))
-                element.attrib["value"] = setting.serialise_value()
-        for property_name, value in server_world_values.items():
-            _set_serverconfig_property(root, property_name=property_name, value=value)
-        stored_keys = {element.get("name") for element in data}
-        for setting in settings_by_key.values():
-            if setting.key in server_world_values or setting.key in stored_keys:
-                continue
-            if isinstance(setting.value, hikari.UndefinedType):
-                setting.value = setting.default
-            if setting.value != setting.default:
-                _set_serverconfig_property(root, property_name=setting.key, value=setting.serialise_value())
+                    if element is None:
+                        setting.value = setting.default
+                    else:
+                        self._load_serverconfig_setting(setting, element.get("value"))
+                if element is None and setting.value == setting.default:
+                    continue
+                value = setting.serialise_value()
+            if element is None:
+                element = ET.SubElement(root, "property", name=setting.key)
+            element.set("value", value)
         _set_managed_userdata(root, self.pointer.parent)
 
         rwg_tree = self._rwgmixer_tree()

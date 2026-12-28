@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Lock
+from threading import Event
 from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -28,10 +28,11 @@ from apps._config import (
 from apps._mod import Mod_Manager
 from apps._mod_catalog import ModAction
 from apps._settings import IntSettingSpec, Setting, Settings_Manager
-from apps.sevendays import Mod_7D2D, SevenDays, SevenDays_Settings
+from apps.sevendays import Mod_7D2D, SevenDays_Settings
 from apps.sevendays.bag_timers import (
     BAG_TIMER_CONFIG_PATH,
     BAG_TIMER_DEFINITIONS,
+    BAG_TIMER_MOD,
     BAG_TIMER_MOD_NAME,
     MAX_ITEM_DROP_TIMER_MINUTES,
     MAX_TIMER_MINUTES,
@@ -45,6 +46,7 @@ from checks import settings_check as settings_fixtures
 from checks.settings_check import (
     _read_sevendays_properties,
     _sevendays_settings_manager,
+    _sevendays_startup_app,
     _write_sevendays_xml_files,
 )
 from node_api.app_operations import NodeAppOperationsService
@@ -108,8 +110,9 @@ def _timer(settings: SevenDays_Settings, key: BagTimerKey) -> Setting[int]:
 def test_dashboard_drafts_save_reload_and_revert_independently(timer_root: Path, version: str) -> None:
     settings = SevenDays_Settings(timer_root / "serverconfig.xml", version_getter=lambda: AppVersion(main=version))
     manager = _manager(settings, version)
-    options = {setting.key: setting for setting in settings.options if setting.group is SevenDaysSettingGroup.BAG_TIMERS}
+    options = {setting.key: setting for setting in settings.options if setting.source_label == BAG_TIMER_MOD.label}
     assert set(options) == set(BagTimerKey)
+    assert all(setting.group is SevenDaysSettingGroup.LOOT_DROPS for setting in options.values())
     assert all(manager.label_text(setting, 123) == "Use default" for setting in options.values())
     settings.save()
     assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
@@ -205,7 +208,8 @@ def test_dashboard_contract_exposes_editable_minutes_with_a_default_choice(timer
         entry = NodeAppOperationsService._setting_entry(
             setting, acl=acl, actor_user_id=123, settings_manager=manager, snapshot=snapshot,
         )
-        assert entry.group_label == "Bag Timers"
+        assert entry.group_label == "Loot & Drops"
+        assert entry.source_label == "Bag Timers"
         assert entry.type_name == "int"
         assert entry.can_edit and entry.allows_text_input and not entry.strict_choice
         assert entry.current_input_value == entry.default_text == "Use default"
@@ -483,16 +487,10 @@ def test_unused_timers_allow_an_existing_shared_mods_directory(timer_root: Path)
 def test_start_blocks_settings_io_until_cancelled_worker_finishes(
     timer_root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = object.__new__(SevenDays)
-    app._profile_storage_lock = Lock()
-    app.directory = timer_root
-    app._maintenance_lock = asyncio.Lock()
-    app._overhaul_installation = None
-    settings = SevenDays_Settings(timer_root / "serverconfig.xml", maintenance_lock=app._maintenance_lock)
-    manager = _manager(settings)
-    app.cfg = manager.config
-    app.settings = manager
-    manager.update_setting(123, _timer(settings, BagTimerKey.PLAYER_BAG), "180")
+    app = _sevendays_startup_app(timer_root, "3.5")
+    manager = app.settings
+    assert manager is not None and isinstance(manager.app, SevenDays_Settings)
+    manager.update_setting(123, _timer(manager.app, BagTimerKey.PLAYER_BAG), "180")
     started, release, stopped = Event(), Event(), Event()
 
     def sync(directory: Path) -> None:
@@ -541,17 +539,7 @@ def test_start_blocks_settings_io_until_cancelled_worker_finishes(
 def test_cancelled_start_finishes_cleanup_before_releasing_settings(
     timer_root: Path, monkeypatch: pytest.MonkeyPatch, phase: Literal["launch", "runtime_log"],
 ) -> None:
-    app = object.__new__(SevenDays)
-    app._profile_storage_lock = Lock()
-    app.directory = timer_root
-    app.cfg = _manager(SevenDays_Settings(timer_root / "serverconfig.xml")).config
-    app.name = app.cfg.name
-    app.server_log = None
-    app.file_stdout = timer_root / "stdout.log"
-    app._maintenance_lock = asyncio.Lock()
-    app._overhaul_installation = None
-    app._server_ready = asyncio.Event()
-    app._running = False
+    app = _sevendays_startup_app(timer_root, "3.5")
     started, cleanup_started, release_cleanup = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def block(*args: object, **kwargs: object) -> None:

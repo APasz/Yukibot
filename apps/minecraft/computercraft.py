@@ -153,7 +153,7 @@ class ComputerCraftConfig:
         return rows
 
     def rules_field(self, group: str, previous: StructuredField | None = None) -> StructuredField:
-        if previous is not None and previous.source_revision == self.revision:
+        if previous is not None and previous.group_label == group and previous.source_revision == self.revision:
             return previous
         unavailable = None
         try:

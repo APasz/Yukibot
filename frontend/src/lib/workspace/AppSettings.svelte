@@ -28,6 +28,7 @@
     submittedValues,
     validationError,
     groupedSettings,
+    settingGroup,
     settingSource,
     visibleSettings,
     type Dependency,
@@ -112,14 +113,13 @@
     }
     return { conflicts, notices };
   });
-  const groups = $derived(groupedSettings([...editors, ...nested]));
-  const rows = $derived([...groups.values()].flat());
-  const sources = $derived([...new Set(rows.map(settingSource))]);
+  const allRows = $derived([...editors, ...nested]);
+  const sources = $derived([...new Set(allRows.map(settingSource))]);
+  const groups = $derived(groupedSettings(allRows, source));
+  const rows = $derived(group === null ? [...groups.values()].flat() : (groups.get(group) ?? []));
   const visible = $derived(
     visibleSettings(rows, {
       search,
-      group,
-      source,
       order,
       filter,
       edited: (key) => drafts.has(key) || nestedEdits.has(key) || keepVisible(key),
@@ -128,6 +128,12 @@
     }),
   );
   const { limit, start, rows: pageRows } = $derived(settingsPage(visible, pageSize, page));
+  const showGroups = $derived(
+    order === 'group' &&
+      !search.trim() &&
+      visible.length > 1 &&
+      settingGroup(visible[0]!) !== settingGroup(visible[visible.length - 1]!),
+  );
 
   const nestedProblems = $derived.by(() => {
     const issues = new Map<string, string>();
@@ -219,8 +225,7 @@
     rejected = undefined;
     stale = expired = false;
     error = '';
-    if (group !== null && !groups.has(group)) group = null;
-    if (source !== null && !sources.includes(source)) source = null;
+    clearUnavailableFilters();
     for (const key of openEditors)
       if (!nested.some((field) => field.key === key)) openEditors.delete(key);
     clearEmptyFilter();
@@ -339,6 +344,23 @@
     adjusted = [];
   }
 
+  function clearUnavailableFilters() {
+    if (source !== null && !sources.includes(source)) {
+      source = null;
+      page = 0;
+    }
+    if (group !== null && !groups.has(group)) {
+      group = null;
+      page = 0;
+    }
+  }
+
+  function setSource(value: string | null) {
+    source = value;
+    clearUnavailableFilters();
+    page = 0;
+  }
+
   function showSettings(next: Filter) {
     setSearch('');
     group = null;
@@ -445,7 +467,7 @@
     <SettingsToolbar {search} onsearch={setSearch} {groups} bind:group resetPage={() => (page = 0)}>
       {#snippet sourcesFilter()}
         {#if sources.length > 1}
-          <select aria-label="Source" bind:value={source} onchange={() => (page = 0)}>
+          <select aria-label="Source" bind:value={() => source, setSource}>
             <option value={null}>All sources</option>
             {#each sources as name}<option>{name}</option>{/each}
           </select>
@@ -482,7 +504,11 @@
       <div class="heading" aria-hidden="true">
         <span>Setting</span><span>Saved</span><span>Draft</span>
       </div>
-      {#each pageRows as item (item.key)}
+      {#each pageRows as item, index (item.key)}
+        {@const previous = pageRows[index - 1]}
+        {#if showGroups && (!previous || settingGroup(item) !== settingGroup(previous))}
+          <h3 class="group-heading">{settingGroup(item)}</h3>
+        {/if}
         {#if 'renderer' in item}
           <StructuredField
             {item}
@@ -520,7 +546,7 @@
         {/if}
       {:else}
         <div class="panel" role="status">
-          {#if rows.length}
+          {#if allRows.length}
             No matching settings.
             <button onclick={() => showSettings('all')}>Clear filters</button>
           {:else}No settings are available for this app.{/if}
@@ -662,6 +688,15 @@
   }
   .heading span:first-child {
     padding-left: 24px;
+  }
+  .group-heading {
+    margin: 0;
+    padding: 4px var(--row-pad);
+    border-top: 1px solid var(--mod-border);
+    background: var(--mod-card-2);
+    color: var(--mod-accent-text);
+    font-size: 0.8rem;
+    font-weight: 600;
   }
   .review {
     background: transparent;

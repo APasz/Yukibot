@@ -153,7 +153,7 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
             definition.key,
             [],
             default=USE_GAME_DEFAULT,
-            group=SevenDaysSettingGroup.BAG_TIMERS,
+            group=SevenDaysSettingGroup.LOOT_DROPS,
             source_label=BAG_TIMER_MOD.label,
             min_app_version=AppVersion(main="1.4"),
             desc=(

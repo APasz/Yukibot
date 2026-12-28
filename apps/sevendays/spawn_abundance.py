@@ -128,7 +128,7 @@ def spawn_abundance_settings() -> tuple[Setting[int], ...]:
             [],
             default=DEFAULT_ABUNDANCE,
             power_level=_SPAWN_ACCESS,
-            group=SevenDaysSettingGroup.SPAWN_ABUNDANCE,
+            group=SevenDaysSettingGroup.SPAWNING,
             source_label=SPAWN_ABUNDANCE_MOD.label,
             min_app_version=AppVersion(main=UNDEAD_LEGACY_RELEASE.game_version),
             max_app_version=AppVersion(main=UNDEAD_LEGACY_RELEASE.game_version),
@@ -376,7 +376,7 @@ def spawn_pools_field(directory: Path) -> SpawnPoolsField:
             else "Outdoor pools unavailable. Check the installed Undead Legacy version and spawn XML."
         )
     return SpawnPoolsField(
-        key=SPAWN_POOLS_KEY, label="Outdoor pools", group_label=SevenDaysSettingGroup.SPAWN_ABUNDANCE.value,
+        key=SPAWN_POOLS_KEY, label="Outdoor pools", group_label=SevenDaysSettingGroup.SPAWNING.value,
         source_label=SPAWN_ABUNDANCE_MOD.label,
         description=(
             "Retain a percentage of each enemy’s original share. Replacement covers the whole group. Restart to apply."

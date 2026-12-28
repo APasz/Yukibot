@@ -46,10 +46,12 @@ from apps._save_files import (
     AppSaveRootMode,
 )
 from apps._settings import (
+    SERVER_ACCESS_GROUP_LABEL,
     App_Settings,
     BoolSettingSpec,
     IntSettingSpec,
     Setting,
+    Setting_Group,
     Setting_Label,
     StringSettingSpec,
     watch_settings_files,
@@ -1115,6 +1117,13 @@ class ScsTruckSimulatorMod(Mod):
         await self._handle_drop(src, atomic)
 
 
+class ScsSettingGroup(Setting_Group):
+    SERVER_ACCESS = SERVER_ACCESS_GROUP_LABEL
+    TRAFFIC = "Traffic"
+    DRIVING_COLLISIONS = "Driving & Collisions"
+    VISIBILITY = "Visibility"
+
+
 class ScsTruckSimulatorSettings(App_Settings):
     def __init__(
         self,
@@ -1145,6 +1154,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "lobby_name",
                 [],
                 default="",
+                group=ScsSettingGroup.SERVER_ACCESS,
                 desc="Session name, limited to 63 characters.",
             ),
             Setting[str](
@@ -1153,6 +1163,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "description",
                 [],
                 default="",
+                group=ScsSettingGroup.SERVER_ACCESS,
                 paragraph=True,
                 desc="Session description, limited to 63 characters.",
             ),
@@ -1162,6 +1173,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "welcome_message",
                 [],
                 default="",
+                group=ScsSettingGroup.SERVER_ACCESS,
                 paragraph=True,
                 desc="Message shown when players join, limited to 127 characters.",
             ),
@@ -1171,6 +1183,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "password",
                 [],
                 default="",
+                group=ScsSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc="Optional session password, limited to 63 characters.",
             ),
@@ -1180,6 +1193,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "max_players",
                 [],
                 default=8,
+                group=ScsSettingGroup.SERVER_ACCESS,
                 power_level=Power_Level.sudo,
                 desc=f"Maximum players in the session. {profile.abbreviation} supports up to 8.",
             ),
@@ -1189,6 +1203,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "max_vehicles_total",
                 [],
                 default=100,
+                group=ScsSettingGroup.TRAFFIC,
                 desc="Maximum total vehicles the session may maintain.",
             ),
             Setting[int](
@@ -1197,6 +1212,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "max_ai_vehicles_player",
                 [],
                 default=50,
+                group=ScsSettingGroup.TRAFFIC,
                 desc="Maximum AI vehicles allocated per player.",
             ),
             Setting[int](
@@ -1205,6 +1221,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "max_ai_vehicles_player_spawn",
                 [],
                 default=50,
+                group=ScsSettingGroup.TRAFFIC,
                 desc="Maximum AI vehicles spawned per player.",
             ),
             Setting[bool](
@@ -1213,6 +1230,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "player_damage",
                 [],
                 default=True,
+                group=ScsSettingGroup.DRIVING_COLLISIONS,
                 desc="Allow players to receive damage from other players.",
             ),
             Setting[bool](
@@ -1221,6 +1239,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "traffic",
                 [],
                 default=True,
+                group=ScsSettingGroup.TRAFFIC,
                 desc="Enable AI traffic.",
             ),
             Setting[bool](
@@ -1229,6 +1248,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "hide_in_company",
                 [],
                 default=False,
+                group=ScsSettingGroup.VISIBILITY,
                 desc="Hide remote players in company areas.",
             ),
             Setting[bool](
@@ -1237,6 +1257,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "hide_colliding",
                 [],
                 default=True,
+                group=ScsSettingGroup.VISIBILITY,
                 desc="Hide colliding vehicles after teleporting.",
             ),
             Setting[bool](
@@ -1245,6 +1266,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "force_speed_limiter",
                 [],
                 default=False,
+                group=ScsSettingGroup.DRIVING_COLLISIONS,
                 desc="Force the speed limiter for all players.",
             ),
             Setting[bool](
@@ -1253,6 +1275,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "mods_optioning",
                 [],
                 default=False,
+                group=ScsSettingGroup.SERVER_ACCESS,
                 desc="Allow mods marked optional to remain optional.",
             ),
             Setting[bool](
@@ -1261,6 +1284,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "service_no_collision",
                 [],
                 default=False,
+                group=ScsSettingGroup.DRIVING_COLLISIONS,
                 desc="Disable collisions in service areas.",
             ),
             Setting[bool](
@@ -1269,6 +1293,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "in_menu_ghosting",
                 [],
                 default=False,
+                group=ScsSettingGroup.DRIVING_COLLISIONS,
                 desc="Disable collisions while a player is paused in a menu.",
             ),
             Setting[bool](
@@ -1277,6 +1302,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 "name_tags",
                 [],
                 default=True,
+                group=ScsSettingGroup.VISIBILITY,
                 desc="Show player name tags above vehicles.",
             ),
         ]

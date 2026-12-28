@@ -109,7 +109,8 @@ class NodeSettingEntry:
     def check_random_extra(self, extra: NodeSettingEntry) -> None:
         """Both keys must support exact integer input under the same access rules."""
         if (
-            extra.group_id != self.group_id or extra.source_label != self.source_label or extra.input_unit != self.input_unit
+            extra.group_id != self.group_id or extra.group_label != self.group_label
+            or extra.source_label != self.source_label or extra.input_unit != self.input_unit
             or extra.permission_level != self.permission_level or extra.min_value != "0"
             or any(
                 item.type_name != "int" or item.is_sensitive or item.value_is_hidden

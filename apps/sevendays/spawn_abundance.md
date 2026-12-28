@@ -10,7 +10,7 @@ The generated groups use stock game definitions plus UL's own replacements and a
 
 ## Explicit pool rules
 
-In the workspace, expand **Outdoor pools** under **Outdoor Enemy Abundance**. Choose an installed biome and outdoor group. Switching either keeps edits in the previous pool. Admins can edit individual enemies and save every pool together with both family sliders.
+In the workspace, expand **Outdoor pools** under **Spawning**. Choose an installed biome and outdoor group. Switching either keeps edits in the previous pool. Admins can edit individual enemies and save every pool together with both family sliders.
 
 **Inherit** follows the family slider or stock value. **0%** suppresses that enemy. **100%** pins its stock share even if its family slider changes later. Percentages apply independently. Returning the last enemy to **Inherit** removes the pool rule.
 

@@ -13,7 +13,7 @@ from apps._setting_metadata import SETTING_ISSUES
 from apps._setting_models import SettingsEdit
 from apps._structured_settings import SetValue, StructuredField
 from apps.minecraft import Minecraft, Minecraft_Settings
-from apps.minecraft.computercraft import RULES_KEY
+from apps.minecraft.computercraft import RULES_KEY, ComputerCraftConfig
 from checks.node_api_check import _DummyApp, _attach_settings, _build_app
 from checks.settings_check import _write_computercraft_config
 from node_api.service import NodeApiService
@@ -34,6 +34,15 @@ def minecraft_fixture(root: Path, sudo: int) -> tuple[NodeApiService, _DummyApp,
 
 def _rules(path: Path) -> list[dict[str, object]]:
     return tomllib.loads(path.read_text())["http"]["rules"]
+
+
+def test_rules_cache_respects_group_changes(tmp_path: Path) -> None:
+    document = ComputerCraftConfig(_write_computercraft_config(tmp_path))
+    previous = document.rules_field("ComputerCraft")
+    current = document.rules_field("HTTP & Proxy", previous)
+    assert current.group_label == "HTTP & Proxy"
+    assert current.value == previous.value
+    assert document.rules_field(current.group_label, current) is current
 
 
 def test_rules_reorder_duplicate_hosts_keep_comments_and_extra_options(tmp_path: Path) -> None:

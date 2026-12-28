@@ -516,8 +516,6 @@ export function visibleSettings(
   fields: readonly Field[],
   options: {
     search: string;
-    group: string | null;
-    source: string | null;
     filter: Filter;
     order: Order;
     edited: (key: string) => boolean;
@@ -525,14 +523,11 @@ export function visibleSettings(
     invalid: (key: string) => boolean;
   },
 ) {
-  const { group, source, filter, order } = options;
+  const { filter, order } = options;
   const query = options.search.trim().toLowerCase();
-  if (!query && group === null && source === null && filter === 'all' && order === 'group')
-    return fields;
+  if (!query && filter === 'all' && order === 'group') return fields;
   const words = query.split(/\s+/);
   const results = fields.filter((item) => {
-    if (group !== null && settingGroup(item) !== group) return false;
-    if (source !== null && settingSource(item) !== source) return false;
     if (
       filter === 'changed' &&
       !options.edited(item.key) &&
@@ -552,6 +547,8 @@ export function visibleSettings(
   return results;
 }
 
-export function groupedSettings(fields: readonly Field[]) {
-  return groupRows(fields, settingGroup);
+export function groupedSettings(fields: readonly Field[], source: string | null) {
+  const available =
+    source === null ? fields : fields.filter((item) => settingSource(item) === source);
+  return groupRows(available, settingGroup);
 }

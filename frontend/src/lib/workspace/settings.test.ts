@@ -43,8 +43,6 @@ function changedSettings(items: Field[], edits: ReadonlyMap<string, unknown>, se
     search,
     filter: 'changed',
     order: 'group',
-    source: null,
-    group: null,
     edited: (key) => edits.has(key),
     inactive: () => false,
     invalid: () => false,
@@ -194,14 +192,13 @@ test('group and source are independent and an exact key outranks description mat
   };
   const second = { ...first, key: 'count', label: 'Enemies', source_label: 'Overhaul' };
   const last = { ...first, key: 'difficulty', label: 'Difficulty', group_label: 'Gameplay' };
-  const groups = groupedSettings([first, last, second]);
+  const fields = [first, last, second];
+  const groups = groupedSettings(fields, null);
   expect(groups.get('Spawns')).toEqual([first, second]);
   const rows = [...groups.values()].flat();
   const query = {
     filter: 'all',
     order: 'group',
-    source: null,
-    group: null,
     search: 'count',
     edited: () => false,
     inactive: () => false,
@@ -217,7 +214,12 @@ test('group and source are independent and an exact key outranks description mat
     first,
     last,
   ]);
-  expect(visibleSettings(rows, { ...query, group: 'Spawns', source: 'Legacy' })).toEqual([first]);
+  expect([...groupedSettings(fields, 'Overhaul')]).toEqual([['Spawns', [second]]]);
+  const legacy = groupedSettings(fields, 'Legacy');
+  expect([...legacy.keys()]).toEqual(['Spawns', 'Gameplay']);
+  const spawns = legacy.get('Spawns')!;
+  expect(spawns).toEqual([first]);
+  expect(visibleSettings(spawns, { ...query, search: '' })).toBe(spawns);
   expect(visibleSettings(rows, { ...query, search: 'overhaul enemies' })).toEqual([second]);
   expect(visibleSettings(rows, { ...query, order: 'label' })).toEqual([last, second, first]);
   expect(visibleSettings(rows, { ...query, filter: 'errors' })).toEqual([last]);
