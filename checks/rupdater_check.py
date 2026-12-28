@@ -24,6 +24,34 @@ from node_auth import NodeApiScope, verify_node_token
 
 
 class RupdaterSyncPlanTests(unittest.TestCase):
+    def test_python_updates_skip_only_top_level_development_directories(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            root = Path(directory)
+            runtime = (Path("apps/checks/state.py"), Path("workspace.py"))
+            local = (Path("checks/state_check.py"), Path("work/example.py"))
+            _commit_fixture(root, {path: b"original" for path in (*runtime, *local)})
+            expected = rupdater.SyncPlan(write_files=runtime, delete_files=())
+            self.assertEqual(rupdater.select_sync_plan(sync_all_tracked=True), expected)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(rupdater.select_sync_plan(sync_all_tracked=False), expected)
+
+            for path in local:
+                (root / path).write_bytes(b"changed")
+            self.assertEqual(rupdater.select_sync_plan(sync_all_tracked=False), rupdater.SyncPlan((), ()))
+            (root / runtime[0]).write_bytes(b"changed")
+            self.assertEqual(rupdater.changed_python_plan(), rupdater.SyncPlan((runtime[0],), ()))
+
+    def test_partial_updates_handle_each_side_of_a_move_across_development_directories(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            root = Path(directory)
+            (root / "checks").mkdir()
+            (root / "checks/retired.py").touch()
+            (root / "promoted.py").touch()
+            plan = rupdater.parse_changed_python_plan(
+                "R  checks/retired.py\0old_module.py\0R  promoted.py\0work/prototype.py\0 D checks/old_check.py\0"
+            )
+            self.assertEqual(plan, rupdater.SyncPlan((Path("promoted.py"),), (Path("old_module.py"),)))
+
     def test_parse_changed_python_plan_rejects_empty_status_output(self) -> None:
         with self.assertRaisesRegex(RuntimeError, rupdater.NO_CHANGED_PYTHON_FILES_ERROR):
             rupdater.parse_changed_python_plan("")
@@ -1108,13 +1136,22 @@ class RupdaterFrontendTests(unittest.TestCase):
                 open_remote.assert_not_called()
         self.assertEqual(events, ["built", "commit"])
 
-    def test_release_bundles_ignored_assets_without_committing_them(self) -> None:
+    def test_release_manifest_matches_archive_and_drives_stale_file_cleanup(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             assets = _frontend_fixture(root)
-            revision = _commit_fixture(root, {Path(".gitignore"): b"frontend/dist/\n"})
+            stale = (Path("checks/old_check.py"), Path("work/draft.html"))
+            local = (*stale, Path("checks/fixtures/sample.json"))
+            revision = _commit_fixture(root, {
+                Path(".gitignore"): b"frontend/dist/\n",
+                **{path: b"development only" for path in local},
+            })
             target = rupdater.RemoteTarget("portal", "example.invalid", "test", None, PurePosixPath("/srv/yukibot"))
             session = rupdater.RemoteSession(target, root / "portal.ssh")
+            previous = DeploymentMetadata(
+                revision="abcdef123456", deployed_at=datetime.now(timezone.utc), target_name=target.name,
+                source_paths=(PurePosixPath("main.py"), *(PurePosixPath(path) for path in stale)),
+            )
             with (
                 patch.object(rupdater, "REPO_ROOT", root),
                 patch.object(rupdater, "parse_args", return_value=_arguments(release=True)),
@@ -1126,9 +1163,9 @@ class RupdaterFrontendTests(unittest.TestCase):
                 patch.object(rupdater, "open_remote_session", return_value=session),
                 patch.object(rupdater, "require_remote_command_path"),
                 patch.object(rupdater, "require_remote_program"),
-                patch.object(rupdater, "read_deployment_metadata", return_value=None),
+                patch.object(rupdater, "read_deployment_metadata", return_value=previous),
                 patch.object(rupdater, "sync_files") as sync,
-                patch.object(rupdater, "delete_remote_files"),
+                patch.object(rupdater, "delete_remote_files") as delete,
                 patch.object(rupdater, "sync_remote_dependencies"),
                 patch.object(rupdater, "write_deployment_metadata") as write_metadata,
                 patch.object(rupdater, "restart_remote"),
@@ -1140,11 +1177,14 @@ class RupdaterFrontendTests(unittest.TestCase):
                 self.assertTrue(all(path not in rupdater.tracked_project_files() for path in assets))
             commit.assert_not_called()
             sync.assert_called_once()
+            delete.assert_called_once_with(session, list(stale))
             with tarfile.open(fileobj=io.BytesIO(sync.call_args.args[1])) as archive:
-                self.assertTrue({path.as_posix() for path in assets}.issubset(archive.getnames()))
+                archived = {PurePosixPath(item.name) for item in archive if item.isfile()}
+            self.assertTrue({PurePosixPath(path) for path in assets}.issubset(archived))
+            self.assertTrue(archived.isdisjoint(PurePosixPath(path) for path in local))
             metadata = write_metadata.call_args.args[1]
             self.assertEqual(metadata.revision, revision)
-            self.assertTrue({PurePosixPath(path.as_posix()) for path in assets}.issubset(metadata.source_paths))
+            self.assertEqual(set(metadata.source_paths), archived)
 
     def test_previews_include_assets_for_regular_and_all_tracked_updates_without_building(self) -> None:
         target = rupdater.RemoteTarget(

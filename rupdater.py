@@ -18,6 +18,7 @@ import tempfile
 import time
 import traceback
 from argparse import ArgumentParser, Namespace
+from collections.abc import Iterable
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
@@ -70,6 +71,7 @@ ALWAYS_SYNCED_FILES: tuple[Path, ...] = (
 )
 FRONTEND_DIRECTORY: Final[Path] = Path("frontend")
 FRONTEND_BUILD_DIRECTORY: Final[Path] = FRONTEND_DIRECTORY / "dist"
+EXCLUDED_SOURCE_DIRECTORIES: Final[tuple[Path, ...]] = (Path("checks"), Path("work"), FRONTEND_BUILD_DIRECTORY)
 REMOTE_UV_SYNC_COMMAND = "uv sync --locked"
 NO_CHANGED_PYTHON_FILES_ERROR = "git status returned no changed Python files"
 UPDATER_LOG_RELATIVE_PATH: Final[Path] = Path("logs/rupdater.log")
@@ -456,7 +458,7 @@ def parse_args() -> UpdaterArguments:
     parser.add_argument(
         "--all-tracked",
         action="store_true",
-        help="Sync all tracked Python files instead of changed Python files, plus the compiled frontend.",
+        help="Sync all deployable tracked Python files plus the compiled frontend.",
     )
     parser.add_argument(
         "--release",
@@ -687,6 +689,11 @@ def _append_unique_path(files: list[Path], seen: set[Path], path: Path) -> None:
         files.append(path)
 
 
+def _deployment_sources(paths: Iterable[Path]) -> tuple[Path, ...]:
+    """Keep development files local. The compiled frontend is added from the current build."""
+    return tuple(path for path in paths if not any(path.is_relative_to(root) for root in EXCLUDED_SOURCE_DIRECTORIES))
+
+
 def parse_changed_python_plan(stdout: str) -> SyncPlan:
     write_files: list[Path] = []
     delete_files: list[Path] = []
@@ -718,11 +725,12 @@ def parse_changed_python_plan(stdout: str) -> SyncPlan:
         if not (REPO_ROOT / path).is_file():
             continue
         _append_unique_path(write_files, seen_write, path)
+    # A change confined to development files must not trigger a full Python sync.
     if not write_files and not delete_files:
         raise RuntimeError(NO_CHANGED_PYTHON_FILES_ERROR)
     return SyncPlan(
-        write_files=tuple(write_files),
-        delete_files=tuple(path for path in delete_files if path not in seen_write),
+        write_files=_deployment_sources(write_files),
+        delete_files=_deployment_sources(path for path in delete_files if path not in seen_write),
     )
 
 
@@ -747,14 +755,11 @@ def changed_python_plan() -> SyncPlan:
 
 
 def tracked_python_sync_plan() -> SyncPlan:
-    return SyncPlan(write_files=tuple[Path, ...](tracked_python_files()), delete_files=())
+    return SyncPlan(write_files=_deployment_sources(tracked_python_files()), delete_files=())
 
 
 def tracked_project_sync_plan() -> SyncPlan:
-    return SyncPlan(
-        write_files=tuple(path for path in tracked_project_files() if not path.is_relative_to(FRONTEND_BUILD_DIRECTORY)),
-        delete_files=(),
-    )
+    return SyncPlan(write_files=_deployment_sources(tracked_project_files()), delete_files=())
 
 
 def select_sync_plan(*, sync_all_tracked: bool) -> SyncPlan:
