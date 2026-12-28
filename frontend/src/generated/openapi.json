@@ -25241,6 +25241,18 @@
             ],
             "title": "Random Extra Key"
           },
+          "max_value_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Value Key"
+          },
           "step": {
             "anyOf": [
               {
@@ -25481,6 +25493,18 @@
               }
             ],
             "title": "Random Extra Key"
+          },
+          "max_value_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Value Key"
           },
           "step": {
             "anyOf": [

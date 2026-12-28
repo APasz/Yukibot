@@ -36,8 +36,6 @@ HideRevealLevel: TypeAlias = Power_Level | None
 DraftSettingValue: TypeAlias = object | hikari.UndefinedType
 type DraftState = tuple[int, tuple[tuple[str, DraftSettingValue], ...]]
 SettingStateValue: TypeAlias = str | bool | int | float
-PERCENTAGE_SLIDER_STOPS = (0, 10, 20, 25, 40, 50, 75, 100)
-MULTIPLIER_SLIDER_STOPS = (*PERCENTAGE_SLIDER_STOPS, 125, 150, 200, 300)
 RECENT_INPUT_LIMIT = 25
 _SOURCE_NAME = TypeAdapter(ReferenceSourceName)
 
@@ -385,6 +383,8 @@ class SettingSpec(Generic[T]):
             return None
         if isinstance(value, str) and self.hints.reference:
             return self.choice_spec.labels.get(value)
+        if type(value) is int and (label := self.choice_spec.labels.get(str(value))) is not None:
+            return label
         for option in self.choice_spec.options:
             try:
                 if self.parse(option.value) == value:
@@ -515,6 +515,12 @@ class BoolSettingSpec(SettingSpec[bool]):
 
 
 class IntSettingSpec(SettingSpec[int]):
+    @staticmethod
+    def _unit_suffix(unit: str | None) -> str:
+        if unit is None:
+            return ""
+        return "%" if unit == "%" else f" {unit}"
+
     @classmethod
     def with_slider(
         cls,
@@ -523,17 +529,17 @@ class IntSettingSpec(SettingSpec[int]):
         hints: SettingHints = DEFAULT_HINTS,
         min_value: int | None = None,
         max_value: int | None = None,
+        allow_negative: bool = False,
         input_unit: str | None = None,
     ) -> "IntSettingSpec":
         """Build integer slider presets while preserving custom numeric input."""
-        suffix = ""
-        if input_unit is not None:
-            suffix = "%" if input_unit == "%" else f" {input_unit}"
+        suffix = cls._unit_suffix(input_unit)
         return cls(
             ChoiceSpec(*(ChoiceOption(str(value), f"{value}{suffix}") for value in stops), strict=False),
             hints=hints,
             min_value=min_value,
             max_value=max_value,
+            allow_negative=allow_negative,
             slider=True,
             input_unit=input_unit,
         )
@@ -569,6 +575,13 @@ class IntSettingSpec(SettingSpec[int]):
         self.min_value = min_value
         self.max_value = max_value
         self._validate_slider_choices()
+
+    def normalise_input(self, value: str) -> str:
+        # Labels from earlier preset lists remain valid custom inputs after the stops change.
+        raw = super().normalise_input(value)
+        if raw == value and self.slider and not self.strict_choice and self.input_unit:
+            raw = raw.removesuffix(self._unit_suffix(self.input_unit))
+        return raw
 
     def parse(self, raw_value: str) -> int:
         return int(raw_value)
@@ -633,6 +646,7 @@ class Setting(Generic[T]):
     group: Setting_Group | None
     source_label: str | None
     desc: str | None
+    edit_block_reason: str | None
     paragraph: bool
     min_app_version: AppVersion | None
     max_app_version: AppVersion | None
@@ -677,6 +691,7 @@ class Setting(Generic[T]):
         self.group = group
         self.source_label = SETTING_SOURCE_LABEL.validate_python(source_label) if source_label is not None else None
         self.desc = desc
+        self.edit_block_reason = None
         if paragraph and self.spec.slider:
             raise ValueError("Slider settings cannot use paragraph input.")
         self.paragraph = paragraph
@@ -844,6 +859,8 @@ class Setting(Generic[T]):
 
     def parse_candidate(self, value: str, *, allow_reference_labels: bool = True) -> T:
         """Check local constraints before a batch's selectors determine catalogue access."""
+        if self.edit_block_reason:
+            raise ValueError(self.edit_block_reason)
         if self.spec.hints.reference and isinstance(self.value, str) and self.value == value:
             return self.value
         try:
@@ -907,6 +924,7 @@ class Setting(Generic[T]):
 
 class App_Settings:
     _loaded_files: tuple[bytes, ...] = ()
+    _live_update: Callable[[Callable[[], None]], None] | None = None
     config_warning: str | None = None
     _settings_by_label: dict[str, Setting[object]]
     _settings_by_key: dict[str, Setting[object]]
@@ -950,6 +968,18 @@ class App_Settings:
                 self._choice_specs.append(setting.spec)
             if setting.swap_group is not None:
                 self._swap_groups.setdefault(setting.swap_group, []).append(setting)
+        self._linked_maximums: list[tuple[Setting[object], Setting[object]]] = []
+        self._loaded_limits: dict[str, tuple[object, object]] = {}
+        for item in self._options:
+            if not (key := item.spec.hints.max_value_key):
+                continue
+            source = self._setting_for_exact_key(key)
+            if (
+                source is None or source.key != key or source is item or source.value_type is not int
+                or source.redact_value or not source.show_in_settings
+            ):
+                raise ValueError(f"Invalid maximum source for {item.key}: {key}.")
+            self._linked_maximums.append((item, source))
         for key, members in self._swap_groups.items():
             first = members[0]
             if not key.strip() or len(members) < 2 or any(
@@ -1027,21 +1057,26 @@ class App_Settings:
             return changed
         return self._reload()
 
-    def _reload(self) -> set[str]:
+    def _reload(self, live_update: Callable[[], None] | None = None) -> set[str]:
         """Reload as a unit and report changes for reconciling pending edits."""
-        loaded = self._file_digests()
-        previous = [(item, item.value, item.desc) for item in self._options]
+        previous = [(item, item.value, item.desc, item.edit_block_reason) for item in self._options]
         conditions = self.conditions
         try:
-            self._load()
+            if live_update is None:
+                loaded = self._file_digests()
+                self._load()
+                self._loaded_files = loaded
+            else:
+                # Live adapters record the new digests when writing the cache.
+                live_update()
         except Exception:
-            for item, value, description in previous:
-                item.value, item.desc = value, description
+            for item, value, description, reason in previous:
+                item.value, item.desc, item.edit_block_reason = value, description, reason
             self.conditions = conditions
             raise
-        self._loaded_files = loaded
+        self._remember_linked_values()
         self.config_warning = None
-        return {item.key for item, value, _ in previous if item.value != value}
+        return {item.key for item, value, _, reason in previous if item.value != value or item.edit_block_reason != reason}
 
     def require_loaded(self) -> None:
         if self.config_warning:
@@ -1062,6 +1097,17 @@ class App_Settings:
 
     def _load(self) -> None:
         raise NotImplementedError
+
+    async def prepare_live_reload(self) -> Callable[[], None] | None:
+        """Fetch live values before reserving storage. Commit them only after checking the revision."""
+        return None
+
+    def _commit_live_update(self, update: Callable[[], None]) -> None:
+        """Publish background readbacks under the same reservation as editor writes."""
+        if self._live_update is None:
+            self._reload(update)
+        else:
+            self._live_update(update)
 
     def save(self) -> object:
         raise NotImplementedError
@@ -1100,6 +1146,7 @@ class App_Settings:
 
         atomic_write_files(contents, before_replace=check_sources)
         self._loaded_files = digests
+        self._remember_linked_values()
 
     def files_changed(self) -> bool:
         return self._loaded_files != self._file_digests()
@@ -1156,9 +1203,26 @@ class App_Settings:
             return
         drafts[setting.key] = value
 
+    def _remember_linked_values(self) -> None:
+        for item, source in self._linked_maximums:
+            self._loaded_limits[item.key] = (item.value, source.value)
+
     def validate_draft(self, resolved: Mapping[str, object], edits: Mapping[str, object]) -> None:
         """Check relationships after all edits, implicit changes and forced values have settled."""
-        del resolved, edits
+        for item, source in self._linked_maximums:
+            if not item.supports_app_version(self.app_version):
+                continue
+            value = resolved.get(item.key, item.value)
+            maximum = resolved.get(source.key, source.value)
+            # Preserve pre-existing mismatches on unrelated writes, including direct adapter saves.
+            if item.key not in edits and source.key not in edits and (value, maximum) == self._loaded_limits[item.key]:
+                continue
+            if type(value) is not int or type(maximum) is not int:
+                raise TypeError("Linked maximums require integer values.")
+            if value > maximum:
+                raise SettingValidationError.scalar(
+                    item.key, f"{item.label} cannot exceed {source.label} ({maximum}).", source.key,
+                )
 
     def _setting_for_exact_key(self, setting_key: str) -> Setting[object] | None:
         return self._settings_by_key.get(setting_key.casefold())
@@ -1354,6 +1418,7 @@ class Settings_Manager:
         self._config_generation = 0
         self._draft_conflicts: dict[int, set[str]] = {}
         self._storage_lock = Lock()
+        self.app._live_update = self._commit_live_update
         had_version_getter = self.app.has_version_getter
         self.app.set_version_getter(lambda: self.config.version)
         if not had_version_getter and not self.app.config_warning:
@@ -1364,7 +1429,7 @@ class Settings_Manager:
         options = self.app.options
         if not self._drafts:
             return options
-        supported_keys = {setting.key for setting in options}
+        supported_keys = {setting.key for setting in options if setting.edit_block_reason is None}
         for actor_key, drafts in tuple(self._drafts.items()):
             unsupported_keys = drafts.keys() - supported_keys
             for setting_key in unsupported_keys:
@@ -1399,7 +1464,7 @@ class Settings_Manager:
         for actor_key, drafts in tuple(self._drafts.items()):
             for key, value in tuple(drafts.items()):
                 setting = self.app.get_setting(key)
-                if key in expired or setting is None or value == setting.value:
+                if key in expired or setting is None or setting.edit_block_reason or value == setting.value:
                     del drafts[key]
             self._sync_drafts(actor_key, drafts)
             if conflicts := changed.intersection(drafts):
@@ -1491,7 +1556,7 @@ class Settings_Manager:
         state = [
             (setting.key, setting.spec.serialise_value(setting.value),
              setting.spec.serialise_value(drafts[setting.key]) if setting.key in drafts else None,
-             setting.choice_items(), setting.swap_group)
+             setting.choice_items(), setting.swap_group, setting.edit_block_reason)
             for setting in (self.app.options if options is None else options)
         ]
         if structured is None:
@@ -1562,6 +1627,8 @@ class Settings_Manager:
             setting = self.app.get_setting(key)
             if setting is None:
                 continue
+            if setting.edit_block_reason:
+                raise SettingValidationError.scalar(key, setting.edit_block_reason)
             # Pending choices can outlive a save file or an installed map.
             if (
                 saving and setting.strict_choice and parsed.get(key) != value
@@ -1632,11 +1699,20 @@ class Settings_Manager:
         finally:
             self._storage_lock.release()
 
-    def _refresh_loaded_settings(self, *, allow_incompatible: bool) -> None:
+    def _refresh_loaded_settings(
+        self, *, allow_incompatible: bool = False, live_update: Callable[[], None] | None = None,
+    ) -> None:
         conditions = self.app.conditions
-        changed = self.app.load_from_config() if allow_incompatible else self.app.load()
-        if not self.app.config_warning:
+        if live_update is None:
+            changed = self.app.load_from_config() if allow_incompatible else self.app.load()
+        else:
+            changed = self.app._reload(live_update)
+        if not self.app.config_warning and (changed or live_update is None):
             self._reconcile_drafts(changed, conditions)
+
+    def _commit_live_update(self, update: Callable[[], None]) -> None:
+        with self.reserve_storage():
+            self._refresh_loaded_settings(live_update=update)
 
     def refresh_from_config(self, paths: tuple[Path, ...]) -> str | None:
         """Refresh under the writer's reservation without applying another actor's draft."""
@@ -1670,8 +1746,13 @@ class Settings_Manager:
         if changed:
             raise SettingsConflictError("Configuration changed. Review the latest settings before continuing.")
 
+    async def reload(self, actor_user_id: int, *, snapshot: SettingsSnapshot | DraftState) -> None:
+        update = await self.app.prepare_live_reload()
+        self.load(actor_user_id, snapshot=snapshot, live_update=update)
+
     def load(
         self, actor_user_id: int | None = None, *, snapshot: SettingsSnapshot | DraftState | None = None,
+        live_update: Callable[[], None] | None = None,
     ) -> None:
         with self.reserve_storage():
             if actor_user_id is None:
@@ -1683,7 +1764,7 @@ class Settings_Manager:
             actor = self._actor_key(actor_user_id)
             self._check_snapshot(actor, snapshot)
             draft_count = len(self._drafts.get(actor, ()))
-            self._refresh_loaded_settings(allow_incompatible=False)
+            self._refresh_loaded_settings(live_update=live_update)
             self._draft_conflicts.pop(actor, None)
             self._drafts.pop(actor, None)
             audit_log(

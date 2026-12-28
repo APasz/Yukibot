@@ -72,7 +72,7 @@ from apps._save_files import (
     describe_app_save_path,
 )
 from apps._sandbox_models import SevenDaysSandboxOptionsSnapshot
-from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints, SettingValidationError
+from apps._setting_metadata import NEW_WORLD_HINTS, ZERO_DISABLED, SettingHints, SettingValidationError
 from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
@@ -82,7 +82,6 @@ from apps._settings import (
     DraftSettingValue,
     ForcedSettingState,
     IntSettingSpec,
-    MULTIPLIER_SLIDER_STOPS,
     Setting,
     Setting_Label,
     SettingsConflictError,
@@ -131,7 +130,8 @@ from apps.sevendays.map import (
     SevenDaysMapProvider, SevenDaysPlayer, SevenDaysPlayerSnapshot,
 )
 from apps.sevendays.overhaul_settings import (
-    HORDE_ENEMY_EXTRA, MAX_WANDERING_HORDE_ENEMIES, SevenDaysSettingGroup, undead_legacy_settings,
+    HORDE_ENEMY_EXTRA, MAX_WANDERING_HORDE_ENEMIES, NEGATIVE_ONE_DISABLED,
+    SevenDaysSettingGroup, undead_legacy_settings,
 )
 from apps.sevendays.platform_config import (
     PLATFORM_CONFIG_NAME,
@@ -280,6 +280,7 @@ _SEVENDAYS_GAME_VERSION_RE = re.compile(
 )
 _SEVENDAYS_GAME_WORLD_SETTING_KEY = "GameWorld"
 _SEVENDAYS_GAME_NAME_SETTING_KEY = "GameName"
+_MAX_PLAYERS_KEY = "ServerMaxPlayerCount"
 _SEVENDAYS_USERDATA_KEY = "UserDataFolder"
 _INVALID_XML_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _SEVENDAYS_GAME_NAME_CHARACTERS: Final[str] = "A-Z, a-z, 0-9, spaces, dot (.), underscore (_), and dash (-)"
@@ -1129,13 +1130,10 @@ _LAND_CLAIM_DECAY_MODE_CHOICES = ChoiceSpec(
     ChoiceOption("2", "None Until Expired"),
 )
 
+_ZOMBIE_SPEEDS = ("Walk", "Jog", "Run", "Sprint", "Nightmare")
 _AI_SMELL_MODE_CHOICES = ChoiceSpec(
     ChoiceOption("0", "Off"),
-    ChoiceOption("1", "Walk"),
-    ChoiceOption("2", "Jog"),
-    ChoiceOption("3", "Run"),
-    ChoiceOption("4", "Sprint"),
-    ChoiceOption("5", "Nightmare"),
+    *(ChoiceOption(str(index), label) for index, label in enumerate(_ZOMBIE_SPEEDS, start=1)),
 )
 
 _SETTIME_CHOICES = ChoiceSpec(
@@ -1899,12 +1897,20 @@ class SevenDays_Settings(App_Settings):
         self._loaded_abundance: dict[SpawnAbundanceKey, int] = {}
         self._world_catalogue: _WorldCatalogue | None = None
         self.rwgmixer_pointer = rwgmixer_pointer or pointer.parent / "Data" / "Config" / "rwgmixer.xml"
-        multiplier = IntSettingSpec.with_slider(MULTIPLIER_SLIDER_STOPS, input_unit="%")
-        slots = IntSettingSpec(input_unit="slots")
-        blocks = IntSettingSpec(input_unit="blocks")
-        days = IntSettingSpec(input_unit="days")
-        hours = IntSettingSpec(input_unit="h")
-        minutes = IntSettingSpec(input_unit="minutes")
+        ul = self._undead_legacy
+        slot_stops = (*range(9), 10, 12, 16)
+        population_stops = (64, 80, 96, 128, 160, 192, 256)
+        durability = IntSettingSpec.with_slider(
+            (1, 2, 4, 8, 16, 32, 64, 128, 256), hints=SettingHints(special_values={"0": "Infinite"}),
+        )
+        multiplier = IntSettingSpec.with_slider((25, 50, 75, 100, 125, 150, 175, 200, 300), input_unit="%")
+        ai_damage = multiplier if ul else IntSettingSpec.with_slider(
+            (25, 33, 50, 67, 75, 100, 125, 150, 175, 200, 300), input_unit="%",
+        )
+        zombie_speed = IntSettingSpec(
+            ChoiceSpec(*(ChoiceOption(str(i), name) for i, name in enumerate(_ZOMBIE_SPEEDS)), strict=False),
+            slider=True,
+        )
         options = [
             Setting[str](
                 StringSettingSpec(),
@@ -1962,7 +1968,7 @@ class SevenDays_Settings(App_Settings):
                 desc="How the server appears in the browser.",
             ),
             Setting[int](
-                IntSettingSpec(input_unit="KiB/s"),
+                IntSettingSpec.with_slider((256, 512, 768, 1024, 1536, 2048), input_unit="KiB/s"),
                 "World Transfer Speed (KiB/s)",
                 "ServerMaxWorldTransferSpeedKiBs",
                 [],
@@ -1971,15 +1977,17 @@ class SevenDays_Settings(App_Settings):
                 desc="Maximum first-time world download rate per client in KiB/s. Game networking may impose a lower effective rate.",
             ),
             Setting[int](
-                IntSettingSpec(min_value=1, input_unit="players"),
+                IntSettingSpec.with_slider((2, 4, 8, 16) if ul else (2, 4, 6, 8, 16), min_value=1, input_unit="players"),
                 Setting_Label.max_player,
-                "ServerMaxPlayerCount",
+                _MAX_PLAYERS_KEY,
                 [],
                 default=8,
                 desc="Maximum concurrent players.",
             ),
             Setting[int](
-                slots,
+                IntSettingSpec.with_slider(
+                    (*slot_stops, 24, 32), input_unit="slots", hints=SettingHints(max_value_key=_MAX_PLAYERS_KEY),
+                ),
                 "Reserved Slots",
                 "ServerReservedSlots",
                 [],
@@ -1988,7 +1996,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Slots reserved for players with the required permission level.",
             ),
             Setting[int](
-                slots,
+                IntSettingSpec.with_slider(slot_stops, input_unit="slots"),
                 "Admin Slots",
                 "ServerAdminSlots",
                 [],
@@ -1997,7 +2005,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Extra admin-only slots available after normal slots are full.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((0, 1, 3, 5, 10, 15, 20, 30, 50)),
                 "Player Safe Zone Level",
                 "PlayerSafeZoneLevel",
                 [],
@@ -2005,7 +2013,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Spawn protection applies while the player is at or below this level.",
             ),
             Setting[int](
-                hours,
+                IntSettingSpec.with_slider((0, 1, 3, 5, 8, 12, 24, 48, 72), input_unit="h"),
                 "Player Safe Zone Hours",
                 "PlayerSafeZoneHours",
                 [],
@@ -2030,7 +2038,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Require players to keep the character profile they first joined with.",
             ),
             Setting[int](
-                blocks,
+                IntSettingSpec.with_slider((0, 5, 15, 30), input_unit="blocks"),
                 "Bedroll Dead Zone Size",
                 "BedrollDeadZoneSize",
                 [],
@@ -2038,7 +2046,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Radius of the no-spawn zone around a bedroll.",
             ),
             Setting[int](
-                days,
+                IntSettingSpec.with_slider((3, 7, 15, 30, 45, 60), input_unit="days"),
                 "Bedroll Expiry Time",
                 "BedrollExpiryTime",
                 [],
@@ -2046,11 +2054,9 @@ class SevenDays_Settings(App_Settings):
                 desc="Real-world days a bedroll remains active after the owner was last online.",
             ),
             Setting[int](
-                IntSettingSpec(
-                    hints=SettingHints(special_values={"-1": "Disabled"}),
-                    input_unit="days",
-                    allow_negative=True,
-                    min_value=0,
+                IntSettingSpec.with_slider(
+                    (10, 20, 30, 40, 50, 75, 100), hints=NEGATIVE_ONE_DISABLED, input_unit="days",
+                    allow_negative=True, min_value=0,
                 ),
                 "Chunk Reset Time",
                 "MaxChunkAge",
@@ -2068,7 +2074,7 @@ class SevenDays_Settings(App_Settings):
                 min_app_version=AppVersion(main="2.0"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((0, 16, 32, 48, *population_stops, 384, 512)),
                 "Max Spawned Zombies",
                 "MaxSpawnedZombies",
                 [],
@@ -2076,7 +2082,7 @@ class SevenDays_Settings(App_Settings):
                 desc="World-wide zombie population cap.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((0, 16, 32, 50, *population_stops)),
                 "Max Spawned Animals",
                 "MaxSpawnedAnimals",
                 [],
@@ -2092,7 +2098,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Highest client view distance the server allows.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((*range(1, 17), 20, 25, 30, 40, 50)),
                 "Land Claim Count",
                 "LandClaimCount",
                 [],
@@ -2100,7 +2106,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Maximum active land claims per player.",
             ),
             Setting[int](
-                blocks,
+                IntSettingSpec.with_slider((21, 31, 41, 51, 71), input_unit="blocks"),
                 "Land Claim Size",
                 "LandClaimSize",
                 [],
@@ -2108,7 +2114,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Protected keystone area size in blocks.",
             ),
             Setting[int](
-                blocks,
+                IntSettingSpec.with_slider((0, 5, 10, 15, 20, 30, 40, 50), input_unit="blocks"),
                 "Land Claim Dead Zone",
                 "LandClaimDeadZone",
                 [],
@@ -2116,7 +2122,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Minimum block distance between unrelated land claims.",
             ),
             Setting[int](
-                days,
+                IntSettingSpec.with_slider((1, 2, 3, 4, 5, 7, 10, 30), input_unit="days"),
                 "Land Claim Expiry Time",
                 "LandClaimExpiryTime",
                 [],
@@ -2132,7 +2138,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Choose how protection changes while claim owners are offline.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                durability,
                 "Land Claim Online Durability Modifier",
                 "LandClaimOnlineDurabilityModifier",
                 [],
@@ -2140,7 +2146,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Protected block durability multiplier while the owner is online. `0` is infinite.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                durability,
                 "Land Claim Offline Durability Modifier",
                 "LandClaimOfflineDurabilityModifier",
                 [],
@@ -2148,7 +2154,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Protected block durability multiplier while the owner is offline. `0` is infinite.",
             ),
             Setting[int](
-                minutes,
+                IntSettingSpec.with_slider((0, 1, 5, 10, 20, 30, 60), input_unit="minutes"),
                 "Land Claim Offline Delay",
                 "LandClaimOfflineDelay",
                 [],
@@ -2241,7 +2247,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                multiplier,
+                ai_damage,
                 "Block Damage Ai",
                 "BlockDamageAI",
                 [],
@@ -2249,7 +2255,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                multiplier,
+                ai_damage,
                 "Block Damage Ai Blood Moon",
                 "BlockDamageAIBM",
                 [],
@@ -2265,7 +2271,12 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                minutes,
+                IntSettingSpec.with_slider(
+                    (10, 15, 20, 24, 30, 40, 48, 50, 60, 72, 90, 96, 120, 144, 150, 168, 180, 192,
+                     210, 216, 240, 264, 270, 288, 300, 312, 330, 336, 360)
+                    if ul else (10, 20, 30, 40, 50, 60, 90, 120),
+                    input_unit="minutes",
+                ),
                 "Day Night Length",
                 "DayNightLength",
                 [],
@@ -2273,7 +2284,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                hours,
+                IntSettingSpec.with_slider(range(0, 25, 2) if ul else (12, 14, 16, 18), input_unit="h"),
                 "Day Light Length",
                 "DayLightLength",
                 [],
@@ -2309,7 +2320,10 @@ class SevenDays_Settings(App_Settings):
                 forced_state_rules=(SettingStateForceRule(True, ForcedSettingState("WebDashboardEnabled", True)),),
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider(
+                    (*range(25, 201, 25), 250, 300, 400, 500) if ul else (50, 100, 150, 200, 300, 400, 500),
+                    hints=ZERO_DISABLED, input_unit="%",
+                ),
                 "Storm Frequency",
                 "StormFreq",
                 [],
@@ -2351,7 +2365,7 @@ class SevenDays_Settings(App_Settings):
                 min_app_version=AppVersion(main="2.0"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((0, 5, *range(10, 101, 10)), input_unit="%"),
                 "Jar Refund",
                 "JarRefund",
                 [],
@@ -2385,7 +2399,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                zombie_speed,
                 "Zombie Move",
                 "ZombieMove",
                 [],
@@ -2393,7 +2407,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                zombie_speed,
                 "Zombie Move Night",
                 "ZombieMoveNight",
                 [],
@@ -2401,7 +2415,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                zombie_speed,
                 "Zombie Feral Move",
                 "ZombieFeralMove",
                 [],
@@ -2409,7 +2423,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                zombie_speed,
                 "Zombie Blood Moon Move",
                 "ZombieBMMove",
                 [],
@@ -2426,7 +2440,11 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                days,
+                IntSettingSpec.with_slider(
+                    (*range(1, 22), 25, 28, 30, 35, 40, 42, 45, 49, 50, 56, 60, 75, 90, 100)
+                    if ul else (*range(1, 11), 14, 20, 30),
+                    hints=ZERO_DISABLED, input_unit="days",
+                ),
                 "Blood Moon Frequency",
                 "BloodMoonFrequency",
                 [],
@@ -2434,7 +2452,9 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                days,
+                IntSettingSpec.with_slider(
+                    (*range(16), 20, 25, 30) if ul else (0, 1, 2, 3, 4, 7, 10, 14, 20), input_unit="days",
+                ),
                 "Blood Moon Range",
                 "BloodMoonRange",
                 [],
@@ -2442,7 +2462,10 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(allow_negative=True),
+                IntSettingSpec(
+                    ChoiceSpec(ChoiceOption("8", "Morning"), ChoiceOption("18", "Evening"), strict=False),
+                    hints=NEGATIVE_ONE_DISABLED, allow_negative=True, input_unit="h", slider=True,
+                ),
                 "Blood Moon Warning",
                 "BloodMoonWarning",
                 [],
@@ -2450,7 +2473,9 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider(
+                    (4, 8, 12, 16, 24, 32, 64, 80, 96, 112, 128) if ul else (4, 6, 8, 10, 12, 16, 24, 32, 64),
+                ),
                 "Blood Moon Enemy Count",
                 "BloodMoonEnemyCount",
                 [],
@@ -2459,7 +2484,10 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                multiplier,
+                IntSettingSpec.with_slider(
+                    (25, 33, 50, 67, 75, 100, 125, 150, 175, 200, 250, 300) if ul else (25, 33, 50, 67, 75, 100, 150, 200),
+                    input_unit="%",
+                ),
                 "Loot Abundance",
                 "LootAbundance",
                 [],
@@ -2467,7 +2495,10 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(allow_negative=True, input_unit="days"),
+                IntSettingSpec.with_slider(
+                    (5, 7, 10, 15, 20, 21, 25, 28, 30, 40, 50, 60, 90) if ul else (5, 7, 10, 15, 20, 30, 40, 50),
+                    hints=NEGATIVE_ONE_DISABLED, allow_negative=True, input_unit="days",
+                ),
                 "Loot Respawn Days",
                 "LootRespawnDays",
                 [],
@@ -2475,7 +2506,10 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                hours,
+                IntSettingSpec.with_slider(
+                    (24, 72, 120, 168, 240, 336, 360, 504, 672, 720, 1440, 2160) if ul else (24, 72, 168),
+                    hints=ZERO_DISABLED, input_unit="h",
+                ),
                 "Air Drop Frequency",
                 "AirDropFrequency",
                 [],
@@ -2491,7 +2525,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((100, 500, 1000, 5000, 10000), hints=ZERO_DISABLED),
                 "Party Shared Kill Range",
                 "PartySharedKillRange",
                 [],
@@ -2507,7 +2541,8 @@ class SevenDays_Settings(App_Settings):
                 desc="Controls who players can damage in PvP.",
             ),
             Setting[int](
-                IntSettingSpec(
+                IntSettingSpec.with_slider(
+                    range(1, 9),
                     min_value=0,
                     allow_negative=True,
                     hints=SettingHints(special_values={"-1": "Unlimited"}),
@@ -2678,6 +2713,7 @@ class SevenDays_Settings(App_Settings):
             )
 
     def validate_draft(self, resolved: Mapping[str, object], edits: Mapping[str, object]) -> None:
+        super().validate_draft(resolved, edits)
         # ElementTree will serialise control characters that it cannot read back.
         for key, value in edits.items():
             if isinstance(value, str) and _INVALID_XML_CHARACTER.search(value):
@@ -2850,7 +2886,7 @@ class SevenDays_Settings(App_Settings):
     ) -> list[ET.Element]:
         self._require_no_maintenance()
         self._validate_trader_biome_assignments()
-        self._validate_undead_legacy_settings({})
+        self.validate_draft({}, {})
 
         world_setting = self._setting_for_key(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
         name_setting = self._setting_for_key(_SEVENDAYS_GAME_NAME_SETTING_KEY)

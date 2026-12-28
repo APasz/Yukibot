@@ -74,7 +74,7 @@ from apps._save_transactions import commit_saves, require_save_path
 from apps._save_storage import (
     PreparedSave, extract_save_member, open_save_archive, raise_walk_error, save_archive_root,
 )
-from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
+from apps._setting_metadata import NEW_WORLD_HINTS, ZERO_DISABLED, SettingHints
 from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
@@ -2062,7 +2062,7 @@ class Minecraft_Settings(App_Settings):
         self._loaded_computer_craft_values: dict[str, computercraft.Scalar] = {}
         options = [
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((*range(1, 9), 16, 64, 128, 256)),
                 Setting_Label.max_player,
                 "max-players",
                 [],
@@ -2142,7 +2142,7 @@ class Minecraft_Settings(App_Settings):
                 power_level=Power_Level.sudo,
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((4, 8, 16, 32, 64, 128), hints=ZERO_DISABLED, input_unit="blocks"),
                 "Spawn Protection",
                 "spawn-protection",
                 [],

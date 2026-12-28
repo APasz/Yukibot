@@ -546,6 +546,8 @@ The client runtime uses the official release's configuration defaults and verifi
 
 New Satisfactory servers are claimed from the game client. Use the admin password entered during installation when claiming the server; Yukibot waits for that claim and enables API management automatically afterwards.
 
+If you configure `api_token`, Yukibot checks it by reading server options. A failed check stops the connection. Leave `api_token` unset to use the admin password.
+
 ### ETS2 and ATS first setup
 
 Euro Truck Simulator 2 and American Truck Simulator dedicated servers install and update through SteamCMD. New installs enable Steam updates automatically. For existing instances, configure `steam_update` in the instance configuration. Use the game update API to change the target branch. Each Yukibot instance receives an isolated data home and its selected connection port; the query port is the next port number. Permit both TCP and UDP for that pair (the default is 27015/27016).

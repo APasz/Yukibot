@@ -22,6 +22,8 @@
     dependencyNotices,
     discardEdits,
     inactiveConditions,
+    initialValue,
+    linkedMaximums,
     restoredFields,
     submittedValues,
     validationError,
@@ -87,6 +89,7 @@
   const inactive = $derived(inactiveConditions(conditions, snapshotByKey, edits));
   const fields = $derived(restoredFields(snapshot, originalInactive, inactive));
   const byKey = $derived(fields === snapshot ? snapshotByKey : indexSettings(fields));
+  const limits = $derived(linkedMaximums(byKey, edits));
   const editors = $derived(pairRanges(fields, byKey, rangeBases));
   const nested = $derived(config?.structured?.fields ?? []);
   const { conflicts, notices } = $derived.by(() => {
@@ -148,6 +151,22 @@
       const issue =
         typeof value === 'object' ? value.error : validationError(byKey.get(key)!, value);
       if (issue) issues.set(key, issue);
+    }
+    for (const [key, item] of limits) {
+      if (issues.has(key)) continue;
+      const source = byKey.get(item.hints.max_value_key!)!;
+      if (
+        !drafts.has(key) &&
+        !drafts.has(source.key) &&
+        !item.has_pending_value &&
+        !source.has_pending_value
+      )
+        continue;
+      const value = edits.get(key) ?? initialValue(item);
+      if (!validationError(item, value)) continue;
+      const message = `${item.label} cannot exceed ${source.label} (${item.max_value}).`;
+      issues.set(key, message);
+      if (drafts.has(source.key)) issues.set(source.key, message);
     }
     return issues;
   });
@@ -485,7 +504,7 @@
           />
         {:else}
           <SettingField
-            {item}
+            item={limits.get(item.key) ?? item}
             {path}
             active={active && !unavailable && !pending && !inactive.has(item.key)}
             dependency={dependency(item.key)}

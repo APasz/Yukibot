@@ -159,6 +159,8 @@ class SettingShape(SettingHints):
                 raise ValueError("Tuple positions cannot be optional.")
         if self.random_extra_key is not None:
             raise ValueError("Only scalar settings can refer to a random extra key.")
+        if self.max_value_key is not None:
+            raise ValueError("Only scalar settings can refer to a maximum key.")
         if self.is_range:
             if not self.positions or len(self.positions) != 2 or self.unique:
                 raise ValueError("Ranges require two fixed positions and must allow equal endpoints.")

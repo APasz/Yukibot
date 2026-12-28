@@ -814,6 +814,7 @@ _FACTORIO_PUBLIC_VISIBILITY_CHOICES: ChoiceSpec = ChoiceSpec(
     ChoiceOption("true", "Public"),
     ChoiceOption("false", "Private"),
 )
+_ZERO_UNLIMITED = SettingHints(special_values={"0": "Unlimited"})
 _FactorioSettingDefinitionItem: TypeAlias = (
     FactorioSettingDefinition[str] | FactorioSettingDefinition[bool] | FactorioSettingDefinition[int]
 )
@@ -838,7 +839,9 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         Setting_Label.max_player,
         "max_players",
         (),
-        IntSettingSpec(min_value=0),
+        IntSettingSpec.with_slider(
+            (2, 4, 8, 12, 16, 24, 32, 48, 64, 128, 256), min_value=0, hints=_ZERO_UNLIMITED, input_unit="players",
+        ),
         0,
         power_level=Power_Level.sudo,
     ),
@@ -879,21 +882,25 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         "Max Upload (KiB/s)",
         "max_upload_in_kilobytes_per_second",
         (),
-        IntSettingSpec(),
+        IntSettingSpec.with_slider(
+            (256, 512, 1024, 2048, 4096, 8192, 16384, 32768), hints=_ZERO_UNLIMITED, input_unit="KiB/s",
+        ),
         0,
     ),
     FactorioSettingDefinition[int](
         "Max Upload Slots",
         "max_upload_slots",
         (),
-        IntSettingSpec(),
+        IntSettingSpec.with_slider((*range(1, 9), 10, 12, 16, 24, 32), hints=_ZERO_UNLIMITED, input_unit="slots"),
         5,
     ),
     FactorioSettingDefinition[int](
         "Minimum Latency Ticks",
         "minimum_latency_in_ticks",
         (),
-        IntSettingSpec(),
+        IntSettingSpec.with_slider(
+            (*range(1, 11), 12, 15, 20, 30, 60), hints=SettingHints(special_values={"0": "None"}), input_unit="ticks",
+        ),
         0,
     ),
     FactorioSettingDefinition[int](
@@ -910,7 +917,9 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         "Autosave Interval",
         "autosave_interval",
         (),
-        IntSettingSpec(),
+        IntSettingSpec.with_slider(
+            (1, 2, 5, 10, 15, 20, 30, 45, 60, 120), hints=SettingHints(editor="duration"), input_unit="minutes",
+        ),
         10,
     ),
     FactorioSettingDefinition[bool](
@@ -924,7 +933,10 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         "AFK Autokick Interval",
         "afk_autokick_interval",
         (),
-        IntSettingSpec(),
+        IntSettingSpec.with_slider(
+            (5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360),
+            hints=SettingHints(editor="duration", special_values={"0": "Never"}), input_unit="minutes",
+        ),
         0,
     ),
     FactorioSettingDefinition[bool](

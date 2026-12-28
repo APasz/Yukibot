@@ -114,7 +114,8 @@ class NodeSettingEntry:
             or any(
                 item.type_name != "int" or item.is_sensitive or item.value_is_hidden
                 or item.strict_choice or not item.allows_text_input or item.allows_blank_input
-                or item.hints.special_values or item.swap_group or (item.choices and not item.uses_slider)
+                or item.hints.special_values or item.hints.max_value_key or item.swap_group
+                or (item.choices and not item.uses_slider)
                 for item in (self, extra)
             )
         ):
@@ -289,6 +290,13 @@ class NodeSettingList:
             raise ValueError("Node setting list contains duplicate setting keys.")
         paired: dict[str, str] = {}
         for setting in self.settings:
+            if maximum_key := setting.hints.max_value_key:
+                source = by_key.get(maximum_key)
+                if (
+                    source is None or source is setting or source.type_name != "int"
+                    or source.is_sensitive or source.value_is_hidden
+                ):
+                    raise ValueError(f"Invalid maximum source for {setting.key}: {maximum_key}.")
             if extra_key := setting.hints.random_extra_key:
                 extra = by_key.get(extra_key)
                 if extra is None or extra is setting or extra_key in paired or setting.key in paired:

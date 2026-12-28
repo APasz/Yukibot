@@ -349,7 +349,7 @@ class BeamMP_Settings(App_Settings):
                 paragraph=True,
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((1, 2, 4, 8, 16, 32, 64), min_value=1),
                 Setting_Label.max_player,
                 "MaxPlayers",
                 ["General"],
@@ -357,8 +357,8 @@ class BeamMP_Settings(App_Settings):
                 power_level=Power_Level.sudo,
             ),
             Setting[int](
-                IntSettingSpec(),
-                "Max Cars",
+                IntSettingSpec.with_slider((1, 2, 3, 4, 6, 8, 10), min_value=1),
+                "Max Cars per Player",
                 "MaxCars",
                 ["General"],
                 default=1,

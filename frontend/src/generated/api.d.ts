@@ -8117,6 +8117,8 @@ export interface components {
             reference?: components["schemas"]["SettingReference"] | null;
             /** Random Extra Key */
             random_extra_key?: string | null;
+            /** Max Value Key */
+            max_value_key?: string | null;
             /** Step */
             step?: string | null;
             /** Precision */
@@ -8198,6 +8200,8 @@ export interface components {
             reference?: components["schemas"]["SettingReference"] | null;
             /** Random Extra Key */
             random_extra_key?: string | null;
+            /** Max Value Key */
+            max_value_key?: string | null;
             /** Step */
             step?: string | null;
             /** Precision */

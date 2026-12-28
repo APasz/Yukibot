@@ -24,10 +24,40 @@ from apps._scs_truck_simulator import (
     scs_server_log_path,
     scs_server_package_paths,
 )
-from apps.ats import ATS
-from apps.ets import ETS
+from apps.ats import ATS, ATS_Settings
+from apps.ets import ETS, ETS_Settings
 from apps._tailer import Tailer
 from relay_notices import AppLifecycleNotice, AppLifecycleState
+
+
+class ScsTruckSimulatorSettingsTests(unittest.TestCase):
+    def test_vehicle_sliders_preserve_custom_counts_above_the_last_stop(self) -> None:
+        cases = (
+            ("max_vehicles_total", 500),
+            ("max_ai_vehicles_player", 400),
+            ("max_ai_vehicles_player_spawn", 350),
+        )
+        for settings_type in (ATS_Settings, ETS_Settings):
+            with self.subTest(game=settings_type.__name__), TemporaryDirectory() as tmp:
+                path = Path(tmp) / "server_config.sii"
+                path.write_text("max_players: 8\n", encoding="utf-8")
+                settings = settings_type(path)
+                for key, last in cases:
+                    item = settings.get_setting(key)
+                    assert item is not None
+                    self.assertTrue(item.spec.slider)
+                    stops = [int(raw) for _, raw in item.choice_items()]
+                    self.assertEqual((len(stops), stops[0], stops[-1]), (7, 0, last))
+                    self.assertIn(item.default, stops)
+                    with self.assertRaises(ValueError):
+                        item.parse_input("-1")
+                    item.update(str(last + 1))
+                settings.save()
+                settings.load()
+                for key, last in cases:
+                    item = settings.get_setting(key)
+                    assert item is not None
+                    self.assertEqual(item.value, last + 1)
 
 
 class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):

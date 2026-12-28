@@ -354,6 +354,40 @@ function currentInput(item: Setting, edits: EditValues) {
   return typeof value === 'boolean' ? String(value) : submittedValue(item, value);
 }
 
+/** Resolve against the original choices so a removed stop still has its exact value. */
+export function linkedMaximums(settings: ReadonlyMap<string, Setting>, edits: EditValues) {
+  const limits = new Map<string, Setting>();
+  for (const item of settings.values()) {
+    const key = item.hints.max_value_key;
+    if (!key) continue;
+    const source = settings.get(key);
+    if (!source) throw new Error('Unknown maximum source ' + key);
+    const input = currentInput(source, edits);
+    if (validationError(source, input)) continue;
+    const maximum = BigInt(input);
+    if (item.max_value != null && maximum >= BigInt(item.max_value)) continue;
+    const raw = String(maximum);
+    const choices = item.choices.filter((choice) => BigInt(choice.raw_value) <= maximum);
+    if (
+      item.uses_slider &&
+      !item.strict_choice &&
+      !choices.some((c) => BigInt(c.raw_value) === maximum)
+    )
+      choices.push({ raw_value: raw, label: withUnit(raw, item.input_unit) });
+    limits.set(item.key, {
+      ...item,
+      max_value: raw,
+      choices,
+      current_input_value: String(initialValue(item)),
+      loaded_input_value:
+        item.loaded_input_value == null
+          ? item.loaded_input_value
+          : String(initialValue(item, item.loaded_input_value)),
+    });
+  }
+  return limits;
+}
+
 /** Numeric preset spellings can differ from the canonical value sent by the adapter. */
 function sameInput(item: Setting, left: string, right: string) {
   if (left === right) return true;

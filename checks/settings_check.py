@@ -30,8 +30,10 @@ from apps._settings import (
 )
 from apps.ats import ATS_Settings
 from apps._structured_settings import SetValue
+from apps.beammp import BeamMP_Settings
 from apps.ets import ETS_Settings
 from apps.factorio import Factorio_Settings
+from apps.gmod import Gmod_Settings
 from apps.minecraft import Minecraft_Settings
 from apps.sevendays import SevenDays_Settings, _world_directories
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
@@ -900,6 +902,43 @@ class SettingTests(unittest.TestCase):
                 self.assertEqual(players.value, 3)
                 self.assertIn("max_players: 3", pointer.read_text(encoding="utf-8"))
 
+    def test_count_sliders_preserve_custom_values_across_saves(self) -> None:
+        cases = (
+            (BeamMP_Settings, "[General]\n", "MaxPlayers", (1, 2, 4, 8, 16, 32, 64), 65),
+            (BeamMP_Settings, "[General]\n", "MaxCars", (1, 2, 3, 4, 6, 8, 10), 5),
+            (Gmod_Settings, "{}", "max_players", (1, 4, 8, 16, 32, 64, 128), 48),
+            (Minecraft_Settings, "level-name=world\n", "max-players", (*range(1, 9), 16, 64, 128, 256), 20),
+            (Minecraft_Settings, "level-name=world\n", "spawn-protection", (0, 4, 8, 16, 32, 64, 128), 12),
+        )
+        for settings_type, source, key, stops, custom in cases:
+            with self.subTest(key=key), TemporaryDirectory() as temp:
+                pointer = Path(temp) / "settings"
+                pointer.write_text(source, encoding="utf-8")
+                settings = settings_type(pointer)
+                item = settings.get_setting(key)
+                assert item is not None
+                self.assertTrue(item.spec.slider)
+                self.assertEqual(tuple(int(raw) for _, raw in item.choice_items()), stops)
+                self.assertIsNone(item.choice_label_for_value(custom))
+                item.update(str(custom))
+                settings.save()
+                settings.load()
+                self.assertEqual(item.value, custom)
+
+    def test_beammp_rejects_zero_counts_on_load_and_edit(self) -> None:
+        for key, label in (("MaxPlayers", "Max Players"), ("MaxCars", "Max Cars Per Player")):
+            with self.subTest(key=key), TemporaryDirectory() as temp:
+                pointer = Path(temp) / "ServerConfig.toml"
+                pointer.write_text(f"[General]\n{key} = 0\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, f"{label}.*at least 1"):
+                    BeamMP_Settings(pointer)
+                pointer.write_text(f"[General]\n{key} = 1\n", encoding="utf-8")
+                item = BeamMP_Settings(pointer).get_setting(key)
+                assert item is not None
+                with self.assertRaisesRegex(ValueError, "at least 1"):
+                    item.update("0")
+                self.assertEqual(item.value, 1)
+
     def test_minecraft_view_slider_saves_presets_and_custom_values_without_units(self) -> None:
         with TemporaryDirectory() as temp:
             pointer = Path(temp) / "server.properties"
@@ -993,7 +1032,7 @@ class SettingTests(unittest.TestCase):
                 "enforce-whitelist": "true",
                 "pvp": "false",
                 "view-distance": "12",
-                "spawn-protection": "0",
+                "spawn-protection": "Disabled",
             }.items():
                 setting = settings.get_setting(key)
                 if setting is None:
@@ -1506,6 +1545,53 @@ class SettingTests(unittest.TestCase):
             max_players.update("64")
             self.assertEqual(max_players.value, 64)
 
+    def test_reserved_slots_follow_the_final_player_limit_without_changing_admin_slots(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer, _ = _write_sevendays_xml_files(Path(temporary), server_properties={
+                "ServerMaxPlayerCount": "8", "ServerReservedSlots": "5", "ServerAdminSlots": "12",
+            })
+            settings = SevenDays_Settings(pointer)
+            manager = _sevendays_settings_manager(settings)
+            players = settings.get_setting("ServerMaxPlayerCount")
+            reserved = settings.get_setting("ServerReservedSlots")
+            assert players and reserved
+            self.assertEqual(reserved.spec.hints.max_value_key, players.key)
+            original = pointer.read_bytes()
+            for setting, value in ((players, "4"), (reserved, "9")):
+                with self.subTest(key=setting.key), self.assertRaisesRegex(ValueError, "cannot exceed Max Players"):
+                    manager.update_setting(42, setting, value)
+            self.assertFalse(manager.has_pending_changes(42))
+            with self.assertRaisesRegex(ValueError, "cannot exceed Max Players"):
+                manager.save(42, edits=[(players, "10"), (reserved, "11")])
+            self.assertEqual(pointer.read_bytes(), original)
+            manager.save(42, edits=[(reserved, "9"), (players, "9")])
+            manager.load()
+            self.assertEqual((players.value, reserved.value), (9, 9))
+            self.assertEqual(_read_sevendays_properties(pointer)["ServerAdminSlots"], "12")
+
+    def test_existing_excess_reserved_slots_only_block_edits_to_the_counts(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer, _ = _write_sevendays_xml_files(Path(temporary), server_properties={
+                "ServerMaxPlayerCount": "4", "ServerReservedSlots": "6",
+            })
+            settings = SevenDays_Settings(pointer)
+            manager = _sevendays_settings_manager(settings)
+            players = settings.get_setting("ServerMaxPlayerCount")
+            reserved = settings.get_setting("ServerReservedSlots")
+            admin = settings.get_setting("ServerAdminSlots")
+            assert players and reserved and admin
+            manager.save(42, edits=[(admin, "3")])
+            manager.load()
+            self.assertEqual((players.value, reserved.value, admin.value), (4, 6, 3))
+            for setting, value in ((players, "5"), (reserved, "5")):
+                with self.assertRaisesRegex(ValueError, "cannot exceed Max Players"):
+                    manager.save(42, edits=[(setting, value)])
+            manager.save(42, edits=[(reserved, "4")])
+            reserved.update("6")
+            with self.assertRaisesRegex(ValueError, "cannot exceed Max Players"):
+                settings.save()
+            self.assertEqual(_read_sevendays_properties(pointer)["ServerReservedSlots"], "4")
+
     def test_sevendays_settings_force_userdata_redirect_when_missing(self) -> None:
         property_values = {
             "ServerName": "Redirect Test",
@@ -1848,7 +1934,7 @@ class SettingTests(unittest.TestCase):
                         parse(value)
                     self.assertEqual(limit.value, 4)
 
-    def test_sevendays_settings_preserve_loaded_transfer_speed(self) -> None:
+    def test_sevendays_transfer_speed_slider_preserves_presets_and_custom_values(self) -> None:
         with TemporaryDirectory() as temporary:
             pointer, _ = _write_sevendays_xml_files(
                 Path(temporary), server_properties={"ServerMaxWorldTransferSpeedKiBs": "4096"},
@@ -1856,11 +1942,16 @@ class SettingTests(unittest.TestCase):
             settings = SevenDays_Settings(pointer)
             transfer_speed = settings.get_setting("ServerMaxWorldTransferSpeedKiBs")
             assert transfer_speed is not None
+            self.assertTrue(transfer_speed.spec.slider)
+            self.assertEqual(
+                transfer_speed.choice_items(),
+                tuple((f"{speed} KiB/s", str(speed)) for speed in (256, 512, 768, 1024, 1536, 2048)),
+            )
             self.assertEqual(transfer_speed.value, 4096)
             settings.save()
             self.assertEqual(_read_sevendays_properties(pointer)[transfer_speed.key], "4096")
 
-            for value in ("0", "2049", "8192"):
+            for value in ("0", "1536", "2049", "8192"):
                 with self.subTest(value=value):
                     transfer_speed.update(value)
                     settings.save()
@@ -2052,6 +2143,41 @@ class SettingTests(unittest.TestCase):
             saved_rwgmixer = (root / "Data" / "Config" / "rwgmixer.xml").read_text(encoding="utf-8")
             self.assertIn('partial_name="trader_rekt" biomeTags="burntforest"', saved_rwgmixer)
             self.assertIn('partial_name="trader_jen" biomeTags="forest"', saved_rwgmixer)
+
+    def test_factorio_sliders_save_numeric_presets_and_custom_values(self) -> None:
+        cases = (
+            ("max_players", "Unlimited", "256 players", 257),
+            ("max_upload_in_kilobytes_per_second", "Unlimited", "32768 KiB/s", 1234),
+            ("max_upload_slots", "Unlimited", "32 slots", 9),
+            ("minimum_latency_in_ticks", "None", "60 ticks", 11),
+            ("autosave_interval", None, "120 minutes", 0),
+            ("afk_autokick_interval", "Never", "360 minutes", 17),
+        )
+        with TemporaryDirectory() as temp:
+            settings, _, _ = _factorio_settings_with_instance_config(Path(temp))
+            for key, zero_label, last_label, custom in cases:
+                with self.subTest(key=key):
+                    item = settings.get_setting(key)
+                    assert item is not None
+                    self.assertTrue(item.spec.slider)
+                    self.assertFalse(item.strict_choice)
+                    self.assertEqual(item.choice_label_for_value(0), zero_label)
+                    self.assertEqual(item.choice_items()[-1][0], last_label)
+                    self.assertIsNotNone(item.choice_label_for_value(item.default))
+                    self.assertIsNone(item.choice_label_for_value(custom))
+                    if zero_label:
+                        self.assertEqual(item.parse_input(zero_label), 0)
+                    with self.assertRaises(ValueError):
+                        item.parse_input("-1")
+                    item.update(str(custom))
+            settings.save()
+            settings.load()
+            saved = json.loads(settings.pointer.read_text(encoding="utf-8"))
+            for key, _, _, custom in cases:
+                item = settings.get_setting(key)
+                assert item is not None
+                self.assertEqual(saved[key], custom)
+                self.assertEqual(item.value, custom)
 
     def test_factorio_settings_register_comments_and_root_only_fields(self) -> None:
         visibility_comment: list[str] = [
@@ -2374,6 +2500,41 @@ class UndeadLegacySettingTests(unittest.TestCase):
             ).model_dump_json()
         )
         return SevenDays_Settings(pointer, version_getter=lambda: AppVersion(main="2.6"))
+
+    def test_all_sevendays_numeric_editors_have_sliders_with_profile_specific_stops(self) -> None:
+        for version, ul in (("1.4", False), ("2.6", False), ("3.5", False), ("2.6", True)):
+            with self.subTest(version=version, ul=ul), TemporaryDirectory() as temp:
+                root = Path(temp)
+                if ul:
+                    settings = self._settings(root)
+                else:
+                    pointer, _ = _write_sevendays_xml_files(root, server_properties={})
+                    settings = SevenDays_Settings(pointer, version_getter=lambda: AppVersion(main=version))
+                sliders = {
+                    item.key: item for item in settings.settings_page_options
+                    if item.value_type is int and not item.strict_choice
+                }
+                for item in sliders.values():
+                    self.assertTrue(item.spec.slider, item.key)
+                    stops = [int(raw) for _, raw in item.choice_items()]
+                    self.assertEqual(stops, sorted(set(stops)), item.key)
+                    self.assertIn(item.default, stops, item.key)
+                self.assertEqual(sliders["LandClaimOnlineDurabilityModifier"].parse_input("Infinite"), 0)
+                self.assertEqual(sliders["MaxSpawnedZombies"].parse_input("513"), 513)
+                if version != "3.5":
+                    self.assertEqual(sliders["ZombieMove"].parse_input("Nightmare"), 4)
+                    self.assertEqual(sliders["BloodMoonWarning"].parse_input("Disabled"), -1)
+                    self.assertEqual(sliders["LootRespawnDays"].parse_input("Disabled"), -1)
+                    self.assertEqual(sliders["BloodMoonFrequency"].parse_input("Disabled"), 0)
+                    self.assertEqual(sliders["DayNightLength"].choice_items()[-1][1], "360" if ul else "120")
+                    self.assertEqual(sliders["BlockDamageAI"].choice_label_for_value(33), None if ul else "33%")
+                if ul:
+                    self.assertEqual(sliders["TraderMissionCooldown"].choice_items()[-1][1], "365")
+                    self.assertEqual(sliders["DawnTime"].choice_items()[0][1], "4")
+                    self.assertEqual(sliders["DawnTime"].parse_input("1"), 1)
+                    self.assertEqual(sliders["DawnTime"].parse_input("1 h"), 1)
+                    with self.assertRaises(ValueError):
+                        sliders["DawnTime"].parse_input("1 days")
 
     def test_ul_slider_contract_defaults_and_custom_values_round_trip_without_units(self) -> None:
         overrides = (

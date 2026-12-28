@@ -1,6 +1,7 @@
 import {
   initialValue,
   integerValue,
+  numericScale,
   validationError,
   type EditValues,
   type NumericScale,
@@ -103,6 +104,21 @@ export function initialRange(base: Setting, extra: Setting): RangeDraft {
   const minimum = String(initialValue(base));
   const spread = String(initialValue(extra));
   return { base, extra, values: rangeValues(minimum, spread), spread };
+}
+
+/** For an open-ended interval, use the largest preset sum only for the track. */
+export function fieldScale(item: ScalarField): NumericScale {
+  const { extra } = item;
+  let maximum = item.max_value;
+  if (maximum == null && extra && item.uses_slider && extra.uses_slider) {
+    const largest = (field: Setting) =>
+      Math.max(...field.choices.map((choice) => Number(choice.raw_value)));
+    maximum = String(largest(item) + largest(extra));
+  }
+  return numericScale(
+    { ...item.hints, minimum: item.min_value, maximum },
+    item.type_name === 'int',
+  );
 }
 
 /** The stored step is relative to the minimum for the extra, and to zero for the base. */

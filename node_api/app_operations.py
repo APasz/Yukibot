@@ -277,7 +277,7 @@ class NodeAppOperationsService:
         if edit.action == "reload":
             await self._require_access(actor_user_id, snapshot.required_level)
             with self._settings_errors("reload"):
-                manager.load(actor_user_id, snapshot=snapshot)
+                await manager.reload(actor_user_id, snapshot=snapshot)
         else:
             save = await self._authorised_save(manager, actor_user_id, snapshot, edit, snapshot.page_options)
             with self._settings_errors("save"):
@@ -398,7 +398,7 @@ class NodeAppOperationsService:
         expected = settings_manager.draft_state(actor_user_id)
         await self._require_access(actor_user_id, settings_manager.required_reload_level(actor_user_id))
         with self._settings_errors("reload"):
-            settings_manager.load(actor_user_id, snapshot=expected)
+            await settings_manager.reload(actor_user_id, snapshot=expected)
         self._traffic_log.info(
             "Node API settings reloaded: node=%s app=%s actor=%s",
             self._node_name(),
@@ -576,7 +576,10 @@ class NodeAppOperationsService:
         settings_manager: Settings_Manager,
         snapshot: SettingsSnapshot,
     ) -> NodeSettingEntry:
-        can_edit = acl.can(actor_user_id, setting.power_level)
+        can_edit = setting.edit_block_reason is None and acl.can(actor_user_id, setting.power_level)
+        description = setting.desc
+        if setting.edit_block_reason:
+            description = f"{setting.edit_block_reason} {description}" if description else setting.edit_block_reason
         reveal_level = setting.do_hide
         can_reveal = reveal_level is not None and acl.can(actor_user_id, reveal_level)
         hidden = reveal_level is not None
@@ -606,7 +609,7 @@ class NodeAppOperationsService:
             default_input_value=(
                 spec.serialise_value(setting.default) if can_edit and not setting.redact_value else None
             ),
-            description=setting.desc,
+            description=description,
             paragraph=setting.paragraph,
             is_sensitive=setting.is_sensitive,
             value_text=cls._setting_value_text(

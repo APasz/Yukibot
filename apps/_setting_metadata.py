@@ -132,6 +132,7 @@ class SettingHints(BaseModel):
     editor: EditorName | None = None
     reference: SettingReference | None = Field(default=None, exclude_if=is_none)
     random_extra_key: str | None = Field(default=None, min_length=1, exclude_if=is_none)
+    max_value_key: str | None = Field(default=None, min_length=1, exclude_if=is_none)
     step: str | None = None
     precision: StrictInt | None = Field(default=None, ge=0)
     special_values: dict[str, str] = Field(default_factory=dict)
@@ -173,6 +174,8 @@ class SettingHints(BaseModel):
             raise ValueError("References require string identifiers.")
         if self.random_extra_key is not None and kind != "int":
             raise ValueError("A random extra requires an integer base setting.")
+        if self.max_value_key is not None and kind != "int":
+            raise ValueError("A linked maximum requires an integer setting.")
         if kind not in {"int", "float"}:
             if self.step is not None or self.precision is not None or self.special_values:
                 raise ValueError("Numeric constraints require a numeric setting.")
@@ -219,3 +222,4 @@ class SettingHints(BaseModel):
 DEFAULT_HINTS = SettingHints()
 RESTART_HINTS = SettingHints(applies=ApplyTiming.RESTART)
 NEW_WORLD_HINTS = SettingHints(applies=ApplyTiming.NEW_WORLD)
+ZERO_DISABLED = SettingHints(special_values={"0": "Disabled"})

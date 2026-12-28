@@ -9,7 +9,6 @@
     defaultValue,
     displayValue,
     namedPreset,
-    numericScale,
     withUnit,
     durationLabel,
     initialValue,
@@ -21,6 +20,7 @@
   } from './settings';
   import {
     endpointLabels,
+    fieldScale,
     initialRange,
     moveEndpoint,
     rangeDraft,
@@ -72,12 +72,7 @@
   const stopLabel = $derived(item.choices[stop]?.label ?? 'Custom');
   const caption = $derived((duration && durationLabel(item, text)) || (namedStops && stopLabel));
   const scale = $derived(
-    preset
-      ? { min: 0, max: item.choices.length - 1, step: 1 }
-      : numericScale(
-          { ...item.hints, minimum: item.min_value, maximum: item.max_value },
-          item.type_name === 'int',
-        ),
+    preset ? { min: 0, max: item.choices.length - 1, step: 1 } : fieldScale(item),
   );
   const saved = $derived.by(() => {
     const loaded = initialValue(item, item.loaded_input_value ?? item.current_input_value);

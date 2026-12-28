@@ -1,13 +1,11 @@
 """7D2D setting groups and Undead Legacy server preferences."""
 
-from apps._setting_metadata import SettingHints
+from apps._setting_metadata import ZERO_DISABLED, SettingHints
 from apps._settings import (
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
     IntSettingSpec,
-    MULTIPLIER_SLIDER_STOPS,
-    PERCENTAGE_SLIDER_STOPS,
     Setting,
     Setting_Group,
 )
@@ -16,6 +14,7 @@ MIN_WANDERING_HORDE_ENEMIES = 2
 MAX_WANDERING_HORDE_ENEMIES = 64
 HORDE_TIME_EXTRA = "WanderingHordeRange"
 HORDE_ENEMY_EXTRA = "WanderingHordeEnemyRange"
+NEGATIVE_ONE_DISABLED = SettingHints(special_values={"-1": "Disabled"})
 
 
 class SevenDaysSettingGroup(Setting_Group):
@@ -27,10 +26,8 @@ class SevenDaysSettingGroup(Setting_Group):
 def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
     """Return preferences using the pinned UL release's native defaults."""
 
-    percentage = IntSettingSpec.with_slider(
-        PERCENTAGE_SLIDER_STOPS, min_value=0, max_value=100, input_unit="%",
-    )
-    multiplier = IntSettingSpec.with_slider(MULTIPLIER_SLIDER_STOPS, min_value=0, input_unit="%")
+    percentage = IntSettingSpec.with_slider(range(0, 101, 5), min_value=0, max_value=100, input_unit="%")
+    horde_hours = (1, 2, 3, 4, 5, *range(6, 25, 2))
     max_enemy_range = MAX_WANDERING_HORDE_ENEMIES - MIN_WANDERING_HORDE_ENEMIES
     settings: tuple[Setting[int] | Setting[bool], ...] = (
         Setting[int](
@@ -49,7 +46,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
         ),
         Setting[int](
             IntSettingSpec.with_slider(
-                (1, 4, 8, 12, 16, 24, 48, 72), min_value=1, input_unit="h",
+                horde_hours, min_value=1, input_unit="h",
                 hints=SettingHints(random_extra_key=HORDE_TIME_EXTRA),
             ),
             "Wandering Horde Frequency",
@@ -59,7 +56,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game hours between wandering hordes, before random delay and spawn conditions.",
         ),
         Setting[int](
-            IntSettingSpec.with_slider((0, 2, 4, 8, 12, 16, 24, 48), min_value=0, input_unit="h"),
+            IntSettingSpec.with_slider((0, *horde_hours, 28, 32, 48), min_value=0, input_unit="h"),
             "Wandering Horde Time Range",
             HORDE_TIME_EXTRA,
             [],
@@ -68,7 +65,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
         ),
         Setting[int](
             IntSettingSpec.with_slider(
-                (MIN_WANDERING_HORDE_ENEMIES, 5, 10, 16, 24, 32, 48, MAX_WANDERING_HORDE_ENEMIES),
+                (MIN_WANDERING_HORDE_ENEMIES, 3, 4, 5, 10, 15, 20, 25, 30),
                 hints=SettingHints(random_extra_key=HORDE_ENEMY_EXTRA),
                 min_value=MIN_WANDERING_HORDE_ENEMIES,
                 max_value=MAX_WANDERING_HORDE_ENEMIES,
@@ -81,7 +78,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
         ),
         Setting[int](
             IntSettingSpec.with_slider(
-                (0, 5, 10, 16, 24, 32, 48, max_enemy_range),
+                (*range(16), *range(20, 51, 5)),
                 min_value=0,
                 max_value=max_enemy_range,
             ),
@@ -123,7 +120,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Give new players the tutorial challenges on their first spawn.",
         ),
         Setting[int](
-            IntSettingSpec.with_slider(range(24), min_value=0, max_value=23, input_unit="h"),
+            IntSettingSpec.with_slider(range(4, 13), min_value=0, max_value=23, input_unit="h"),
             "Dawn Hour",
             "DawnTime",
             [],
@@ -131,7 +128,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game hour when daylight begins (0–23).",
         ),
         Setting[int](
-            IntSettingSpec.with_slider(range(25), min_value=0, max_value=24, input_unit="h"),
+            IntSettingSpec.with_slider(range(13, 25), min_value=0, max_value=24, input_unit="h"),
             "Dusk Hour",
             "DuskTime",
             [],
@@ -147,7 +144,10 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Undead Legacy ambient light level, as a percentage.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=-1, allow_negative=True),
+            IntSettingSpec.with_slider(
+                range(0, 101, 10), min_value=-1, allow_negative=True, input_unit="%",
+                hints=NEGATIVE_ONE_DISABLED,
+            ),
             "Brightness Override",
             "OverrideBrightness",
             [],
@@ -155,7 +155,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Server brightness override. -1 leaves the client brightness setting in control.",
         ),
         Setting[int](
-            multiplier,
+            IntSettingSpec.with_slider(range(25, 301, 25), min_value=0, input_unit="%"),
             "Action Skill XP Multiplier",
             "ActionSkillXPMultiplier",
             [],
@@ -163,7 +163,10 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Action-skill experience percentage. Independent of the base game's XP Multiplier.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0),
+            IntSettingSpec.with_slider(
+                (5, 7, 10, 14, 15, 20, 21, 25, 28, 30, 35, 40, 50, 60, 70, 80, 90, 120, 150, 180, 210, 250, 300, 365),
+                min_value=0, hints=ZERO_DISABLED, input_unit="days",
+            ),
             "Trader Mission Cooldown",
             "TraderMissionCooldown",
             [],
@@ -171,7 +174,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game days before a completed mission's POI can be offered again by traders.",
         ),
         Setting[int](
-            percentage,
+            IntSettingSpec.with_slider(range(5, 101, 5), min_value=0, max_value=100, input_unit="%", hints=ZERO_DISABLED),
             "Zombie Rage Chance",
             "AIZombieRageChance",
             [],
@@ -201,7 +204,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="When zombies can dig through terrain.",
         ),
         Setting[int](
-            multiplier,
+            IntSettingSpec.with_slider(range(10, 101, 10), min_value=0, input_unit="%", hints=ZERO_DISABLED),
             "Zombie Group Damage Boost",
             "AIGroupDamageBoost",
             [],

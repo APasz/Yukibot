@@ -43,5 +43,5 @@ C. [x] Add way to set custom icon/artwork per app
    [x] Cache immutable artwork layers in the client and update channel values independently
 D. [x] Make app colour strip animated again
 E. [x] Fix Factorio Generation tab mosaic
-F. [ ] Ensure Settings tab sliders and such have reasonable options
+F. [x] Ensure Settings tab sliders and such have reasonable options
 G. [ ] Chat

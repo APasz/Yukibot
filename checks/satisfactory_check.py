@@ -23,7 +23,7 @@ from apps._app import App
 from apps._config import AppVersion
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._setting_metadata import ApplyTiming
-from apps._settings import Setting, SettingsConflictError
+from apps._settings import Setting, SettingsConflictError, Settings_Manager
 from apps._tailer import Tailer
 from apps.satisfactory import (
     Satisfactory,
@@ -50,6 +50,7 @@ from apps.satisfactory import (
     detect_satisfactory_version,
 )
 from checks.storage_helpers import blueprint_game, concurrent_edit, legacy_blueprint_owners
+from node_api.app_operations import NodeAppOperationsService
 from relay_notices import PlayerSessionAction
 
 
@@ -108,9 +109,12 @@ class _FakeBridge:
         return self.snapshot.model_copy(deep=True)
 
     async def apply_settings(self, settings: SatisfactorySettingsSnapshot) -> None:
-        copied = settings.model_copy(deep=True)
-        self.applied.append(copied)
-        self.snapshot = copied
+        self.applied.append(settings.model_copy(deep=True))
+        self.snapshot.auto_load_session_name = settings.auto_load_session_name
+        self.snapshot.server_options = settings.server_options.model_copy()
+        self.snapshot.advanced_game_settings = self.snapshot.advanced_game_settings.model_copy(
+            update=settings.advanced_game_settings.rules(),
+        )
 
     async def query_server_state(self) -> SatisfactoryServerState:
         return self.state.model_copy(deep=True)
@@ -199,6 +203,75 @@ class _DummyApp(App):
 
 
 class SatisfactoryBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_configured_token_checks_server_options_once_before_caching(self) -> None:
+        for key in ("serverOptions", "ServerOptions"):
+            bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777, token="app-token"))
+            with self.subTest(key=key), patch.object(SatisfactoryAPIClient, "_post", return_value={key: {}}) as post:
+                client = await bridge._client()
+                self.assertEqual(client.auth_token, "app-token")
+                self.assertIs(await bridge._client(), client)
+                post.assert_awaited_once_with("GetServerOptions")
+
+    async def test_failed_token_checks_neither_cache_the_client_nor_use_the_password(self) -> None:
+        bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777, token="bad", password="secret"))
+        rejected = APIError(error_code="invalid_token", message="Token rejected")
+        with patch.object(SatisfactoryAPIClient, "_post", side_effect=[rejected, {}, {"serverOptions": []}]) as post:
+            with self.assertRaisesRegex(APIError, "invalid_token"):
+                await bridge._client()
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    await bridge._client()
+            self.assertEqual(post.await_args_list, [call("GetServerOptions")] * 3)
+
+    async def test_password_login_does_not_probe_server_options(self) -> None:
+        bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777, password="secret"))
+        with patch.object(SatisfactoryAPIClient, "_post", return_value={"authenticationToken": "session"}) as post:
+            client = await bridge._client()
+            self.assertEqual(client.auth_token, "session")
+            post.assert_awaited_once_with("PasswordLogin", {"MinimumPrivilegeLevel": "Administrator", "Password": "secret"})
+
+    async def test_advanced_writes_follow_live_rule_names_and_only_send_changes(self) -> None:
+        bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777))
+        client = SatisfactoryAPIClient(host="localhost", port=7777)
+        desired = SatisfactoryAdvancedGameSettingsSnapshot(
+            creative_mode_enabled=True, set_game_phase=7, god_mode=False, no_power=True,
+        )
+        for modern in (False, True):
+            phase = "FG.GameRules.SetGamePhase" if modern else "FG.SetGamePhase"
+            god_mode = "FG.PlayerRules.GodMode" if modern else "FG.GodMode"
+            power = "FG.GameRules.NoPower" if modern else "FG.NoPower"
+            envelope = "appliedAdvancedGameSettings" if modern else "AdvancedGameSettings"
+            response = {
+                "creativeModeEnabled": True,
+                "advancedGameSettings": {phase: "1", god_mode: "True", power: "True"},
+            }
+            with (
+                self.subTest(modern=modern),
+                patch.object(bridge, "_client", return_value=client),
+                patch.object(client, "_post", side_effect=[response, {}]) as post,
+            ):
+                await bridge.apply_advanced_game_settings(desired)
+                self.assertEqual(post.await_args_list, [
+                    call("GetAdvancedGameSettings"),
+                    call("ApplyAdvancedGameSettings", {envelope: {phase: "7", god_mode: "False"}}),
+                ])
+
+    async def test_advanced_writes_require_live_creative_mode_even_with_a_creative_cache(self) -> None:
+        bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777))
+        client = SatisfactoryAPIClient(host="localhost", port=7777)
+        desired = SatisfactoryAdvancedGameSettingsSnapshot(creative_mode_enabled=True, set_game_phase=3)
+        for enabled, phase in ((False, "1"), (None, "1"), (True, "3")):
+            response: dict[str, object] = {"appliedAdvancedGameSettings": {"FG.GameRules.SetGamePhase": phase}}
+            if enabled is not None:
+                response["creativeModeEnabled"] = enabled
+            with (
+                self.subTest(enabled=enabled),
+                patch.object(bridge, "_client", return_value=client),
+                patch.object(client, "_post", return_value=response) as post,
+            ):
+                await bridge.apply_settings(SatisfactorySettingsSnapshot(advanced_game_settings=desired))
+                post.assert_awaited_once_with("GetAdvancedGameSettings")
+
     async def test_upload_checks_json_errors_even_on_http_success(self) -> None:
         client = SatisfactoryAPIClient(host="localhost", port=7777)
         with TemporaryDirectory() as temp_dir, patch("apps.satisfactory.aiohttp.ClientSession.post") as post:
@@ -344,6 +417,170 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval.applies, ApplyTiming.IMMEDIATE)
         self.assertEqual(interval.editor, "duration")
         self.assertEqual(self.settings.hints_for(self._setting("auto_load_session_name").spec).applies, ApplyTiming.RESTART)
+
+    async def test_slider_presets_and_custom_values_use_raw_seconds_and_phases(self) -> None:
+        self._running = True
+        await self.settings.refresh_from_server()
+        self._running = False
+        interval = self._setting("FG.AutosaveInterval")
+        phase = self._setting("FG.SetGamePhase")
+        self.assertTrue(interval.spec.slider)
+        self.assertTrue(phase.spec.slider)
+        self.assertEqual(tuple(int(raw) for _, raw in interval.choice_items()), (0, 60, 120, 300, 600, 900, 1800, 3600, 7200))
+        self.assertEqual(tuple(int(raw) for _, raw in phase.choice_items()), tuple(range(8)))
+        for text, seconds, value in (("Disabled", 0, 0), ("7200 seconds", 7200, 7), ("423", 423, 9)):
+            interval.update(text)
+            phase.update(str(value))
+            self.settings.save()
+            self.settings.load()
+            self.assertEqual((interval.value, phase.value), (seconds, value))
+        for item in (interval, phase):
+            with self.assertRaises(ValueError):
+                item.update("-1")
+
+    async def test_advanced_controls_follow_creative_mode_without_locking_autosave(self) -> None:
+        manager = Settings_Manager(self.cfg, self.settings)
+        self._running = True
+        phase = self._setting("FG.SetGamePhase")
+        interval = self._setting("FG.AutosaveInterval")
+        acl = Mock()
+        acl.can.return_value = True
+        for enabled in (None, True, False):
+            self.bridge.snapshot.advanced_game_settings.creative_mode_enabled = enabled
+            await manager.reload(1, snapshot=manager.snapshot(1))
+            snapshot = manager.snapshot(42)
+            for item in (phase, self._setting("FG.NoPower"), self._setting("FG.GiveItems"), interval):
+                entry = NodeAppOperationsService._setting_entry(
+                    item, acl=acl, actor_user_id=42, settings_manager=manager, snapshot=snapshot,
+                )
+                self.assertEqual(entry.can_edit, enabled is True or item is interval)
+                if not entry.can_edit:
+                    self.assertIn("Creative Mode", entry.description or "")
+                    self.assertIsNone(entry.default_input_value)
+            if enabled:
+                manager.update_setting(42, phase, "6")
+                self.assertTrue(manager.has_pending_changes(42))
+            else:
+                self.assertFalse(manager.has_pending_changes(42))
+                with self.assertRaisesRegex(ValueError, "Creative Mode"):
+                    manager.save(42, edits=[(phase, "6")])
+                self.assertEqual(interval.parse_input("423"), 423)
+
+    async def test_live_reload_keeps_drafts_on_failure_and_reconciles_other_actors(self) -> None:
+        manager = Settings_Manager(self.cfg, self.settings)
+        self._running = True
+        interval = self._setting("FG.AutosaveInterval")
+        for actor in (1, 2):
+            manager.update_setting(actor, interval, "900")
+        snapshot = manager.snapshot(1)
+        with patch.object(self.bridge, "read_settings", side_effect=OSError("offline")):
+            with self.assertRaisesRegex(SettingsConflictError, "Could not refresh"):
+                await manager.reload(1, snapshot=snapshot)
+        self.assertEqual(manager.snapshot(1).revision, snapshot.revision)
+        self.assertEqual(manager.value_for(interval, 1), 900)
+        await manager.reload(1, snapshot=snapshot)
+        self.assertEqual(manager.value_for(interval, 1), 300)
+        self.assertEqual(manager.value_for(interval, 2), 900)
+        with self.assertRaisesRegex(SettingsConflictError, "Another edit"):
+            manager.save(2)
+
+    async def test_live_reload_rechecks_revision_after_server_read(self) -> None:
+        manager = Settings_Manager(self.cfg, self.settings)
+        self._running = True
+        before = self.cache_path.read_bytes()
+
+        async def read() -> SatisfactorySettingsSnapshot:
+            manager.update_setting(1, self._setting("FG.AutosaveInterval"), "900")
+            return self.bridge.snapshot
+
+        with patch.object(self.bridge, "read_settings", side_effect=read):
+            with self.assertRaisesRegex(SettingsConflictError, "Configuration changed"):
+                await manager.reload(1, snapshot=manager.snapshot(1))
+        self.assertEqual(self.cache_path.read_bytes(), before)
+        self.assertTrue(manager.has_pending_changes(1))
+
+    async def test_background_readback_reconciles_pending_edits_and_respects_storage_lock(self) -> None:
+        manager = Settings_Manager(self.cfg, self.settings)
+        self._running = True
+        phase = self._setting("FG.SetGamePhase")
+        await self.settings.refresh_from_server()
+        manager.update_setting(42, phase, "6")
+        snapshot = manager.snapshot(42)
+        self.bridge.snapshot.advanced_game_settings.set_game_phase = 4
+        with manager.reserve_storage(), self.assertRaises(SettingsConflictError):
+            await self.settings.refresh_from_server()
+        self.assertEqual(manager.snapshot(42).revision, snapshot.revision)
+        await self.settings.refresh_from_server()
+        with self.assertRaisesRegex(SettingsConflictError, "Another edit"):
+            manager.save(42)
+        self.bridge.snapshot.advanced_game_settings.creative_mode_enabled = False
+        await self.settings.refresh_from_server()
+        self.assertFalse(manager.has_pending_changes(42))
+
+    async def test_offline_rule_edits_apply_once_and_preserve_in_game_changes(self) -> None:
+        self._running = True
+        await self.settings.refresh_from_server()
+        self._running = False
+        self._setting("FG.NoPower").update("true")
+        self.settings.save()
+        self.settings.load()
+        self._setting("FG.GiveItems").update("Cable 10")
+        self.settings.save()
+        self.settings.load()
+        self.bridge.snapshot.advanced_game_settings.set_game_phase = 5
+        self._running = True
+        await self.settings.apply_current_values()
+        self.assertEqual(self.bridge.applied[0].advanced_game_settings.rules(), {"no_power": True, "give_items": "Cable 10"})
+        self.assertEqual(self._setting("FG.SetGamePhase").value, 5)
+        self.assertNotIn("pending_rules", json.loads(self.cache_path.read_text()))
+        self.settings.load()
+        self.bridge.snapshot.advanced_game_settings.no_power = False
+        self._setting("FG.AutosaveInterval").update("423")
+        self.settings.save()
+        assert self.settings._apply_task is not None
+        await self.settings._apply_task
+        self.assertEqual(self.bridge.applied[1].advanced_game_settings.rules(), {})
+        self.assertIs(self._setting("FG.NoPower").value, False)
+
+    async def test_rule_queue_survives_failed_send_but_not_failed_readback(self) -> None:
+        self._running = True
+        await self.settings.refresh_from_server()
+        self._running = False
+        self._setting("FG.GiveItems").update("Cable 10")
+        self.settings.save()
+        self._running = True
+        for method in ("apply_settings", "read_settings"):
+            with patch.object(self.bridge, method, side_effect=OSError("offline")):
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    await self.settings.apply_current_values()
+            self.settings.load()
+        await self.settings.apply_current_values()
+        self.assertEqual(
+            [update.advanced_game_settings.rules() for update in self.bridge.applied],
+            [{"give_items": "Cable 10"}, {}],
+        )
+
+    async def test_save_during_live_apply_preserves_new_edits_without_repeating_grants(self) -> None:
+        self._running = True
+        await self.settings.refresh_from_server()
+        apply = self.bridge.apply_settings
+
+        async def apply_and_edit(snapshot: SatisfactorySettingsSnapshot) -> None:
+            await apply(snapshot)
+            if len(self.bridge.applied) == 1:
+                self._setting("FG.SetGamePhase").update("6")
+                self.settings.save()
+                await asyncio.sleep(0)
+
+        with patch.object(self.bridge, "apply_settings", side_effect=apply_and_edit):
+            self._setting("FG.GiveItems").update("Cable 10")
+            self.settings.save()
+            assert self.settings._apply_task is not None
+            await asyncio.wait_for(self.settings._apply_task, timeout=2)
+        self.assertEqual(
+            [update.advanced_game_settings.rules() for update in self.bridge.applied],
+            [{"give_items": "Cable 10"}, {"set_game_phase": 6}],
+        )
 
     def test_loads_cached_settings_as_typed_values(self) -> None:
         self.assertEqual(self._setting("auto_load_session_name").value, "ALPHA")
@@ -747,14 +984,17 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
             add_mock.assert_not_called()
 
     async def test_save_persists_cache_without_bridge_when_stopped(self) -> None:
+        self._running = True
+        await self.settings.refresh_from_server()
+        self._running = False
         self._setting("FG.AutosaveInterval").update("900")
-        self._setting("FG.NoPower").update("false")
+        self._setting("FG.NoPower").update("true")
         self._setting("admin_password").update("new-secret")
 
         payload = self.settings.save()
 
         self.assertEqual(payload["server_options"]["autosave_interval_seconds"], 900)
-        self.assertIs(payload["advanced_game_settings"]["no_power"], False)
+        self.assertIs(payload["advanced_game_settings"]["no_power"], True)
         self.assertNotIn("admin_password", payload)
         self.assertEqual(self.bridge.applied, [])
         self.assertEqual(self.cfg.admin_password, "new-secret")
@@ -762,7 +1002,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(instances_payload["alpha"]["admin_password"], "new-secret")
         cache_payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
         self.assertEqual(cache_payload["server_options"]["autosave_interval_seconds"], 900)
-        self.assertIs(cache_payload["advanced_game_settings"]["no_power"], False)
+        self.assertIs(cache_payload["advanced_game_settings"]["no_power"], True)
 
     def test_required_admin_password_cannot_be_cleared(self) -> None:
         password = self._setting("admin_password")
@@ -887,6 +1127,18 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(snapshot.advanced_game_settings.give_all_tiers, False)
         self.assertIs(snapshot.advanced_game_settings.unlock_all_research_schematics, True)
         self.assertEqual(snapshot.advanced_game_settings.set_game_phase, 5)
+
+    async def test_ignored_phase_reset_uses_the_server_value_and_warns(self) -> None:
+        self._running = True
+        await self.settings.refresh_from_server()
+        phase = self._setting("FG.SetGamePhase")
+        phase.update("0")
+        with patch.object(self.bridge, "apply_settings"), self.assertLogs("apps.satisfactory", "WARNING") as logs:
+            await self.settings.apply_current_values()
+        self.assertIn("set_game_phase", logs.output[0])
+        self.assertEqual(phase.value, 2)
+        self.settings.load()
+        self.assertEqual(phase.value, 2)
 
     async def test_console_actions_use_http_api(self) -> None:
         app = self._console_app()

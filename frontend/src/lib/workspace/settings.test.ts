@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import {
+  fieldScale,
   indexRangeBases,
   initialRange,
   moveEndpoint,
@@ -23,6 +24,7 @@ import {
   numericError,
   inactiveConditions,
   initialValue,
+  linkedMaximums,
   restoredFields,
   sliderIndex,
   submittedValue,
@@ -139,6 +141,43 @@ test('numeric scales follow adapter precision, exclusive bounds and missing limi
   });
 });
 
+test('linked limits track custom counts while preserving saved and pending values', () => {
+  const players: Setting = {
+    ...slider,
+    type_name: 'int',
+    key: 'players',
+    min_value: '1',
+    current_input_value: '8 players',
+    choices: [4, 8].map((n) => ({ raw_value: String(n), label: n + ' players' })),
+  };
+  const slots: Setting = {
+    ...players,
+    key: 'slots',
+    hints: { max_value_key: players.key },
+    min_value: '0',
+    input_unit: 'slots',
+    choices: [0, 1, 2, 3, 4, 8, 12].map((n) => ({ raw_value: String(n), label: n + ' slots' })),
+    current_input_value: '12 slots',
+    has_pending_value: true,
+    loaded_input_value: '8 slots',
+  };
+  const settings = new Map([players, slots].map((item) => [item.key, item]));
+  const edits = new Map<string, string>();
+  const limited = () => linkedMaximums(settings, edits).get(slots.key);
+  expect(limited()?.max_value).toBe('8');
+  edits.set(players.key, '03');
+  const capped = limited()!;
+  expect(capped.choices.map((c) => c.raw_value)).toEqual(['0', '1', '2', '3']);
+  expect(initialValue(capped)).toBe('12');
+  expect(capped.loaded_input_value).toBe('8');
+  expect(validationError(capped, '4')).toBe('Enter at most 3.');
+  edits.set(players.key, '9');
+  expect(limited()?.choices.at(-1)).toEqual({ raw_value: '9', label: '9 slots' });
+  edits.set(players.key, '');
+  expect(limited()).toBeUndefined();
+  expect(slots.current_input_value).toBe('12 slots');
+});
+
 test('the named null stop is exactly one step before the minimum', () => {
   expect(nullSliderStop({ min: 0.3, max: 1, step: 0.1 })).toBe(0.2);
   expect(nullSliderStop({ min: -0.1, max: 1, step: 0.2 })).toBe(-0.3);
@@ -233,6 +272,8 @@ test('a paired range is one searchable field and writes only changed native inte
   expect(editors.map((item) => item.key)).toEqual(['delay', 'scale']);
   expect(changedSettings(editors, new Map(), 'jitter')).toEqual([editors[0]]);
   const original = initialRange(base, extra);
+  expect(fieldScale({ ...base, extra }).max).toBe(20);
+  expect(fieldScale({ ...base, extra, max_value: '64' }).max).toBe(64);
   expect(original.values).toEqual(['5', '15']);
   const changes = (minimum: string, maximum: string) => {
     const draft = rangeDraft(original, [minimum, maximum])!;

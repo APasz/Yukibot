@@ -1136,7 +1136,7 @@ class ScsTruckSimulatorSettings(App_Settings):
             is_sensitive=True,
             do_hide=Power_Level.user,
         )
-        non_negative_integer = IntSettingSpec()
+        ai_vehicle_stops = (0, 25, 50, 100, 200, 300)
         boolean = BoolSettingSpec()
         options = [
             Setting[str](
@@ -1184,7 +1184,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 desc=f"Maximum players in the session. {profile.abbreviation} supports up to 8.",
             ),
             Setting[int](
-                non_negative_integer,
+                IntSettingSpec.with_slider((0, 50, 100, 200, 300, 400, 500)),
                 "Max Total Vehicles",
                 "max_vehicles_total",
                 [],
@@ -1192,7 +1192,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 desc="Maximum total vehicles the session may maintain.",
             ),
             Setting[int](
-                non_negative_integer,
+                IntSettingSpec.with_slider((*ai_vehicle_stops, 400)),
                 "Max AI Vehicles per Player",
                 "max_ai_vehicles_player",
                 [],
@@ -1200,7 +1200,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 desc="Maximum AI vehicles allocated per player.",
             ),
             Setting[int](
-                non_negative_integer,
+                IntSettingSpec.with_slider((*ai_vehicle_stops, 350)),
                 "Max AI Vehicle Spawns per Player",
                 "max_ai_vehicles_player_spawn",
                 [],

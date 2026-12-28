@@ -55,7 +55,7 @@ from apps._installation_models import AppInstallInput, AppInstanceTemplate
 from apps._registry import AppRegistration
 from apps._save_models import SaveFormat, SavePolicy
 from apps._save_files import AppSaveEntry, AppSaveEntryKind, AppSaveRoot, AppSaveRootMode, SaveApiUnavailable
-from apps._setting_metadata import RESTART_HINTS, ApplyTiming, SettingHints
+from apps._setting_metadata import RESTART_HINTS, ZERO_DISABLED, ApplyTiming, SettingHints, SettingsConflictError
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -509,6 +509,13 @@ class SatisfactoryServerState(BaseModel):
         return cls.model_validate(_string_object_mapping(state_payload, label="server game state payload"))
 
 
+def _current_server_options(payload: Mapping[str, object]) -> dict[str, object] | None:
+    options = payload.get("serverOptions")
+    if options is None:
+        options = payload.get("ServerOptions")
+    return None if options is None else _string_object_mapping(options, label="server options payload")
+
+
 class SatisfactoryServerOptionsSnapshot(BaseModel):
     auto_pause: bool | None = Field(default=None, validation_alias=AliasChoices("FG.DSAutoPause", "DSAutoPause"))
     auto_save_on_disconnect: bool | None = Field(
@@ -548,17 +555,10 @@ class SatisfactoryServerOptionsSnapshot(BaseModel):
 
     @classmethod
     def from_api_payload(cls, payload: Mapping[str, object]) -> Self:
-        server_options = payload.get("serverOptions")
-        if server_options is None:
-            server_options = payload.get("ServerOptions")
+        effective_options = _current_server_options(payload) or {}
         pending_options = payload.get("pendingServerOptions")
         if pending_options is None:
             pending_options = payload.get("PendingServerOptions")
-        effective_options = (
-            _string_object_mapping(server_options, label="server options payload")
-            if server_options is not None
-            else {}
-        )
         if pending_options is not None:
             effective_options.update(_string_object_mapping(pending_options, label="pending server options payload"))
         return cls.model_validate(effective_options)
@@ -575,50 +575,38 @@ class SatisfactoryServerOptionsSnapshot(BaseModel):
         )
 
 
+def _rule_key(name: str) -> str:
+    group = "PlayerRules" if name in {"NoBuildCost", "GodMode", "FlightMode"} else "GameRules"
+    return f"FG.{group}.{name}"
+
+
+def _rule_aliases(name: str) -> AliasChoices:
+    return AliasChoices(_rule_key(name), f"FG.{name}", name)
+
+
 class SatisfactoryAdvancedGameSettingsSnapshot(BaseModel):
+    # Detect the API format from each live response, never from a cached game version.
+    uses_rule_keys: bool = Field(default=False, exclude=True)
     creative_mode_enabled: bool | None = Field(
         default=None,
         validation_alias=AliasChoices("creativeModeEnabled", "CreativeModeEnabled"),
     )
-    no_power: bool | None = Field(default=None, validation_alias=AliasChoices("FG.NoPower", "NoPower"))
-    disable_arachnid_creatures: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.DisableArachnidCreatures", "DisableArachnidCreatures"),
-    )
-    no_unlock_cost: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.NoUnlockCost", "NoUnlockCost"),
-    )
-    set_game_phase: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.SetGamePhase", "SetGamePhase"),
-    )
-    give_all_tiers: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.GiveAllTiers", "GiveAllTiers"),
-    )
+    no_power: bool | None = Field(default=None, validation_alias=_rule_aliases("NoPower"))
+    disable_arachnid_creatures: bool | None = Field(default=None, validation_alias=_rule_aliases("DisableArachnidCreatures"))
+    no_unlock_cost: bool | None = Field(default=None, validation_alias=_rule_aliases("NoUnlockCost"))
+    set_game_phase: int | None = Field(default=None, validation_alias=_rule_aliases("SetGamePhase"))
+    give_all_tiers: bool | None = Field(default=None, validation_alias=_rule_aliases("GiveAllTiers"))
     unlock_all_research_schematics: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.UnlockAllResearchSchematics", "UnlockAllResearchSchematics"),
+        default=None, validation_alias=_rule_aliases("UnlockAllResearchSchematics"),
     )
-    unlock_instant_alt_recipes: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.UnlockInstantAltRecipes", "UnlockInstantAltRecipes"),
-    )
+    unlock_instant_alt_recipes: bool | None = Field(default=None, validation_alias=_rule_aliases("UnlockInstantAltRecipes"))
     unlock_all_resource_sink_schematics: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "FG.UnlockAllResourceSinkSchematics",
-            "UnlockAllResourceSinkSchematics",
-        ),
+        default=None, validation_alias=_rule_aliases("UnlockAllResourceSinkSchematics"),
     )
-    give_items: str | None = Field(default=None, validation_alias=AliasChoices("FG.GiveItems", "GiveItems"))
-    no_build_cost: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("FG.NoBuildCost", "NoBuildCost"),
-    )
-    god_mode: bool | None = Field(default=None, validation_alias=AliasChoices("FG.GodMode", "GodMode"))
-    flight_mode: bool | None = Field(default=None, validation_alias=AliasChoices("FG.FlightMode", "FlightMode"))
+    give_items: str | None = Field(default=None, validation_alias=_rule_aliases("GiveItems"))
+    no_build_cost: bool | None = Field(default=None, validation_alias=_rule_aliases("NoBuildCost"))
+    god_mode: bool | None = Field(default=None, validation_alias=_rule_aliases("GodMode"))
+    flight_mode: bool | None = Field(default=None, validation_alias=_rule_aliases("FlightMode"))
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True, str_strip_whitespace=True)
 
@@ -640,19 +628,18 @@ class SatisfactoryAdvancedGameSettingsSnapshot(BaseModel):
 
     @classmethod
     def from_api_payload(cls, payload: Mapping[str, object]) -> Self:
-        advanced_game_settings = payload.get("advancedGameSettings")
-        if advanced_game_settings is None:
-            advanced_game_settings = payload.get("AdvancedGameSettings")
-        effective_options = (
-            _string_object_mapping(advanced_game_settings, label="advanced game settings payload")
-            if advanced_game_settings is not None
-            else {}
-        )
-        creative_mode_enabled: object | None = payload.get("creativeModeEnabled")
-        if creative_mode_enabled is None:
-            creative_mode_enabled = payload.get("CreativeModeEnabled")
-        effective_options["creative_mode_enabled"] = creative_mode_enabled
-        return cls.model_validate(effective_options)
+        options: dict[str, object] = {}
+        for key in ("advancedGameSettings", "AdvancedGameSettings", "appliedAdvancedGameSettings", "AppliedAdvancedGameSettings"):
+            if payload.get(key) is not None:
+                options = _string_object_mapping(payload[key], label="advanced game settings payload")
+                break
+        options["uses_rule_keys"] = any(key.startswith(("FG.GameRules.", "FG.PlayerRules.")) for key in options)
+        options["creativeModeEnabled"] = payload.get("creativeModeEnabled", payload.get("CreativeModeEnabled"))
+        return cls.model_validate(options)
+
+    def rules(self) -> dict[str, bool | int | str]:
+        """Only game and player rules are writable. Creative Mode comes from the save."""
+        return self.model_dump(exclude_none=True, exclude={"creative_mode_enabled"})
 
     def to_sdk_advanced_game_settings(self) -> AdvancedGameSettings:
         return AdvancedGameSettings(
@@ -677,8 +664,18 @@ class SatisfactorySettingsSnapshot(BaseModel):
     advanced_game_settings: SatisfactoryAdvancedGameSettingsSnapshot = Field(
         default_factory=SatisfactoryAdvancedGameSettingsSnapshot
     )
+    pending_rules: tuple[str, ...] = Field(default=(), exclude_if=lambda keys: not keys)
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True, str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def check_pending_rules(self) -> Self:
+        if self.pending_rules and (
+            self.advanced_game_settings.creative_mode_enabled is not True
+            or not set(self.pending_rules).issubset(self.advanced_game_settings.rules())
+        ):
+            raise ValueError("Pending rules require known values and a Creative Mode save.")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -689,62 +686,8 @@ class SatisfactorySettingsSnapshot(BaseModel):
         if "server_options" in payload or "advanced_game_settings" in payload:
             return payload
 
-        server_options_keys = (
-            "auto_pause",
-            "FG.DSAutoPause",
-            "auto_save_on_disconnect",
-            "FG.DSAutoSaveOnDisconnect",
-            "autosave_interval_seconds",
-            "FG.AutosaveInterval",
-            "send_gameplay_data",
-            "FG.SendGameplayData",
-            "network_quality",
-            "FG.NetworkQuality",
-        )
-        advanced_game_settings_keys = (
-            "creative_mode_enabled",
-            "CreativeModeEnabled",
-            "creativeModeEnabled",
-            "no_power",
-            "FG.NoPower",
-            "disable_arachnid_creatures",
-            "FG.DisableArachnidCreatures",
-            "no_unlock_cost",
-            "FG.NoUnlockCost",
-            "set_game_phase",
-            "FG.SetGamePhase",
-            "give_all_tiers",
-            "FG.GiveAllTiers",
-            "unlock_all_research_schematics",
-            "FG.UnlockAllResearchSchematics",
-            "unlock_instant_alt_recipes",
-            "FG.UnlockInstantAltRecipes",
-            "unlock_all_resource_sink_schematics",
-            "FG.UnlockAllResourceSinkSchematics",
-            "give_items",
-            "FG.GiveItems",
-            "no_build_cost",
-            "FG.NoBuildCost",
-            "god_mode",
-            "FG.GodMode",
-            "flight_mode",
-            "FG.FlightMode",
-        )
-
-        server_options = {key: payload[key] for key in server_options_keys if key in payload}
-        advanced_game_settings = {key: payload[key] for key in advanced_game_settings_keys if key in payload}
-
-        if not server_options and not advanced_game_settings:
-            return payload
-
-        migrated_payload: dict[str, object] = {
-            key: value
-            for key, value in payload.items()
-            if key not in {*server_options_keys, *advanced_game_settings_keys}
-        }
-        migrated_payload["server_options"] = server_options
-        migrated_payload["advanced_game_settings"] = advanced_game_settings
-        return migrated_payload
+        # Each nested model recognises its own aliases and ignores unrelated flat keys.
+        return {**payload, "server_options": payload, "advanced_game_settings": payload}
 
     @classmethod
     def from_api_payloads(
@@ -912,6 +855,13 @@ class SatisfactoryBridgeConfig:
 
 
 class SatisfactoryAPIClient(AsyncSatisfactoryAPI):
+    async def apply_rules(self, settings: AdvancedGameSettings) -> SatisfactoryAPIResponse:
+        """The SDK only writes the older AdvancedGameSettings envelope and flat keys."""
+        fields = cast(Mapping[str, object], vars(settings))
+        values = {_rule_key(name): str(value) for name, value in fields.items() if value is not None}
+        await self._post("ApplyAdvancedGameSettings", {"appliedAdvancedGameSettings": values})
+        return SatisfactoryAPIResponse(success=True, data={})
+
     def use_verify_ssl_chain(self, chain_path: Path) -> None:
         ssl_context: SSLContext = ssl.create_default_context()
         ssl_context.load_verify_locations(str(chain_path))
@@ -977,7 +927,7 @@ class _SDKResponse(Protocol):
     def data(self) -> Mapping[str, object] | bytes: ...
 
 
-def _has_sdk_options(options: ServerOptions | AdvancedGameSettings) -> bool:
+def _has_sdk_options(options: ServerOptions) -> bool:
     """Skip empty requests without serialising the SDK dataclass twice."""
     fields = cast(Mapping[str, object], vars(options))
     return any(value is not None for value in fields.values())
@@ -990,21 +940,15 @@ class SatisfactoryBridge:
         self._lock: Lock = asyncio.Lock()
 
     async def _build_api(self) -> SatisfactoryAPIClient:
-        if self._cfg.token is None:
-            api: SatisfactoryAPIClient = SatisfactoryAPIClient(
-                host=self._cfg.host,
-                port=self._cfg.port,
-            )
-        else:
-            api = SatisfactoryAPIClient(
-                host=self._cfg.host,
-                port=self._cfg.port,
-                auth_token=self._cfg.token,
-            )
+        api = SatisfactoryAPIClient(host=self._cfg.host, port=self._cfg.port)
+        api.auth_token = self._cfg.token
         if self._cfg.verify_ssl_chain_path is not None:
             api.use_verify_ssl_chain(self._cfg.verify_ssl_chain_path)
         if self._cfg.token is not None:
-            await api.verify_authentication_token()
+            # 1.2.6 rejects the SDK's VerifyAuthenticationToken request even for valid application tokens.
+            payload = await self._server_options_payload(api)
+            if _current_server_options(payload) is None:
+                raise ValueError("Satisfactory token check returned no server options.")
         elif self._cfg.password is not None:
             await api.password_login(MinimumPrivilegeLevel.ADMINISTRATOR, self._cfg.password)
         return api
@@ -1031,12 +975,13 @@ class SatisfactoryBridge:
             _string_object_mapping(payload, label="query_server_state payload")
         )
 
+    async def _server_options_payload(self, client: SatisfactoryAPIClient) -> dict[str, object]:
+        payload = await self._call(client.get_server_options)
+        return _string_object_mapping(payload, label="get_server_options payload")
+
     async def read_server_options(self) -> SatisfactoryServerOptionsSnapshot:
         client = await self._client()
-        payload = await self._call(client.get_server_options)
-        return SatisfactoryServerOptionsSnapshot.from_api_payload(
-            _string_object_mapping(payload, label="get_server_options payload"),
-        )
+        return SatisfactoryServerOptionsSnapshot.from_api_payload(await self._server_options_payload(client))
 
     async def apply_server_options(
         self,
@@ -1062,10 +1007,20 @@ class SatisfactoryBridge:
         )
 
     async def apply_advanced_game_settings(self, settings: SatisfactoryAdvancedGameSettingsSnapshot) -> None:
-        advanced_game_settings: AdvancedGameSettings = settings.to_sdk_advanced_game_settings()
-        if _has_sdk_options(advanced_game_settings):
+        desired = settings.rules()
+        if not desired:
+            return
+        current = await self.read_advanced_game_settings()
+        # Applying even one rule can permanently enable Creative Mode on a different save.
+        if current.creative_mode_enabled is not True:
+            log.warning("Skipping advanced settings because the server has not confirmed Creative Mode.")
+            return
+        changes = {key: value for key, value in desired.items() if value != getattr(current, key)}
+        if changes:
             client = await self._client()
-            await self._call(client.apply_advanced_game_settings, advanced_game_settings)
+            apply = client.apply_rules if current.uses_rule_keys else client.apply_advanced_game_settings
+            update = SatisfactoryAdvancedGameSettingsSnapshot.model_validate(changes)
+            await self._call(apply, update.to_sdk_advanced_game_settings())
 
     async def read_settings(self) -> SatisfactorySettingsSnapshot:
         state: SatisfactoryServerState = await self.query_server_state()
@@ -1082,7 +1037,8 @@ class SatisfactoryBridge:
             settings.server_options,
             auto_load_session_name=settings.auto_load_session_name,
         )
-        await self.apply_advanced_game_settings(settings.advanced_game_settings)
+        if settings.advanced_game_settings.creative_mode_enabled is True:
+            await self.apply_advanced_game_settings(settings.advanced_game_settings)
 
     async def enumerate_sessions(self) -> SatisfactorySessionEnumerationSnapshot:
         client = await self._client()
@@ -1141,7 +1097,7 @@ class SatisfactorySettingsBridge(Protocol):
 
 SettingValueT = TypeVar("SettingValueT")
 _SATISFACTORY_ADVANCED_GAME_BOOL_SETTINGS: tuple[tuple[str, str, str, str], ...] = (
-    ("no_power", "FG.NoPower", "No Power", "Disable all power requirements for the loaded save."),
+    ("no_power", "FG.NoPower", "No Power", "Disable power requirements. Server 1.2.6 may ignore switching this off."),
     (
         "disable_arachnid_creatures",
         "FG.DisableArachnidCreatures",
@@ -1194,7 +1150,8 @@ class SatisfactorySettings(App_Settings):
         self._cfg: Satisfactory_Config = cfg
         self._instances_path: Path = instances_path
         self._apply_task: asyncio.Task[None] | None = None
-        self._creative_mode_enabled: bool | None = None
+        self._apply_requested = False
+        self._cached: SatisfactorySettingsSnapshot
 
         self._auto_load_session_name: Setting[str] = Setting[str](
             StringSettingSpec(allow_blank=True, hints=RESTART_HINTS),
@@ -1224,7 +1181,10 @@ class SatisfactorySettings(App_Settings):
             power_level=Power_Level.sudo,
         )
         self._autosave_interval_seconds: Setting[int] = Setting[int](
-            IntSettingSpec(input_unit="seconds", hints=SettingHints(editor="duration")),
+            IntSettingSpec.with_slider(
+                tuple(minutes * 60 for minutes in (1, 2, 5, 10, 15, 30, 60, 120)),
+                input_unit="seconds", hints=ZERO_DISABLED.model_copy(update={"editor": "duration"}),
+            ),
             "Autosave Interval (s)",
             "FG.AutosaveInterval",
             [],
@@ -1263,12 +1223,12 @@ class SatisfactorySettings(App_Settings):
                 power_level=Power_Level.sudo,
             )
         self._set_game_phase: Setting[int] = Setting[int](
-            IntSettingSpec(min_value=0),
+            IntSettingSpec.with_slider(range(8), min_value=0),
             "Set Game Phase",
             "FG.SetGamePhase",
             [],
             default=0,
-            desc="Force the active project assembly phase for the loaded save.",
+            desc="Set the Project Assembly phase. Server 1.2.6 may ignore a reset to phase 0.",
             power_level=Power_Level.sudo,
         )
         self._give_items: Setting[str] = Setting[str](
@@ -1306,7 +1266,22 @@ class SatisfactorySettings(App_Settings):
             version_getter=version_getter,
         )
 
-    def _snapshot_from_settings(self) -> SatisfactorySettingsSnapshot:
+    def _snapshot_from_settings(self, *, pending_only: bool = False) -> SatisfactorySettingsSnapshot:
+        previous = self._cached.advanced_game_settings
+        rules: dict[str, bool | int | str | None] = {
+            name: self._optional_setting_value(setting, bool)
+            for name, setting in self._advanced_game_bool_settings.items()
+        }
+        rules["set_game_phase"] = self._optional_setting_value(self._set_game_phase, int)
+        rules["give_items"] = self._optional_setting_value(self._give_items, str) or None
+        # Old caches contain observations, including one-shot actions such as Give Items.
+        # Only explicitly changed rules may be replayed when the server becomes reachable.
+        pending = tuple(
+            name for name, value in rules.items()
+            if value is not None and (name in self._cached.pending_rules or value != getattr(previous, name))
+        )
+        if pending_only:
+            rules = {name: rules[name] for name in pending}
         return SatisfactorySettingsSnapshot(
             auto_load_session_name=self._optional_setting_value(self._auto_load_session_name, str),
             server_options=SatisfactoryServerOptionsSnapshot(
@@ -1321,16 +1296,9 @@ class SatisfactorySettings(App_Settings):
                 ),
             ),
             advanced_game_settings=SatisfactoryAdvancedGameSettingsSnapshot.model_validate(
-                {
-                    "creative_mode_enabled": self._creative_mode_enabled,
-                    **{
-                        field_name: self._optional_setting_value(setting, bool)
-                        for field_name, setting in self._advanced_game_bool_settings.items()
-                    },
-                    "set_game_phase": self._optional_setting_value(self._set_game_phase, int),
-                    "give_items": self._optional_setting_value(self._give_items, str),
-                }
+                {"creative_mode_enabled": previous.creative_mode_enabled, **rules}
             ),
+            pending_rules=pending,
         )
 
     @staticmethod
@@ -1364,15 +1332,24 @@ class SatisfactorySettings(App_Settings):
             self._assign_setting(setting, value)
         self._assign_setting(self._set_game_phase, snapshot.advanced_game_settings.set_game_phase)
         self._assign_setting(self._give_items, snapshot.advanced_game_settings.give_items)
-        self._creative_mode_enabled = snapshot.advanced_game_settings.creative_mode_enabled
-
-    def _apply_local_settings(self) -> None:
+        creative = snapshot.advanced_game_settings.creative_mode_enabled
+        reason = None if creative is True else (
+            "Creative Mode permanently disables achievements for this save. "
+            "If you enable it in-game, reload Settings to edit these rules."
+        )
+        for item in (*self._advanced_game_bool_settings.values(), self._set_game_phase, self._give_items):
+            item.edit_block_reason = reason
         self._assign_setting(self._admin_password, self._cfg.admin_password)
+        self._cached = snapshot
 
-    def _write_snapshot(self, snapshot: SatisfactorySettingsSnapshot) -> dict[str, object]:
-        payload = snapshot.model_dump(mode="json", exclude_none=True)
-        self._write_settings_files({self.pointer: json.dumps(payload, indent=4).encode(config.STR_ENCODE)})
-        return payload
+    def _cache_contents(self, snapshot: SatisfactorySettingsSnapshot) -> dict[Path, bytes]:
+        return {self.pointer: snapshot.model_dump_json(indent=4, exclude_none=True).encode(config.STR_ENCODE)}
+
+    def _write_snapshot(self, snapshot: SatisfactorySettingsSnapshot) -> None:
+        if snapshot.model_dump() == self._cached.model_dump():
+            self.check_files_current()
+            return
+        self._write_settings_files(self._cache_contents(snapshot))
 
     def _load(self) -> None:
         raw = self.pointer.read_text(config.STR_ENCODE).strip()
@@ -1381,11 +1358,10 @@ class SatisfactorySettings(App_Settings):
         else:
             snapshot = SatisfactorySettingsSnapshot.model_validate_json(raw)
         self._apply_snapshot(snapshot)
-        self._apply_local_settings()
 
     def save(self) -> dict[str, object]:
-        payload = self._snapshot_from_settings().model_dump(mode="json", exclude_none=True)
-        contents = {self.pointer: json.dumps(payload, indent=4).encode(config.STR_ENCODE)}
+        snapshot = self._snapshot_from_settings()
+        contents = self._cache_contents(snapshot)
         password = self._cfg.validate_admin_password(self._optional_setting_value(self._admin_password, str))
         check = None
         if password != self._cfg.admin_password:
@@ -1396,6 +1372,7 @@ class SatisfactorySettings(App_Settings):
             )
 
         self._write_settings_files(contents, check_merged=check)
+        self._cached = snapshot
         self._admin_password.value = password
         if password != self._cfg.admin_password:
             self._cfg.admin_password = password
@@ -1403,7 +1380,7 @@ class SatisfactorySettings(App_Settings):
                 self._bridge.update_password(password)
         if self._is_running():
             self._schedule_apply()
-        return payload
+        return snapshot.model_dump(mode="json", exclude_none=True)
 
     def _schedule_apply(self) -> None:
         try:
@@ -1411,45 +1388,91 @@ class SatisfactorySettings(App_Settings):
         except RuntimeError:
             log.debug("No running event loop; Satisfactory settings will apply on next start.")
             return
-        if self._apply_task and not self._apply_task.done():
-            self._apply_task.cancel()
-        self._apply_task = loop.create_task(self._apply_and_log())
+        # Cancelling an in-flight POST can repeat an item grant on the next save.
+        self._apply_requested = True
+        if self._apply_task is None or self._apply_task.done():
+            self._apply_task = loop.create_task(self._apply_and_log())
 
     async def _apply_and_log(self) -> None:
-        try:
-            await self.apply_current_values()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Failed to apply Satisfactory settings")
+        while self._apply_requested:
+            self._apply_requested = False
+            try:
+                await self.apply_current_values()
+            except Exception:
+                log.exception("Failed to apply Satisfactory settings")
 
-    async def refresh_from_server(self) -> SatisfactorySettingsSnapshot:
-        loaded = self._loaded_files
-        snapshot: SatisfactorySettingsSnapshot = await self._call_live_bridge(
+    async def prepare_live_reload(self) -> Callable[[], None] | None:
+        if not self._is_running():
+            return None
+        if self._apply_task and not self._apply_task.done():
+            await asyncio.wait({self._apply_task})
+        if self.files_changed():
+            # Reload external edits first. Never overwrite a cache we haven't read.
+            return None
+        try:
+            snapshot = await self._read_live_settings()
+        except (APIError, RuntimeError) as error:
+            raise SettingsConflictError("Could not refresh settings from the Satisfactory server.") from error
+        return lambda: self._store_live_snapshot(snapshot)
+
+    async def _read_live_settings(self) -> SatisfactorySettingsSnapshot:
+        return await self._call_live_bridge(
             self._bridge.read_settings,
             unavailable_detail=f"{self._cfg.friendly_name} API is unavailable.",
         )
-        if self._loaded_files != loaded:
-            # A save completed while the API was reading the previous state.
-            return self._snapshot_from_settings()
-        self.check_files_current()
+
+    def _store_live_snapshot(self, snapshot: SatisfactorySettingsSnapshot) -> None:
         self._write_snapshot(snapshot)
         self._apply_snapshot(snapshot)
-        self._apply_local_settings()
-        return snapshot
+
+    async def refresh_from_server(self) -> SatisfactorySettingsSnapshot:
+        loaded = self._loaded_files
+        snapshot = await self._read_live_settings()
+
+        def commit() -> None:
+            # A save completed while the API was reading the previous state.
+            if self._loaded_files == loaded:
+                self._store_live_snapshot(snapshot)
+
+        self._commit_live_update(commit)
+        return self._cached
 
     async def apply_current_values(self) -> bool:
         if not self._is_running():
             return False
         loaded = self._loaded_files
-        snapshot = self._snapshot_from_settings()
+        snapshot = self._snapshot_from_settings(pending_only=True)
         await self._call_live_bridge(
             lambda: self._bridge.apply_settings(snapshot),
             unavailable_detail=f"{self._cfg.friendly_name} API is unavailable.",
         )
-        if self._loaded_files == loaded:
-            await self.refresh_from_server()
+        try:
+            if self._loaded_files == loaded:
+                actual = await self.refresh_from_server()
+                if snapshot.pending_rules and actual.advanced_game_settings.creative_mode_enabled is True:
+                    # 1.2.6 can accept the request but keep a non-default phase or boolean.
+                    ignored = [
+                        key for key, value in snapshot.advanced_game_settings.rules().items()
+                        if key != "give_items" and value != getattr(actual.advanced_game_settings, key)
+                    ]
+                    if ignored:
+                        log.warning("Satisfactory did not apply advanced settings: %s", ", ".join(sorted(ignored)))
+        finally:
+            # A failed readback or a newer save must not cause confirmed actions to be sent again.
+            if snapshot.pending_rules and self._cached.pending_rules:
+                self._commit_live_update(lambda: self._retire_rules(snapshot.advanced_game_settings))
         return True
+
+    def _retire_rules(self, applied: SatisfactoryAdvancedGameSettingsSnapshot) -> None:
+        sent = applied.rules()
+        remaining = tuple(
+            name for name in self._cached.pending_rules
+            if getattr(self._cached.advanced_game_settings, name) != sent.get(name)
+        )
+        if remaining != self._cached.pending_rules:
+            updated = self._cached.model_copy(update={"pending_rules": remaining})
+            self._write_snapshot(updated)
+            self._cached = updated
 
     async def _call_live_bridge(
         self,

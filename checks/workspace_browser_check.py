@@ -6035,7 +6035,7 @@ def test_settings_chunk_reset_validates_days_and_disabled(workspace_preview: str
 
     page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=MaxChunkAge")
     editor = page.get_by_role("tabpanel", name="Settings")
-    days = editor.get_by_role("textbox", name="Chunk Reset Time", exact=True)
+    days = editor.get_by_role("textbox", name="Chunk Reset Time numeric value", exact=True)
     save = editor.get_by_role("button", name="Save", exact=True)
     days.fill("-2")
     expect(days).to_have_attribute("aria-invalid", "true")
@@ -6043,7 +6043,68 @@ def test_settings_chunk_reset_validates_days_and_disabled(workspace_preview: str
     for value in ("0", "-1"):
         days.fill(value)
         expect(days).to_have_attribute("aria-invalid", "false")
-    expect(editor.get_by_role("combobox", name="Chunk Reset Time presets")).to_have_value("-1")
+    slider = editor.get_by_role("slider", name="Chunk Reset Time")
+    expect(slider).to_have_attribute("aria-valuetext", "Disabled")
+    slider.press("ArrowRight")
+    expect(days).to_have_value("10")
+
+
+def test_settings_existing_slot_mismatch_allows_unrelated_edits(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    def existing_mismatch(route: Route) -> None:
+        response = route.fetch()
+        listing = response.json()
+        reserved = next(item for item in listing["settings"] if item["key"] == "ServerReservedSlots")
+        reserved["current_input_value"] = reserved["value_text"] = "12 slots"
+        route.fulfill(response=response, json=listing)
+
+    page.route("**/settings", existing_mismatch, times=1)
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
+    editor = _all_settings(page)
+    expect(editor.get_by_label("Reserved Slots numeric value")).to_have_value("12")
+    editor.get_by_label("Admin Slots numeric value").fill("3")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_enabled()
+    editor.get_by_label("Max Players numeric value").fill("10")
+    expect(save).to_be_disabled()
+    editor.get_by_role("button", name="Undo Max Players").click()
+    expect(save).to_be_enabled()
+
+
+def test_settings_reserved_slots_follow_player_edits_and_undo(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
+    editor = _all_settings(page)
+    players = editor.get_by_label("Max Players numeric value")
+    reserved = editor.get_by_label("Reserved Slots numeric value")
+    slider = editor.get_by_role("slider", name="Reserved Slots")
+    admin = editor.get_by_role("slider", name="Admin Slots")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    expect(editor.locator(".track.unavailable")).to_have_count(0)
+    players.fill("9")
+    slider.press("End")
+    expect(reserved).to_have_value("9")
+    admin.press("End")
+    expect(editor.get_by_label("Admin Slots numeric value")).to_have_value("16")
+    players.fill("3")
+    expect(reserved).to_have_value("9")
+    expect(save).to_be_disabled()
+    expect(reserved).to_have_attribute("aria-invalid", "true")
+    slider.press("End")
+    expect(reserved).to_have_value("3")
+    expect(save).to_be_enabled()
+    editor.get_by_role("button", name="Undo Max Players").click()
+    slider.press("End")
+    expect(reserved).to_have_value("8")
+    assert _submit_settings(page, save).values == {"ServerReservedSlots": "8", "ServerAdminSlots": "16"}
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
+    players.fill("4")
+    expect(reserved).to_have_value("8")
+    expect(save).to_be_disabled()
+    players.fill("8")
+    expect(reserved).to_have_attribute("aria-invalid", "false")
 
 
 def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: Page) -> None:
@@ -6095,8 +6156,9 @@ def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: 
     expect(minimum).to_have_value("5")
     expect(maximum).to_have_value("15")
     editor.get_by_label("Search settings").fill("WanderingHordeFrequency")
-    expect(editor.get_by_role("slider").first).to_be_disabled()
-    expect(editor.get_by_role("slider").last).to_be_disabled()
+    expect(editor.get_by_role("slider").first).to_be_enabled()
+    editor.get_by_role("slider").last.press("End")
+    expect(editor.get_by_label("Maximum", exact=True)).to_have_value("72")
     editor.get_by_label("Maximum", exact=True).fill("80")
     expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
 
@@ -6774,7 +6836,8 @@ def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview:
     level = editor.get_by_label("Level Name", exact=True)
     enabled = editor.get_by_role("checkbox", name="Http Enabled", exact=True)
     save = editor.get_by_role("button", name="Save", exact=True)
-    editor.get_by_label("Max Players", exact=True).fill("25")
+    editor.get_by_label("Max Players numeric value", exact=True).fill("25")
+    expect(editor.get_by_role("slider", name="Max Players", exact=True)).to_have_attribute("aria-valuetext", "Custom 25")
     enabled.press("Space")
     editor.get_by_role("button", name="Edit rules").click()
     host = editor.get_by_role("group", name="Rule 1", exact=True).get_by_label("host")

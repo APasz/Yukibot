@@ -605,7 +605,7 @@ class Gmod_Settings(App_Settings):
                     desc="Gamemode folder to load when the server next starts.",
                 ),
                 Setting[int](
-                    IntSettingSpec(min_value=1),
+                    IntSettingSpec.with_slider((1, 4, 8, 16, 32, 64, 128), min_value=1),
                     Setting_Label.max_player,
                     "max_players",
                     (),
