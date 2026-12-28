@@ -176,6 +176,23 @@ it('clears loading feedback once ready and keeps a successful refresh quiet', as
   expect(controller.notice).toBe('');
 });
 
+it('only retries the failed map read and skips an in-flight poll', async () => {
+  await mount();
+  annotationFailure = new Error('Annotations unavailable');
+  await advance(16000);
+  expect(controller.readError?.context).toBe('annotations');
+  annotationFailure = null;
+  fetcher.mockClear();
+  const retry = controller.retryRead();
+  expect(controller.retryRead()).toBeUndefined();
+  await retry;
+  expect(controller.readError).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/\/annotations$/),
+    expect.anything(),
+  );
+});
+
 it('preserves a concurrent annotation error when a metadata refresh finishes', async () => {
   await mount();
   const original = fetcher.getMockImplementation()!;

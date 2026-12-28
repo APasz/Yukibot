@@ -12,6 +12,7 @@ from html import escape
 from pathlib import PurePosixPath
 from typing import Literal, TypedDict, assert_never, cast
 from urllib.parse import quote, urlencode, urlsplit
+from zlib import crc32
 
 import aiohttp
 from fastapi import HTTPException, Request
@@ -37,7 +38,6 @@ from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.chat import NodeChatRoomSnapshot, NodeChatStreamEvent, NodeChatStreamEventKind
 from node_auth import NodeApiScope
 from relay_notices import (
-    notice_additional_badge_specs,
     notice_badge_spec,
     notice_hides_body_content,
     relay_notice_badge_spec_from_label,
@@ -55,7 +55,10 @@ from web_api.chat_models import (
     is_chat_media_url,
 )
 from web_api.chat_preview import ChatPreviewConversation, ChatPreviewResult
+from web_api.theme import CHAT_AUTHOR_COLORS
 
+from .app_properties import node_request
+from .avatars import _discord_avatar_uri
 from .constants import (
     _CHAT_GROUP_WINDOW_SECONDS,
     _CHAT_HISTORY_REFRESH_INTERVAL_SECONDS,
@@ -93,6 +96,7 @@ from .types import (
     RemoteChatBrokerEvent,
     _ModWebChatPanelSignal,
 )
+from .utils import _resolve_app_scope
 from .workspace_activity import player_count_text, runtime_status
 
 
@@ -166,18 +170,26 @@ class ModWebChatMixin(ModWebServiceSupport):
         return mod_web_node_chat_path(self._default_mod_web_node_name(), app_name)
 
     def _browser_chat_message(
-        self, event: ChatEvent, grouping: ChatGrouping = ChatGrouping.FIRST, *, app_name: str | None = None,
+        self,
+        event: ChatEvent,
+        grouping: ChatGrouping = ChatGrouping.FIRST,
+        *,
+        app_name: str | None = None,
+        viewer: ModWebUser | None = None,
     ) -> ChatMessage:
-        def markup(text: str) -> str:
+        def markup(text: str, mentioned_ids: set[int] | None = None) -> str:
             return self._chat_markup_html(
                 text,
                 text_transform=lambda plain: self._resolve_chat_mentions(
                     plain,
                     room_id=event.room_id,
+                    mentioned_ids=mentioned_ids,
                 ),
             )
 
         source_kind, source = self._chat_event_source(event)
+        avatar = self._chat_author_avatar_uri(event)
+        discord_avatar = self._chat_discord_avatar(event.author.discord_user_id, viewer)
         reference = event.reference
         content = self._chat_event_content(event, app_name=app_name).strip()
         attachments = tuple(self._chat_asset(item) for item in event.attachments)
@@ -186,16 +198,29 @@ class ModWebChatMixin(ModWebServiceSupport):
             or self._chat_content_matches_rendered_link(event, content)
             or self._chat_content_matches_previewed_sticker(attachments, content)
         )
+        # Collect IDs only while parsing visible body text, never the quoted preview.
+        mentions: set[int] | None = set() if viewer and "@" in content and not hide_body else None
+        html = "" if hide_body else markup(content, mentions)
+        addressed_to_viewer = viewer is not None and (
+            (mentions is not None and viewer.discord_id in mentions)
+            or (
+                event.reference_kind is ChatReferenceKind.REPLY
+                and reference is not None
+                and reference.discord_user_id == viewer.discord_id
+            )
+        )
         return ChatMessage(
             id=event.id,
             author=self._chat_event_author_display_name(event),
-            avatar=self._chat_author_avatar_uri(event),
+            avatar=avatar or discord_avatar,
+            avatar_fallback=discord_avatar if avatar and avatar != discord_avatar else None,
             color=self._chat_author_color_hex(event),
             source=source,
             source_kind=source_kind,
             badges=self._chat_event_badges(event),
             timestamp=event.created_at,
-            html="" if hide_body else markup(content),
+            html=html,
+            addressed_to_viewer=addressed_to_viewer,
             copy_text=content or (reference.content.strip() if reference else ""),
             reference=ChatReference(
                 label=self._chat_reference_label(
@@ -216,6 +241,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         snapshot: NodeChatRoomSnapshot,
         stats: NodeAppRuntimeSummary | None,
         *,
+        viewer: ModWebUser | None = None,
         previous: ChatSnapshot | None = None,
     ) -> ChatSnapshot:
         # Incremental updates retain rendered messages, including their original grouping.
@@ -226,7 +252,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         for event in snapshot.events[-CHAT_HISTORY_LIMIT:]:
             message = cached.get(event.id)
             if message is None or (prior is None and message.group_with_previous):
-                message = self._browser_chat_message(event, self._chat_grouping(prior, event))
+                message = self._browser_chat_message(event, self._chat_grouping(prior, event), viewer=viewer)
             messages.append(message)
             prior = event
         return ChatSnapshot(
@@ -248,7 +274,8 @@ class ModWebChatMixin(ModWebServiceSupport):
     ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
         user = await run_blocking(self.browser_chat_authorize, request)
         node = self._remote_node_link(node_name)
-        entry = await self._remote_app_entry_async(node, app_name, user, properties_only=properties_only)
+        with node_request():
+            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=properties_only)
         if not entry.supports_chat:
             raise HTTPException(404, f"{entry.friendly} does not expose a chat relay.")
         return user, node, entry
@@ -259,10 +286,11 @@ class ModWebChatMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> tuple[NodeChatRoomSnapshot, NodeAppRuntimeSummary]:
-        snapshot, stats = await asyncio.gather(
-            self._remote_chat_snapshot_async(node, app_name, user),
-            self._remote_app_runtime_summary_async(node, app_name, user),
-        )
+        with node_request():
+            snapshot, stats = await asyncio.gather(
+                self._remote_chat_snapshot_async(node, app_name, user),
+                self._remote_app_runtime_summary_async(node, app_name, user),
+            )
         return snapshot, stats
 
     async def browser_chat_configuration(
@@ -278,12 +306,14 @@ class ModWebChatMixin(ModWebServiceSupport):
             identity=await run_blocking(self.browser_identity_for, user, settings=settings),
             use_24_hour_time=settings.web_chat.use_24_hour_time,
             title=entry.friendly,
+            scope=_resolve_app_scope(app_name=entry.name, app_scope=entry.scope),
+            install_profile=entry.install_profile,
             node=node.node_name,
             color=self._resolved_app_color_hex(app_name=entry.name, scope=entry.scope, color_hex=entry.color_hex),
             map_url=entry.map_url,
             app_url=self.node_app_path(node.node_name, entry.name),
             can_send=True,
-            snapshot=self._browser_chat_snapshot(snapshot, stats),
+            snapshot=self._browser_chat_snapshot(snapshot, stats, viewer=user),
         )
 
     async def browser_chat_send(
@@ -296,14 +326,16 @@ class ModWebChatMixin(ModWebServiceSupport):
         user, node, entry = await self.browser_chat_access(request, node_name, app_name)
         options = self._chat_name_options(entry.name)
         options["scope"] = entry.scope
-        event = await self._remote_publish_web_chat_async(
-            node=node,
-            app_name=entry.name,
-            user=user,
-            request=payload,
-            author_display_name=self._web_chat_author_display_name(user, **options),
-        )
-        return self._browser_chat_message(event)
+        author = self._web_chat_author_display_name(user, **options)
+        with node_request():
+            event = await self._remote_publish_web_chat_async(
+                node=node,
+                app_name=entry.name,
+                user=user,
+                request=payload,
+                author_display_name=author,
+            )
+        return self._browser_chat_message(event, viewer=user)
 
     async def browser_chat_events(
         self,
@@ -355,15 +387,17 @@ class ModWebChatMixin(ModWebServiceSupport):
                         batch.refresh_chat = True
                 if batch.refresh_chat and batch.runtime_changed and batch.stats is None:
                     snapshot, stats = await self._chat_state(node, app_name, user)
-                else:
-                    if batch.refresh_chat:
-                        snapshot = await self._remote_chat_snapshot_async(node, app_name, user)
-                    if batch.runtime_changed:
-                        stats = batch.stats or await self._remote_app_runtime_summary_async(node, app_name, user)
+                elif batch.refresh_chat or batch.runtime_changed:
+                    with node_request():
+                        if batch.refresh_chat:
+                            snapshot = await self._remote_chat_snapshot_async(node, app_name, user)
+                        if batch.runtime_changed:
+                            stats = batch.stats or await self._remote_app_runtime_summary_async(node, app_name, user)
                 snapshot = batch.merge(snapshot)
                 payload = self._browser_chat_snapshot(
                     snapshot,
                     stats,
+                    viewer=current_user,
                     previous=None if batch.refresh_chat or batch.snapshot is not None else previous,
                 )
                 if payload == previous:
@@ -371,6 +405,9 @@ class ModWebChatMixin(ModWebServiceSupport):
                 else:
                     previous = payload
                     yield f"event: snapshot\ndata: {payload.model_dump_json()}\n\n"
+        except HTTPException:
+            # SSE headers are already sent. Closing lets the next bootstrap report the node failure.
+            return
         finally:
             unsubscribe()
 
@@ -717,6 +754,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         *,
         room_id: str,
         prefix: Literal["@", ""] = "@",
+        mentioned_ids: set[int] | None = None,
     ) -> str:
         if "@" not in text and "<#" not in text:
             return text
@@ -728,6 +766,8 @@ class ModWebChatMixin(ModWebServiceSupport):
             if raw_user_id is None:
                 raise ValueError("Chat mention match is missing a Discord user ID.")
             user_id = int(raw_user_id)
+            if mentioned_ids is not None:
+                mentioned_ids.add(user_id)
             display_name = name_cache.web_mention_name(
                 user_id,
                 default=str(user_id),
@@ -1138,16 +1178,32 @@ class ModWebChatMixin(ModWebServiceSupport):
     def _chat_event_badges(event: ChatEvent) -> tuple[ChatBadge, ...]:
         notice = event.resolved_notice()
         if notice is not None:
-            badges = (notice_badge_spec(notice), *notice_additional_badge_specs(notice))
+            badge = notice_badge_spec(notice)
         elif event.embed is not None:
-            badges = (relay_notice_badge_spec_from_label(event.embed.title),)
+            badge = relay_notice_badge_spec_from_label(event.embed.title)
         else:
             return ()
-        return tuple(ChatBadge(text=badge.text, tone=badge.tone) for badge in badges if badge is not None)
+        return (ChatBadge(text=badge.text, tone=badge.tone),) if badge else ()
+
+    @classmethod
+    def _chat_author_color_hex(cls, event: ChatEvent) -> str:
+        author = event.author
+        if author.color_hex is not None:
+            return author.color_hex.strip()
+        if author.kind is ChatAuthorKind.SYSTEM or author.discord_user_id is not None:
+            return DEFAULT_CHAT_AUTHOR_COLOR_HEX
+        # Python's built-in string hash changes on restart.
+        index = crc32(cls._chat_event_author_key(event).encode()) % len(CHAT_AUTHOR_COLORS)
+        return CHAT_AUTHOR_COLORS[index]
 
     @staticmethod
-    def _chat_author_color_hex(event: ChatEvent) -> str:
-        return event.author.color_hex or DEFAULT_CHAT_AUTHOR_COLOR_HEX
+    def _chat_discord_avatar(user_id: int | None, viewer: ModWebUser | None) -> str | None:
+        if user_id is None:
+            return None
+        avatar_hash = identity.Name_Cache().discord_avatar_hash(user_id)
+        if avatar_hash is None and viewer is not None and viewer.discord_id == user_id:
+            avatar_hash = viewer.avatar_hash
+        return _discord_avatar_uri(user_id=user_id, avatar_hash=avatar_hash)
 
     @staticmethod
     def _chat_author_avatar_uri(event: ChatEvent) -> str | None:

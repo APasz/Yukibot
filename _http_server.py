@@ -5,18 +5,51 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from socket import socket
 
 import uvicorn
-from fastapi import FastAPI
+from anyio import CancelScope
+from fastapi import FastAPI, Request
 
 from _async_utils import wait_with_deferred_cancellation
 
 log = logging.getLogger(__name__)
 _GRACEFUL_SHUTDOWN_SECONDS = 5
 _SHUTDOWN_TIMEOUT_SECONDS = 10.0
+
+
+class _EventStreams:
+    """End long-lived subscriptions on the server loop before waiting for ordinary requests."""
+
+    def __init__(self) -> None:
+        self.active: set[CancelScope] = set()
+        self.closing = False
+
+    def close(self) -> None:
+        self.closing = True
+        for stream in self.active:
+            stream.cancel()
+
+
+@contextmanager
+def event_stream_lifetime(request: Request) -> Generator[CancelScope | None]:
+    """Cancel this subscription when the threaded host begins draining connections."""
+    streams = getattr(request.app.state, "event_streams", None)
+    if not isinstance(streams, _EventStreams):
+        # Standalone ASGI hosts manage their own shutdown.
+        yield None
+        return
+    with CancelScope() as scope:
+        streams.active.add(scope)
+        try:
+            if streams.closing:
+                scope.cancel()
+            yield scope
+        finally:
+            streams.active.remove(scope)
 
 
 class _Server(uvicorn.Server):
@@ -33,6 +66,12 @@ class _Server(uvicorn.Server):
         self.ready: Future[None] = Future()
         self.error: Exception | SystemExit | None = None
         self._startup_task: asyncio.Task[object] | None = None
+        self._streams = _EventStreams()
+        app.state.event_streams = self._streams
+
+    async def shutdown(self, sockets: list[socket] | None = None) -> None:
+        self._streams.close()
+        await super().shutdown(sockets=sockets)
 
     async def startup(self, sockets: list[socket] | None = None) -> None:
         self._startup_task = asyncio.current_task()

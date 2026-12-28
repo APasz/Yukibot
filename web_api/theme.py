@@ -5,6 +5,13 @@ from typing import Final, Literal
 
 BadgeTone = Literal["black", "purple", "red", "warn", "grey"]
 
+# Keep the order stable. Unlinked authors retain their swatch across rooms and restarts.
+CHAT_AUTHOR_COLORS: Final = (
+    "#93c5fd", "#f9a8d4", "#6ee7b7", "#fcd34d",
+    "#c4b5fd", "#67e8f9", "#fdba74", "#bef264",
+    "#fda4af", "#a5b4fc", "#5eead4", "#f0abfc",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ModWebPalette:

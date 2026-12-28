@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from _async_utils import run_blocking
-from .browser import event_stream, no_browser_cache, require_same_origin
+from .browser import EventStream, no_browser_cache, require_same_origin
 from .transfers import HEARTBEAT_SECONDS, TransferRegistry, TransferSnapshot
 
 if TYPE_CHECKING:
@@ -66,8 +66,8 @@ def create_transfer_router(
                     yield "event: heartbeat\ndata: {}\n\n"
 
     @router.get("/events", response_class=StreamingResponse, operation_id="transfer_events")
-    async def events(request: Request) -> StreamingResponse:
-        return event_stream(updates(request, await account(request)))
+    async def events(request: Request) -> EventStream:
+        return EventStream(request, updates(request, await account(request)))
 
     @router.post("/{transfer_id}/cancel", operation_id="cancel_transfer", status_code=204)
     async def cancel(request: Request, transfer_id: str) -> Response:

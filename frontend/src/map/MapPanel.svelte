@@ -26,8 +26,8 @@
   let east = $state('');
   let northInput = $state<HTMLInputElement>();
   const recovery = useRecovery().stream('Map');
-  const retry = () => client?.refresh();
   const visible = $derived(active && !hidden && !unavailable);
+  const readError = $derived(visible && client?.readError);
   const world = $derived(client?.world);
   const prefs = $derived(client?.prefs);
   const labels = $derived(prefs?.data.labels);
@@ -54,8 +54,11 @@
     untrack(() => view?.setActive(enabled));
   });
   $effect(() => {
-    const error = visible && client?.readError;
-    if (error) untrack(() => recovery.onFailure(error, retry));
+    const error = readError;
+    if (error)
+      untrack(() =>
+        recovery.onFailure(`Map ${error.context} — ${error.message}`, retry, error.status),
+      );
     else untrack(recovery.onClearFailure);
   });
   $effect(() => {
@@ -70,6 +73,10 @@
     if (!world || !active) drawer = undefined;
     if (!active && expanded) void exitFullscreen();
   });
+
+  function retry() {
+    if (visible) return client?.retryRead();
+  }
 
   async function exitFullscreen() {
     expanded = await toggleFullscreen(root, true);

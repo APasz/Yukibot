@@ -195,7 +195,9 @@
   }
 
   function retryRead() {
-    if (readFailed && active && !busy) readFailed = false;
+    if (!readFailed || !active || !visible || busy) return;
+    readFailed = false;
+    return 'deferred' as const;
   }
 
   function refresh() {

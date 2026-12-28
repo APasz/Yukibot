@@ -46,11 +46,16 @@
         },
         "tone": {
           "enum": [
-            "black",
-            "purple",
-            "red",
-            "warn",
-            "grey"
+            "success",
+            "neutral",
+            "death",
+            "pvp",
+            "achievement",
+            "progress",
+            "info",
+            "warning",
+            "error",
+            "maintenance"
           ],
           "title": "Tone",
           "type": "string"
@@ -75,6 +80,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
@@ -93,7 +99,19 @@
           ],
           "title": "Avatar"
         },
+        "avatar_fallback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Avatar Fallback"
+        },
         "color": {
+          "pattern": "^#[0-9a-fA-F]{6}$",
           "title": "Color",
           "type": "string"
         },
@@ -112,6 +130,8 @@
           "type": "array"
         },
         "timestamp": {
+          "maximum": 253402300799,
+          "minimum": 0,
           "title": "Timestamp",
           "type": "number"
         },
@@ -143,12 +163,17 @@
         "group_with_previous": {
           "title": "Group With Previous",
           "type": "boolean"
+        },
+        "addressed_to_viewer": {
+          "title": "Addressed To Viewer",
+          "type": "boolean"
         }
       },
       "required": [
         "id",
         "author",
         "avatar",
+        "avatar_fallback",
         "color",
         "source",
         "source_kind",
@@ -158,7 +183,8 @@
         "copy_text",
         "reference",
         "assets",
-        "group_with_previous"
+        "group_with_previous",
+        "addressed_to_viewer"
       ],
       "title": "ChatMessage",
       "type": "object"
@@ -198,6 +224,7 @@
       "items": {
         "$ref": "#/$defs/ChatMessage"
       },
+      "maxItems": 100,
       "title": "Messages",
       "type": "array"
     },

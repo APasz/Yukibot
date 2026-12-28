@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
@@ -11,6 +12,8 @@ from enum import StrEnum
 from itertools import islice
 
 from chat_contracts import (
+    CHAT_COLOR_PATTERN,
+    MAX_CHAT_TIMESTAMP,
     ChatAuthorKind as ChatAuthorKind,
     ChatEndpointKind as ChatEndpointKind,
     ChatReferenceKind as ChatReferenceKind,
@@ -162,14 +165,8 @@ class ChatAuthor:
     def __post_init__(self) -> None:
         if not self.display_name.strip():
             raise ValueError("Chat author display name must not be empty.")
-        if self.color_hex is not None:
-            color = self.color_hex.strip()
-            if not color.startswith("#") or len(color) != 7:
-                raise ValueError("Chat author colour must be a #RRGGBB value.")
-            try:
-                int(color[1:], 16)
-            except ValueError as xcp:
-                raise ValueError("Chat author colour must be a #RRGGBB value.") from xcp
+        if self.color_hex is not None and not re.fullmatch(CHAT_COLOR_PATTERN, self.color_hex.strip()):
+            raise ValueError("Chat author colour must be a #RRGGBB value.")
         if self.avatar_uri is not None and not self.avatar_uri.strip():
             raise ValueError("Chat author avatar URI must not be empty.")
 
@@ -465,6 +462,10 @@ class ChatEvent:
     def __post_init__(self) -> None:
         if not self.room_id.strip():
             raise ValueError("Chat room id must not be empty.")
+        if not self.id.strip():
+            raise ValueError("Chat event id must not be empty.")
+        if not 0 <= self.created_at <= MAX_CHAT_TIMESTAMP:
+            raise ValueError("Chat event timestamp is invalid.")
         if self.reference is not None and self.reference_kind is ChatReferenceKind.NONE:
             raise ValueError("Chat reference kind must not be none when a reference is present.")
 
@@ -558,17 +559,13 @@ class ChatEvent:
                 raise ValueError("links are invalid.")
             links.append(ChatLink.from_mapping(raw_link))
 
-        event_id = payload.get("id", "")
-        if not isinstance(event_id, str) or not event_id:
-            raise ValueError("id is invalid.")
-
         return cls(
             room_id=_required_string(payload, "room_id"),
             source=ChatEndpointId.from_mapping(raw_source),
             author=ChatAuthor.from_mapping(raw_author),
             content=_required_text(payload, "content"),
-            id=event_id,
-            created_at=float(raw_created_at),
+            id=_required_string(payload, "id"),
+            created_at=raw_created_at,
             attachments=tuple(attachments),
             links=tuple(links),
             reference_kind=reference_kind,

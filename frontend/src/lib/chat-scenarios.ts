@@ -14,6 +14,10 @@ function discord(author: string, content: string, options: Partial<Sample> = {})
   });
 }
 
+function web(author: string, content: string) {
+  return text(author, content, { source: 'web_session', author_kind: 'web_user' });
+}
+
 function factorio(): SampleTemplate[] {
   const app = { app_name: 'Factorio', app_color: '#e5a65d' };
   return [
@@ -47,7 +51,23 @@ export const scenarios = {
       source_label: 'trading',
       reference: { kind: 'forward', author: 'Sam', content: 'Follow the **east** road.' },
     }),
-    text('Sam', 'See you there.', { source: 'web_session', author_kind: 'web_user' }),
+    web('Sam', 'See you there.'),
+  ],
+  'Chat colours': [
+    template('Join'),
+    discord('Taylor', 'Meet at the west gate?', { author_color: '#25175b' }),
+    web('Sam', 'On my way.'),
+    template('Advancement'),
+    template('Research'),
+    template('Death'),
+    template('PVP kill'),
+    template('Leave'),
+    template('Game event', {
+      body: { kind: 'event', label: 'Autosave', severity: 'info', detail: 'World saved.' },
+    }),
+    template('Maintenance warning'),
+    template('Maintenance started'),
+    template('App crashed'),
   ],
   Maintenance: [
     template('Maintenance warning'),
@@ -80,10 +100,7 @@ export const edgeCases = {
     discord('Taylor', '# Build list\n- **Stone**\n- *Glass*\n\n> Check the ||**hidden** door||.'),
     discord('Taylor', '```\n/tp @s 120 65 -44\n```'),
   ],
-  'Missing avatars': [
-    discord('Taylor', 'No Discord avatar.'),
-    text('Sam', 'No web avatar.', { source: 'web_session', author_kind: 'web_user' }),
-  ],
+  'Missing avatars': [discord('Taylor', 'No Discord avatar.'), web('Sam', 'No web avatar.')],
   'Oversized attachment': [
     discord('Taylor', 'Full map', {
       attachment_url: new URL(wideImage, window.location.origin).href,

@@ -62,6 +62,10 @@ export class LatestTask {
   private queued: (() => Promise<void>) | null = null;
   private cancelled = false;
 
+  get busy() {
+    return this.pending !== null;
+  }
+
   run(operation: () => Promise<void>, queue = false): Promise<void> {
     if (this.cancelled) return Promise.resolve();
     if (this.pending) {

@@ -84,7 +84,9 @@ Use `provideRecovery(() => identity?.user_id ?? null)` once during page setup. D
 - Spread `recovery.stream('Console')` into the options for `watchLive` or `livePanel`. The next valid update, a tab switch or stream closure removes that retry.
 - Use [resource](../resource.svelte.ts) for reactive reads such as log previews. Pass a label, a function that checks whether the view is active, and a loader that forwards the supplied signal to the API. The helper cancels obsolete requests, bounds each read and ignores duplicate retries while loading.
 - For forms with their own draft lifecycle, register the initial read during component setup with `const notice = recovery.load('Properties', load)`. Call `notice.failed(cause)` on failure and `notice.clear()` on success or when the view closes. Destruction unregisters the read automatically.
-- **Retry** runs each pending callback. Only register stream connections and reads that are safe to repeat. Keep validation failures, mutations and reloads that discard edits with their controls.
+- **Retry** runs each pending callback. Only register stream connections and reads that are safe to repeat. Keep validation failures and mutations with their controls.
+- **Connection interrupted** and **Unable to load** warn after the first manual retry repeats a failure. If the next manual retry returns the same message and HTTP status for that same source, the browser reloads the current page once. Automatic reconnects never count. Recovery, a different error or closing the view resets that source.
+- Return the request promise so the button stays busy until the result arrives. Return `undefined` if the retry did no work. Use `'deferred'` only when a reactive read will report back through `failed` or `clear`.
 
 ## History and backend boundary
 

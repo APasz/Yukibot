@@ -219,6 +219,10 @@ export class MapTileLayer extends L.GridLayer {
     );
   }
 
+  get refreshing() {
+    return this.pendingRequest !== null;
+  }
+
   cancelRefresh() {
     this.pendingRequest?.controller.abort();
     this.pendingRequest = null;

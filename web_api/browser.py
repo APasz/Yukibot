@@ -1,6 +1,7 @@
 """Shared contracts and page responses for standalone browser pages."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing
 from pathlib import Path
 from posixpath import normpath
 from typing import Protocol, cast
@@ -14,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from _api_forms import MAX_JSON_FORM_BYTES, NO_STORE_HEADERS, PrivateFormRoute
 from _async_utils import run_blocking
+from _http_server import event_stream_lifetime
 from apps._artwork import ARTWORK_ROUTE, ARTWORK_UPLOAD
 from apps._blueprint_files import MAX_BLUEPRINT_FILES
 from apps._blueprint_models import BLUEPRINTS_ROUTE
@@ -76,12 +78,25 @@ _AUTH_ACTION_PATHS = frozenset({
 })
 
 
-def event_stream(events: AsyncGenerator[str]) -> StreamingResponse:
-    return StreamingResponse(
-        events,
-        media_type="text/event-stream",
-        headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
-    )
+class EventStream(StreamingResponse):
+    """Allow Portal to close an idle browser feed without aborting other responses."""
+
+    def __init__(self, request: Request, events: AsyncGenerator[str]) -> None:
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
+        )
+        self._request = request
+        self._events = events
+
+    async def stream_response(self, send: Send) -> None:
+        # A failed send leaves the generator suspended at yield with its subscriptions open.
+        async with aclosing(self._events):
+            with event_stream_lifetime(self._request) as lifetime:
+                await super().stream_response(send)
+        if lifetime is not None and lifetime.cancelled_caught:
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 class BrowserFormRoute(PrivateFormRoute):

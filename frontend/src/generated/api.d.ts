@@ -3232,7 +3232,7 @@ export interface components {
              * Tone
              * @enum {string}
              */
-            tone: "black" | "purple" | "red" | "warn" | "grey";
+            tone: "success" | "neutral" | "death" | "pvp" | "achievement" | "progress" | "info" | "warning" | "error" | "maintenance";
         };
         /** ChatConfiguration */
         ChatConfiguration: {
@@ -3241,6 +3241,9 @@ export interface components {
             use_24_hour_time: boolean;
             /** Title */
             title: string;
+            /** Scope */
+            scope: string;
+            install_profile: components["schemas"]["AppInstallProfile"];
             /** Node */
             node: string;
             /** Color */
@@ -3288,6 +3291,8 @@ export interface components {
             author: string;
             /** Avatar */
             avatar: string | null;
+            /** Avatar Fallback */
+            avatar_fallback: string | null;
             /** Color */
             color: string;
             /** Source */
@@ -3306,6 +3311,8 @@ export interface components {
             assets: components["schemas"]["ChatAsset"][];
             /** Group With Previous */
             group_with_previous: boolean;
+            /** Addressed To Viewer */
+            addressed_to_viewer: boolean;
         };
         /**
          * ChatPreview

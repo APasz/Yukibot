@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { requireData } from './api';
+import { ApiError, requireData } from './api';
 import { watchLive } from './live';
 
 class Stream extends EventTarget {
@@ -86,11 +86,13 @@ it('refreshes a connected stream only on an explicit request for a new snapshot'
     streams[0]!.snapshot('1');
     await live.retry();
     expect(prepare).toHaveBeenCalledOnce();
-    await Promise.all([live.refresh(), live.refresh()]);
+    const refresh = live.refresh();
+    await live.refresh();
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(streams[0]!.close).toHaveBeenCalledOnce();
     streams[0]!.snapshot('2');
     streams[1]!.snapshot('3');
+    await refresh;
     expect(receive.mock.calls).toEqual([
       [1, 'snapshot'],
       [3, 'snapshot'],
@@ -115,6 +117,24 @@ it('ignores stale events and never reconnects after losing access', async () => 
     expect(streams[1]?.close).toHaveBeenCalledOnce();
     await live.retry();
     expect(prepare).toHaveBeenCalledTimes(2);
+  } finally {
+    live.close();
+  }
+});
+
+it('stops a stream when the incoming snapshot belongs to another account', async () => {
+  const { live, receive, onStop, onFailure, prepare } = setup();
+  try {
+    await Promise.resolve();
+    receive.mockImplementationOnce(() => {
+      throw new ApiError(403, 'Account changed.');
+    });
+    streams[0]!.snapshot('{}');
+    expect(streams[0]!.close).toHaveBeenCalledOnce();
+    expect(onStop).toHaveBeenCalledExactlyOnceWith('Account changed.', 403);
+    expect(onFailure).not.toHaveBeenCalled();
+    await live.retry();
+    expect(prepare).toHaveBeenCalledOnce();
   } finally {
     live.close();
   }
@@ -166,6 +186,31 @@ it('requires initial data before accepting heartbeats as a sign of health', asyn
     streams[1]!.dispatchEvent(new Event('heartbeat'));
     await vi.advanceTimersByTimeAsync(12_000);
     expect(onFailure).toHaveBeenCalledOnce();
+  } finally {
+    live.close();
+  }
+});
+
+it('keeps manual recovery busy through the first update and releases it on pause', async () => {
+  const { live, onFailure } = setup();
+  try {
+    await Promise.resolve();
+    streams[0]!.snapshot('malformed');
+    const finished = vi.fn();
+    const first = live.retry().then(finished);
+    await Promise.resolve();
+    streams[1]!.dispatchEvent(new Event('heartbeat'));
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    streams[1]!.snapshot('malformed');
+    await first;
+    expect(onFailure).toHaveBeenCalledTimes(2);
+    const second = live.retry().then(finished);
+    await Promise.resolve();
+    live.pause();
+    await second;
+    expect(finished).toHaveBeenCalledTimes(2);
+    expect(onFailure).toHaveBeenCalledTimes(2);
   } finally {
     live.close();
   }

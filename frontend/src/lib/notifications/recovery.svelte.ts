@@ -1,11 +1,23 @@
 import { createContext, onDestroy } from 'svelte';
 import { fromStore } from 'svelte/store';
-import { errorMessage } from '../api';
+import { ApiError, errorMessage } from '../api';
 import { truncateMessage } from './contracts';
-import { retryNotices, type Retry } from './retry.svelte';
+import { retryNotices } from './retry.svelte';
 import { notificationsFor } from './runtime';
 
-type Failure = { label: string; live: boolean; message: string; retry: Retry };
+/** A skipped read must never turn a later background failure into a manual retry. */
+type RecoveryRetry = () => Promise<void> | 'deferred' | undefined;
+
+interface Failure {
+  label: string;
+  live: boolean;
+  message: string;
+  status?: number;
+  retry: RecoveryRetry;
+  retryFailed: boolean;
+  onRepeat?: (failure: Failure) => void;
+}
+
 const list = new Intl.ListFormat('en');
 const [useRecovery, setRecovery] = createContext<ReturnType<typeof recoveryNotices>>();
 
@@ -30,7 +42,30 @@ function recoveryNotices(owner: () => string | null) {
   });
 
   async function retry() {
-    await Promise.all([...pending.values()].map((item) => item.retry()));
+    let reloading = false;
+    function repeated(item: Failure) {
+      if (!item.retryFailed) {
+        item.retryFailed = true;
+        update();
+      } else if (!reloading) {
+        reloading = true;
+        location.reload();
+      }
+    }
+
+    async function attempt(item: Failure) {
+      if (item.onRepeat) return;
+      item.onRepeat = repeated;
+      let request: ReturnType<RecoveryRetry>;
+      try {
+        request = item.retry();
+        if (request && request !== 'deferred') await request;
+      } finally {
+        if (request !== 'deferred') item.onRepeat = undefined;
+      }
+    }
+
+    await Promise.all([...pending.values()].map(attempt));
   }
 
   function update(reopen = false) {
@@ -38,13 +73,18 @@ function recoveryNotices(owner: () => string | null) {
     const streams = new Set<string>();
     const loads = new Set<string>();
     const details = new Set<string>();
-    for (const { label, live, message } of pending.values()) {
+    let warnReload = false;
+    for (const { label, live, message, retryFailed } of pending.values()) {
       (live ? streams : loads).add(label);
       if (message.trim()) details.add(message);
+      warnReload ||= retryFailed;
     }
     const message = [
       streams.size ? `${list.format(streams)} will reconnect automatically.` : '',
       loads.size ? `Choose Retry to load ${list.format(loads)}.` : '',
+      warnReload
+        ? 'If Retry fails the same way again, the page will reload. Save your work first.'
+        : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -61,10 +101,16 @@ function recoveryNotices(owner: () => string | null) {
     function clear() {
       if (pending.delete(key)) update();
     }
-    function failed(message: string, retry: Retry) {
+    function failed(message: string, retry: RecoveryRetry, status?: number) {
       const previous = pending.get(key);
-      if (previous?.message === message && previous.retry === retry) return;
-      pending.set(key, { label, live, message, retry });
+      if (previous?.message === message && previous.status === status) {
+        previous.retry = retry;
+        const repeated = previous.onRepeat;
+        previous.onRepeat = undefined;
+        repeated?.(previous);
+        return;
+      }
+      pending.set(key, { label, live, message, status, retry, retryFailed: false });
       // A new load may need manual recovery even if the user dismissed a stream outage.
       update(!live && !previous);
     }
@@ -76,14 +122,14 @@ function recoveryNotices(owner: () => string | null) {
       const notice = source(label, true);
       return { onFailure: notice.failed, onClearFailure: notice.clear };
     },
-    load(label: string, retry: Retry) {
+    load(label: string, retry: RecoveryRetry) {
       const notice = source(label, false);
       let destroyed = false;
-      function retryLocally() {
+      async function retryLocally() {
         if (destroyed) return;
         // An explicit retry starts a new attempt, even after a dismissed failure.
         notice.clear();
-        return retry();
+        await retry();
       }
       onDestroy(() => {
         destroyed = true;
@@ -91,7 +137,12 @@ function recoveryNotices(owner: () => string | null) {
       });
       return {
         failed(cause: unknown) {
-          if (!destroyed) notice.failed(errorMessage(cause), retry);
+          if (!destroyed)
+            notice.failed(
+              errorMessage(cause),
+              retry,
+              cause instanceof ApiError ? cause.status : undefined,
+            );
         },
         // A dismissed or queued toast must not leave a view without a retry control.
         get fallback() {

@@ -1886,11 +1886,11 @@ class ModWebTests(unittest.TestCase):
         self.assertIn('data-mod-chat-time-style="T"', markup)
         self.assertIn(">00:02:03 UTC<", markup)
 
-    def test_chat_author_color_uses_default_without_role_color(self) -> None:
+    def test_chat_author_color_uses_default_for_linked_user_without_role_color(self) -> None:
         event = ChatEvent(
             room_id="minecraft_alpha",
             source=ChatEndpointId.app("minecraft_alpha"),
-            author=ChatAuthor(kind=ChatAuthorKind.GAME_PLAYER, display_name="Yoko"),
+            author=ChatAuthor(kind=ChatAuthorKind.GAME_PLAYER, display_name="Yoko", discord_user_id=42),
             content="hello",
         )
 
@@ -2772,7 +2772,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (ChatBadge(text="Joined", tone="purple"),),
+            (ChatBadge(text="Joined", tone="success"),),
         )
 
     def test_chat_event_badges_omit_client_pack_badge_for_join_notice(self) -> None:
@@ -2791,7 +2791,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (ChatBadge(text="Joined", tone="purple"),),
+            (ChatBadge(text="Joined", tone="success"),),
         )
 
     def test_chat_event_badges_prefer_typed_notice_over_embed_title(self) -> None:
@@ -2813,7 +2813,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (ChatBadge(text="Ended", tone="grey"),),
+            (ChatBadge(text="Ended", tone="neutral"),),
         )
 
     def test_chat_event_badges_include_embed_title_badge(self) -> None:
@@ -2827,7 +2827,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (ChatBadge(text="Research", tone="black"),),
+            (ChatBadge(text="Research", tone="progress"),),
         )
 
     def test_chat_event_badges_treat_ended_embed_titles_as_stopped(self) -> None:
@@ -2845,7 +2845,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (ChatBadge(text="Minecraft Alpha Ended", tone="grey"),),
+            (ChatBadge(text="Minecraft Alpha Ended", tone="neutral"),),
         )
 
     def test_chat_event_badges_treat_crashed_embed_titles_as_crash_notices(
@@ -2865,7 +2865,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             ModWebService._chat_event_badges(event),
-            (ChatBadge(text="Minecraft Alpha Crashed", tone="red"),),
+            (ChatBadge(text="Minecraft Alpha Crashed", tone="error"),),
         )
 
     def test_discord_chat_source_label_uses_guild_name_for_single_guild_channel(

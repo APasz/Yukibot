@@ -41,5 +41,5 @@ export function discordClock(use24Hour: boolean, locale?: string, timeZone?: str
     const [unit, size] = units.find(([, size]) => Math.abs(delta) >= size) ?? ['second', 1];
     return relative.format(Math.round(delta / size), unit);
   }
-  return { timestamp, message: formats.T };
+  return { timestamp, message: formats.t };
 }

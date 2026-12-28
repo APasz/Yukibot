@@ -4,7 +4,14 @@ from typing import TYPE_CHECKING, Annotated, Literal, assert_never
 
 from pydantic import AfterValidator, BeforeValidator, Field, HttpUrl, StrictBool, StringConstraints, field_validator
 
-from chat_contracts import CHAT_HISTORY_LIMIT, WEB_CHAT_MESSAGE_MAX_LENGTH, ChatAuthorKind, ChatEndpointKind, ChatReferenceKind
+from chat_contracts import (
+    CHAT_HISTORY_LIMIT,
+    MAX_CHAT_TIMESTAMP,
+    WEB_CHAT_MESSAGE_MAX_LENGTH,
+    ChatAuthorKind,
+    ChatEndpointKind,
+    ChatReferenceKind,
+)
 from relay_notices import (
     AppLifecycleNotice,
     AppLifecycleState,
@@ -26,7 +33,7 @@ from relay_notices import (
 )
 from restart_targets import RestartTarget
 
-from .chat_models import ChatGrouping, ChatMessage, ChatModel, is_chat_media_url
+from .chat_models import ChatColor, ChatGrouping, ChatMessage, ChatModel, is_chat_media_url
 
 if TYPE_CHECKING:
     from chat_hub import ChatEvent
@@ -47,7 +54,6 @@ def _validate_media_url(value: str) -> str:
 _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=WEB_CHAT_MESSAGE_MAX_LENGTH)]
 _OptionalText = Annotated[_Text | None, BeforeValidator(_blank_to_none)]
 _Duration = Annotated[int, Field(strict=True, ge=0)]
-_Colour = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
 _URL = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_validate_media_url)]
 _OptionalURL = Annotated[_URL | None, BeforeValidator(_blank_to_none)]
 _SOURCE = {
@@ -132,14 +138,14 @@ class ChatPreview(ChatModel):
     """Construct an isolated event. The caller cannot supply a relay destination."""
 
     id: Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9-]+$")]
-    timestamp: Annotated[int, Field(strict=True, ge=0, le=253_402_300_799)]
+    timestamp: Annotated[int, Field(strict=True, ge=0, le=MAX_CHAT_TIMESTAMP)]
     app_name: _Text
-    app_color: _Colour
+    app_color: ChatColor
     source: ChatEndpointKind
     source_label: _OptionalText = None
     author_kind: ChatAuthorKind
     author: _Text
-    author_color: Annotated[_Colour | None, BeforeValidator(_blank_to_none)] = None
+    author_color: Annotated[ChatColor | None, BeforeValidator(_blank_to_none)] = None
     avatar: _OptionalURL = None
     reference: PreviewReference | None = None
     link_url: _OptionalURL = None
@@ -190,9 +196,6 @@ class ChatPreview(ChatModel):
         endpoint = room
         if self.source is ChatEndpointKind.DISCORD_CHANNEL:
             endpoint = f"chat_preview:{self.source_label or ''}"
-        color = self.author_color
-        if color is None and self.source is ChatEndpointKind.APP:
-            color = self.app_color
         notice = self._notice()
         spec = self.body if isinstance(self.body, PreviewEmbed) else None
         if isinstance(self.body, _EmbeddableNotice) and self.body.with_embed and notice is not None:
@@ -207,7 +210,7 @@ class ChatPreview(ChatModel):
             source=ChatEndpointId(kind=self.source, value=endpoint),
             source_label=self.source_label,
             author=ChatAuthor(
-                kind=self.author_kind, display_name=self.author, color_hex=color,
+                kind=self.author_kind, display_name=self.author, color_hex=self.author_color,
                 avatar_uri=self.avatar,
             ),
             content=self.body.content if isinstance(self.body, PreviewText) else "",

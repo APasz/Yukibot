@@ -8,7 +8,6 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     RedirectResponse,
-    StreamingResponse,
 )
 
 from apps._logs import LogListing, LogPreview
@@ -21,7 +20,7 @@ from .browser import (
     BROWSER_NO_STORE_HEADERS,
     FRONTEND_ROOT,
     BrowserFormRoute,
-    event_stream,
+    EventStream,
     frontend_access_error,
     frontend_page,
     no_browser_cache,
@@ -96,9 +95,9 @@ def create_workspace_router(
         return await service().workspace_configuration(request, node_name, app_name)
 
     @router.get(prefix + "/events", include_in_schema=False)
-    async def events(request: Request, node_name: str, app_name: str) -> StreamingResponse:
+    async def events(request: Request, node_name: str, app_name: str) -> EventStream:
         user, node = await service().workspace_access(request, node_name)
-        return event_stream(service().workspace_events(request, user, node, app_name))
+        return EventStream(request, service().workspace_events(request, user, node, app_name))
 
     @router.get(prefix + "/sandbox", operation_id="workspace_sandbox")
     async def sandbox(request: Request, node_name: str, app_name: str) -> WorkspaceSandbox:
@@ -180,8 +179,8 @@ def create_workspace_router(
         return await service().console_execute(request, node_name, app_name, payload)
 
     @router.get(prefix + "/console/events", include_in_schema=False)
-    async def output(request: Request, node_name: str, app_name: str) -> StreamingResponse:
+    async def output(request: Request, node_name: str, app_name: str) -> EventStream:
         user, node, entry = await service().console_access(request, node_name, app_name)
-        return event_stream(service().console_events(request, user, node, entry.name))
+        return EventStream(request, service().console_events(request, user, node, entry.name))
 
     return router

@@ -407,6 +407,7 @@
 
 <div
   class="app-workspace"
+  class:chat-open={active === 'chat'}
   class:library={initial.mode === 'library'}
   style:--tabs-height={`${tabsHeight}px`}
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
@@ -558,6 +559,16 @@
     --pinned: calc(var(--short-height) + var(--strip-size));
     --below-tabs: calc(var(--pinned) + var(--tabs-height));
     --panel-scroll-margin: calc(var(--below-tabs) + var(--layout-gap));
+  }
+  :global(main):has(> .chat-open) {
+    flex: 1 0 auto;
+    padding-block: 0;
+  }
+  .chat-open,
+  .chat-open > [role='tabpanel'] {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
   }
   .app-workspace.library {
     --pinned: 0px;

@@ -220,6 +220,8 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     assert not any("/api/chat/" in url for url in requests)
     tabs.get_by_role("tab", name="Chat").click()
     message = page.get_by_label("Message", exact=True)
+    expect(message).to_be_in_viewport(ratio=1)
+    expect(page.locator(".chat-heading h1")).to_have_count(0)
     message.fill("chat draft")
     expect(page.get_by_role("link", name="Pop Out")).to_have_attribute(
         "href", "/mod-web/nodes/erin/chat/example"
@@ -3805,6 +3807,90 @@ def test_workspace_reconnect_keeps_drafts(
     retry.click()
     expect(warning).to_have_count(0)
     expect(command).to_have_value("unfinished")
+
+
+def test_load_retry_resets_on_changed_error_and_reloads_on_repeat(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.emulate_media(reduced_motion="reduce")
+    statuses = (502, 502, 503, 503, 503)
+    responses = iter(statuses)
+
+    def offline(route: Route) -> None:
+        route.fulfill(status=next(responses), json={"detail": "Node unavailable"})
+
+    page.route("**/api/workspace/*/*/properties", offline, times=len(statuses))
+    page.goto(f"{workspace_preview}/?tab=properties")
+    toast = error_toast(page, "Unable to load")
+    retry = toast.get_by_role("button", name="Retry", exact=True)
+    retry.click()
+    expect(toast).to_contain_text("will reload")
+    retry.click()
+    expect(toast).not_to_contain_text("will reload")
+    retry.click()
+    expect(toast).to_contain_text("will reload")
+    current_url = page.url
+    with page.expect_event("load", timeout=5000):
+        retry.click()
+    expect(page).to_have_url(current_url)
+    page.get_by_role("button", name="Properties", exact=True).click()
+    expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
+    expect(toast).to_have_count(0)
+
+
+def test_map_retry_distinguishes_http_statuses(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.emulate_media(reduced_motion="reduce")
+    manifest = "**/map/manifest"
+    statuses = iter((502, 503, 503))
+
+    def reply(route: Route) -> None:
+        status = next(statuses, None)
+        if status:
+            route.fulfill(status=status, json={"detail": "Map unavailable"})
+        else:
+            route.fulfill(json={"readiness": "disabled", "worlds": [], "initial_world_name": None})
+
+    page.route(manifest, reply)
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=map")
+    toast = page.get_by_role("article", name="Connection interrupted")
+    expect(toast).to_contain_text("Map will reconnect")
+    retry = toast.get_by_role("button", name="Retry", exact=True)
+    for _ in range(2):
+        with page.expect_response(manifest) as response:
+            retry.click()
+        assert response.value.status == 503
+    expect(toast).to_contain_text("will reload")
+    retry.click()
+    expect(toast).to_have_count(0)
+
+
+def test_busy_log_read_does_not_count_as_a_manual_retry(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{workspace_preview}/?tab=console")
+    logs = "**/api/workspace/*/*/logs"
+    page.route(logs, lambda route: route.abort(), times=1)
+    page.get_by_role("button", name="Logs", exact=True).click()
+    toast = error_toast(page, "Unable to load")
+    expect(toast).to_contain_text("server logs")
+    held: list[Route] = []
+    page.route(logs, lambda route: held.append(route), times=1)
+    refresh = page.get_by_label("Refresh logs")
+    with page.expect_request(logs):
+        refresh.click()
+    retry = toast.get_by_role("button", name="Retry", exact=True)
+    retry.click()
+    expect(retry).to_be_enabled()
+    held[0].abort()
+    expect(refresh).to_be_enabled()
+    expect(toast).not_to_contain_text("will reload")
+    retry.click()
+    expect(toast).to_have_count(0)
 
 
 def test_dismissed_outage_does_not_hide_a_new_dialog_failure(
@@ -8116,11 +8202,14 @@ def _serve_preview(port: int) -> None:
 
     @app.get("/api/chat/erin/example/config", response_model=None)
     def chat_config() -> ChatConfiguration:
+        assert entry.scope is not None
         return ChatConfiguration(
             identity=browser_identity,
             use_24_hour_time=True,
-            title="Example server",
-            node="erin",
+            title=entry.friendly,
+            scope=entry.scope,
+            install_profile=entry.install_profile,
+            node=node.node_name,
             color=None,
             map_url=None,
             app_url="/",

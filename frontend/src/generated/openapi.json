@@ -10540,11 +10540,16 @@
           "tone": {
             "type": "string",
             "enum": [
-              "black",
-              "purple",
-              "red",
-              "warn",
-              "grey"
+              "success",
+              "neutral",
+              "death",
+              "pvp",
+              "achievement",
+              "progress",
+              "info",
+              "warning",
+              "error",
+              "maintenance"
             ],
             "title": "Tone"
           }
@@ -10569,6 +10574,13 @@
           "title": {
             "type": "string",
             "title": "Title"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "install_profile": {
+            "$ref": "#/components/schemas/AppInstallProfile"
           },
           "node": {
             "type": "string",
@@ -10629,6 +10641,8 @@
           "identity",
           "use_24_hour_time",
           "title",
+          "scope",
+          "install_profile",
           "node",
           "color",
           "map_url",
@@ -10675,6 +10689,7 @@
         "properties": {
           "id": {
             "type": "string",
+            "minLength": 1,
             "title": "Id"
           },
           "author": {
@@ -10692,8 +10707,20 @@
             ],
             "title": "Avatar"
           },
+          "avatar_fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Fallback"
+          },
           "color": {
             "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
             "title": "Color"
           },
           "source": {
@@ -10712,6 +10739,8 @@
           },
           "timestamp": {
             "type": "number",
+            "maximum": 253402300799.0,
+            "minimum": 0.0,
             "title": "Timestamp"
           },
           "html": {
@@ -10742,6 +10771,10 @@
           "group_with_previous": {
             "type": "boolean",
             "title": "Group With Previous"
+          },
+          "addressed_to_viewer": {
+            "type": "boolean",
+            "title": "Addressed To Viewer"
           }
         },
         "additionalProperties": false,
@@ -10750,6 +10783,7 @@
           "id",
           "author",
           "avatar",
+          "avatar_fallback",
           "color",
           "source",
           "source_kind",
@@ -10759,7 +10793,8 @@
           "copy_text",
           "reference",
           "assets",
-          "group_with_previous"
+          "group_with_previous",
+          "addressed_to_viewer"
         ],
         "title": "ChatMessage"
       },
@@ -11061,6 +11096,7 @@
               "$ref": "#/components/schemas/ChatMessage"
             },
             "type": "array",
+            "maxItems": 100,
             "title": "Messages"
           },
           "endpoint_count": {

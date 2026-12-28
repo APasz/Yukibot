@@ -4,11 +4,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from .browser import (
     BROWSER_NO_STORE_HEADERS,
     FRONTEND_ROOT,
+    EventStream,
     frontend_access_error,
     frontend_page,
     no_browser_cache,
@@ -60,13 +61,9 @@ def create_chat_router(
         return await service().browser_chat_configuration(request, node_name, app_name)
 
     @router.get(prefix + "/events", include_in_schema=False)
-    async def events(request: Request, node_name: str, app_name: str) -> StreamingResponse:
+    async def events(request: Request, node_name: str, app_name: str) -> EventStream:
         user, node, entry = await service().browser_chat_access(request, node_name, app_name)
-        return StreamingResponse(
-            service().browser_chat_events(request, user, node, entry.name),
-            media_type="text/event-stream",
-            headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
-        )
+        return EventStream(request, service().browser_chat_events(request, user, node, entry.name))
 
     @router.post(prefix + "/messages", operation_id="chat_send", dependencies=[Depends(require_same_origin)])
     async def send(request: Request, node_name: str, app_name: str, payload: ChatSend) -> ChatMessage:

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, assert_never
 
 from restart_targets import RestartTarget
 
@@ -88,7 +89,9 @@ class BotLifecycleStage(StrEnum):
     ERROR = "error"
 
 
-type RelayNoticeBadgeTone = Literal["black", "purple", "red", "warn", "grey"]
+RelayNoticeBadgeTone = Literal[
+    "success", "neutral", "death", "pvp", "achievement", "progress", "info", "warning", "error", "maintenance",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -675,74 +678,75 @@ def notice_hides_body_content(notice: RelayNotice) -> bool:
     return isinstance(notice, PlayerSessionNotice)
 
 
-def notice_badge_spec(notice: RelayNotice) -> RelayNoticeBadgeSpec | None:
+_STARTED_BADGE = RelayNoticeBadgeSpec("Started", "success")
+_APP_BADGES = {
+    AppLifecycleState.STARTED: _STARTED_BADGE,
+    AppLifecycleState.STOPPED: RelayNoticeBadgeSpec("Ended", "neutral"),
+    AppLifecycleState.UNEXPECTED_STOP: RelayNoticeBadgeSpec("Stopped Unexpectedly", "error"),
+    AppLifecycleState.CRASHED: RelayNoticeBadgeSpec("Crashed", "error"),
+}
+_BOT_BADGES = {
+    BotLifecycleStage.STARTED: _STARTED_BADGE,
+    BotLifecycleStage.STOPPING: RelayNoticeBadgeSpec("Stopping", "neutral"),
+    BotLifecycleStage.ERROR: RelayNoticeBadgeSpec("Error", "error"),
+}
+_SESSION_BADGES = {
+    PlayerSessionAction.JOINED: RelayNoticeBadgeSpec("Joined", "success"),
+    PlayerSessionAction.LEFT: RelayNoticeBadgeSpec("Left", "neutral"),
+}
+_MAINTENANCE_BADGES = {
+    MaintenanceStage.WARNING: RelayNoticeBadgeSpec("Maintenance", "warning"),
+    MaintenanceStage.EXECUTING: RelayNoticeBadgeSpec("Maintenance", "maintenance"),
+    MaintenanceStage.COMPLETED: RelayNoticeBadgeSpec("Maintenance", "success"),
+}
+
+
+def notice_badge_spec(notice: RelayNotice) -> RelayNoticeBadgeSpec:
     if isinstance(notice, PlayerSessionNotice):
-        if notice.action is PlayerSessionAction.JOINED:
-            return RelayNoticeBadgeSpec(text="Joined", tone="purple")
-        return RelayNoticeBadgeSpec(text="Left", tone="grey")
+        return _SESSION_BADGES[notice.action]
     if isinstance(notice, GameDeathNotice):
         if notice.death_kind is GameDeathKind.PVP:
-            return RelayNoticeBadgeSpec(text="PVP Kill", tone="red")
-        return RelayNoticeBadgeSpec(text="Death", tone="red")
+            return RelayNoticeBadgeSpec("PVP Kill", "pvp")
+        return RelayNoticeBadgeSpec("Death", "death")
     if isinstance(notice, GameProgressNotice):
-        return RelayNoticeBadgeSpec(text=notice.label, tone="black")
+        if notice.progress_kind in (GameProgressKind.RESEARCH, GameProgressKind.GENERIC):
+            return RelayNoticeBadgeSpec(notice.label, "progress")
+        return RelayNoticeBadgeSpec(notice.label, "achievement")
     if isinstance(notice, AppLifecycleNotice):
-        if notice.state is AppLifecycleState.STARTED:
-            return RelayNoticeBadgeSpec(text="Started", tone="purple")
-        if notice.state is AppLifecycleState.STOPPED:
-            return RelayNoticeBadgeSpec(text="Ended", tone="grey")
-        if notice.state is AppLifecycleState.UNEXPECTED_STOP:
-            return RelayNoticeBadgeSpec(text="Stopped Unexpectedly", tone="red")
-        return RelayNoticeBadgeSpec(text="Crashed", tone="red")
+        return _APP_BADGES[notice.state]
     if isinstance(notice, MaintenanceNotice):
-        if notice.stage is MaintenanceStage.WARNING:
-            return RelayNoticeBadgeSpec(text="Maintenance", tone="warn")
-        if notice.stage is MaintenanceStage.EXECUTING:
-            return RelayNoticeBadgeSpec(text="Maintenance", tone="red")
-        return RelayNoticeBadgeSpec(text="Maintenance", tone="black")
+        return _MAINTENANCE_BADGES[notice.stage]
     if isinstance(notice, BotLifecycleNotice):
-        if notice.stage is BotLifecycleStage.STARTED:
-            return RelayNoticeBadgeSpec(text="Started", tone="purple")
-        if notice.stage is BotLifecycleStage.STOPPING:
-            return RelayNoticeBadgeSpec(text="Stopping", tone="grey")
-        return RelayNoticeBadgeSpec(text="Error", tone="red")
+        return _BOT_BADGES[notice.stage]
     if isinstance(notice, GameEventNotice):
-        tone = "warn"
-        if notice.severity is RelayNoticeSeverity.ERROR:
-            tone = "red"
-        elif notice.severity is RelayNoticeSeverity.INFO:
-            tone = "black"
-        return RelayNoticeBadgeSpec(text=notice.label, tone=tone)
-    return None
+        return RelayNoticeBadgeSpec(notice.label, notice.severity.value)
+    assert_never(notice)
 
 
-def notice_additional_badge_specs(notice: RelayNotice) -> tuple[RelayNoticeBadgeSpec, ...]:
-    del notice
-    return ()
+# Older embeds lack a typed notice. Match whole words, with more specific cases first.
+_EMBED_BADGE_WORDS: tuple[tuple[RelayNoticeBadgeTone, tuple[str, ...]], ...] = (
+    ("error", ("unexpected", "unexpectedly", "crashed", "error")),
+    ("warning", ("warning",)),
+    ("success", ("completed",)),
+    ("maintenance", ("maintenance",)),
+    ("neutral", ("stopped", "stopping", "ended", "left")),
+    ("success", ("started", "joined")),
+    ("pvp", ("pvp",)),
+    ("death", ("death", "died", "killed")),
+    ("achievement", ("achievement", "advancement", "challenge", "goal")),
+    ("progress", ("research", "progress")),
+)
 
 
 def relay_notice_badge_spec_from_label(label: str) -> RelayNoticeBadgeSpec | None:
     text = label.strip()
     if not text:
         return None
-    lower = text.casefold()
-    if "started" in lower:
-        return RelayNoticeBadgeSpec(text=text, tone="purple")
-    if "unexpected" in lower:
-        return RelayNoticeBadgeSpec(text=text, tone="red")
-    if "stopped" in lower or "ended" in lower:
-        return RelayNoticeBadgeSpec(text=text, tone="grey")
-    if "crashed" in lower:
-        return RelayNoticeBadgeSpec(text=text, tone="red")
-    if "joined" in lower:
-        return RelayNoticeBadgeSpec(text=text, tone="purple")
-    if "left" in lower:
-        return RelayNoticeBadgeSpec(text=text, tone="grey")
-    if any(token in lower for token in ("death", "died", "killed")):
-        return RelayNoticeBadgeSpec(text=text, tone="red")
-    if any(token in lower for token in ("advancement", "challenge", "goal", "research")):
-        return RelayNoticeBadgeSpec(text=text, tone="black")
-    return RelayNoticeBadgeSpec(text=text, tone="warn")
+    words = set(re.findall(r"\w+", text.casefold()))
+    for tone, keywords in _EMBED_BADGE_WORDS:
+        if not words.isdisjoint(keywords):
+            return RelayNoticeBadgeSpec(text, tone)
+    return RelayNoticeBadgeSpec(text, "info")
 
 
 def notice_embed_spec(notice: RelayNotice, *, app_name: str, author_name: str) -> RelayNoticeEmbedSpec | None:

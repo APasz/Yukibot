@@ -10,19 +10,25 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
+import identity
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from chat_contracts import CHAT_HISTORY_LIMIT, WEB_CHAT_MESSAGE_MAX_LENGTH
-from chat_hub import ChatAuthor, ChatAuthorKind, ChatEndpointId, ChatEvent, ChatLink
+from chat_hub import (
+    DEFAULT_CHAT_AUTHOR_COLOR_HEX, ChatAuthor, ChatAuthorKind, ChatEndpointId, ChatEvent, ChatLink,
+    ChatMessageReference, ChatReferenceKind,
+)
+from checks.name_cache_check import isolated_name_cache
 from checks.workspace_shell_check import runtime_summary
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.chat import NodeChatRoomSnapshot
 from user_preferences import ModWebUserSettings
 from web_api.browser import BrowserIdentity, sign_in_url
-from web_api.chat_models import ChatSnapshot
+from web_api.chat_models import ChatMessage, ChatSnapshot
 from web_api.chat_routes import create_chat_router
+from web_api.theme import CHAT_AUTHOR_COLORS
 from web_dash.service import ModWebService
-from web_dash.types import ModWebNodeLink, _ModWebChatPanelSignal
+from web_dash.types import ModWebNodeLink, RemoteNodeCircuitOpenError, _ModWebChatPanelSignal
 
 AUTH = {"x-test-auth": "yes"}
 CHAT_API = "/api/chat/erin/game"
@@ -127,11 +133,25 @@ def test_chat_links_keep_query_parameters(chat: ChatFixture, alias: str) -> None
     assert response.headers["location"] == "/mod-web/nodes/erin/chat/game?embedded=1"
 
 
+@pytest.mark.parametrize("endpoint", ["config", "events"])
+def test_chat_returns_retryable_errors_while_node_restarts(chat: ChatFixture, endpoint: str) -> None:
+    offline = RemoteNodeCircuitOpenError(node_name=NODE.node_name, retry_after_seconds=15)
+    with patch.object(chat.service, "_remote_app_entry_async", side_effect=[RuntimeError("private URL"), offline]):
+        url = f"{CHAT_API}/{endpoint}"
+        response = chat.client.get(url, headers=AUTH)
+        assert response.status_code == 502
+        assert "private URL" not in response.text
+        assert chat.client.get(url, headers=AUTH).status_code == 503
+    assert not chat.callbacks
+
+
 def test_chat_configuration_reuses_escaped_markup_and_media(chat: ChatFixture) -> None:
     result = chat.client.get(f"{CHAT_API}/config", headers=AUTH)
     assert result.status_code == 200
     config = result.json()
     assert config["map_url"] == ENTRY.map_url
+    assert config["scope"] == ENTRY.scope
+    assert config["install_profile"] == ENTRY.install_profile.value
     assert config["use_24_hour_time"] is True
     assert config["history_limit"] == CHAT_HISTORY_LIMIT
     assert config["max_message_length"] == WEB_CHAT_MESSAGE_MAX_LENGTH
@@ -141,6 +161,74 @@ def test_chat_configuration_reuses_escaped_markup_and_media(chat: ChatFixture) -
     dangerous = chat.service._browser_chat_message(event("<script>alert(1)</script>"))
     assert "<script>" not in dangerous.html
     assert "&lt;script&gt;" in dangerous.html
+
+
+def test_chat_author_palette_tracks_identity_and_leaves_system_names_neutral() -> None:
+    post = event()
+
+    def color(author: ChatAuthor) -> str:
+        return ModWebService._chat_author_color_hex(replace(post, author=author))
+
+    player = replace(post.author, id="player-1")
+    assert color(player) in CHAT_AUTHOR_COLORS
+    assert color(player) == color(replace(player, display_name="New name"))
+    assert color(post.author) == color(replace(post.author, display_name=post.author.display_name.swapcase()))
+    assert len({color(replace(player, id=str(i))) for i in range(10)}) > 1
+    assert color(ChatAuthor(ChatAuthorKind.SYSTEM, "System")) == DEFAULT_CHAT_AUTHOR_COLOR_HEX
+
+
+@pytest.mark.parametrize(("content", "addressed"), [
+    ("Hello <@42>", True),
+    ("<@!42> and @123", True),
+    ("[**@42**](https://example.org)", True),
+    ("@420 <@&42> <#42> @Finch", False),
+    ("`<@42>` and ```@42```", False),
+    ("https://example.org/?user=@42 and [profile](https://example.org/?user=@42)", False),
+])
+def test_chat_only_highlights_mentions_in_rendered_text(content: str, addressed: bool, tmp_path: Path) -> None:
+    service = ModWebService()
+    with isolated_name_cache(tmp_path):
+        post = event(content)
+        assert service._browser_chat_message(post, viewer=USER).addressed_to_viewer is addressed
+        assert not service._browser_chat_message(post, viewer=replace(USER, discord_id=99)).addressed_to_viewer
+        assert not service._browser_chat_message(post).addressed_to_viewer
+
+
+@pytest.mark.parametrize(("kind", "author_id", "addressed"), [
+    (ChatReferenceKind.REPLY, USER.discord_id, True),
+    (ChatReferenceKind.FORWARD, USER.discord_id, False),
+    (ChatReferenceKind.REPLY, 99, False),
+    (ChatReferenceKind.REPLY, None, False),
+])
+def test_chat_reply_highlights_use_identity_and_ignore_quoted_mentions(
+    kind: ChatReferenceKind, author_id: int | None, addressed: bool, tmp_path: Path,
+) -> None:
+    reference = ChatMessageReference(USER.display_name, "Hi <@42>", discord_user_id=author_id)
+    post = replace(event(), reference_kind=kind, reference=reference)
+    with isolated_name_cache(tmp_path):
+        assert ModWebService()._browser_chat_message(post, viewer=USER).addressed_to_viewer is addressed
+
+
+def test_chat_avatar_prefers_the_relay_head_and_keeps_discord_as_a_fallback(tmp_path: Path) -> None:
+    service = ModWebService()
+    head = "https://mc-heads.net/avatar/Finch/32"
+    post = event()
+    linked = replace(post.author, discord_user_id=USER.discord_id, avatar_uri=head)
+    viewer = replace(USER, avatar_hash="session")
+    with isolated_name_cache(tmp_path) as names:
+        def render(author: ChatAuthor) -> ChatMessage:
+            return service._browser_chat_message(replace(post, author=author), viewer=viewer)
+
+        assert render(post.author).avatar is None
+        assert render(replace(linked, discord_user_id=43, avatar_uri=None)).avatar is None
+        assert render(linked).avatar_fallback == "https://cdn.discordapp.com/avatars/42/session.png?size=128"
+        names.by_id[USER.discord_id] = identity.UserNames(avatar_hash="current")
+        discord = "https://cdn.discordapp.com/avatars/42/current.png?size=128"
+        message = render(linked)
+        assert (message.avatar, message.avatar_fallback) == (head, discord)
+        for url in (None, "javascript:invalid", discord):
+            message = render(replace(linked, avatar_uri=url))
+            assert (message.avatar, message.avatar_fallback) == (discord, None)
 
 
 def test_chat_snapshot_projects_runtime_and_player_capacity(chat: ChatFixture) -> None:
@@ -208,6 +296,28 @@ def test_chat_send_requires_same_origin_and_valid_content(chat: ChatFixture) -> 
     chat.read_stats.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("failure", "status", "detail"),
+    [
+        (RuntimeError("private URL"), 502, "Invalid or missing node response."),
+        (HTTPException(409, "Reply expired."), 409, "Reply expired."),
+    ],
+)
+def test_chat_send_reports_node_errors_without_resending(
+    chat: ChatFixture, failure: Exception, status: int, detail: str
+) -> None:
+    with (
+        patch.object(chat.service, "_web_chat_author_display_name", return_value=USER.display_name),
+        patch.object(chat.service, "_remote_json_async", side_effect=failure) as publish,
+    ):
+        response = chat.client.post(
+            f"{CHAT_API}/messages", headers=AUTH, json={"content": "hello", "session_id": "tab-123"}
+        )
+    publish.assert_awaited_once()
+    assert response.status_code == status
+    assert response.json()["detail"] == detail
+
+
 async def next_snapshot(stream: AsyncIterator[str]) -> ChatSnapshot:
     event_name, payload = (await asyncio.wait_for(anext(stream), timeout=3)).split("\ndata: ")
     assert event_name == "event: snapshot"
@@ -233,6 +343,28 @@ def test_stream_rechecks_access_and_cleans_up(chat: ChatFixture, status: int) ->
         assert not chat.callbacks
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (RuntimeError("Node unavailable"), 502),
+        (HTTPException(404, "Room removed."), 404),
+        (HTTPException(500, "Node error."), 500),
+    ],
+)
+def test_stream_disconnects_cleanly_on_node_error(chat: ChatFixture, failure: Exception, status: int) -> None:
+    async def exercise() -> None:
+        stream = chat.stream()
+        await next_snapshot(stream)
+        chat.read_stats.side_effect = failure
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime())
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), timeout=3)
+        assert not chat.callbacks
+
+    asyncio.run(exercise())
+    assert chat.client.get(f"{CHAT_API}/config", headers=AUTH).status_code == status
 
 
 def test_stream_coalesces_deltas_and_skips_unchanged_runtime(chat: ChatFixture) -> None:

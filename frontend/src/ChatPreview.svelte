@@ -8,6 +8,7 @@
   import ChatTimeline from './lib/ChatTimeline.svelte';
   import ChatViewport from './lib/ChatViewport.svelte';
   import { api, ApiError, errorMessage, readSignal, validatedData } from './lib/api';
+  import { appIconScopes, appIconSource, type AppIconScope } from './lib/app-icons';
   import { pause } from './lib/async';
   import {
     emptyPreview,
@@ -38,6 +39,7 @@
   let index = $state(0);
   let startTime = $state(today.toTimeString().slice(0, 8));
   let scenario = $state<Scenario>('Minecraft');
+  let iconScope = $state<AppIconScope | null>('minecraft');
   let groupMessages = $state(true);
   let use24Hour = $state(true);
   let history = $state.raw<{ entries: readonly Entry[]; index: number; startTime: string }[]>([]);
@@ -269,6 +271,13 @@
       <section class="panel results" aria-label="Preview" aria-busy={pending}>
         <div class="panel-heading">
           <h2>Timeline <small>{entries.length} / {chatHistoryLimit}</small></h2>
+          <label class="icon-picker">
+            Game icon
+            <select bind:value={iconScope}>
+              <option value={null}>None</option>
+              {#each appIconScopes as scope}<option value={scope}>{scope}</option>{/each}
+            </select>
+          </label>
           <label class="check-label"
             ><input type="checkbox" bind:checked={groupMessages} />Group messages</label
           >
@@ -279,6 +288,7 @@
         <ChatViewport>
           <ChatTimeline
             {messages}
+            gameIcon={iconScope ? appIconSource(iconScope) : null}
             {use24Hour}
             {groupMessages}
             onselect={select}
@@ -322,6 +332,14 @@
     margin-left: 0.5rem;
     color: var(--mod-muted);
     font-weight: 400;
+  }
+  .icon-picker {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-inline: 0.85rem;
+    font-size: 0.8rem;
+    white-space: nowrap;
   }
   .panel-heading .check-label {
     padding: 0.65rem 0.85rem;

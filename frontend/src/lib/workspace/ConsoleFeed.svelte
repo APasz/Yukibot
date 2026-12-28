@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { observeFeedScroll } from '../feed-scroll';
   import { panelLink } from './panel';
   import { onDestroy } from 'svelte';
   import type { InstancePath } from './api';
@@ -87,32 +88,17 @@
     view.scrollTop = view.scrollHeight;
     readThrough = feed.sequence;
   });
-  function followResize(element: HTMLElement) {
-    let width = 0;
-    let height = 0;
-    function trackScroll() {
-      // Reflow can emit a scroll event before the resize observer runs.
-      if (!active || paused || width !== element.clientWidth || height !== element.clientHeight)
-        return;
-      follow = element.scrollHeight - element.scrollTop - height <= bottomTolerance;
-      if (follow) readThrough = feed.sequence;
-    }
-    const observer = new ResizeObserver(() => {
-      width = element.clientWidth;
-      height = element.clientHeight;
-      if (!active || paused) return;
-      if (follow) element.scrollTop = element.scrollHeight;
-      else trackScroll();
-    });
-    observer.observe(element);
-    element.addEventListener('scroll', trackScroll);
-    return {
-      destroy() {
-        element.removeEventListener('scroll', trackScroll);
-        observer.disconnect();
+  $effect(() => {
+    if (!view || !active || paused) return;
+    return observeFeedScroll(view, {
+      bottomTolerance,
+      following: () => follow,
+      onFollow(value) {
+        follow = value;
+        if (follow) readThrough = feed.sequence;
       },
-    };
-  }
+    });
+  });
   onDestroy(() => clearTimeout(timer));
 
   function text() {
@@ -219,14 +205,7 @@
 </div>
 <div class="transcript">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the output.) -->
-  <div
-    class="feed"
-    role="region"
-    aria-label="Console output"
-    bind:this={view}
-    use:followResize
-    tabindex="0"
-  >
+  <div class="feed" role="region" aria-label="Console output" bind:this={view} tabindex="0">
     {#each visible as row (row.id)}
       {@const line = feedText(row)}
       <div class={['entry', row.kind, row.tone]}>

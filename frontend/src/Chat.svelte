@@ -2,10 +2,12 @@
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { tick, untrack } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
+  import TooltipControl from './lib/TooltipControl.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
+  import { appIconSource } from './lib/app-icons';
   import { randomId } from './lib/id';
   import { livePanel, requirePanelViewer } from './lib/live-panel.svelte';
-  import { provideRecovery, useRecovery } from './lib/notifications';
+  import { notificationsFor, provideRecovery, useRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import { appSegments } from './lib/pages';
   import ChatTimeline from './lib/ChatTimeline.svelte';
@@ -55,7 +57,8 @@
   let stopReason = $state<string | null>(null);
   let sendError = $state<string | null>(null);
   const recovery = inline ? useRecovery() : provideRecovery(() => config?.identity.user_id ?? null);
-  let connection = $state<'checking' | 'connecting' | 'live'>('checking');
+  const connectionLabels = { checking: 'Reconnecting', connecting: 'Connecting', live: 'Live' };
+  let connection = $state<keyof typeof connectionLabels>('checking');
   let sending = $state(false);
   let text = $state('');
   const canSend = $derived(
@@ -78,7 +81,7 @@
     sendError = null;
   }
 
-  livePanel(() => active, {
+  const live = livePanel(() => active, {
     ...recovery.stream('Chat'),
     url,
     denied: 'You no longer have access to this chat.',
@@ -120,20 +123,30 @@
     const target = reply;
     sending = true;
     try {
-      const message = validatedData(
-        await api.POST('/api/chat/{node_name}/{app_name}/messages', {
-          params,
-          body: { content, reply_to_event_id: target?.id ?? null, session_id: sessionId },
-        }),
-        {},
-      );
-      if (config?.identity.user_id !== userId) return;
+      const result = await api.POST('/api/chat/{node_name}/{app_name}/messages', {
+        params,
+        body: { content, reply_to_event_id: target?.id ?? null, session_id: sessionId },
+        // A broken confirmation body must not turn an accepted send into a failed one.
+        parseAs: 'stream',
+      });
+      const confirmation: unknown = result.response.ok
+        ? await result.response.json().catch(() => null)
+        : null;
+      if (!snapshot || config?.identity.user_id !== userId) return;
+      if (!result.response.ok) validatedData(result);
       if (text.trim() === content) text = '';
       if (reply?.id === target?.id) reply = null;
-      if (snapshot) {
-        snapshot = appendSent(snapshot, message, config.history_limit);
-        timeline?.follow();
+      const next = appendSent(snapshot, confirmation, config.history_limit);
+      if (next) snapshot = next;
+      else {
+        notificationsFor(userId).notify({
+          title: 'Chat',
+          tone: 'warning',
+          message: 'The relay accepted your message but returned invalid data. Refreshing chat.',
+        });
+        void live.refresh();
       }
+      timeline?.follow();
       if (active) input?.focus();
     } catch (cause) {
       if (sessionExpired(cause)) signOut();
@@ -151,43 +164,59 @@
   }
 </script>
 
+<svelte:head>
+  {#if !inline}
+    <title>{config?.title ?? app} · Chat · Yukibot</title>
+  {/if}
+</svelte:head>
+
+<svelte:window
+  onbeforeunload={(event) => {
+    if (text.trim() || reply || sending) event.preventDefault();
+  }}
+/>
+
 {#snippet content()}
   <section class:standalone={!inline} class="chat-page panel flush-panel">
     {#if config && snapshot}
-      <header class="chat-heading panel-heading">
-        <div>
-          <h1>
-            {config.title}
-            <small>Chat</small>
-          </h1>
-          <span class="muted">{config.node}</span>
-        </div>
+      {@const endpoints =
+        snapshot.endpoint_count + (snapshot.endpoint_count === 1 ? ' endpoint' : ' endpoints')}
+      <header class="chat-heading" style:--app-color={inline ? undefined : config.color}>
+        {#if !inline}
+          <div class="identity">
+            <h1 aria-label={config.title + ' Chat'}>{config.title}</h1>
+            <span class="badge">{config.node}</span>
+          </div>
+        {/if}
         <div class="chat-badges">
-          <span data-tooltip={snapshot.endpoints.join('\n')}>
-            {snapshot.endpoint_count}
-            {snapshot.endpoint_count === 1 ? 'endpoint' : 'endpoints'}
+          <span role="status" class="connection" class:live={connection === 'live'}>
+            {connectionLabels[connection]}
           </span>
-          <span>
-            {connection === 'live'
-              ? 'Live'
-              : connection === 'connecting'
-                ? 'Connecting'
-                : 'Reconnecting'}
-          </span>
-          <span>{snapshot.status}</span>
-          {#if snapshot.players}
-            <span>{snapshot.players}</span>
+          {#if snapshot.endpoints.length}
+            <TooltipControl
+              class="endpoints"
+              label={endpoints}
+              tooltip={snapshot.endpoints.join('\n')}
+            >
+              {endpoints}
+            </TooltipControl>
+          {:else}
+            <span>{endpoints}</span>
+          {/if}
+          {#if !inline}
+            <span>{snapshot.status}</span>
+            {#if snapshot.players}
+              <span class="accent-badge">{snapshot.players}</span>
+            {/if}
           {/if}
         </div>
         {#if !embedded || popout}
-          <div class="panel-actions action-group">
-            {#if popout}
-              <a class="button" href={popout} target="_blank" rel="noopener">Pop Out</a>
-            {:else}
-              <a class="button" href={config.app_url}>App</a>
-            {/if}
+          <div class="action-group">
+            <a class="button" href={popout ?? config.app_url} target="_blank" rel="noopener">
+              {popout ? 'Pop Out' : 'App'}
+            </a>
             {#if config.map_url}
-              <a class="button" href={config.map_url}>Map</a>
+              <a class="button" href={config.map_url} target="_blank" rel="noopener">Map</a>
             {/if}
           </div>
         {/if}
@@ -195,9 +224,9 @@
       <ChatTimeline
         bind:this={timeline}
         messages={snapshot.messages}
+        gameIcon={appIconSource(config.scope, config.install_profile)}
         use24Hour={config.use_24_hour_time}
         {active}
-        {embedded}
         onreply={config.can_send ? selectReply : undefined}
       />
       <form
@@ -226,9 +255,12 @@
             disabled={!config.can_send}
             aria-label="Message"
           />
-          <button type="submit" disabled={!canSend}>
-            Send <small>{text.length} / {config.max_message_length}</small>
-          </button>
+          {#if text.length}
+            <small class:limit={text.length === config.max_message_length}
+              >{text.length} / {config.max_message_length}</small
+            >
+          {/if}
+          <button type="submit" class="primary" disabled={!canSend}>Send</button>
         </div>
         {#if !config.can_send}
           <p>Chat relay delivery is not available on this node.</p>
@@ -245,12 +277,7 @@
 {#if inline}
   {@render content()}
 {:else}
-  <AppShell
-    identity={config?.identity ?? null}
-    pageTitle={embedded ? undefined : 'Chat'}
-    showHeader={!embedded}
-    currentPage={location.pathname}
-  >
+  <AppShell identity={config?.identity ?? null} showHeader={false} liveTransfers={false}>
     {@render content()}
   </AppShell>
 {/if}
@@ -260,44 +287,129 @@
     container: chat / inline-size;
     display: flex;
     flex-direction: column;
+    flex: 1 0 auto;
+  }
+  :global(.app-shell):has(.standalone) {
+    margin-inline: 0;
   }
   :global(main):has(> .standalone) {
-    flex: 1 0 0;
+    flex: 1 0 auto;
     padding-block: 0;
   }
   .standalone {
-    --chat-min-height: 9rem;
+    border: 0;
   }
-  .standalone :global(.chat-scroll) {
-    flex: 1 0 0;
-  }
-  .chat-heading {
-    border-bottom: 0;
+  .chat-heading,
+  .identity {
+    display: flex;
+    flex-wrap: wrap;
     overflow-wrap: anywhere;
   }
-  .chat-badges {
-    align-self: center;
-    padding: 8px 12px;
+  .chat-heading {
+    background: var(--mod-card-2);
   }
-  .chat-heading h1 {
+  .standalone .chat-heading {
+    --stripe: var(--app-color, var(--mod-accent));
+    border-top: 3px solid var(--stripe);
+    background: linear-gradient(
+      100deg,
+      color-mix(in srgb, var(--stripe) 12%, var(--mod-card-2)),
+      var(--mod-card-2) 50%
+    );
+  }
+  .identity {
+    min-width: 0;
+    align-items: center;
+    padding: 7px 12px;
+    gap: 6px 10px;
+  }
+  h1 {
     margin: 0;
     font-size: 1.2rem;
+    letter-spacing: -0.03em;
   }
-  .chat-heading small,
-  .muted {
-    color: var(--mod-dim);
+  .chat-badges {
+    align-items: center;
+    padding: 6px 12px;
+    gap: 6px;
+    color: var(--mod-muted);
+    margin-left: 0;
+  }
+  .standalone .chat-badges {
+    margin-left: auto;
+  }
+  .chat-badges span,
+  .chat-badges :global(.endpoints) {
+    min-height: 0;
+    padding: 2px 6px;
+    font-weight: 600;
+  }
+  .chat-badges :global(.endpoints) {
+    background: transparent;
+    color: inherit;
+  }
+  .chat-badges .connection {
+    border: 0;
+    padding-left: 0;
+    color: var(--mod-warning-text);
+  }
+  .connection::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    vertical-align: 2px;
+    border-radius: 50%;
+    background: var(--mod-warning);
+  }
+  .chat-badges .live {
+    color: var(--mod-positive-text);
+  }
+  .live::before {
+    background: var(--mod-positive);
+  }
+  .action-group {
+    border: 0;
+    border-left: 1px solid var(--mod-border);
+  }
+  .chat-page:not(.standalone) .action-group {
+    margin-left: auto;
   }
   .control-group {
+    min-height: 44px;
+    background: var(--mod-card-2);
     border: 0;
+  }
+  .control-group input {
+    background: transparent;
+  }
+  .control-group small {
+    align-self: center;
+    padding-inline: 8px;
+    font-size: 0.7rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--mod-muted);
+  }
+  .control-group .limit {
+    color: var(--mod-warning);
+  }
+  .control-group button {
+    min-width: 4.5rem;
+    color: var(--mod-accent-text-strong);
+    font-size: 0.85rem;
+    font-weight: 700;
   }
   .composer p,
   .reply > div {
-    padding: 8px 12px;
+    padding: 6px 12px;
     font-size: 0.8rem;
   }
   .reply {
     display: flex;
     border-bottom: 1px solid var(--mod-border);
+    background: var(--mod-accent-wash);
+    color: var(--mod-accent-text);
   }
   .reply > div {
     flex: 1;
@@ -319,10 +431,13 @@
     color: var(--mod-warning);
   }
   @container chat (width < 660px) {
-    .chat-badges {
+    .standalone .chat-badges {
       order: 1;
       flex-basis: 100%;
       border-top: 1px solid var(--mod-border);
+    }
+    .standalone .action-group {
+      margin-left: auto;
     }
   }
 </style>

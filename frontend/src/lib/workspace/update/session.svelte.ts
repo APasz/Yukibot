@@ -68,8 +68,10 @@ export function gameUpdate(context: Context) {
   });
 
   function retry() {
+    if (!context.enabled || context.unavailable || submitting) return;
     if (read === 'denied') read = 'idle';
     request++;
+    return 'deferred' as const;
   }
 
   function refresh() {

@@ -1,19 +1,24 @@
 """Browser contracts for the game chat relay."""
 
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from apps._install_types import AppInstallProfile
 from chat_contracts import (
+    CHAT_COLOR_PATTERN,
     CHAT_HEARTBEAT_SECONDS,
     CHAT_HISTORY_LIMIT,
+    MAX_CHAT_TIMESTAMP,
     WEB_CHAT_MESSAGE_MAX_LENGTH,
     ChatMediaPreviewKind,
 )
-from web_api.theme import BadgeTone
+from relay_notices import RelayNoticeBadgeTone
 from .browser_contracts import BrowserIdentity
+
+ChatColor = Annotated[str, Field(pattern=CHAT_COLOR_PATTERN)]
 
 
 def is_chat_media_url(url: str) -> bool:
@@ -34,7 +39,7 @@ class ChatModel(BaseModel):
 
 class ChatBadge(ChatModel):
     text: str
-    tone: BadgeTone
+    tone: RelayNoticeBadgeTone
 
 
 class ChatAsset(ChatModel):
@@ -63,23 +68,25 @@ class ChatGrouping(StrEnum):
 
 
 class ChatMessage(ChatModel):
-    id: str
+    id: str = Field(min_length=1)
     author: str
     avatar: str | None
-    color: str
+    avatar_fallback: str | None
+    color: ChatColor
     source: str
     source_kind: ChatSourceKind
     badges: tuple[ChatBadge, ...]
-    timestamp: float
+    timestamp: float = Field(ge=0, le=MAX_CHAT_TIMESTAMP)
     html: str
     copy_text: str
     reference: ChatReference | None
     assets: tuple[ChatAsset, ...]
     group_with_previous: bool
+    addressed_to_viewer: bool
 
 
 class ChatSnapshot(ChatModel):
-    messages: tuple[ChatMessage, ...]
+    messages: tuple[ChatMessage, ...] = Field(max_length=CHAT_HISTORY_LIMIT)
     endpoint_count: int
     endpoints: tuple[str, ...]
     status: str
@@ -91,6 +98,8 @@ class ChatConfiguration(ChatModel):
     identity: BrowserIdentity
     use_24_hour_time: bool
     title: str
+    scope: str
+    install_profile: AppInstallProfile
     node: str
     color: str | None
     map_url: str | None

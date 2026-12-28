@@ -3,7 +3,6 @@
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.responses import StreamingResponse
 
 from apps._launcher_models import (
     LauncherLookup,
@@ -49,7 +48,7 @@ from .browser import (
     WORKSPACE_UPLOAD_SUFFIX,
     MODS_PREFIX,
     BrowserFormRoute,
-    event_stream,
+    EventStream,
     no_browser_cache,
     require_same_origin,
 )
@@ -86,9 +85,9 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
         return await service().mod_list_text(request, node_name, app_name, options)
 
     @router.get("/events", include_in_schema=False)
-    async def events(request: Request, node_name: str, app_name: str, known: str | None = None) -> StreamingResponse:
+    async def events(request: Request, node_name: str, app_name: str, known: str | None = None) -> EventStream:
         user, node = await service().workspace_access(request, node_name)
-        return event_stream(service().mod_events(request, node, app_name, user, known))
+        return EventStream(request, service().mod_events(request, node, app_name, user, known))
 
     @router.post(f"/{FactorioPortalPath.VERSIONS}", operation_id="workspace_factorio_mod_versions", dependencies=write)
     async def factorio_versions(

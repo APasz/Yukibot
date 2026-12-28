@@ -1,6 +1,6 @@
 """Standalone Home document, initial state and authenticated event stream."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Annotated, Protocol
 
@@ -9,7 +9,6 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     RedirectResponse,
-    StreamingResponse,
 )
 
 from _async_utils import run_blocking
@@ -19,6 +18,7 @@ from .browser import (
     BROWSER_NO_STORE_HEADERS,
     BROWSER_UTILITY_DIALOGS,
     FRONTEND_ROOT,
+    EventStream,
     USER_SETTINGS_PATH,
     browser_request_path,
     frontend_page,
@@ -35,7 +35,7 @@ class HomeBackend(Protocol):
     def signed_in(self, request: Request) -> bool: ...
     def authorize_home(self, request: Request) -> object: ...
     async def home_configuration(self, request: Request) -> HomeConfiguration: ...
-    def home_events(self, request: Request) -> AsyncIterator[str]: ...
+    def home_events(self, request: Request) -> AsyncGenerator[str]: ...
 
 
 def _utility_bookmark(request: Request) -> bool:
@@ -89,12 +89,8 @@ def create_home_router(
     @router.get("/api/home/events", include_in_schema=False)
     async def events(
         request: Request, dev_api: DeveloperApiQuery = None
-    ) -> StreamingResponse:
+    ) -> EventStream:
         await run_blocking(service().authorize_home, request)
-        return StreamingResponse(
-            service().home_events(request),
-            media_type="text/event-stream",
-            headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
-        )
+        return EventStream(request, service().home_events(request))
 
     return router

@@ -17,6 +17,7 @@ function message(id: string, grouped = false): Message {
     id,
     author: 'Yoko',
     avatar: null,
+    avatar_fallback: null,
     color: '#ffffff',
     source: 'Minecraft',
     source_kind: 'game',
@@ -27,6 +28,7 @@ function message(id: string, grouped = false): Message {
     reference: null,
     assets: [],
     group_with_previous: grouped,
+    addressed_to_viewer: false,
   };
 }
 
@@ -43,15 +45,29 @@ describe('chat history', () => {
   it('rejects malformed stream messages before replacing the timeline', () => {
     expect(chatSnapshot(history)).toBe(history);
     expect(() => chatSnapshot({ ...history, messages: [{ id: 'one' }] })).toThrow('invalid data');
+    expect(() => chatSnapshot({ ...history, messages: [message('one'), message('one')] })).toThrow(
+      'duplicate message IDs',
+    );
+    expect(() =>
+      chatSnapshot({ ...history, messages: [{ ...message('one'), timestamp: 1e20 }] }),
+    ).toThrow('invalid data');
   });
 
   it('keeps the relay copy if the stream beats the send response', () => {
     expect(appendSent(history, message('two'), 2)).toBe(history);
   });
 
+  it('requests fresh history when an accepted post cannot be displayed', () => {
+    expect(appendSent(history, undefined, 2)).toBeNull();
+    expect(appendSent(history, { id: 'three' }, 2)).toBeNull();
+    expect(appendSent(history, { ...message('three'), color: '#12_345' }, 2)).toBeNull();
+    expect(appendSent(history, message('three'), 0)).toBeNull();
+    expect(appendSent(history, { ...message('three'), timestamp: Infinity }, 2)).toBeNull();
+  });
+
   it('restores the first visible author when the oldest message scrolls out', () => {
     const result = appendSent(history, message('three'), 2);
-    expect(result.messages).toEqual([message('two'), message('three')]);
+    expect(result?.messages).toEqual([message('two'), message('three')]);
     expect(history.messages[1]?.group_with_previous).toBe(true);
   });
 });
@@ -62,9 +78,9 @@ describe('chat timestamps', () => {
   it('uses the account hour cycle for headers and inline timestamps', () => {
     const standard = discordClock(false, 'en-US');
     const military = discordClock(true, 'en-US');
-    expect(standard.message(afternoon)).toMatch(/1:45:32\sPM/);
-    expect(standard.timestamp(afternoon, 't')).toMatch(/1:45\sPM/);
-    expect(military.message(afternoon)).toBe('13:45:32');
+    expect(standard.message(afternoon)).toMatch(/1:45\sPM/);
+    expect(standard.timestamp(afternoon, 'T')).toMatch(/1:45:32\sPM/);
+    expect(military.message(afternoon)).toBe('13:45');
     expect(military.timestamp(new Date(2026, 8, 1).getTime(), 'f')).toContain('September');
     expect(military.timestamp(afternoon, 'F')).toContain('13:45');
     expect(military.timestamp(afternoon, 's')).toContain('13:45');
@@ -76,7 +92,7 @@ describe('chat timestamps', () => {
     const clock = discordClock(true, 'en-US');
     expect(clock.timestamp(afternoon, 'R', afternoon - 60_000)).toBe('in 1 minute');
     expect(clock.timestamp(afternoon, 'R', afternoon + 120_000)).toBe('2 minutes ago');
-    expect(clock.timestamp(afternoon, 'T', afternoon + 120_000)).toBe(clock.message(afternoon));
+    expect(clock.timestamp(afternoon, 'T', afternoon + 120_000)).toBe('13:45:32');
   });
 });
 

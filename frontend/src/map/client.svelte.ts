@@ -51,14 +51,14 @@ interface PlayerMarker {
   player: Player;
   marker: Leaflet.CircleMarker;
 }
-type FailureContext =
-  | 'metadata'
-  | 'players'
-  | 'annotations'
-  | 'terrain'
-  | 'save-annotation'
-  | 'delete-annotation'
-  | 'navigation';
+type Poll = 'metadata' | 'players' | 'annotations';
+type FailureContext = Poll | 'terrain' | 'save-annotation' | 'delete-annotation' | 'navigation';
+
+interface MapFailure {
+  context: FailureContext;
+  message: string;
+  status?: number;
+}
 
 interface AnnotationMarker {
   annotation: Annotation;
@@ -91,7 +91,7 @@ export class MapController {
   readonly prefs: MapPreferences;
   private readonly mapApiUrl: string;
   private readonly preview: DraftLayer;
-  private readonly failures = new SvelteMap<FailureContext, string>();
+  private readonly failures = new SvelteMap<FailureContext, MapFailure>();
   private readonly annotationMarkers = new Map<string, AnnotationMarker>();
   private readonly playersLayer = L.layerGroup();
   private readonly annotationsLayer = L.layerGroup();
@@ -100,9 +100,11 @@ export class MapController {
   private timer: number | null = null;
   private reads = new AbortController();
   private worldLifetime = new AbortController();
-  private readonly metadataTask = new LatestTask();
-  private readonly playerTask = new LatestTask();
-  private readonly annotationTask = new LatestTask();
+  private readonly polls = {
+    metadata: { task: new LatestTask(), read: () => this.bootstrap() },
+    players: { task: new LatestTask(), read: () => this.refreshPlayers() },
+    annotations: { task: new LatestTask(), read: () => this.refreshAnnotations() },
+  };
   private tileLayer: MapTileLayer | null = null;
   private revision = 0;
   private active = false;
@@ -129,10 +131,11 @@ export class MapController {
     this.draft?.original && !this.conflict ? !!this.selected?.can_modify : this.canCreate,
   );
   get navigationError() {
-    return this.failures.get('navigation');
+    return this.failures.get('navigation')?.message;
   }
   get annotationError() {
-    return this.failures.get('save-annotation') ?? this.failures.get('delete-annotation');
+    return (this.failures.get('save-annotation') ?? this.failures.get('delete-annotation'))
+      ?.message;
   }
   get readError() {
     return (
@@ -143,7 +146,7 @@ export class MapController {
     );
   }
   get error() {
-    return this.failures.size ? Array.from(this.failures.values()).at(-1) : undefined;
+    return this.failures.size ? Array.from(this.failures.values()).at(-1)?.message : undefined;
   }
   get status() {
     return (
@@ -252,13 +255,17 @@ export class MapController {
     this.failures.delete(context);
   }
 
+  private setFailure(context: FailureContext, message: string, status?: number) {
+    this.failures.delete(context);
+    this.failures.set(context, { context, message, status });
+  }
+
   private failure(error: unknown, context: FailureContext, revision = this.revision) {
     if (!this.isCurrent(revision) || (error instanceof DOMException && error.name === 'AbortError'))
       return;
     if (sessionExpired(error)) return redirectToSignIn();
     const message = errorMessage(error);
-    this.failures.delete(context);
-    this.failures.set(context, message);
+    this.setFailure(context, message, error instanceof ApiError ? error.status : undefined);
     if (error instanceof ApiError && error.status < 500) return;
     const key = `${context}:${message}`;
     const now = performance.now();
@@ -285,12 +292,34 @@ export class MapController {
   refresh(name = this.world?.name) {
     if (!this.active) return;
     this.refreshing = true;
-    void this.metadataTask
+    void this.polls.metadata.task
       .run(() => this.bootstrap(name, true), true)
       .catch((error) => this.failure(error, 'metadata'))
       .finally(() => {
         this.refreshing = false;
       });
+  }
+
+  /** Retry only the failed read. A poll already in flight is still an automatic attempt. */
+  retryRead() {
+    if (!this.active) return;
+    const context = this.readError?.context;
+    switch (context) {
+      case 'metadata':
+      case 'players':
+      case 'annotations':
+        return this.poll(context);
+      case 'terrain':
+        if (!this.tileLayer?.refreshing) return this.refreshTiles();
+    }
+  }
+
+  private poll(context: Poll, force = false) {
+    const { task, read } = this.polls[context];
+    if (task.busy && !force) return;
+    // The manifest itself can replace the current world.
+    const revision = context === 'metadata' ? undefined : this.revision;
+    return task.run(read, force).catch((error) => this.failure(error, context, revision));
   }
 
   private tick(force = false, refreshMetadata = true) {
@@ -299,26 +328,19 @@ export class MapController {
     const now = performance.now();
     if (refreshMetadata && (force || now - this.lastMetadata >= refreshMs)) {
       this.lastMetadata = now;
-      void this.metadataTask
-        .run(() => this.bootstrap(), force)
-        .catch((error) => this.failure(error, 'metadata'));
+      void this.poll('metadata', force);
     }
     if (!this.world) return;
-    const revision = this.revision;
     if (
       this.world.player_tracker &&
       (force || now - this.lastPlayers >= this.world.player_tracker.update_interval * 1000)
     ) {
       this.lastPlayers = now;
-      void this.playerTask
-        .run(() => this.refreshPlayers(), force)
-        .catch((error) => this.failure(error, 'players', revision));
+      void this.poll('players', force);
     }
     if (force || now - this.lastAnnotations >= refreshMs) {
       this.lastAnnotations = now;
-      void this.annotationTask
-        .run(() => this.refreshAnnotations(), force)
-        .catch((error) => this.failure(error, 'annotations', revision));
+      void this.poll('annotations', force);
     }
     if (force || now - this.lastTiles >= this.world.tiles_update_interval * 1000) {
       this.lastTiles = now;
@@ -655,18 +677,22 @@ export class MapController {
     }
   }
 
+  private refreshTiles() {
+    const revision = this.revision;
+    return this.tileLayer?.refresh(this.map).catch((error) => {
+      if (!this.isCurrent(revision)) return;
+      this.terrainFailed = true;
+      this.failure(error, 'terrain', revision);
+    });
+  }
+
   private scheduleTiles(): void {
     if (this.tileTimer !== null) window.clearTimeout(this.tileTimer);
     const revision = this.revision;
     this.tileTimer = window.setTimeout(() => {
       this.tileTimer = null;
       if (!this.active || !this.world || !this.isCurrent(revision)) return;
-      if (this.tileLayer)
-        void this.tileLayer.refresh(this.map).catch((error) => {
-          if (!this.isCurrent(revision)) return;
-          this.terrainFailed = true;
-          this.failure(error, 'terrain', revision);
-        });
+      void this.refreshTiles();
     }, 120);
   }
 
@@ -714,7 +740,7 @@ export class MapController {
     if (!world) return false;
     const point = { x: Number(east), z: Number(north) * (world.north_positive ? 1 : -1) };
     if (!north.trim() || !east.trim() || !navigable(world, point)) {
-      this.failures.set('navigation', 'Enter valid north/east coordinates.');
+      this.setFailure('navigation', 'Enter valid north/east coordinates.');
       return false;
     }
     this.recovered('navigation');
@@ -794,7 +820,7 @@ export class MapController {
     const { shape, color_hex, points } = draft;
     const label = draft.label.trim();
     if (label.length > limits.maxAnnotationLabel) {
-      this.failures.set(
+      this.setFailure(
         'save-annotation',
         `Label must be at most ${limits.maxAnnotationLabel} characters.`,
       );
@@ -945,9 +971,7 @@ export class MapController {
     this.destroyed = true;
     this.reads.abort();
     this.worldLifetime.abort();
-    this.metadataTask.cancel();
-    this.playerTask.cancel();
-    this.annotationTask.cancel();
+    for (const { task } of Object.values(this.polls)) task.cancel();
     this.resize.disconnect();
     this.cancelTimers();
     this.clearPlayers();

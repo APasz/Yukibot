@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
+from xml.etree.ElementTree import fromstring
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -18,6 +19,7 @@ from web_api.about_routes import create_about_router
 from web_api.preview_routes import (
     DEV_PREVIEWS, ErrorPagePreview, FrontendFailurePreview, SignInPagePreview, create_preview_router,
 )
+from web_api.theme import CHAT_AUTHOR_COLORS
 from web_dash.service import ModWebService
 
 
@@ -245,21 +247,32 @@ def test_chat_preview_uses_chat_markup_without_remote_requests(previews: tuple[T
     ]
 
 
-@pytest.mark.parametrize(("body", "badge", "text"), [
-    ({"kind": "embed", "title": "Update", "description": "Ready"}, "Update", "Ready"),
-    ({"kind": "session", "action": "joined"}, "Joined", "Yoko joined Preview World"),
-    ({"kind": "death", "cause": "pvp", "detail": "fell"}, "PVP Kill", "Yoko fell"),
-    ({"kind": "progress", "progress": "goal", "label": "Goal", "title": "Tools", "with_embed": False}, "Goal", "Yoko: Goal: Tools"),
-    ({"kind": "progress", "progress": "goal", "label": "Goal", "title": "Tools"}, "Goal", "Tools"),
-    ({"kind": "app", "state": "started"}, "Started", "Started."),
-    ({"kind": "event", "severity": "warning", "label": "Storm", "detail": ""}, "Storm", "Storm"),
-    ({"kind": "app", "state": "crashed", "with_embed": False, "summary": "Oops"}, "Crashed", "Preview World crashed: Oops"),
+@pytest.mark.parametrize(("body", "badge", "tone", "text"), [
+    ({"kind": "embed", "title": "Recommended", "description": "Ready"}, "Recommended", "info", "Ready"),
+    ({"kind": "embed", "title": "Maintenance started", "description": "Restarting"},
+     "Maintenance started", "maintenance", "Restarting"),
+    ({"kind": "session", "action": "joined"}, "Joined", "success", "Yoko joined Preview World"),
+    ({"kind": "session", "action": "left"}, "Left", "neutral", "Yoko left Preview World"),
+    ({"kind": "death", "cause": "pvp", "detail": "fell"}, "PVP Kill", "pvp", "Yoko fell"),
+    ({"kind": "death", "cause": "pve", "detail": "fell"}, "Death", "death", "Yoko fell"),
+    ({"kind": "progress", "progress": "goal", "label": "Goal", "title": "Tools", "with_embed": False},
+     "Goal", "achievement", "Yoko: Goal: Tools"),
+    ({"kind": "progress", "progress": "goal", "label": "Goal", "title": "Tools"}, "Goal", "achievement", "Tools"),
+    ({"kind": "progress", "progress": "research", "label": "Science", "title": "Tools"}, "Science", "progress", "Tools"),
+    ({"kind": "app", "state": "started"}, "Started", "success", "Started."),
+    ({"kind": "event", "severity": "warning", "label": "Storm", "detail": ""}, "Storm", "warning", "Storm"),
+    ({"kind": "app", "state": "crashed", "with_embed": False, "summary": "Oops"},
+     "Crashed", "error", "Preview World crashed: Oops"),
     ({"kind": "maintenance", "stage": "warning", "target": "system", "minutes": 5, "scheduled_time": None},
-     "Maintenance", "Scheduled maintenance: restart in 5m."),
-    ({"kind": "bot", "stage": "started", "debug": True, "uptime": None, "summary": None}, "Started", "Started: DEBUG"),
+     "Maintenance", "warning", "Scheduled maintenance: restart in 5m."),
+    ({"kind": "maintenance", "stage": "executing", "target": "system"},
+     "Maintenance", "maintenance", "Scheduled maintenance restarting `system` at `unknown time`."),
+    ({"kind": "maintenance", "stage": "completed", "target": "system"},
+     "Maintenance", "success", "Scheduled maintenance completed: `system` at `unknown time`."),
+    ({"kind": "bot", "stage": "started", "debug": True}, "Started", "success", "Started: DEBUG"),
 ])
 def test_chat_preview_renders_real_notices(
-    previews: tuple[TestClient, ModWebService], body: dict[str, object], badge: str, text: str,
+    previews: tuple[TestClient, ModWebService], body: dict[str, object], badge: str, tone: str, text: str,
 ) -> None:
     client, _ = previews
     response = client.post("/api/dev/chat", json={"events": [chat_sample(body=body, avatar="", author_color=" ")]})
@@ -269,9 +282,9 @@ def test_chat_preview_renders_real_notices(
     if body["kind"] == "session":
         assert message["html"] == ""
     else:
-        assert text in message["html"]
-    assert message["badges"][0]["text"] == badge
-    assert message["color"] == "#33aaff" and message["avatar"] is None
+        assert "".join(fromstring(message["html"]).itertext()) == text.replace("`", "")
+    assert message["badges"] == [{"text": badge, "tone": tone}]
+    assert message["color"] in CHAT_AUTHOR_COLORS and message["avatar"] is None
 
 
 @pytest.mark.parametrize("invalid", [

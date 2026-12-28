@@ -63,7 +63,7 @@
         connected = false;
       },
       onFailure(message, retry, status) {
-        if (snapshot) app.onFailure(message, retry);
+        if (snapshot) app.onFailure(message, retry, status);
         else failure = { message, status, retrying: true };
       },
       onClearFailure: app.onClearFailure,

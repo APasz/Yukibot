@@ -5,6 +5,8 @@ from enum import StrEnum
 from typing import Literal
 
 CHAT_HISTORY_LIMIT = 100
+CHAT_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
+MAX_CHAT_TIMESTAMP = 253_402_300_799  # Last whole Unix second in year 9999.
 WEB_CHAT_MESSAGE_MAX_LENGTH = 1000
 CHAT_HEARTBEAT_SECONDS = 15.0
 CHAT_DISCORD_CHANNEL_LIMIT = 2

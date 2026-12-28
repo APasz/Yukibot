@@ -11,6 +11,7 @@ import type { InstallProfile } from './installer';
 
 const sources = { ats, beammp, ets, factorio, gmod, minecraft, satisfactory, sevendays };
 export type AppIconScope = keyof typeof sources;
+export const appIconScopes = Object.keys(sources) as readonly AppIconScope[];
 
 export function appIconSource(scope: string, profile: InstallProfile = 'standard'): string | null {
   if (scope === 'sevendays' && profile === 'undead_legacy') return undeadLegacy;

@@ -7,7 +7,7 @@ type LiveOptions = {
   receive: (value: unknown, event: string) => void;
   events?: string[];
   onDisconnect: () => void;
-  onFailure?: (message: string, retry: () => void, status?: number) => void;
+  onFailure?: (message: string, retry: () => Promise<void>, status?: number) => void;
   onClearFailure?: () => void;
   onStop: (message: string, status: number) => void;
   onSignOut?: () => void;
@@ -23,6 +23,12 @@ export function watchLive(options: LiveOptions) {
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
+  let resolveRetry: (() => void) | undefined;
+
+  function finishRetry() {
+    resolveRetry?.();
+    resolveRetry = undefined;
+  }
 
   function clearFailure() {
     if (!failures) return;
@@ -31,6 +37,7 @@ export function watchLive(options: LiveOptions) {
   }
 
   function disconnect() {
+    finishRetry();
     clearTimeout(timer);
     source?.close();
     source = undefined;
@@ -67,10 +74,18 @@ export function watchLive(options: LiveOptions) {
   }
 
   function retry() {
-    if (!source) return connect();
+    return source ? Promise.resolve() : connect(true);
   }
 
-  async function connect() {
+  function handleFailure(error: unknown) {
+    if (sessionExpired(error)) return signOut();
+    const status = error instanceof ApiError ? error.status : undefined;
+    if (status === 403 || status === 404 || status === 422)
+      return stop(errorMessage(error), status);
+    failed(errorMessage(error), status);
+  }
+
+  async function connect(manual = false) {
     if (stopped || paused || document.hidden || request) return;
     disconnect();
     const controller = new AbortController();
@@ -110,21 +125,24 @@ export function watchLive(options: LiveOptions) {
             if (!received) {
               stream.addEventListener('heartbeat', heartbeat);
               received = true;
+              finishRetry();
             }
             clearFailure();
             heartbeat();
           } catch (error) {
-            failed(errorMessage(error));
+            handleFailure(error);
           }
+        });
+      }
+      // Opening EventSource doesn't guarantee the first update will be usable.
+      if (manual) {
+        return new Promise<void>((resolve) => {
+          resolveRetry = resolve;
         });
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (sessionExpired(error)) return signOut();
-      const status = error instanceof ApiError ? error.status : undefined;
-      if (status === 403 || status === 404 || status === 422)
-        return stop(errorMessage(error), status);
-      failed(errorMessage(error), status);
+      handleFailure(error);
     }
   }
 
@@ -137,7 +155,7 @@ export function watchLive(options: LiveOptions) {
   return {
     retry,
     // A connected stream may be reporting an offline node. Request a fresh snapshot.
-    refresh: connect,
+    refresh: () => connect(true),
     pause() {
       if (paused || stopped) return;
       paused = true;

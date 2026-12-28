@@ -110,7 +110,7 @@
     </label>
   {/if}
   <label>App name<input bind:value={sample.app_name} /></label>
-  {#if sample.source === 'app' || sample.body.kind === 'embed' || ('with_embed' in sample.body && sample.body.with_embed)}
+  {#if sample.body.kind === 'embed' || ('with_embed' in sample.body && sample.body.with_embed)}
     <label>App colour<input type="color" bind:value={sample.app_color} /></label>
   {/if}
   <label>Source<select bind:value={sample.source}>{@render options(sources)}</select></label>

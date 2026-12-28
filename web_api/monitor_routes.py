@@ -8,7 +8,6 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     RedirectResponse,
-    StreamingResponse,
 )
 
 from _async_utils import run_blocking
@@ -21,8 +20,8 @@ from node_api.system import (
 )
 
 from .browser import (
-    BROWSER_NO_STORE_HEADERS,
     FRONTEND_ROOT,
+    EventStream,
     frontend_page,
     no_browser_cache,
     require_same_origin,
@@ -78,15 +77,11 @@ def create_monitor_router(
     @router.get(prefix + "/events", include_in_schema=False)
     async def events(
         request: Request, node_name: str
-    ) -> StreamingResponse:
+    ) -> EventStream:
         access = await run_blocking(
             service().monitor_access, request, node_name
         )
-        return StreamingResponse(
-            service().monitor_events(request, access),
-            media_type="text/event-stream",
-            headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
-        )
+        return EventStream(request, service().monitor_events(request, access))
 
     @router.get(prefix + "/history", operation_id="monitor_history")
     async def history(request: Request, node_name: str) -> NodeSystemHistory:

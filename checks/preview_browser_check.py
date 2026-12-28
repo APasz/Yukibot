@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import get_args
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -24,6 +25,7 @@ from checks.aliases_check import aliases as aliases
 from _security import Power_Level
 from checks.name_cache_check import isolated_name_cache
 from checks.preview_check import previews as previews
+from relay_notices import RelayNoticeBadgeTone
 from web_dash.service import ModWebService
 from web_api.chat_preview import ChatPreviewConversation
 from web_api.preview_routes import DEV_PREVIEWS, FrontendFailurePreview, SignInPagePreview
@@ -436,6 +438,13 @@ def test_chat_preview_edits_samples_without_using_live_chat(chat_page: Page, wid
     messages = page.locator(".chat-message")
     event = page.get_by_role("combobox", name="Event", exact=True)
     add = page.get_by_role("button", name="Add event")
+    game_icon = page.get_by_role("combobox", name="Game icon", exact=True)
+    avatar = messages.locator(".author .avatar")
+    expect(avatar.locator("img")).to_be_visible()
+    game_icon.select_option(label="None")
+    expect(avatar.locator("svg")).to_be_visible()
+    game_icon.select_option(label="minecraft")
+    expect(avatar.locator("img")).to_be_visible()
     expect(messages.locator(".markup strong")).to_have_text("world")
     expect(messages.locator(".mod-chat-spoiler")).to_have_text("secret")
     page.get_by_label("Message actions").click()
@@ -450,9 +459,11 @@ def test_chat_preview_edits_samples_without_using_live_chat(chat_page: Page, wid
     event.select_option(label="App crashed")
     page.get_by_label("App name", exact=True).fill("Test World")
     page.get_by_label("App colour").fill("#66ccaa")
+    page.get_by_label("Author colour").fill("#99eedd")
     page.get_by_label("Summary", exact=True).fill("Test failure")
     expect(messages.last.locator(".message-content")).to_have_text("Test failure")
-    expect(messages.last.locator(".author strong")).to_have_css("color", "rgb(102, 204, 170)")
+    expect(messages.last.locator(".author strong")).to_have_css("--author-color", "#99eedd")
+    expect(messages.last.locator("[data-tone=error]")).to_have_text("Crashed")
     expect(messages).to_have_count(3)
     include_embed = page.get_by_label("Include relay embed")
     expect(include_embed).to_be_checked()
@@ -525,6 +536,7 @@ def test_chat_preview_edits_samples_without_using_live_chat(chat_page: Page, wid
     expect(messages.locator(".author")).to_contain_text("Test author")
     expect(page.get_by_role("alert")).to_have_count(0)
     page.get_by_role("button", name="Reset sample").click()
+    expect(avatar.locator("img")).to_be_visible()
     expect(messages.locator(".markup strong")).to_have_text("world")
     expect(messages.locator(".reference")).to_have_count(0)
     expect(messages.get_by_role("link")).to_have_count(0)
@@ -556,7 +568,9 @@ def test_chat_preview_conversation_editor(chat_page: Page, width: int, tmp_path:
     expect(messages).to_have_count(1)
     expect(undo).to_be_disabled()
     page.get_by_label("Start time").fill("15:00:00")
-    expect(messages.first.locator("time")).to_have_text("15:00:00")
+    timestamp = messages.first.locator("time")
+    expect(timestamp).to_have_text("15:00")
+    assert "15:00:00" in (timestamp.get_attribute("data-tooltip") or "")
     append.click()
     expect(messages).to_have_count(8)
     scenario_size = messages.count() - 1
@@ -633,6 +647,13 @@ def test_chat_preview_conversation_editor(chat_page: Page, width: int, tmp_path:
         assert response.value.ok, (label, response.value.text())
         expect(page.get_by_label("Preview", exact=True)).to_have_attribute("aria-busy", "false")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), label
+        if label == "Chat colours":
+            colors = messages.locator(".chat-badges [data-tone]").evaluate_all("""badges =>
+                Object.fromEntries(badges.map(badge =>
+                    [badge.dataset.tone, getComputedStyle(badge).getPropertyValue('--badge')]))
+            """)
+            assert set(colors) == set(get_args(RelayNoticeBadgeTone))
+            assert all(colors.values()) and len(set(colors.values())) == len(colors)
         if label == "Oversized attachment":
             image = messages.get_by_role("img", name="world-map-4096x1024.svg")
             image.scroll_into_view_if_needed()

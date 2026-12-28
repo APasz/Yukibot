@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 import config
+from chat_contracts import MAX_CHAT_TIMESTAMP
 from chat_hub import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
     ChatAttachment,
@@ -250,8 +251,22 @@ class ChatHubTests(unittest.TestCase):
         self.assertEqual(endpoint_id.value, "123:456")
 
     def test_author_rejects_invalid_colour(self) -> None:
-        with self.assertRaises(ValueError):
-            ChatAuthor(ChatAuthorKind.DISCORD_USER, "Erin", color_hex="aabbcc")
+        for colour in ("aabbcc", "#+12345", "#12_345", "#１２３４５６"):
+            with self.subTest(colour=colour), self.assertRaises(ValueError):
+                ChatAuthor(ChatAuthorKind.DISCORD_USER, "Erin", color_hex=colour)
+
+    def test_event_rejects_invalid_timeline_data_before_it_reaches_history(self) -> None:
+        payload = ChatEvent(
+            room_id="minecraft_alpha",
+            source=ChatEndpointId.app("minecraft_alpha"),
+            author=ChatAuthor(ChatAuthorKind.GAME_PLAYER, "Yoko"),
+            content="Hello",
+        ).to_mapping()
+        for timestamp in (-1, float("nan"), float("inf"), MAX_CHAT_TIMESTAMP + 1, 10**400):
+            with self.subTest(timestamp=timestamp), self.assertRaisesRegex(ValueError, "timestamp"):
+                ChatEvent.from_mapping({**payload, "created_at": timestamp})
+        with self.assertRaisesRegex(ValueError, "event id"):
+            ChatEvent.from_mapping({**payload, "id": "  "})
 
     def test_chat_event_round_trips_mapping(self) -> None:
         event = ChatEvent(
