@@ -66,10 +66,14 @@
     value={selected?.raw_value ?? ''}
     onchange={(e) => update(e.currentTarget.value)}
   >
-    {#if !selected}<option value="" disabled>{prompt}</option>{/if}
-    {#each item.choices as option}
-      <option value={option.raw_value}>{option.label}</option>
-    {/each}
+    {#if !item.can_edit}
+      <option value={selected?.raw_value ?? ''}>{selected?.label ?? prompt}</option>
+    {:else}
+      {#if !selected}<option value="" disabled>{prompt}</option>{/if}
+      {#each item.choices as option}
+        <option value={option.raw_value}>{option.label}</option>
+      {/each}
+    {/if}
   </select>
 {:else}
   <button

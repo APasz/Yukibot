@@ -385,6 +385,8 @@ Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) togeth
 
 The table starts with 32 rows per page. Set the account default in Settings → Appearance or change the row count for the current workspace in the table footer. Changing the row count keeps the first setting from the previous page in view. Switching pages and tabs preserves edits in memory.
 
+The Portal requests settings directly from the node, which checks the instance ID and settings access. Search, filtering and paging use the returned snapshot. The browser loads the nested form and outdoor pool editors separately on first use, including when **Review invalid settings** opens one for you.
+
 Click the setting name, saved value or space around the controls to open details. **Reset to** stages the adapter default as a draft. The row’s Undo restores the value from before local edits. The connected cells along the bottom show the key, group, source, edit permission and when the change applies. Hover, focus or tap a cell for its label. A separate request checks permission before revealing a hidden value. Switching tabs hides revealed values.
 
 Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, **Spawning** brings together the base game’s population limits, Undead Legacy’s Heat Map Screamers and the Spawn Abundance sliders and outdoor pools. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.

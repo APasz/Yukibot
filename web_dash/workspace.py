@@ -738,22 +738,14 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             )
             return SandboxCodeSettings.model_validate(payload)
 
-    async def _settings_access(
-        self, request: Request, node_name: str, app_name: str,
-    ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
-        user, node, entry = await self._workspace_entry(request, node_name, app_name, level=_CONTROL_LEVEL)
-        if not entry.supports_settings:
-            raise HTTPException(404, "This app does not support settings.")
-        return user, node, entry
-
     async def workspace_setting_references(
         self, request: Request, node_name: str, app_name: str, query: SettingReferenceQuery,
     ) -> SettingReferencePage:
-        user, node, entry = await self._settings_access(request, node_name, app_name)
+        user, node = await self.workspace_access(request, node_name, level=_CONTROL_LEVEL)
         with node_request():
             payload = await self._remote_json_async(
-                node=node, user=user, app_name=entry.name, method="POST",
-                path=f"/apps/{quote(entry.name, safe='')}/settings/references",
+                node=node, user=user, app_name=app_name, method="POST",
+                path=f"/apps/{quote(app_name, safe='')}/settings/references",
                 scopes=(NodeApiScope.SETTINGS_READ,), json_payload=query.model_dump(exclude_unset=True),
             )
             return SettingReferencePage.model_validate(payload)
@@ -761,18 +753,21 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     async def _workspace_setting_list(
         self, request: Request, node_name: str, app_name: str, edit: SettingsEdit | None = None,
     ) -> tuple[ModWebUser, NodeSettingList]:
-        user, node, entry = await self._settings_access(request, node_name, app_name)
+        # The node checks the canonical app ID and requires a settings manager on every request.
+        user, node = await self.workspace_access(request, node_name, level=_CONTROL_LEVEL)
         with node_request():
             if edit is None:
-                listing = await self._remote_setting_list_async(node, entry.name, user)
+                listing = await self._remote_setting_list_async(node, app_name, user)
             else:
                 payload = await self._remote_json_async(
-                    node=node, user=user, app_name=entry.name, method="POST",
-                    path=f"/apps/{quote(entry.name, safe='')}/settings",
+                    node=node, user=user, app_name=app_name, method="POST",
+                    path=f"/apps/{quote(app_name, safe='')}/settings",
                     scopes=settings_scopes(write=True),
                     json_payload=edit.model_dump(exclude_unset=True),
                 )
-                listing = NodeSettingList.from_mapping(payload)
+                listing = await run_blocking(NodeSettingList.from_mapping, payload)
+            if listing.app_name != app_name:
+                raise ValueError("The node returned settings for a different instance.")
         return user, listing
 
     async def workspace_settings(

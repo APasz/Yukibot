@@ -3,7 +3,6 @@ import {
   integerValue,
   numericScale,
   validationError,
-  type EditValues,
   type NumericScale,
   type ScalarField,
   type Setting,
@@ -152,21 +151,4 @@ export function rangeDraft(initial: RangeDraft, values: Endpoints<string>): Rang
   const error = validationError(extra, spread);
   if (error) return { base, extra, values, error: 'Extra · ' + error };
   return { base, extra, values, spread };
-}
-
-/** Read a single game key so reactive consumers only track their own dependencies. */
-export function nativeEdits(
-  drafts: ReadonlyMap<string, ScalarEdit>,
-  rangeBases: ReadonlyMap<string, string>,
-): EditValues {
-  return {
-    get(key) {
-      const owner = rangeBases.get(key);
-      const draft = drafts.get(owner ?? key);
-      if (typeof draft !== 'object') return draft;
-      if (draft.spread === undefined) return;
-      const value = owner ? draft.spread : draft.values[0];
-      if (value !== initialValue(owner ? draft.extra : draft.base)) return value;
-    },
-  };
 }

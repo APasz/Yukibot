@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
     from web_api.mod_models import ModPanelFeed
+    from web_api.workspace_shell import AppSetting
 
 
 pytestmark = pytest.mark.skipif(
@@ -664,14 +665,22 @@ def test_configs_recheck_after_background_settings_save(workspace_preview: str, 
     expect(save).to_be_disabled()
 
 
-def test_configs_write_holds_settings_and_next_start(workspace_preview: str, page: Page) -> None:
+@pytest.mark.parametrize("settings_loaded", [False, True])
+def test_configs_write_holds_settings_and_next_start(
+    workspace_preview: str, page: Page, settings_loaded: bool,
+) -> None:
     from playwright.sync_api import expect
 
     from apps.factorio import Factorio
 
     _serve_configs(page, single=True)
     _serve_saves(page, Factorio.save_policy, _save_row("a.zip", configured=True), _save_row("b.zip"))
-    page.goto(f"{workspace_preview}/?app_name=editable&tab=configs&search=xp")
+    start = "settings" if settings_loaded else "configs"
+    page.goto(f"{workspace_preview}/?app_name=editable&tab={start}&search=xp")
+    field = page.get_by_label("XP multiplier numeric value")
+    if settings_loaded:
+        expect(field).to_be_enabled()
+        page.get_by_role("tab", name="Configs").click()
     panel = page.get_by_role("tabpanel", name="Configs")
     content = _edit_config(panel)
     route = _hold_request(page, "**/configs/write", panel.get_by_role("button", name="Save", exact=True).click)
@@ -681,8 +690,11 @@ def test_configs_write_holds_settings_and_next_start(workspace_preview: str, pag
     expect(page.get_by_role("button", name=re.compile("Preview next start"))).to_have_count(0)
     page.get_by_role("tab", name="Settings").click()
     expect(waiting).to_be_visible()
-    route.fulfill(status=400, json={"detail": "Invalid value."})
-    expect(page.get_by_label("XP multiplier numeric value")).to_be_enabled()
+    if settings_loaded:
+        expect(field).to_be_disabled()
+    with page.expect_response("**/settings"):
+        route.fulfill(status=400, json={"detail": "Invalid value."})
+    expect(field).to_be_enabled()
     page.get_by_role("tab", name="Configs").click()
     expect(page.get_by_role("region", name="Notifications").get_by_text("Invalid value.")).to_be_visible()
     expect(content).to_contain_text("rate=30")
@@ -6142,6 +6154,96 @@ def _all_settings(page: Page) -> Locator:
     return editor
 
 
+def test_settings_load_only_the_requested_editor(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    scripts: list[str] = []
+    page.on("request", lambda request: scripts.append(request.url) if request.url.endswith(".js") else None)
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=abundance")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    exact = editor.get_by_label("Chuck Abundance numeric value")
+    exact.fill("25")
+    assert not any("/assets/SpawnPools-" in url or "/assets/StructuredInput-" in url for url in scripts)
+    open_pools = editor.get_by_role("button", name="Edit pools")
+    script = "**/assets/SpawnPools-*.js"
+    pending = _hold_request(page, script, open_pools.click)
+    expect(editor.locator(".nested").get_by_role("status")).to_contain_text("Loading")
+    editor.get_by_role("button", name="Close pools").click()
+    with page.expect_response(script):
+        pending.continue_()
+    expect(editor.locator(".nested")).to_have_count(0)
+    open_pools.click()
+    expect(editor.get_by_role("combobox", name="Biome", exact=True)).to_be_visible()
+    expect(exact).to_have_value("25")
+    assert sum("/assets/SpawnPools-" in url for url in scripts) == 1
+    assert not any("/assets/StructuredInput-" in url for url in scripts)
+
+
+def _settings_from_sample(page: Page, key: str, fields: Callable[[AppSetting], tuple[AppSetting, ...]]) -> None:
+    """Derive a settings response from the preview's real adapter metadata."""
+    from web_api.workspace_shell import AppSettings
+
+    def respond(route: Route) -> None:
+        response = route.fetch()
+        listing = AppSettings.model_validate_json(response.body())
+        sample = next(field for field in listing.settings if field.key == key)
+        data = listing.model_copy(update={"settings": fields(sample)})
+        route.fulfill(response=response, body=data.model_dump_json())
+
+    page.route("**/settings", respond, times=1)
+
+
+def test_settings_read_only_picker_renders_only_the_selected_option(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    def read_only(level: AppSetting) -> tuple[AppSetting, ...]:
+        assert len(level.choices) > 1
+        return (level.model_copy(update={"can_edit": False, "default_input_value": None}),)
+
+    _settings_from_sample(page, "level", read_only)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
+    picker = page.get_by_role("combobox", name="Map Selection")
+    expect(picker).to_be_disabled()
+    expect(picker).to_have_value("level-0")
+    expect(picker.locator("option")).to_have_text(["Map 0"])
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_settings_offscreen_edit_and_review(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    count = 300
+
+    def large_list(sample: AppSetting) -> tuple[AppSetting, ...]:
+        return tuple(
+            sample.model_copy(update={"key": f"xp{i}", "label": f"Maximum experience earned per player at level {i}"})
+            for i in range(count)
+        )
+
+    page.set_viewport_size({"width": width, "height": 800})
+    _settings_from_sample(page, "xp", large_list)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&rows=all")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    rows = editor.locator("[data-setting]")
+    expect(rows).to_have_count(count)
+    last = editor.locator(f'[data-setting="xp{count - 1}"]').get_by_role("textbox")
+    last.focus()
+    expect(last).to_be_in_viewport()
+    last.fill("invalid")
+    search = editor.get_by_label("Search settings")
+    search.fill("xp0")
+    expect(rows).to_have_count(1)
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(last).to_be_focused()
+    expect(last).to_be_in_viewport(ratio=1)
+    expect(last).to_have_value("invalid")
+    last.fill("125")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+    editor.get_by_role("button", name="Review changes").click()
+    expect(rows).to_have_count(1)
+    expect(last).to_have_value("125")
+
+
 def test_settings_page_size_override_is_local_to_the_workspace(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -7083,26 +7185,47 @@ def test_app_settings_rejected_horde_extra_marks_range(workspace_preview: str, p
     expect(save).to_be_enabled()
 
 
-def test_app_settings_rejected_rule_highlights_exact_input(workspace_preview: str, page: Page) -> None:
+@pytest.mark.parametrize("state", ["open", "loading", "interrupted"])
+def test_app_settings_rejected_rule_highlights_exact_input(
+    workspace_preview: str, page: Page, state: Literal["open", "loading", "interrupted"],
+) -> None:
     from playwright.sync_api import expect
 
     from apps.minecraft.computercraft import RULES_KEY
 
-    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=settings")
-    editor = _all_settings(page)
-    editor.get_by_role("button", name="Edit rules").click()
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=settings&rows=8")
+    editor = page.get_by_role("tabpanel", name="Settings")
     host = editor.get_by_role("group", name="Rule 2", exact=True).get_by_label("host")
-    host.fill("api.test")
+    if state == "open":
+        _all_settings(page).get_by_role("button", name="Edit rules").click()
+        host.fill("api.test")
+    else:
+        editor.get_by_label("Search settings").fill("max-players")
+        editor.get_by_label("Max Players numeric value", exact=True).fill("25")
     issue = {"loc": ["structured", "changes", RULES_KEY, "value", 1, "host"], "msg": "Host rejected."}
     page.route("**/settings", lambda route: route.fulfill(status=400, json={"detail": [issue]}))
     save = editor.get_by_role("button", name="Save", exact=True)
     save.click()
-    expect(editor.get_by_text("Rule 2 · host · Host rejected.", exact=True)).to_be_visible()
-    expect(host).to_have_attribute("aria-invalid", "true")
-    expect(host).to_have_value("api.test")
-    expect(save).to_be_disabled()
-    editor.get_by_role("button", name="Review invalid settings").click()
+    review = editor.get_by_role("button", name="Review invalid settings")
+    if state == "open":
+        expect(host).to_have_value("api.test")
+        expect(host).to_have_attribute("aria-invalid", "true")
+        review.click()
+    else:
+        pending = _hold_request(page, "**/assets/StructuredInput-*.js", review.click)
+        expect(editor.locator(".nested").get_by_role("status")).to_contain_text("Loading")
+        tab = page.get_by_role("tab", name="Settings")
+        if state == "interrupted":
+            tab.focus()
+        pending.continue_()
+        if state == "interrupted":
+            expect(host).to_have_attribute("aria-invalid", "true")
+            expect(tab).to_be_focused()
+            review.click()
     expect(host).to_be_focused()
+    expect(host).to_be_in_viewport()
+    expect(editor.get_by_text("Rule 2 · host · Host rejected.", exact=True)).to_be_visible()
+    expect(save).to_be_disabled()
     host.fill("api.example.test")
     expect(save).to_be_enabled()
 
@@ -8283,12 +8406,12 @@ def _serve_preview(port: int) -> None:
     service.stream_workspace_upload = AsyncMock(side_effect=stream_upload)
 
     async def profiles(
-        *, path: str, json_payload: object = None, **_kwargs: object
+        *, path: str, app_name: str | None, method: str = "GET", json_payload: object = None, **_kwargs: object
     ) -> dict[str, object]:
         if path.endswith("/mods") or "/mods/" in path:
             api = mod_apis.get(path.split("/")[2], local_api)
             async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=api), base_url="http://node") as client:
-                response = await client.request(str(_kwargs.get("method", "GET")), "/api/node" + path, json=json_payload)
+                response = await client.request(method, "/api/node" + path, json=json_payload)
                 data = decode_json(response.content)
                 assert isinstance(data, dict)
                 if response.is_error:
@@ -8296,10 +8419,12 @@ def _serve_preview(port: int) -> None:
                 return dict(data)
         if path.endswith("/settings"):
             if json_payload is None:
-                return settings_node.build_setting_list(app=settings_app, actor_user_id=user.discord_id).to_mapping()
-            return (await settings_node._app_operations.edit_settings(
-                app=settings_app, actor_user_id=user.discord_id, edit=SettingsEdit.model_validate(json_payload)
-            )).to_mapping()
+                listing = settings_node.build_setting_list(app=settings_app, actor_user_id=user.discord_id)
+            else:
+                listing = await settings_node._app_operations.edit_settings(
+                    app=settings_app, actor_user_id=user.discord_id, edit=SettingsEdit.model_validate(json_payload)
+                )
+            return listing.to_mapping() | {"app_name": app_name}
         if path.endswith("/logs"):
             return {"files": files}
         if "/logs/" in path:

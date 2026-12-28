@@ -12,15 +12,14 @@
   import SettingsPages from './SettingsPages.svelte';
   import { settingsPage } from './settings-list';
   import { settingsPath, validationMessages, type InstancePath } from './api';
-  import { indexRangeBases, nativeEdits, pairRanges, type ScalarEdit } from './ranges';
+  import { indexRangeBases, pairRanges } from './ranges';
+  import { change, nativeEdits, type ScalarDraft } from './settings-draft.svelte';
   import SettingField from './SettingField.svelte';
   import StructuredField from './StructuredField.svelte';
   import { fieldProblems, structuredEdits, structuredError, unchanged } from './structured';
   import {
     adjustedLabels,
-    change,
     dependencyNotices,
-    discardEdits,
     inactiveConditions,
     initialValue,
     linkedMaximums,
@@ -53,7 +52,7 @@
   } = $props();
   const notificationBar = useNotificationBar();
   let config = $state.raw<Settings>();
-  const drafts = new SvelteMap<string, ScalarEdit>();
+  const drafts = new SvelteMap<string, ScalarDraft>();
   const nestedEdits = new SvelteMap<string, StructuredSetting>();
   const editCount = $derived(drafts.size + nestedEdits.size);
   let pending = $state<'load' | 'save' | 'reload'>();
@@ -153,10 +152,8 @@
         issues.set(rangeBases.get(key) ?? key, issue.message);
       }
     }
-    for (const [key, value] of drafts) {
-      const issue =
-        typeof value === 'object' ? value.error : validationError(byKey.get(key)!, value);
-      if (issue) issues.set(key, issue);
+    for (const [key, draft] of drafts) {
+      if (draft.error) issues.set(key, draft.error);
     }
     for (const [key, item] of limits) {
       if (issues.has(key)) continue;
@@ -210,6 +207,7 @@
     return () => {
       if (pending === 'load') pending = undefined;
       confirmReload = false;
+      cancelReview();
     };
   });
 
@@ -217,18 +215,23 @@
     return new Map(items.map((item) => [item.key, item]));
   }
 
-  function replace(data: Settings) {
-    adjusted = pending === 'save' ? adjustedLabels(byKey, edits, data.settings) : [];
-    config = data;
+  function clearDrafts() {
     drafts.clear();
     nestedEdits.clear();
     rejected = undefined;
     stale = expired = false;
     error = '';
+    cancelReview();
+    clearEmptyFilter();
+  }
+
+  function replace(data: Settings) {
+    adjusted = pending === 'save' ? adjustedLabels(byKey, edits, data.settings) : [];
+    config = data;
+    clearDrafts();
     clearUnavailableFilters();
     for (const key of openEditors)
       if (!nested.some((field) => field.key === key)) openEditors.delete(key);
-    clearEmptyFilter();
   }
 
   function failed(reason: unknown) {
@@ -320,28 +323,25 @@
 
   function discard() {
     if (stale) return void load();
-    drafts.clear();
-    nestedEdits.clear();
-    rejected = undefined;
-    expired = false;
-    error = '';
+    clearDrafts();
     status = 'Discarded';
     adjusted = [];
-    clearEmptyFilter();
+  }
+
+  function discardField(key: string) {
+    drafts.delete(key);
+    nestedEdits.delete(key);
   }
 
   function edited() {
     // Cross-field errors refer to the submitted snapshot and may be resolved by a related field.
     rejected = undefined;
     for (const [key, rule] of inactive) {
-      if (rule.on_inactive === 'discard') {
-        drafts.delete(key);
-        nestedEdits.delete(key);
-      }
+      if (rule.on_inactive === 'discard') discardField(key);
     }
     if (!stale && !expired) error = '';
     status = 'No changes';
-    adjusted = [];
+    if (adjusted.length) adjusted = [];
   }
 
   function clearUnavailableFilters() {
@@ -401,11 +401,9 @@
     page = Math.floor(index / limit);
     if (focus === 'input' && 'renderer' in item) {
       openEditors.add(item.key);
-      // Let the editor reveal the affected subfield before looking for a focus target.
       reviewing = item.key;
     }
     await tick();
-    reviewing = undefined;
     const field = editor?.querySelector<HTMLElement>(`[data-setting="${CSS.escape(item.key)}"]`);
     if (!field) return;
     if (focus === 'row') {
@@ -415,6 +413,30 @@
         ?.focus({ preventScroll: true });
       return;
     }
+    if ('renderer' in item) {
+      // Keep loading and failure feedback visible before the editor can receive focus.
+      if (reviewing === item.key) field.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    focusInput(field);
+  }
+
+  function cancelReview() {
+    reviewing = undefined;
+  }
+
+  // A nested editor must finish loading and selecting the affected subfield before focus moves.
+  function reviewEditor(element: HTMLElement) {
+    const signal = getAbortSignal();
+    void tick().then(() => {
+      if (signal.aborted || !reviewing) return;
+      cancelReview();
+      const field = element.closest<HTMLElement>('[data-setting]');
+      if (field) focusInput(field);
+    });
+  }
+
+  function focusInput(field: HTMLElement) {
     const target =
       field.querySelector<HTMLElement>('[aria-invalid="true"]:enabled') ??
       field.querySelector<HTMLElement>(
@@ -441,9 +463,12 @@
 </script>
 
 <svelte:window
+  onfocusin={cancelReview}
+  onpointerdown={cancelReview}
   onpointerup={releasePress}
   onpointercancel={releasePress}
   onpopstate={() => {
+    cancelReview();
     page = 0;
     search = readSearch();
   }}
@@ -496,7 +521,7 @@
     </SettingsToolbar>
     <fieldset
       bind:this={editor}
-      disabled={!!pending}
+      disabled={!!pending || unavailable}
       aria-label="Game settings"
       onfocusin={keepEditing}
       onfocusout={() => (editingKey = undefined)}
@@ -506,6 +531,8 @@
       </div>
       {#each pageRows as item, index (item.key)}
         {@const previous = pageRows[index - 1]}
+        {@const error = problems.get(item.key)}
+        {@const restriction = dependency(item.key)}
         {#if showGroups && (!previous || settingGroup(item) !== settingGroup(previous))}
           <h3 class="group-heading">{settingGroup(item)}</h3>
         {/if}
@@ -514,14 +541,14 @@
             {item}
             draft={nestedEdits.get(item.key)}
             open={openEditors.has(item.key)}
-            reviewing={reviewing === item.key}
+            review={reviewing === item.key ? reviewEditor : undefined}
             toggle={() =>
               openEditors.has(item.key) ? openEditors.delete(item.key) : openEditors.add(item.key)}
             invalidPath={rejected?.get(item.key)?.path}
-            dependency={dependency(item.key)}
+            dependency={restriction}
             settings={byKey}
             {edits}
-            error={problems.get(item.key)}
+            {error}
             update={(next) => {
               if (unchanged(item, next)) nestedEdits.delete(item.key);
               else nestedEdits.set(item.key, next);
@@ -529,17 +556,18 @@
             }}
           />
         {:else}
+          {@const field = limits.get(item.key) ?? item}
+          {@const edit = drafts.get(item.key)?.value}
           <SettingField
-            item={limits.get(item.key) ?? item}
+            item={field}
             {path}
-            active={active && !unavailable && !pending && !inactive.has(item.key)}
-            dependency={dependency(item.key)}
+            active={active && !unavailable && !pending && !restriction}
+            dependency={restriction}
             revision={config.revision}
-            edit={drafts.get(item.key)}
-            error={problems.get(item.key)}
+            {edit}
+            {error}
             update={(value, clear) => {
-              if (!config) return;
-              change(config, drafts, item, value, clear);
+              change(fields, drafts, item, value, clear);
               edited();
             }}
           />
@@ -619,7 +647,7 @@
               {:else}
                 <button
                   onclick={() => {
-                    discardEdits(rule.targets, drafts, nestedEdits);
+                    rule.targets.forEach(discardField);
                     edited();
                   }}>Discard conflicting edits</button
                 >

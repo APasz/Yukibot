@@ -461,7 +461,11 @@ def test_portal_requests_use_exact_ids_without_changing_direct_node_lookups(tmp_
         def access(name: str) -> dict[str, str]:
             token = node.request_auth.issue_access_token(
                 subject=f"web:{USER.discord_id}", app_name=name,
-                scopes=(NodeApiScope.APPS_READ, NodeApiScope.MODS_READ, NodeApiScope.APP_CONTROL), ttl_seconds=60,
+                scopes=(
+                    NodeApiScope.APPS_READ, NodeApiScope.MODS_READ, NodeApiScope.APP_CONTROL,
+                    NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE,
+                ),
+                ttl_seconds=60,
             )
             assert token is not None
             return {"Authorization": f"Bearer {token}"}
@@ -479,6 +483,15 @@ def test_portal_requests_use_exact_ids_without_changing_direct_node_lookups(tmp_
             headers = direct | exact
             read = client.get(path, headers=headers)
             assert read.status_code == 404 and read.json()["detail"] == UNKNOWN_APP_ID
+            settings = f"{path}/settings"
+            save = {"action": "save", "revision": "a" * 64, "values": {}}
+            query = {"key": "game.rules", "source": "items"}
+            for response in (
+                client.get(settings, headers=headers),
+                client.post(settings, headers=headers, json=save),
+                client.post(f"{settings}/references", headers=headers, json=query),
+            ):
+                assert response.status_code == 404 and response.json()["detail"] == UNKNOWN_APP_ID
             assert client.post(f"{path}/mutate", headers=headers, json={"action": "start"}).status_code == 404
             with (
                 pytest.raises(WebSocketDisconnect) as closed,
@@ -632,7 +645,9 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app(tmp_path: Pa
             entry, supports_mods=False, supports_saves=False, supports_chat=False, supports_configs=False,
             supports_console_actions=False, supports_settings=False, supports_updates=False,
         )
-        assert client.get(BASE + "/settings").status_code == 404
+        unsupported = NodeHttpError(url="http://node/apps/example/settings", status_code=404, detail="No settings.")
+        with patch.object(service, "_remote_setting_list_async", side_effect=unsupported):
+            assert client.get(BASE + "/settings").status_code == 404
         output_only = config()
         assert [tab.id for tab in output_only.tabs] == ["console"]
         assert output_only.chat_url is None and output_only.logs and not output_only.updates

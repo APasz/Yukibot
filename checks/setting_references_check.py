@@ -31,7 +31,6 @@ from checks.app_settings_check import _submit_structured, settings_fixture
 from checks.node_api_check import _DummySettingsApp, _attach_settings
 from checks.settings_check import _factorio_settings_with_instance_config, _write_sevendays_xml_files
 from checks.workspace_shell_check import BASE, NODE, USER
-from node_api.app_state import NodeAppEntry
 from node_api.settings import NodeSettingList
 from node_api.settings_routes import register_settings_routes
 from node_auth import NodeApiScope
@@ -467,14 +466,12 @@ def test_portal_forwards_only_read_scope_and_validated_query() -> None:
     service = ModWebService()
     server = FastAPI()
     server.include_router(create_workspace_router(service))
-    entry = NodeAppEntry(name="example", friendly="Example", node="erin", running=False, enabled=True,
-                         supports_mods=False, supports_configs=False, supports_settings=True)
     url = BASE + "/settings/references"
     query = {"key": "game.rules", "source": "items", "search": "dirt"}
     page = {"choices": [{"raw_value": "minecraft:dirt", "label": "Dirt"}], "has_more": False}
     with (
         TestClient(server) as client,
-        patch.object(service, "_workspace_entry", AsyncMock(return_value=(USER, NODE, entry))),
+        patch.object(service, "workspace_access", AsyncMock(return_value=(USER, NODE))) as access,
         patch.object(service, "_remote_json_async", AsyncMock(return_value=page)) as remote,
     ):
         assert client.post(url, json=query, headers={"Origin": "https://other.test"}).status_code == 403
@@ -482,6 +479,8 @@ def test_portal_forwards_only_read_scope_and_validated_query() -> None:
         remote.assert_not_called()
         response = client.post(url, json=query)
         assert response.json() == page and "no-store" in response.headers["cache-control"]
+        assert access.call_args.kwargs["level"] == Power_Level.user
+        remote.assert_awaited_once()
         assert remote.call_args.kwargs["path"] == "/apps/example/settings/references"
         assert remote.call_args.kwargs["scopes"] == (NodeApiScope.SETTINGS_READ,)
         assert remote.call_args.kwargs["json_payload"] == query

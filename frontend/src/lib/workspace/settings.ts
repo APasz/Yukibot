@@ -1,6 +1,5 @@
 import { byRelevance, groupRows } from './settings-list';
 import { checkedNumber } from './number-input';
-import type { ScalarEdit } from './ranges';
 import type { components } from '../../generated/api';
 
 type Schemas = components['schemas'];
@@ -181,6 +180,13 @@ export function adjacentPreset(setting: Setting, input: string, direction: Prese
   return result;
 }
 
+/** Match the node's Unicode length without allocating an array on every keystroke. */
+export function codePointLength(text: string): number {
+  let length = 0;
+  for (const _ of text) length++;
+  return length;
+}
+
 export function validationError(
   setting: Setting,
   value: Value,
@@ -197,7 +203,11 @@ export function validationError(
       : setting.choices.some((item) => item.raw_value === raw);
     if (!valid) return 'Choose one of the available options.';
   }
-  if (setting.max_length !== null && Array.from(raw).length > setting.max_length)
+  if (
+    setting.max_length !== null &&
+    raw.length > setting.max_length &&
+    codePointLength(raw) > setting.max_length
+  )
     return `Enter at most ${setting.max_length} characters.`;
   if (setting.type_name !== 'int' && setting.type_name !== 'float') return;
   const number = numericValue(setting, raw);
@@ -308,35 +318,6 @@ export function numericError(
     return 'Use multiples of ' + hints.step + '.';
 }
 
-export function change(
-  config: Settings,
-  edits: Map<string, ScalarEdit>,
-  setting: Setting,
-  next: ScalarEdit | undefined,
-  clear = false,
-): void {
-  if (!setting.can_edit) throw new Error(`${setting.label} is read-only.`);
-  function set(field: Setting, value: ScalarEdit | undefined) {
-    if (
-      value === undefined ||
-      (typeof value !== 'object' && value === initialValue(field) && !clear)
-    )
-      edits.delete(field.key);
-    else edits.set(field.key, value);
-  }
-  if (setting.swap_group) {
-    const previous = edits.get(setting.key) ?? initialValue(setting);
-    const other = config.settings.find(
-      (item) =>
-        item.key !== setting.key &&
-        item.swap_group === setting.swap_group &&
-        (edits.get(item.key) ?? initialValue(item)) === next,
-    );
-    if (other) set(other, previous);
-  }
-  set(setting, next);
-}
-
 export function submittedValues(
   fields: readonly Setting[],
   edits: EditValues,
@@ -432,17 +413,6 @@ export function restoredFields(
       ? { ...field, current_input_value: field.loaded_input_value }
       : field,
   );
-}
-
-export function discardEdits(
-  keys: Iterable<string>,
-  edits: Map<string, ScalarEdit>,
-  nested: Map<string, StructuredSetting>,
-) {
-  for (const key of keys) {
-    edits.delete(key);
-    nested.delete(key);
-  }
 }
 
 /** Preview forced values without turning them into independent edits. The node applies the rules. */

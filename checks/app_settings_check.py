@@ -27,8 +27,7 @@ from apps._settings import (
 )
 from apps.minecraft import Minecraft_Setting_Group
 from checks.node_api_check import _attach_settings, _build_app, _DummyApp, _DummySettingsApp, _setting
-from checks.workspace_shell_check import BASE, NODE, USER
-from node_api.app_state import NodeAppEntry
+from checks.workspace_shell_check import APP_NAME, BASE, NODE, USER
 from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry
 from node_api.settings_routes import register_settings_routes
@@ -851,20 +850,22 @@ def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
     service = ModWebService()
     portal = FastAPI()
     portal.include_router(create_workspace_router(service))
-    entry = NodeAppEntry(name="example", friendly="Example", node="erin", running=False, enabled=True,
-                         supports_mods=False, supports_configs=False, supports_settings=True)
     url = BASE + "/settings"
     listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
+    payload = listing.to_mapping() | {"app_name": APP_NAME}
     with (
         TestClient(portal) as client,
         patch.object(service, "_require_http_user", return_value=USER) as auth,
         patch.object(service, "_remote_node_link", return_value=NODE),
-        patch.object(service, "_remote_app_entry_async", AsyncMock(return_value=entry)),
+        patch.object(service, "_remote_app_entry_async", AsyncMock()) as properties,
         patch.object(service, "_user_has_level", return_value=True),
-        patch.object(service, "_remote_json_async", AsyncMock(return_value=listing.to_mapping())) as remote,
+        patch.object(service, "_remote_json_async", AsyncMock(return_value=payload)) as remote,
     ):
         response = client.get(url)
         assert response.status_code == 200
+        remote.assert_awaited_once()
+        assert remote.call_args.kwargs["path"] == f"/apps/{APP_NAME}/settings"
+        assert remote.call_args.kwargs["scopes"] == (NodeApiScope.SETTINGS_READ,)
         assert "sample-secret" not in response.text
         settings = AppSettings.model_validate_json(response.content)
         fields = {field.key: field for field in settings.settings}
@@ -901,6 +902,10 @@ def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
         assert response.status_code == 200 and "sample-secret" not in response.text
         assert remote.call_args.kwargs["scopes"] == (NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE)
         assert remote.call_args.kwargs["json_payload"] == save
+        properties.assert_not_awaited()
+        remote.return_value = payload | {"app_name": "other"}
+        for response in (client.get(url), client.post(url + "/reveal", json=reveal), client.post(url, json=save)):
+            assert response.status_code == 502 and "sample-secret" not in response.text
 
         issue = {"loc": ["structured", "changes", "app.rules", "value", 1, "port"], "msg": "Invalid port."}
         upstream_text = AsyncMock(return_value=json.dumps({"detail": [issue]}))

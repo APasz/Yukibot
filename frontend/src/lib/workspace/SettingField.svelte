@@ -6,6 +6,7 @@
   import { settingsPath, validationMessages, type InstancePath } from './api';
   import {
     adjacentPreset,
+    codePointLength,
     defaultValue,
     displayValue,
     namedPreset,
@@ -298,7 +299,7 @@
     <small class:concealed={!!error}>{caption || ''}</small>
   {/if}
   {#if item.max_length !== null && !hidden && !item.is_sensitive}
-    <small>{Array.from(text).length} / {item.max_length}</small>
+    <small>{codePointLength(text)} / {item.max_length}</small>
   {/if}
 
   {#snippet details()}
@@ -373,7 +374,7 @@
   }
   small {
     display: block;
-    font-size: 0.72rem;
+    font-size: calc(var(--caption-size) * 1rem);
     color: var(--mod-muted);
     text-align: right;
     padding-inline: 6px;

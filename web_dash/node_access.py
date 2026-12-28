@@ -183,9 +183,8 @@ class HttpNodeAppAccess:
         )
 
     async def settings(self) -> NodeSettingList:
-        return NodeSettingList.from_mapping(
-            await self._read("/settings", NodeApiScope.SETTINGS_READ)
-        )
+        payload = await self._read("/settings", NodeApiScope.SETTINGS_READ)
+        return await run_blocking(NodeSettingList.from_mapping, payload)
 
     async def console_actions(self) -> NodeConsoleActionList:
         return NodeConsoleActionList.from_mapping(

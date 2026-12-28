@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest';
+import { change, nativeEdits, ScalarDraft } from './settings-draft.svelte';
 import {
   fieldScale,
   indexRangeBases,
   initialRange,
   moveEndpoint,
-  nativeEdits,
   pairRanges,
   rangeDraft,
   upperScale,
@@ -13,7 +13,6 @@ import {
   adjacentPreset,
   adjustedLabels,
   booleanChoice,
-  change,
   defaultValue,
   dependencyNotices,
   displayValue,
@@ -279,7 +278,8 @@ test('a paired range is one searchable field and writes only changed native inte
   expect(original.values).toEqual(['5', '15']);
   const changes = (minimum: string, maximum: string) => {
     const draft = rangeDraft(original, [minimum, maximum])!;
-    return submittedValues(fields, nativeEdits(new Map([[base.key, draft]]), rangeBases));
+    const edits = new Map([[base.key, new ScalarDraft(base, draft)]]);
+    return submittedValues(fields, nativeEdits(edits, rangeBases));
   };
   expect(rangeDraft(original, ['5', '15'])).toBeUndefined();
   expect(rangeDraft(original, ['5', '015'])).toBeUndefined();
@@ -598,21 +598,13 @@ test('trader selections swap even when the other trader is filtered out', () => 
   };
   const first = { ...trader, key: 'a', label: 'Jen', current_input_value: 'Forest' };
   const other = { ...trader, key: 'b', label: 'Bob', current_input_value: 'Desert' };
-  const config: Settings = {
-    settings: [first, { ...other, key: 'independent', swap_group: 'other' }, other],
-    conditions: [],
-    revision: 'test',
-    structured: null,
-    can_save: true,
-    can_reload: true,
-    pending_change_count: 0,
-  };
-  const edits = new Map<string, Value>();
-  change(config, edits, first, 'desert');
-  expect(edits.get('b')).toBe('forest');
+  const fields = [first, { ...other, key: 'independent', swap_group: 'other' }, other];
+  const edits = new Map<string, ScalarDraft>();
+  change(fields, edits, first, 'desert');
+  expect(edits.get('b')?.value).toBe('forest');
   expect(edits.has('independent')).toBe(false);
-  expect(changedSettings(config.settings, edits, 'jen')).toEqual([first]);
-  change(config, edits, other, 'desert');
+  expect(changedSettings(fields, edits, 'jen')).toEqual([first]);
+  change(fields, edits, other, 'desert');
   expect(edits.size).toBe(0);
 });
 
@@ -626,20 +618,19 @@ test('a blank masked field only clears a saved value on explicit request', () =>
     current_input_value: '',
     allows_blank_input: true,
   };
-  const config: Settings = {
-    settings: [password],
-    conditions: [],
-    revision: 'test',
-    structured: null,
-    can_save: true,
-    can_reload: true,
-    pending_change_count: 0,
-  };
-  const edits = new Map<string, Value>();
-  change(config, edits, password, '');
+  const fields = [password];
+  const edits = new Map<string, ScalarDraft>();
+  change(fields, edits, password, '');
   expect(edits.size).toBe(0);
-  change(config, edits, password, '', true);
-  expect(edits.get(password.key)).toBe('');
+  change(fields, edits, password, '', true);
+  const draft = edits.get(password.key)!;
+  expect(draft.value).toBe('');
+  change(fields, edits, password, ' ');
+  expect(edits.get(password.key)).toBe(draft);
+  expect(draft.error).toBe('Use Clear on save to remove this value.');
+  change(fields, edits, password, 'replacement');
+  expect(draft.error).toBeUndefined();
+  expect(draft.value).toBe('replacement');
 });
 
 test('numeric constraints support exact decimal steps, precision and out-of-range presets', () => {

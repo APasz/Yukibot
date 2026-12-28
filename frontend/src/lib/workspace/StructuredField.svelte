@@ -2,14 +2,13 @@
   import type { Dependency, Setting, StructuredSetting, EditValues } from './settings';
   import SettingRow from './SettingRow.svelte';
   import Icon from '../Icon.svelte';
-  import SpawnPools from './SpawnPools.svelte';
-  import StructuredInput from './StructuredInput.svelte';
+  import DeferredPanel from './DeferredPanel.svelte';
 
   let {
     item,
     draft,
     open,
-    reviewing,
+    review,
     toggle,
     settings,
     edits,
@@ -21,7 +20,7 @@
     item: StructuredSetting;
     draft?: StructuredSetting;
     open: boolean;
-    reviewing: boolean;
+    review?: (element: HTMLElement) => void;
     toggle: () => void;
     settings: ReadonlyMap<string, Setting>;
     edits: EditValues;
@@ -92,33 +91,48 @@
         {#if field.unavailable}<p role="status">{field.unavailable}</p>{/if}
         {#if field.renderer === 'spawn-pools'}
           {@const current = field}
-          <fieldset disabled={!!dependency}>
-            <SpawnPools
-              field={current}
-              {reviewing}
-              {invalidPath}
-              {settings}
-              {edits}
-              update={(value) => update({ ...current, value })}
-            />
-          </fieldset>
+          <DeferredPanel active label={current.label} load={() => import('./SpawnPools.svelte')}>
+            {#snippet children(SpawnPools)}
+              <fieldset disabled={!!dependency} {@attach review}>
+                <SpawnPools
+                  field={current}
+                  reviewing={!!review}
+                  {invalidPath}
+                  {settings}
+                  {edits}
+                  update={(value) => update({ ...current, value })}
+                />
+              </fieldset>
+            {/snippet}
+          </DeferredPanel>
         {:else if field.unavailable || (!field.can_edit && !field.shape.item_label)}
-          <pre>{field.present ? JSON.stringify(field.value, null, 2) : 'Unset'}</pre>
+          <pre {@attach review}>{field.present
+              ? JSON.stringify(field.value, null, 2)
+              : 'Unset'}</pre>
         {:else}
           {@const current = field}
-          <fieldset
-            disabled={!current.can_edit || !!dependency}
-            aria-label={current.label + ' editor'}
+          <DeferredPanel
+            active
+            label={current.label}
+            load={() => import('./StructuredInput.svelte')}
           >
-            <StructuredInput
-              label={current.label}
-              {invalidPath}
-              shape={current.shape}
-              value={current.present ? current.value : undefined}
-              update={(value) =>
-                update({ ...current, value: value ?? null, present: value !== undefined })}
-            />
-          </fieldset>
+            {#snippet children(StructuredInput)}
+              <fieldset
+                disabled={!current.can_edit || !!dependency}
+                aria-label={current.label + ' editor'}
+                {@attach review}
+              >
+                <StructuredInput
+                  label={current.label}
+                  {invalidPath}
+                  shape={current.shape}
+                  value={current.present ? current.value : undefined}
+                  update={(value) =>
+                    update({ ...current, value: value ?? null, present: value !== undefined })}
+                />
+              </fieldset>
+            {/snippet}
+          </DeferredPanel>
         {/if}
       </div>
     {/if}

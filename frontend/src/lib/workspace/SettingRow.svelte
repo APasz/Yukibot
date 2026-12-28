@@ -57,6 +57,7 @@
 <section
   data-setting={item.key}
   class="setting validated-fields"
+  class:compact={!expanded && !editor && !dependency}
   class:changed
   data-editor={hints.editor}
   data-invalid={error ? '' : undefined}
@@ -143,10 +144,21 @@
 
 <style>
   .setting {
+    --caption-size: 0.72;
     background: var(--mod-card);
     overflow-wrap: anywhere;
     border-top: 1px solid var(--mod-border);
     min-width: 0;
+  }
+  @media screen {
+    /* Let wrapping names and saved values size the row even when the controls are offscreen. */
+    .compact .control:not(:has(> :global(textarea))) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: var(--control-height);
+    }
+    .compact .control:has(> :global(small)) {
+      contain-intrinsic-block-size: calc(var(--control-height) + var(--caption-size) * 1rlh);
+    }
   }
   .line {
     position: relative;

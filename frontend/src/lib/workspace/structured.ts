@@ -1,7 +1,13 @@
 import type { components } from '../../generated/api';
 import type { ValidationIssue } from '../api';
 import { objectValue, sameValue } from '../json';
-import { numericScale, numericError, type Settings, type StructuredSetting } from './settings';
+import {
+  codePointLength,
+  numericScale,
+  numericError,
+  type Settings,
+  type StructuredSetting,
+} from './settings';
 import { endpointLabels } from './ranges';
 import { poolId, poolIssues, rulesByPool } from './spawn-pools';
 
@@ -310,7 +316,7 @@ export function valueError(
   if (shape.min_length != null || shape.max_length != null) {
     const size =
       typeof value === 'string'
-        ? Array.from(value).length
+        ? codePointLength(value)
         : Array.isArray(value)
           ? value.length
           : objectValue(value)
