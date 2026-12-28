@@ -98,6 +98,13 @@ function definitionRefs(id, types, path = '$defs') {
     Object.entries(types).map(([name, type]) => [name, `${id}#/${path}/${type}`]),
   );
 }
+function hasReferences(schema) {
+  return (
+    schema !== null &&
+    typeof schema === 'object' &&
+    ('$ref' in schema || Object.values(schema).some(hasReferences))
+  );
+}
 const references = definitionRefs(schemaId, validators);
 const catalog = JSON.parse(await readFile(new URL('notification-catalog.json', generated), 'utf8'));
 if (!ajv.getSchema(references.validateCatalog)(catalog))
@@ -149,19 +156,30 @@ for (const [file, schema, validator, type, nested = {}] of [
   ['monitor', 'monitor-snapshot', 'validateMonitorSnapshot', 'MonitorSnapshot'],
   ['chat', 'chat-snapshot', 'validateChatSnapshot', 'ChatSnapshot'],
   ['transfer', 'transfer-snapshot', 'validateTransferSnapshot', 'TransferSnapshot'],
-  ['workspace', 'workspace-snapshot', 'validateWorkspaceSnapshot', 'WorkspaceSnapshot'],
+  [
+    'workspace',
+    'workspace-snapshot',
+    'validateWorkspaceSnapshot',
+    'WorkspaceSnapshot',
+    { validateUpdateProgress: 'UpdateProgress' },
+  ],
   ['console', 'console-output', 'validateConsoleOutput', 'ConsoleOutput'],
   ['mod-feed', 'mod-feed', 'validateModFeed', 'ModPanelFeed'],
 ]) {
   const id = `yukibot:${file}`;
-  ajv.addSchema(
-    JSON.parse(await readFile(new URL(`${schema}.schema.json`, generated), 'utf8')),
-    id,
-  );
+  const document = JSON.parse(await readFile(new URL(`${schema}.schema.json`, generated), 'utf8'));
+  const refs = definitionRefs(id, nested);
+  ajv.addSchema(document, id);
+  // Share the snapshot's compiled validator with standalone events. Definitions with
+  // local references need the original document as their resolution scope.
+  for (const [name, key] of Object.entries(nested)) {
+    const definition = document.$defs[key];
+    if (!hasReferences(definition)) ajv.addSchema(definition, refs[name]);
+  }
   await writeValidators(
     `${file}-validator`,
     { [validator]: type, ...nested },
-    { [validator]: id, ...definitionRefs(id, nested) },
+    { [validator]: id, ...refs },
   );
 }
 

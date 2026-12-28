@@ -3,17 +3,7 @@
   import Icon from '../Icon.svelte';
   import { activityIcon, fitItems, type Runtime } from './model';
   let { runtime }: { runtime: Runtime } = $props();
-  let readings = $derived(
-    runtime.activity.map((item) => ({
-      ...item,
-      detail:
-        item.id === 'players' && runtime.players.length ? runtime.players.join('\n') : item.detail,
-      text:
-        typeof item.value === 'string'
-          ? item.value
-          : `Day ${item.value.day} · ${String(item.value.hour).padStart(2, '0')}:00`,
-    })),
-  );
+  const readings = $derived(runtime.activity);
   let available = $state(0);
   let moreWidth = $state(0);
   let widths = $state<Record<string, number>>({});
@@ -26,6 +16,12 @@
   );
   const hidden = $derived(visible.filter((show) => !show).length);
 </script>
+
+{#snippet reading(value: Runtime['activity'][number]['value'])}
+  {typeof value === 'string'
+    ? value
+    : `Day ${value.day} · ${String(value.hour).padStart(2, '0')}:00`}
+{/snippet}
 
 <div class="activity-line" bind:clientWidth={available}>
   <Detail title="Live activity" activity>
@@ -40,7 +36,9 @@
             aria-hidden={!visible[i]}
           >
             {#if item.urgent}<span class="sr-only">Warning</span>{/if}
-            <Icon name={item.urgent ? 'alert' : activityIcon(item.id)} />{item.text}
+            <Icon name={item.urgent ? 'alert' : activityIcon(item.id)} />{@render reading(
+              item.value,
+            )}
           </span>
         {/each}
         <span
@@ -53,9 +51,13 @@
     {/snippet}
     <dl>
       {#each readings as item (item.id)}
+        {@const detail =
+          item.id === 'players' && runtime.players.length
+            ? runtime.players.join('\n')
+            : item.detail}
         <dt class:urgent={item.urgent}>{item.label}</dt>
         <dd>
-          {item.text}{#if item.detail}<small>{item.detail}</small>{/if}
+          {@render reading(item.value)}{#if detail}<small>{detail}</small>{/if}
         </dd>
       {/each}
     </dl>

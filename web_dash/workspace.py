@@ -130,6 +130,7 @@ from .workspace_activity import (
 
 _HEARTBEAT_SECONDS = 15.0
 _CONTROL_LEVEL = Power_Level.user
+_START_LEVEL = required_app_mutation_level(NodeAppMutationAction.START)
 _UPDATE_LEVEL = required_app_mutation_level(NodeAppMutationAction.UPDATE)
 # Allow the publisher's 30-second discovery timeout to return a useful error.
 _UPDATE_TIMEOUT_SECONDS = 45.0
@@ -500,7 +501,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     continue
                 activity.append(workspace_activity(provider))
         start_stop = None
-        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
+        if self._user_has_level(user, _START_LEVEL):
             start_stop = start_stop_control(status, start_blocked=start_blocked)
         kill = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
@@ -535,7 +536,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         request: Request,
         user: ModWebUser,
         changed: asyncio.Event,
-        render: Callable[[], WorkspaceSnapshot | ConsoleOutput | None],
+        render: Callable[[], WorkspaceSnapshot | UpdateProgress | ConsoleOutput | None],
         *,
         level: Power_Level,
     ) -> AsyncGenerator[str]:
@@ -570,19 +571,24 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             if payload is None:
                 yield "event: heartbeat\ndata: {}\n\n"
             else:
-                yield f"event: snapshot\ndata: {payload.model_dump_json()}\n\n"
+                event = "progress" if isinstance(payload, UpdateProgress) else "snapshot"
+                yield f"event: {event}\ndata: {payload.model_dump_json()}\n\n"
 
     async def workspace_events(
-        self, request: Request, user: ModWebUser, node: ModWebNodeLink, app_name: str
+        self, request: Request, user: ModWebUser, node: ModWebNodeLink, app_name: str, *, progress_events: bool = False,
     ) -> AsyncGenerator[str]:
         level = max(Power_Level.visitor, self._user_level(user))
+        needs_capacity = level >= _START_LEVEL
         changed = asyncio.Event()
         stats: NodeAppRuntimeSummary | None = None
+        runtime_dirty = False
         start_blocked: bool | None = None
         cached_blocked = False
         offline = False
         progress: UpdateProgress | None = None
-        previous: WorkspaceSnapshot | None = None
+        sent_runtime: WorkspaceRuntime | None = None
+        sent_offline = False
+        sent_progress: UpdateProgress | None = None
 
         def blocks_start(summary: NodeSystemSummary) -> bool:
             return app_name in summary.start_blocked_app_ids
@@ -591,11 +597,11 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             # The initial HTTP reads supersede cached state but do not include update progress.
             nonlocal progress, cached_blocked
             progress = event.update_progress
-            if event.system_summary is not None:
+            if needs_capacity and event.system_summary is not None:
                 cached_blocked = blocks_start(event.system_summary)
 
         def app_changed(event: NodeAppStateStreamEvent) -> None:
-            nonlocal stats, start_blocked, progress
+            nonlocal stats, start_blocked, progress, runtime_dirty
             if event.is_initial or event.update_changed:
                 current = event.update_progress
                 if current != progress:
@@ -603,11 +609,13 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     changed.set()
             if event.app_stats is not None and event.app_stats != stats:
                 stats = event.app_stats
+                runtime_dirty = True
                 changed.set()
-            if event.system_summary is not None:
+            if needs_capacity and event.system_summary is not None:
                 blocked = blocks_start(event.system_summary)
                 if blocked != start_blocked:
                     start_blocked = blocked
+                    runtime_dirty = True
                     changed.set()
 
         def node_changed(snapshot: RemoteNodeMonitorSnapshot) -> None:
@@ -617,19 +625,24 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 offline = down
                 changed.set()
 
-        def render() -> WorkspaceSnapshot | None:
-            nonlocal previous
+        def render() -> WorkspaceSnapshot | UpdateProgress | None:
+            nonlocal runtime_dirty, sent_runtime, sent_offline, sent_progress
             if stats is None or start_blocked is None:
+                raise RuntimeError("Workspace stream rendered before its initial reads completed.")
+            same_state = offline == sent_offline
+            if sent_runtime is None or runtime_dirty:
+                runtime = self._workspace_runtime(stats=stats, start_blocked=start_blocked, user=user)
+                same_state = same_state and runtime == sent_runtime
+                sent_runtime = runtime
+                runtime_dirty = False
+            if same_state and progress == sent_progress:
                 return None
-            value = WorkspaceSnapshot(
-                runtime=self._workspace_runtime(stats=stats, start_blocked=start_blocked, user=user),
-                node_down=offline,
-                update=progress,
-            )
-            if value == previous:
-                return None
-            previous = value
-            return value
+            sent_progress = progress
+            # Opening, completion and any change to the base state require a full snapshot.
+            if same_state and progress_events and progress is not None:
+                return progress
+            sent_offline = offline
+            return WorkspaceSnapshot(runtime=sent_runtime, node_down=offline, update=progress)
 
         with ExitStack() as subscriptions:
             subscriptions.callback(
@@ -648,12 +661,17 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 )
             )
             # A shared app stream may already be running. Subscribe before the initial reads.
-            initial_stats, initial_system = await asyncio.gather(
-                self._remote_app_runtime_summary_async(node, app_name, user),
-                self._remote_node_system_summary_or_none_async(
-                    node, user, error_context="Workspace summary failed"
-                ),
-            )
+            read_stats = self._remote_app_runtime_summary_async(node, app_name, user)
+            if needs_capacity:
+                initial_stats, initial_system = await asyncio.gather(
+                    read_stats,
+                    self._remote_node_system_summary_or_none_async(
+                        node, user, error_context="Workspace summary failed"
+                    ),
+                )
+            else:
+                initial_stats = await read_stats
+                initial_system = None
             stats = stats or initial_stats
             if start_blocked is None:
                 start_blocked = blocks_start(initial_system) if initial_system is not None else cached_blocked

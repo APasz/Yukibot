@@ -4,6 +4,8 @@
 
 [Workspace](src/Workspace.svelte) loads as a standalone page in the shared Svelte shell. The [Portal routes](../web_api/workspace_routes.py) redirect legacy app addresses to the node-scoped URL and preserve the query string. The workspace loads the app’s settings and capabilities once per connection. Runtime changes, node availability and live app update progress arrive over a shared event stream. The Portal rechecks the session and access level before sending updates.
 
+The workspace requests `/events?progress_events=true`. Each connection starts with a full `snapshot`. While the runtime and node availability stay unchanged, `progress` events carry only the update label and percentage. Completion sends a full snapshot. Clients that omit the query parameter continue to receive full snapshots for all changes.
+
 Workspace links use the exact app ID, including letter case. Friendly names, process names and directory aliases return a 404 in Portal. Use Home to reopen the instance and update old bookmarks. Direct node API clients and Discord commands can still use aliases.
 
 Choose **App header** under **Settings → Appearance**. The preference applies to the whole account and does not require permission to edit an instance.
@@ -40,7 +42,9 @@ Tabs meet the control strip or update status above and the active panel below. T
 
 Visitors can open Mods, Map, Sandbox, Recipes and Chat on supported games. Settings, Saves and Blueprints require User level and game support. Names appears for users who can read a supported name list or download the saved 7D2D ZIP. Configs follows the lowest read level reported by the node for that app. Console is available for every game at User level or higher, including games without console actions.
 
-Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) loads each panel on first use and keeps drafts in memory while you switch tabs. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
+Switch sections with the tabs, arrow keys or browser history. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data and preserves drafts. Leaving the page clears drafts.
+
+While waiting for the first snapshot, the [workspace](src/Workspace.svelte) can preload code for the selected section and any authorised drawer in the URL. Hovering over Properties or focusing its button also loads its code. Properties reads instance data only when opened. You can dismiss either drawer while it loads. If the download fails, the drawer offers a page reload.
 
 If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
 
@@ -48,7 +52,7 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To add a section, declare its ID in [WorkspaceSection](../web_api/workspace_shell.py). Report any new capability in [build_property_entry](../node_api/service.py) so both the live app list and the properties-only response include it. Insert the tab and its access rule in [\_TAB_RULES](../web_dash/workspace.py) at the desired position. Set `featured=True` for a prominent Home shortcut. Only register sections with a working panel.
 
-Add its icon to [tabIcons](src/lib/workspace/model.ts) and its rendering snippet to [panels](src/WorkspaceShell.svelte). Use [DeferredPanel](src/lib/workspace/DeferredPanel.svelte) to load large panels on first use and [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check both mappings.
+Add its icon and hint to [sectionInfo](src/lib/workspace/model.ts), its import to [sectionLoaders](src/lib/workspace/sections.ts) and its rendering snippet to [panels](src/WorkspaceShell.svelte). Pass the registered loader to [DeferredPanel](src/lib/workspace/DeferredPanel.svelte) and use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the mappings.
 
 ## File transfers
 

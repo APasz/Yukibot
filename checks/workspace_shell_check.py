@@ -178,9 +178,10 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
 @contextmanager
 def _workspace_stream(
     service: ModWebService, stats: NodeAppRuntimeSummary, system: NodeSystemSummary | None = None,
+    *, level: Power_Level = Power_Level.user,
 ) -> Generator[Request]:
     acl = _workspace_acl(service)
-    acl._roles[USER.discord_id] = Power_Level.user
+    acl._roles[USER.discord_id] = level
     with (
         patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
         patch.object(service, "_remote_app_runtime_summary_async", return_value=stats),
@@ -195,20 +196,37 @@ def _snapshot(event: str) -> WorkspaceSnapshot:
     return WorkspaceSnapshot.model_validate_json(event.split("data: ", 1)[1])
 
 
+type _Publish = Callable[[NodeAppStateStreamEvent], None]
+
+
+@contextmanager
+def _workspace_updates(service: ModWebService, replay: NodeAppStateStreamEvent | None = None) -> Generator[_Publish]:
+    """Drive a single app subscription, optionally replaying cached state on subscribe."""
+    publish: _Publish
+
+    def register(*, on_update: _Publish, on_replay: _Publish, **_: object) -> Callable[[], None]:
+        nonlocal publish
+        publish = on_update
+        if replay is not None:
+            on_replay(replay)
+        return Mock()
+
+    with patch.object(service, "_create_remote_app_state_subscription", register):
+        yield lambda event: publish(event)
+
+
 def _runtime_snapshots(initial: NodeAppRuntimeSummary, *updates: NodeAppRuntimeSummary) -> list[WorkspaceSnapshot]:
     service = ModWebService()
 
     async def collect() -> list[WorkspaceSnapshot]:
         with (
             _workspace_stream(service, initial) as request,
-            patch.object(service, "_create_remote_app_state_subscription") as subscribe,
+            _workspace_updates(service) as send,
         ):
             async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
                 snapshots = [_snapshot(await anext(events))]
                 for stats in updates:
-                    subscribe.call_args.kwargs["on_update"](
-                        NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=stats)
-                    )
+                    send(NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=stats))
                     snapshots.append(_snapshot(await anext(events)))
                 return snapshots
 
@@ -236,27 +254,92 @@ def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
     assert time.urgent and time.value == WorkspaceClock(day=42, hour=21)
 
 
+def test_workspace_skips_capacity_reads_without_power_controls() -> None:
+    service = ModWebService()
+
+    async def exercise() -> None:
+        with (
+            _workspace_stream(service, runtime_summary(), level=Power_Level.visitor) as request,
+            _workspace_updates(service),
+            patch.object(service, "_remote_node_system_summary_or_none_async") as capacity,
+        ):
+            async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
+                snapshot = _snapshot(await anext(events))
+                assert snapshot.runtime.start_stop is None
+                capacity.assert_not_called()
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
+
+
+@pytest.mark.parametrize("progress_events", [False, True])
+def test_workspace_progress_reuses_runtime_and_preserves_full_state(progress_events: bool) -> None:
+    service = ModWebService()
+    stats = runtime_summary()
+    first = UpdateProgress(label="Downloading", percent=12.5)
+    second = UpdateProgress(label="Verifying", percent=None)
+
+    async def exercise() -> None:
+        with (
+            _workspace_stream(service, stats) as request,
+            _workspace_updates(service) as send,
+            patch.object(service, "_workspace_runtime", wraps=service._workspace_runtime) as project,
+        ):
+            stream = service.workspace_events(request, USER, NODE, APP_NAME, progress_events=progress_events)
+            async with aclosing(stream) as events:
+                initial = _snapshot(await anext(events))
+
+                async def expect_progress(progress: UpdateProgress) -> None:
+                    event = await anext(events)
+                    if progress_events:
+                        assert event == f"event: progress\ndata: {progress.model_dump_json()}\n\n"
+                    else:
+                        snapshot = _snapshot(event)
+                        assert snapshot.runtime == initial.runtime and snapshot.update == progress
+
+                send(NodeAppStateStreamEvent.update(app_name=APP_NAME, update_progress=first))
+                await expect_progress(first)
+                project.assert_called_once()
+
+                # Storage changes do not affect any displayed runtime fields.
+                advanced = UpdateProgress(label=first.label, percent=75)
+                send(NodeAppStateStreamEvent.runtime(
+                    app_name=APP_NAME, app_stats=replace(stats, storage_free_bytes=1024), update_progress=advanced,
+                ))
+                await expect_progress(advanced)
+                send(NodeAppStateStreamEvent.runtime(
+                    app_name=APP_NAME, app_stats=replace(stats, running=True), update_progress=second,
+                ))
+                changed = _snapshot(await anext(events))
+                assert changed.runtime.running and changed.update == second
+                send(NodeAppStateStreamEvent.update(app_name=APP_NAME, update_progress=None))
+                completed = _snapshot(await anext(events))
+                assert completed.runtime == changed.runtime and completed.update is None
+                assert project.call_count == 3
+
+                with patch.object(service, "_user_level", return_value=Power_Level.visitor):
+                    send(NodeAppStateStreamEvent.update(app_name=APP_NAME, update_progress=first))
+                    assert await anext(events) == "event: forbidden\ndata: {}\n\n"
+                    assert await anext(events, None) is None
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
+
+
 @pytest.mark.parametrize("available", [True, False])
 def test_workspace_start_block_prefers_fresh_data_and_tracks_only_this_app(available: bool) -> None:
     service = ModWebService()
     blocked = NodeSystemSummary.from_mapping({"start_blocked_app_ids": [APP_NAME]})
     other = replace(blocked, start_blocked_app_ids=("other",))
+    replay = NodeAppStateStreamEvent.system(app_name=APP_NAME, system_summary=blocked)
 
     async def exercise() -> None:
         with (
             _workspace_stream(service, runtime_summary(), other if available else None) as request,
-            patch.object(service, "_create_remote_app_state_subscription") as subscribe,
+            _workspace_updates(service, replay) as update,
         ):
-            def register(*, on_replay: Callable[[NodeAppStateStreamEvent], None], **_: object) -> Callable[[], None]:
-                on_replay(NodeAppStateStreamEvent.system(app_name=APP_NAME, system_summary=blocked))
-                return Mock()
-
-            subscribe.side_effect = register
             async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
                 initial = _snapshot(await anext(events))
                 control = initial.runtime.start_stop
                 assert control is not None and control.disabled == (not available)
-                update = subscribe.call_args.kwargs["on_update"]
                 update(NodeAppStateStreamEvent.system(app_name=APP_NAME, system_summary=blocked if available else other))
                 changed = _snapshot(await anext(events))
                 control = changed.runtime.start_stop
@@ -301,7 +384,8 @@ def test_workspace_replays_progress_without_overriding_a_fresh_runtime_read() ->
             )
             try:
                 await sent.wait()
-                async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
+                stream = service.workspace_events(request, USER, NODE, APP_NAME, progress_events=True)
+                async with aclosing(stream) as events:
                     initial = await anext(events)
                     assert "private output" not in initial
                     snapshot = _snapshot(initial)

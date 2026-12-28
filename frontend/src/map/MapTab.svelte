@@ -1,5 +1,6 @@
 <script lang="ts">
   import DeferredPanel from '../lib/workspace/DeferredPanel.svelte';
+  import { sectionLoaders } from '../lib/workspace/sections';
   import type { InstancePath } from '../lib/workspace/api';
 
   export interface Props {
@@ -13,7 +14,7 @@
   let props: Props = $props();
 </script>
 
-<DeferredPanel active={props.active} label="Map" load={() => import('./MapPanel.svelte')}>
+<DeferredPanel active={props.active} label="Map" load={sectionLoaders.map}>
   {#snippet children(Panel)}
     <Panel {...props} />
   {/snippet}

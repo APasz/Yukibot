@@ -23,7 +23,9 @@ export function observePopoverPosition(
   window.addEventListener('scroll', onScroll, { capture: true, passive: true });
   window.visualViewport?.addEventListener('resize', schedule);
   window.visualViewport?.addEventListener('scroll', schedule);
-  position();
+  // A native beforetoggle handler can mount content before the popover has a measurable box.
+  if (popover.matches(':popover-open')) position();
+  else schedule();
   return () => {
     cancelAnimationFrame(frame);
     observer.disconnect();

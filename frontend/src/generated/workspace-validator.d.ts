@@ -2,3 +2,4 @@
 import type { ValidateFunction } from 'ajv';
 import type { components } from './api';
 export const validateWorkspaceSnapshot: ValidateFunction<components['schemas']['WorkspaceSnapshot']>;
+export const validateUpdateProgress: ValidateFunction<components['schemas']['UpdateProgress']>;

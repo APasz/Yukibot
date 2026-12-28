@@ -13,7 +13,14 @@
   import ConsoleTab from './lib/workspace/ConsoleTab.svelte';
   import type AppSettings from './lib/workspace/AppSettings.svelte';
   import DeferredPanel from './lib/workspace/DeferredPanel.svelte';
-  import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
+  import {
+    canOpenProperties,
+    drawerLoaders,
+    readTab,
+    requestedDrawer,
+    sectionLoaders,
+    selectedSection,
+  } from './lib/workspace/sections';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
   import { workspacePath, validationMessages, type InstancePath } from './lib/workspace/api';
   import InstanceInfo from './lib/workspace/InstanceInfo.svelte';
@@ -29,25 +36,27 @@
 
   let {
     initial,
-    snapshot,
+    runtime: live,
+    nodeDown,
+    progress,
     path,
     connected,
   }: {
     initial: Configuration;
-    snapshot: WorkspaceSnapshot;
+    runtime: Runtime;
+    nodeDown: boolean;
+    progress: WorkspaceSnapshot['update'];
     path: InstancePath;
     connected: boolean;
   } = $props();
 
-  let sync = $state.raw<{ initial: Configuration; snapshot: WorkspaceSnapshot; saved: Snapshot }>();
+  let sync = $state.raw<{ initial: Configuration; runtime: Runtime; saved: Snapshot }>();
   const config = $derived(
     sync?.initial === initial ? withProperties(initial, sync.saved) : initial,
   );
-  const nodeDown = $derived(snapshot.node_down);
   const unavailable = $derived(nodeDown || !connected);
   const runtime = $derived.by(() => {
-    const live = snapshot.runtime;
-    if (sync?.snapshot !== snapshot || sync.initial !== initial) return live;
+    if (sync?.runtime !== live || sync.initial !== initial) return live;
     const disabled = new Set(sync.saved.values.disabled_activity_provider_ids);
     return {
       ...live,
@@ -76,16 +85,19 @@
   const hasSettings = $derived(tabs.some((tab) => tab.id === 'settings'));
   const userId = $derived(initial.identity.user_id);
   let requested = $state(readTab());
-  const hasProperties = $derived(initial.properties || initial.artwork);
-  type Drawer = 'properties' | 'update' | 'update-from-properties';
-  function requestedDrawer(): Drawer | undefined {
-    if (hasProperties && requested === 'properties') return 'properties';
-    if (initial.updates && requested === 'update') return 'update';
+  const hasProperties = $derived(canOpenProperties(initial));
+  type Drawer = keyof typeof drawerLoaders | 'update-from-properties';
+  let drawer = $state<Drawer | undefined>(untrack(() => requestedDrawer(initial, requested)));
+  const propertiesOpen = $derived(drawer === 'properties');
+  function prepareProperties() {
+    void drawerLoaders.properties();
   }
-  let drawer = $state(untrack(requestedDrawer));
   const updateOpen = $derived(drawer === 'update' || drawer === 'update-from-properties');
   function showUpdate() {
     drawer = drawer === 'properties' ? 'update-from-properties' : 'update';
+  }
+  function closeDrawer() {
+    drawer = undefined;
   }
   const update = gameUpdate({
     get path() {
@@ -107,11 +119,11 @@
       return runtime;
     },
     get progress() {
-      return snapshot.update;
+      return progress;
     },
     show: showUpdate,
   });
-  const active = $derived(tabs.find((tab) => tab.id === requested)?.id ?? tabs[0]?.id);
+  const active = $derived(selectedSection(tabs, requested));
 
   let settings = $state<ReturnType<typeof AppSettings>>();
   let selectingSave = $state(false);
@@ -132,9 +144,6 @@
   );
   const settingsBlock = $derived(settings?.writeBlockReason());
 
-  function readTab() {
-    return new URL(location.href).searchParams.get('tab')?.trim().toLowerCase();
-  }
   function selectTab(tab: Section) {
     if (tab === active) return;
     const url = new URL(location.href);
@@ -243,7 +252,7 @@
 </script>
 
 {#snippet modsPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/mods/Mods.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.mods}>
     {#snippet children(Mods)}
       <Mods
         {runtime}
@@ -268,7 +277,7 @@
 {/snippet}
 
 {#snippet sandboxPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/sandbox/Sandbox.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.sandbox}>
     {#snippet children(Sandbox)}
       <Sandbox
         {path}
@@ -285,7 +294,7 @@
 {/snippet}
 
 {#snippet recipesPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/recipes/Recipes.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.recipes}>
     {#snippet children(Recipes)}
       <Recipes {path} {active} {unavailable} {userId} initialGrid={initial.recipe_grid} />
     {/snippet}
@@ -293,7 +302,7 @@
 {/snippet}
 
 {#snippet namesPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/names/Names.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.names}>
     {#snippet children(Names)}
       <Names {path} {active} {unavailable} {userId} />
     {/snippet}
@@ -301,7 +310,7 @@
 {/snippet}
 
 {#snippet settingsPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/AppSettings.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.settings}>
     {#snippet children(Editor)}
       <Editor
         bind:this={settings}
@@ -317,11 +326,7 @@
 {/snippet}
 
 {#snippet generationPanel(active: boolean, label: string)}
-  <DeferredPanel
-    {active}
-    {label}
-    load={() => import('./lib/workspace/generation/Generation.svelte')}
-  >
+  <DeferredPanel {active} {label} load={sectionLoaders.generation}>
     {#snippet children(Generation)}
       <Generation
         {path}
@@ -338,7 +343,7 @@
 {/snippet}
 
 {#snippet savesPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/saves/Saves.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.saves}>
     {#snippet children(Saves)}
       <Saves
         {path}
@@ -354,11 +359,7 @@
 {/snippet}
 
 {#snippet blueprintsPanel(active: boolean, label: string)}
-  <DeferredPanel
-    {active}
-    {label}
-    load={() => import('./lib/workspace/blueprints/Blueprints.svelte')}
-  >
+  <DeferredPanel {active} {label} load={sectionLoaders.blueprints}>
     {#snippet children(Blueprints)}
       <Blueprints {path} {active} {unavailable} {userId} />
     {/snippet}
@@ -366,7 +367,7 @@
 {/snippet}
 
 {#snippet configsPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./lib/workspace/configs/Configs.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.configs}>
     {#snippet children(Configs)}
       <Configs
         {path}
@@ -385,7 +386,7 @@
 {/snippet}
 
 {#snippet chatPanel(active: boolean, label: string)}
-  <DeferredPanel {active} {label} load={() => import('./Chat.svelte')}>
+  <DeferredPanel {active} {label} load={sectionLoaders.chat}>
     {#snippet children(Chat)}
       <Chat
         nodeName={initial.node}
@@ -401,7 +402,7 @@
 <svelte:window
   onpopstate={() => {
     requested = readTab();
-    drawer = requestedDrawer();
+    drawer = requestedDrawer(initial, requested);
   }}
 />
 
@@ -443,8 +444,11 @@
         </button>
       {/if}
       {#if hasProperties}
-        <button class="properties" onclick={() => (drawer = 'properties')}
-          ><Icon name="settings" />Properties</button
+        <button
+          class="properties"
+          onpointerenter={prepareProperties}
+          onfocus={prepareProperties}
+          onclick={() => (drawer = 'properties')}><Icon name="settings" />Properties</button
         >
       {/if}
       {#if runtime.kill}
@@ -461,9 +465,9 @@
       {/if}
     </div>
   {/if}
-  {#if !unavailable && snapshot.update}
+  {#if !unavailable && progress}
     <div class="update-status">
-      <UpdateProgress update={snapshot.update} />
+      <UpdateProgress update={progress} />
       {#if initial.updates}<button onclick={showUpdate}>View progress <Icon name="right" /></button
         >{/if}
     </div>
@@ -494,38 +498,43 @@
   {/if}
 
   {#if hasProperties}
-    <PropertiesDrawer
-      canEdit={initial.properties}
-      artwork={initial.artwork}
-      open={drawer === 'properties'}
-      onclose={() => (drawer = undefined)}
-      onupdate={initial.updates ? showUpdate : undefined}
-      updateHint={update.busy
-        ? 'View progress'
-        : update.recovery
-          ? 'Update required to launch'
-          : runtime.version}
-      {path}
-      {runtime}
-      onsync={(saved) => (sync = { initial, snapshot, saved })}
-    />
+    <DeferredPanel
+      active={propertiesOpen}
+      label="Properties"
+      load={drawerLoaders.properties}
+      {closeDrawer}
+    >
+      {#snippet children(PropertiesDrawer)}
+        <PropertiesDrawer
+          canEdit={initial.properties}
+          artwork={initial.artwork}
+          open={propertiesOpen}
+          onclose={closeDrawer}
+          onupdate={initial.updates ? showUpdate : undefined}
+          updateHint={update.busy
+            ? 'View progress'
+            : update.recovery
+              ? 'Update required to launch'
+              : runtime.version}
+          {path}
+          {runtime}
+          onsync={(saved) => (sync = { initial, runtime: live, saved })}
+        />
+      {/snippet}
+    </DeferredPanel>
   {/if}
   {#if initial.updates && updateOpen}
-    <DeferredPanel
-      active
-      label="Game update"
-      load={() => import('./lib/workspace/update/UpdateDrawer.svelte')}
-    >
+    <DeferredPanel active label="Game Update" load={drawerLoaders.update} {closeDrawer}>
       {#snippet children(UpdateDrawer)}
         <UpdateDrawer
           session={update}
           {runtime}
           {unavailable}
-          progress={snapshot.update}
+          {progress}
           node={initial.node}
           pending={!!pending || killing}
           onstop={() => run('stop')}
-          onclose={() => (drawer = undefined)}
+          onclose={closeDrawer}
           onback={drawer === 'update-from-properties' ? () => (drawer = 'properties') : undefined}
         />
       {/snippet}

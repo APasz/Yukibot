@@ -95,9 +95,13 @@ def create_workspace_router(
         return await service().workspace_configuration(request, node_name, app_name)
 
     @router.get(prefix + "/events", include_in_schema=False)
-    async def events(request: Request, node_name: str, app_name: str) -> EventStream:
+    async def events(
+        request: Request, node_name: str, app_name: str, progress_events: bool = False,
+    ) -> EventStream:
         user, node = await service().workspace_access(request, node_name)
-        return EventStream(request, service().workspace_events(request, user, node, app_name))
+        return EventStream(
+            request, service().workspace_events(request, user, node, app_name, progress_events=progress_events)
+        )
 
     @router.get(prefix + "/sandbox", operation_id="workspace_sandbox")
     async def sandbox(request: Request, node_name: str, app_name: str) -> WorkspaceSandbox:

@@ -177,6 +177,8 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     expect(progress).to_have_attribute("value", "42.5")
     expect(start).to_be_disabled()
     expect(page.get_by_text("Private log detail")).to_have_count(0)
+    assert page.request.post(f"{workspace_preview}/progress?running=true&percent=73").ok
+    expect(progress).to_have_attribute("value", "73")
     assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
     expect(page.locator(".node.down")).to_have_text("erin")
     expect(progress).to_have_count(0)
@@ -306,6 +308,85 @@ def _hold_request(page: Page, pattern: str, trigger: Callable[[], None]) -> Rout
             pytest.fail(f"Did not intercept {pattern}")
         page.wait_for_timeout(10)
     return pending[0]
+
+
+def test_workspace_loads_only_selected_code_while_waiting_for_status(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+
+    def open_console() -> None:
+        page.goto(f"{workspace_preview}/?tab=console")
+
+    with page.expect_response("**/assets/Console-*.js"):
+        status = _hold_request(page, "**/api/workspace/*/*/events?progress_events=true", open_console)
+    assert not any(url.endswith("/console") or "/assets/Mods-" in url for url in requests)
+    status.continue_()
+    expect(page.get_by_label("Command", exact=True)).to_be_visible()
+    assert sum("/assets/Console-" in url and url.endswith(".js") for url in requests) == 1
+    assert not any("/assets/PropertiesDrawer-" in url for url in requests)
+    properties = page.get_by_role("button", name="Properties", exact=True)
+    with page.expect_response("**/assets/PropertiesDrawer-*.js"):
+        properties.focus()
+    assert not any(url.endswith("/properties") for url in requests)
+    properties.click()
+    expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
+
+
+def test_workspace_reconnect_requires_a_snapshot_before_progress(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?tab=console")
+    command = page.get_by_label("Command", exact=True)
+    command.fill("unfinished")
+    events = "**/api/workspace/*/*/events?progress_events=true"
+    page.route(events, lambda route: route.fulfill(
+        content_type="text/event-stream",
+        body='event: progress\ndata: {"label":"Verifying","percent":50}\n\n',
+    ))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    warning = page.locator(".notification-stack article")
+    expect(warning).to_contain_text("Invalid app update progress.")
+    expect(page.get_by_role("button", name="Start", exact=True)).to_be_disabled()
+    page.unroute(events)
+    warning.get_by_role("button", name="Retry").click()
+    expect(warning).to_have_count(0)
+    expect(command).to_have_value("unfinished")
+    expect(page.get_by_role("button", name="Start", exact=True)).to_be_enabled()
+
+
+def test_workspace_can_dismiss_a_loading_drawer(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    properties = page.get_by_role("button", name="Properties", exact=True)
+    script = "**/assets/PropertiesDrawer-*.js"
+    pending = _hold_request(page, script, properties.click)
+    drawer = page.get_by_role("dialog", name="Properties", exact=True)
+    expect(drawer.get_by_role("status")).to_be_in_viewport()
+    page.keyboard.press("Escape")
+    expect(drawer).to_have_count(0)
+    with page.expect_response(script):
+        pending.continue_()
+    expect(properties).to_be_focused()
+    properties.click()
+    expect(drawer.get_by_label("Friendly name", exact=True)).to_be_visible()
+
+
+def test_workspace_shows_failed_import_in_the_drawer(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.route("**/assets/UpdateDrawer-*.js", lambda route: route.abort())
+    page.goto(workspace_preview)
+    update = page.get_by_role("button", name="Update", exact=True)
+    update.click()
+    drawer = page.get_by_role("dialog", name="Game Update", exact=True)
+    expect(drawer.get_by_role("alert")).to_be_in_viewport()
+    expect(drawer.get_by_role("button", name="Reload page")).to_be_visible()
+    drawer.get_by_label("Close game update").click()
+    expect(update).to_be_focused()
 
 
 CONFIG_SERVER_ID = "opaque&server"
@@ -4568,9 +4649,27 @@ def test_workspace_follows_runtime_updates(workspace_preview: str, page: Page) -
     activity = page.get_by_role("button", name="Live activity")
     expect(activity).to_contain_text("0 / 8")
     expect(activity).to_contain_text("Day 42 · 21:00")
-    activity.click()
-    expect(page.get_by_text("BM Warning", exact=True)).to_be_visible()
+    warning = page.get_by_text("BM Warning", exact=True)
+    expect(warning).to_have_count(0)
+    # Opening during a frame exposes an empty first paint if content waits for the queued toggle event.
+    assert activity.evaluate("""button => new Promise(resolve => {
+        const panel = button.popoverTargetElement;
+        requestAnimationFrame(() => {
+            button.click();
+            let ready = false;
+            const observer = new ResizeObserver(() => {
+                ready = !!panel.childElementCount && panel.getBoundingClientRect().left > 0;
+            });
+            observer.observe(panel);
+            requestAnimationFrame(() => {
+                observer.disconnect();
+                resolve(ready);
+            });
+        });
+    })""")
+    expect(warning).to_be_visible()
     page.keyboard.press("Escape")
+    expect(warning).to_have_count(0)
     page.get_by_role("button", name="Kill", exact=True).click()
     expect(page.get_by_role("dialog", name="Kill Example server?")).to_be_visible()
     page.get_by_role("button", name="Cancel").click()
@@ -7983,12 +8082,12 @@ def _serve_preview(port: int) -> None:
             )
 
     @app.post("/progress")
-    def progress(running: bool) -> None:
+    def progress(running: bool, percent: float = 42.5) -> None:
         status = AppUpdateStatus(
             state=AppUpdateState.RUNNING if running else AppUpdateState.SUCCEEDED,
             operation_kind=AppUpdateOperationKind.VERIFY,
             summary="Private log detail",
-            progress_percent=42.5 if running else 100.0,
+            progress_percent=percent if running else 100.0,
         )
         event = NodeAppStateStreamEvent.update(app_name=entry.name, update_progress=UpdateProgress.current(status))
         for callback in tuple(runtime_callbacks):

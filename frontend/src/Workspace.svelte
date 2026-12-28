@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { validateWorkspaceSnapshot } from './generated/workspace-validator';
+  import {
+    validateUpdateProgress,
+    validateWorkspaceSnapshot,
+  } from './generated/workspace-validator';
   import AppShell from './lib/AppShell.svelte';
   import StatusPage from './lib/StatusPage.svelte';
   import { api, ApiError, validatedData } from './lib/api';
@@ -10,6 +13,7 @@
   import { appSegments } from './lib/pages';
   import { validationMessages, workspacePath, workspaceEvents } from './lib/workspace/api';
   import type { Configuration, WorkspaceSnapshot } from './lib/workspace/model';
+  import { loadArtwork, preloadWorkspace } from './lib/workspace/sections';
   import MapTab from './map/MapTab.svelte';
   import ConsoleTab from './lib/workspace/ConsoleTab.svelte';
   import WorkspaceShell from './WorkspaceShell.svelte';
@@ -24,6 +28,8 @@
   const path = { node_name: segments.node_name, app_name: segments.app_name };
   let config = $state.raw<Configuration>();
   let snapshot = $state.raw<WorkspaceSnapshot>();
+  // Each full snapshot supersedes progress events from the previous state.
+  let progress = $derived(snapshot?.update);
   let connected = $state(false);
   let failure = $state.raw<PageFailure>();
   const recovery = provideRecovery(() => config?.identity.user_id ?? null);
@@ -33,9 +39,23 @@
     failure && !snapshot ? failurePage(failure, path.node_name + ' / ' + path.app_name) : null,
   );
 
+  const waiting = $derived(!snapshot);
+  $effect(() => {
+    if (!waiting || !config) return;
+    const instance = config;
+    // Give EventSource a full frame to take a socket before panel imports compete on HTTP/1.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => preloadWorkspace(instance, artwork ? 'artwork' : popout));
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
   onMount(() => {
+    const url = workspaceEvents(path);
+    url.searchParams.set('progress_events', 'true');
     const live = watchLive({
-      url: workspaceEvents(path),
+      url,
+      events: ['snapshot', 'progress'],
       denied: 'Your access to this app has changed. Reload to check access.',
       async prepare(signal) {
         const data = validatedData(
@@ -50,7 +70,13 @@
         config = data;
         return data.heartbeat_seconds;
       },
-      receive(value) {
+      receive(value, event) {
+        if (event === 'progress') {
+          if (!connected || !snapshot || !validateUpdateProgress(value))
+            throw new Error('Invalid app update progress.');
+          progress = value;
+          return;
+        }
         if (!validateWorkspaceSnapshot(value)) throw new Error('Invalid app status update.');
         snapshot = value;
         if (value.node_down)
@@ -100,7 +126,7 @@
       {#if artwork}
         {@const instance = config}
         {@const live = snapshot}
-        <DeferredPanel active label="Artwork" load={() => import('./lib/workspace/Artwork.svelte')}>
+        <DeferredPanel active label="Artwork" load={loadArtwork}>
           {#snippet children(Artwork)}
             <Artwork
               {path}
@@ -129,7 +155,14 @@
           popout
         />
       {:else}
-        <WorkspaceShell initial={config} {snapshot} {path} {connected} />
+        <WorkspaceShell
+          initial={config}
+          runtime={snapshot.runtime}
+          nodeDown={snapshot.node_down}
+          {progress}
+          {path}
+          {connected}
+        />
       {/if}
     {/key}
   {:else}

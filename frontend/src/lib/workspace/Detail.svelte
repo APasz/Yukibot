@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, type Snippet } from 'svelte';
+  import type { Snippet } from 'svelte';
   import { observePopoverPosition, positionPanel } from '../popover';
 
   let {
@@ -17,18 +17,12 @@
   let button: HTMLButtonElement;
   let panel: HTMLDivElement;
   let open = $state(false);
-  let stop: (() => void) | undefined;
-
-  function toggle() {
-    stop?.();
-    open = panel.matches(':popover-open');
-    stop = open
-      ? observePopoverPosition(panel, button, () =>
-          positionPanel(panel, button, activity ? 'activity' : 'center'),
-        )
-      : undefined;
-  }
-  onDestroy(() => stop?.());
+  $effect(() => {
+    if (!open) return;
+    return observePopoverPosition(panel, button, () =>
+      positionPanel(panel, button, activity ? 'activity' : 'center'),
+    );
+  });
 </script>
 
 <button
@@ -46,12 +40,14 @@
   {id}
   class="tooltip"
   popover="auto"
-  ontoggle={toggle}
+  onbeforetoggle={(event) => (open = event.newState === 'open')}
   role="group"
   aria-label={title}
 >
-  <h3 class="tooltip-title">{title}</h3>
-  {@render children()}
+  {#if open}
+    <h3 class="tooltip-title">{title}</h3>
+    {@render children()}
+  {/if}
 </div>
 
 <style>
