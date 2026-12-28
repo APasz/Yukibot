@@ -502,7 +502,7 @@
       active={propertiesOpen}
       label="Properties"
       load={drawerLoaders.properties}
-      {closeDrawer}
+      dialog={{ layout: 'drawer', onclose: closeDrawer }}
     >
       {#snippet children(PropertiesDrawer)}
         <PropertiesDrawer
@@ -524,7 +524,12 @@
     </DeferredPanel>
   {/if}
   {#if initial.updates && updateOpen}
-    <DeferredPanel active label="Game Update" load={drawerLoaders.update} {closeDrawer}>
+    <DeferredPanel
+      active
+      label="Game Update"
+      load={drawerLoaders.update}
+      dialog={{ layout: 'drawer', onclose: closeDrawer }}
+    >
       {#snippet children(UpdateDrawer)}
         <UpdateDrawer
           session={update}

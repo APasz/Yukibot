@@ -1,5 +1,5 @@
 <script lang="ts" generics="T">
-  import type { Snippet } from 'svelte';
+  import type { ComponentProps, Snippet } from 'svelte';
   import Dialog from '../Dialog.svelte';
   import type { PanelLoader } from './sections';
 
@@ -7,13 +7,13 @@
     active,
     label,
     load,
-    closeDrawer,
+    dialog,
     children,
   }: {
     active: boolean;
     label: string;
     load: PanelLoader<T>;
-    closeDrawer?: () => void;
+    dialog?: Pick<ComponentProps<typeof Dialog>, 'layout' | 'onclose'>;
     children: Snippet<[T]>;
   } = $props();
 
@@ -31,17 +31,16 @@
     {:else}
       <div class="notice error" role="alert">
         Could not load {label}.
-        <button onclick={() => location.reload()}>Reload page</button>
+        <button type="button" onclick={() => location.reload()}>Reload page</button>
       </div>
     {/if}
   {/snippet}
   {#if active}
-    {#if closeDrawer}
+    {#if dialog}
       <Dialog
         title={label}
-        layout="drawer"
-        closeLabel={`Close ${label.toLowerCase()}`}
-        onclose={closeDrawer}
+        closeLabel={dialog.layout === 'drawer' ? `Close ${label.toLowerCase()}` : undefined}
+        {...dialog}
       >
         {@render message()}
       </Dialog>

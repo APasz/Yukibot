@@ -6,7 +6,7 @@
   import type { InstancePath } from '../api';
   import { editableMetadata } from './metadata';
   import type { LauncherDraft } from './launcherDraft.svelte';
-  import LauncherMetadata from './LauncherMetadata.svelte';
+  import DeferredPanel from '../DeferredPanel.svelte';
   import PackPolicy from './PackPolicy.svelte';
   import {
     sameFields,
@@ -60,7 +60,6 @@
   const providers = $derived(capabilities.launcher_metadata_providers);
   const launcher = $derived(providers.length > 0 && editableMetadata(row));
   let metadata = $state(false);
-  let opened = $state(false);
 
   const showPack = $derived(full && capabilities.supports_client_pack);
   const packChanged = $derived(showPack && !sameFields(pack, row.client_pack));
@@ -157,7 +156,6 @@
           onclick={(event) => {
             if (!metadata && !event.currentTarget.form?.reportValidity()) return;
             metadata = true;
-            opened = true;
           }}>Launcher metadata{draft.previewId ? ' •' : ''}</button
         >
       </div>
@@ -218,21 +216,29 @@
         ></textarea>
       </div>
     {/if}
-    {#if opened}
-      <div hidden={!metadata}>
-        <LauncherMetadata
-          {notices}
-          active={metadata}
-          {path}
-          {revision}
-          id={row.id}
-          {providers}
-          {reload}
-          bind:pages
-          bind:type
-          {draft}
-        />
-      </div>
+    {#if launcher}
+      <DeferredPanel
+        active={metadata}
+        label="Launcher metadata"
+        load={() => import('./LauncherMetadata.svelte')}
+      >
+        {#snippet children(LauncherMetadata)}
+          <div hidden={!metadata}>
+            <LauncherMetadata
+              {notices}
+              active={metadata}
+              {path}
+              {revision}
+              id={row.id}
+              {providers}
+              {reload}
+              bind:pages
+              bind:type
+              {draft}
+            />
+          </div>
+        {/snippet}
+      </DeferredPanel>
       {#if !metadata && draft.expired}
         <p class="notice warning" role="alert">
           Launcher preview expired. Open Launcher metadata to review again.

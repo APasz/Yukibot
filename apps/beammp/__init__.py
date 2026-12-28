@@ -30,7 +30,7 @@ from _json_data import is_mapping
 from _security import Power_Level
 from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, NetworkProtocol, tcp_udp_port_claims
-from apps._config import App_Config, AppVersion, Mod_Config, ModPageLink
+from apps._config import App_Config, AppVersion, ModPageLink
 from apps._config_files import AppConfigFileRoot
 from apps._config_models import AppConfigFileKind, ConfigRootMode
 from apps._installation_models import AppInstanceTemplate
@@ -194,7 +194,7 @@ def _beammp_metadata_from_mapping(payload: Mapping[str, object]) -> BeamMpModMet
 
 
 def _beammp_mod_metadata(pointer: Path) -> BeamMpModMetadata | None:
-    if not pointer.is_file() or pointer.suffix.casefold() != ".zip":
+    if not pointer.is_file():
         return None
     try:
         with zipfile.ZipFile(pointer, "r") as archive:
@@ -245,15 +245,17 @@ def _beammp_mod_page(raw_url: str | None) -> ModPageLink | None:
         return None
 
 
-class Mod_BeamMP(Mod):
-    def __init__(self, cfg: Mod_Config):
-        self._detected_metadata = BeamMpModMetadata()
-        super().__init__(cfg)
+_EMPTY_MOD_METADATA = BeamMpModMetadata()
 
-    def sync_metadata(self) -> None:
-        self.sync_enabled_state()
-        self._detected_metadata = _beammp_mod_metadata(self.path) or BeamMpModMetadata()
-        super().sync_metadata()
+
+class Mod_BeamMP(Mod):
+    _detected_metadata = _EMPTY_MOD_METADATA
+
+    def _read_metadata(self) -> None:
+        # Physical paths can end in a placement marker such as .zip.disabled.
+        if not self.name.casefold().endswith(".zip"):
+            return
+        self._detected_metadata = _beammp_mod_metadata(self.path) or _EMPTY_MOD_METADATA
         detected_page = _beammp_mod_page(self._detected_metadata.homepage)
         if detected_page is not None and all(page.url != detected_page.url for page in self.cfg.mod_pages):
             self.cfg.mod_pages = (*self.cfg.mod_pages, detected_page)

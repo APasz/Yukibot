@@ -60,7 +60,7 @@
 
 <dialog
   bind:this={dialog}
-  {@attach dismissOnBackdrop}
+  {@attach (node) => dismissOnBackdrop(node, onclose)}
   class:drawer={layout === 'drawer'}
   class:flush
   class:expandable
@@ -69,7 +69,9 @@
   aria-labelledby={titleId}
   aria-busy={busy}
   oncancel={(event) => {
-    if (busy) event.preventDefault();
+    // Notify the owner before a pending import can replace the closing dialog.
+    event.preventDefault();
+    if (!busy) onclose();
   }}
   onclose={(event) => {
     // Teardown can queue a close event after a replacement drawer has already opened.
@@ -87,7 +89,7 @@
     </h2>
     <div class="dialog-actions action-group">
       {@render headerActions?.()}
-      <button type="button" aria-label={closeLabel} disabled={busy} onclick={() => dialog.close()}
+      <button type="button" aria-label={closeLabel} disabled={busy} onclick={() => onclose()}
         ><Icon name="close" />{#if layout === 'modal' && !flush}Close{/if}</button
       >
     </div>

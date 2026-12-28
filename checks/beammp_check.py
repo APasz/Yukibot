@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import hikari
 
 from _discord import App_Bound
-from apps._config import Mod_Config
+from apps._config import Mod_Config, ModPlacement, ModType
 from apps.beammp import BeamMP, Mod_BeamMP, Receiver
 
 
@@ -43,13 +43,16 @@ class BeamMpModMetadataTests(unittest.TestCase):
                     json.dumps({"title": "Bundled Level", "version": "1.0"}),
                 )
             mod = Mod_BeamMP(Mod_Config(name=filename, directory=directory))
-
-            mod.sync_metadata()
-
-        self.assertEqual(mod.friendly, "Repository Vehicle Pack")
-        self.assertEqual(mod.version, "2.4.1")
-        self.assertEqual(len(mod.cfg.mod_pages), 1)
-        self.assertEqual(mod.cfg.mod_pages[0].url, "https://www.beamng.com/resources/example.1234/")
+            for placement in ModPlacement:
+                with self.subTest(placement=placement):
+                    mod.cfg.mod_type = ModType.CLIENT if placement is ModPlacement.CLIENT_ONLY else ModType.REGULAR
+                    mod.move_to_placement(placement)
+                    mod.sync_metadata()
+                    self.assertEqual(mod.native_metadata_id(), "ABC123")
+                    self.assertEqual(mod.friendly, "Repository Vehicle Pack")
+                    self.assertEqual(mod.version, "2.4.1")
+                    self.assertEqual(len(mod.cfg.mod_pages), 1)
+                    self.assertEqual(mod.cfg.mod_pages[0].url, "https://www.beamng.com/resources/example.1234/")
 
     def test_uses_single_level_metadata_when_package_metadata_is_absent(self) -> None:
         with TemporaryDirectory() as temp_dir:

@@ -2501,10 +2501,112 @@ def _mod_feed(body: bytes) -> tuple[ModPanelFeed, ModCatalogue]:
 
 def _mod_action(page: Page, label: str) -> None:
     bar = page.locator(".mods .bar")
+    bar.wait_for()
     button = bar.get_by_role("button", name=label, exact=True)
     if not button.is_visible():
         bar.get_by_role("button", name="More mod actions").click()
     button.click()
+
+
+def test_workspace_mods_loads_only_requested_tools(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    scripts: list[str] = []
+    page.on("request", lambda request: scripts.append(request.url) if request.url.endswith(".js") else None)
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    row = page.locator(".mods .entry").filter(has_text="alpha.jar")
+    row.get_by_role("button", expanded=False).click()
+    tools = ("FactorioDrawer", "WorkshopEditor", "MetadataDialog", "LauncherMetadata", "Packs", "Upload", "ModList")
+    assert not any(f"/assets/{tool}-" in url for url in scripts for tool in tools)
+    properties = row.get_by_role("button", name="Properties")
+    script = "**/assets/ModEditor-*.js"
+    pending = _hold_request(page, script, properties.click)
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("status")).to_contain_text("Loading Properties")
+    expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(properties).to_be_focused()
+    with page.expect_response(script):
+        pending.continue_()
+    expect(dialog).to_have_count(0)
+    properties.click()
+    name = dialog.get_by_label("Display name")
+    name.fill("Unsaved")
+    launcher = dialog.get_by_role("button", name="Launcher metadata")
+    pending = _hold_request(page, "**/assets/LauncherMetadata-*.js", launcher.click)
+    dialog.get_by_role("button", name="Details").click()
+    pending.continue_()
+    expect(dialog.locator("form [hidden] fieldset")).to_have_count(1)
+    expect(name).to_have_value("Unsaved")
+    with page.expect_request("**/metadata/preview"):
+        launcher.click()
+    assert sum("/assets/ModEditor-" in url for url in scripts) == 1
+
+
+def test_workspace_mods_close_wins_over_import_completion(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    pending = _hold_request(page, "**/assets/MetadataDialog-*.js", lambda: _mod_action(page, "Launcher metadata"))
+    dialog = page.get_by_role("dialog", name="Launcher metadata")
+    expect(dialog.get_by_role("status")).to_contain_text("Loading Launcher metadata")
+    # Dismiss in the same browser task as module evaluation, before the native close event.
+    response = pending.fetch()
+    dismiss = """document.querySelector('dialog[open] [aria-label="Close dialog"]').click();"""
+    pending.fulfill(response=response, body=dismiss + response.text())
+    expect(page.locator("dialog").filter(has_text="Launcher metadata")).to_have_count(0)
+    with page.expect_request("**/metadata/job"):
+        _mod_action(page, "Launcher metadata")
+    expect(dialog.get_by_role("button", name="Scan all mods")).to_be_enabled()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_mods_offscreen_rows(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ModReference
+
+    count = 300
+
+    def large_catalogue(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        sample = catalogue.mods[0]
+        catalogue.mods = tuple(
+            sample.model_copy(update={"id": ModReference.local(str(i)).id, "friendly": f"Example {i}"})
+            for i in range(count)
+        )
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    page.set_viewport_size({"width": width, "height": 800})
+    page.route("**/mods/catalogue", large_catalogue)
+    page.goto(f"{workspace_preview}/?tab=mods&rows=all")
+    rows = page.locator(".mods .entry")
+    expect(rows).to_have_count(count)
+    last = rows.last.locator(".disclosure")
+    last.focus()
+    expect(last).to_be_in_viewport()
+    page.keyboard.press("Enter")
+    expect(rows.last.get_by_role("button", name="Properties")).to_be_visible()
+    _mod_action(page, "Select")
+    _mod_action(page, "Select page")
+    # A visited offscreen row must no longer reserve its old disclosure height.
+    visible, offscreen = cast(list[int], rows.evaluate_all("rows => [rows[1].offsetHeight, rows.at(-1).offsetHeight]"))
+    assert offscreen == pytest.approx(visible, abs=2)
+    search = page.get_by_label("Search mods")
+    search.fill(f"Example {count - 1}")
+    expect(rows).to_have_count(1)
+    expect(rows.get_by_role("checkbox")).to_be_checked()
+    bar = page.locator(".mods .bar")
+    expect(bar).to_contain_text(f"{count} selected")
+    _mod_action(page, "Clear page")
+    expect(bar).to_contain_text(f"{count - 1} selected")
+    search.clear()
+    _mod_action(page, "Select page")
+    _mod_action(page, "Clear page")
+    expect(bar).to_contain_text("0 selected")
+    _mod_action(page, "Cancel")
+    expect(last).to_have_attribute("aria-expanded", "true")
 
 
 def test_mod_batch_keeps_only_failed_items_selected(workspace_preview: str, page: Page) -> None:
@@ -2534,9 +2636,24 @@ def test_mod_batch_keeps_only_failed_items_selected(workspace_preview: str, page
     ))
     route.fulfill(json=response.model_dump(mode="json"))
     expect(page.get_by_text("1 of 2 succeeded")).to_be_visible()
+    expect(page.get_by_text("beta.jar · Busy.")).to_be_visible()
     expect(page.get_by_text("1 selected", exact=True)).to_be_visible()
     expect(alpha).not_to_be_checked()
     expect(beta).to_be_checked()
+
+    _mod_action(page, "Delete")
+    retry = _hold_request(page, "**/mods/batch", confirm.click)
+    assert ModBatch.model_validate(retry.request.post_data_json).ids == (ids["beta.jar"],)
+    success = ModResults(results=(ModOutcome(id=ids["beta.jar"], success=True, message="Deleted."),))
+    retry.fulfill(json=success.model_dump(mode="json"))
+    summary = page.get_by_text("1 of 1 succeeded")
+    expect(summary).to_be_visible()
+    message = page.get_by_text("Deleted.", exact=True)
+    expect(message).to_have_count(0)
+    summary.click()
+    expect(message).to_be_visible()
+    summary.click()
+    expect(message).to_have_count(0)
 
 
 def test_workspace_mods_workshop_single_reference(workspace_preview: str, page: Page) -> None:
@@ -3665,7 +3782,9 @@ def test_workspace_mods_launcher_status_refresh_preserves_review(workspace_previ
     dialog.get_by_role("button", name="Scan all mods").click()
     all_matches = dialog.get_by_label("All exact matches")
     all_matches.uncheck()
+    expect(dialog.get_by_role("button", name="Apply to 0 mods")).to_be_disabled()
     alpha = dialog.get_by_role("checkbox", name="alpha.jar", exact=True)
+    expect(alpha).not_to_be_checked()
     alpha.check()
     change = dialog.get_by_label("Set alpha.jar to Client")
     change.check()

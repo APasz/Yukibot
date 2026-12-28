@@ -465,6 +465,23 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         await manager.reload_mods()
         self.assertTrue(all(mod.cfg.installation_id != current.cfg.installation_id for mod in manager.index.values()))
 
+    async def test_native_rename_inherits_saved_settings_before_adapter_changes(self) -> None:
+        manager = self._build_manager(mod_cls=_VersionedFileMod)
+        original = await manager.add(self._write_source_file("alpha-1.zip"))
+        original.storage_path.rename(self.mods_dir / "alpha-2.zip")
+
+        def inspect(mod: Mod) -> None:
+            if mod.name == original.name:
+                mod.cfg.client_pack.included_in_client = False
+                mod.cfg.metadata_overrides.origin = "stale"
+
+        with patch.object(_VersionedFileMod, "_read_metadata", inspect):
+            await manager.reload_mods()
+        renamed = manager.get("alpha-2.zip")
+        self.assertEqual(renamed.cfg.installation_id, original.cfg.installation_id)
+        self.assertEqual(renamed.cfg.client_pack, original.cfg.client_pack)
+        self.assertEqual(renamed.cfg.metadata_overrides, original.cfg.metadata_overrides)
+
     async def test_reload_keeps_previous_inventory_available_until_metadata_is_ready(self) -> None:
         manager = self._build_manager()
         original = await manager.add(self._write_source_file())
@@ -1061,13 +1078,17 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             mod_pages=pages,
             client_pack=ClientPackConfig(policy=ClientPackPolicy.OPTIONAL, default_selected=True),
         )
-        await second.reload_mods()
+        with patch.object(_VersionedFileMod, "_read_metadata") as read_metadata:
+            await second.reload_mods()
+        read_metadata.assert_called_once_with()
 
         first_mod = first.get("sharedmod-1.0.zip")
         second_mod = second.get("sharedmod-2.0.zip")
         self.assertEqual(second_mod.friendly, "Shared Mod")
         self.assertEqual(second_mod.description, "Shared description")
         self.assertEqual(second_mod.mod_type, ModType.CLIENT)
+        self.assertEqual(second_mod.cfg.placement, ModPlacement.CLIENT_ONLY)
+        self.assertTrue(second_mod.client_path.exists())
         self.assertEqual(second_mod.cfg.mod_pages, pages)
         self.assertEqual(second_mod.version, "2.0")
         self.assertEqual(second_mod.origin, "manual")

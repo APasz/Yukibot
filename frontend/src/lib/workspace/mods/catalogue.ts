@@ -103,15 +103,35 @@ export function modTitle(row: Row) {
   return (row.friendly.trim() || row.name) + (row.title_truncated ? '…' : '');
 }
 
-export function indexCatalogue(rows: readonly Row[]) {
-  let position = 0;
-  return rows.map((row) => {
-    const exported = row.source === 'scs_server_packages';
-    const workshop = workshopPage(row);
-    const title = modTitle(row);
-    const pages = workshop ? row.mod_pages.filter((page) => page !== workshop.page) : row.mod_pages;
-    const search = [
-      title,
+/** Cache search and sort keys only when used, for the lifetime of this catalogue. */
+export class CatalogueItem {
+  readonly title: string;
+  readonly workshop: ReturnType<typeof workshopPage>;
+  #search?: string;
+  #added?: number;
+
+  constructor(
+    readonly row: Row,
+    readonly position?: number,
+  ) {
+    this.title = modTitle(row);
+    this.workshop = workshopPage(row);
+  }
+
+  get pages() {
+    const pages = this.row.mod_pages;
+    const { workshop } = this;
+    return workshop ? pages.filter((page) => page !== workshop.page) : pages;
+  }
+
+  get added() {
+    return (this.#added ??= Date.parse(this.row.added));
+  }
+
+  get search() {
+    const { row, workshop } = this;
+    return (this.#search ??= [
+      this.title,
       row.name,
       row.version,
       row.notes,
@@ -120,21 +140,18 @@ export function indexCatalogue(rows: readonly Row[]) {
       ...row.mod_pages.map((page) => page.name),
     ]
       .join(' ')
-      .toLowerCase();
-    return {
-      row,
-      title,
-      search,
-      added: Date.parse(row.added),
-      workshop,
-      pages,
-      position: exported ? ++position : undefined,
-    };
-  });
+      .toLowerCase());
+  }
 }
-export type Item = ReturnType<typeof indexCatalogue>[number];
 
-export function matches({ row, workshop }: Item, filter: Filter, origin: Origin) {
+export function indexCatalogue(rows: readonly Row[]) {
+  let position = 0;
+  return rows.map(
+    (row) => new CatalogueItem(row, row.source === 'scs_server_packages' ? ++position : undefined),
+  );
+}
+
+export function matches({ row, workshop }: CatalogueItem, filter: Filter, origin: Origin) {
   if (origin === 'manual' || origin === 'workshop') {
     if ((origin === 'workshop') !== !!workshop) return false;
   } else if (origin !== 'all' && row.source !== origin) return false;
@@ -156,13 +173,20 @@ export function matches({ row, workshop }: Item, filter: Filter, origin: Origin)
 }
 
 const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
-export function visibleMods(rows: readonly Item[], query: string, filter: Filter, origin: Origin) {
+export function visibleMods(
+  rows: readonly CatalogueItem[],
+  query: string,
+  filter: Filter,
+  origin: Origin,
+) {
   const term = query.trim().toLowerCase();
   if (!term && filter === 'all' && origin === 'all') return rows;
-  return rows.filter((item) => item.search.includes(term) && matches(item, filter, origin));
+  return rows.filter(
+    (item) => matches(item, filter, origin) && (!term || item.search.includes(term)),
+  );
 }
 
-export function orderedMods(rows: readonly Item[], order: Order) {
+export function orderedMods(rows: readonly CatalogueItem[], order: Order) {
   if (order === 'source') return rows;
   return [...rows].sort((a, b) => {
     switch (order) {

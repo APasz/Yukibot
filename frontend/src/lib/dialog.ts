@@ -10,7 +10,10 @@ function onBackdrop(dialog: HTMLDialogElement, event: MouseEvent): boolean {
 }
 
 /** Only dismiss a click that starts and ends outside. Local editors mark drafts lost on close. */
-export function dismissOnBackdrop(dialog: HTMLDialogElement): () => void {
+export function dismissOnBackdrop(
+  dialog: HTMLDialogElement,
+  dismiss: () => void = () => dialog.close(),
+): () => void {
   let pressed = false;
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -35,7 +38,7 @@ export function dismissOnBackdrop(dialog: HTMLDialogElement): () => void {
       pressed = false;
       if (!outside) return;
       if (dialog.ariaBusy !== 'true' && !dialog.querySelector('[data-dialog-draft="true"]')) {
-        dialog.close();
+        dismiss();
         return;
       }
       const highlight = {

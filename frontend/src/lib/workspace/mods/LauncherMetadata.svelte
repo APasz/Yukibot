@@ -1,6 +1,6 @@
 <script lang="ts">
   import ErrorToast from '../../notifications/ErrorToast.svelte';
-  import { onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { api, ApiError, errorMessage, readSignal } from '../../api';
   import { useRecovery, type NotificationHandle } from '../../notifications';
   import type { LauncherDraft } from './launcherDraft.svelte';
@@ -52,6 +52,7 @@
   let validation = $state('');
   let feedback: NotificationHandle | undefined;
   const inspection = useRecovery().load('launcher metadata', () => lookup('inspect'));
+  let inspectionStarted = false;
   let refreshSaved = $state(false);
   let url = $state('');
   let useIds = $state(false);
@@ -74,18 +75,19 @@
     draft.previewId && preview && !draft.expired ? missingFiles(preview, providers) : undefined,
   );
 
-  onMount(() => {
-    void lookup('inspect');
-    return () => {
-      lifetime.abort();
-      feedback?.dismiss();
-    };
+  onDestroy(() => {
+    lifetime.abort();
+    feedback?.dismiss();
   });
 
   $effect(() => {
     if (!active) {
       inspection.clear();
       feedback?.dismiss();
+    } else if (!inspectionStarted) {
+      // The import can finish after the user has returned to Details.
+      inspectionStarted = true;
+      void untrack(() => lookup('inspect'));
     }
   });
 

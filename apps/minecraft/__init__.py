@@ -53,7 +53,6 @@ from apps._app import (
 from apps._config import (
     App_Config,
     AppVersion,
-    Mod_Config,
     ModPageLink,
     ModType,
     known_mod_page_provider_for_url,
@@ -1572,18 +1571,17 @@ def _squaremap_internal_webserver_port(pointer: Path) -> int | None:
     return webserver_port
 
 
+_EMPTY_MOD_METADATA = MinecraftModMetadata()
+
+
 class Mod_MC(Mod):
-    def __init__(self, cfg: Mod_Config):
-        self._detected_metadata = MinecraftModMetadata()
-        super().__init__(cfg)
+    _detected_metadata = _EMPTY_MOD_METADATA
 
     async def install(self, src: Path, atomic: bool = True):
         await self._handle_drop(src, atomic)
 
-    def sync_metadata(self) -> None:
-        self.sync_enabled_state()
-        self._detected_metadata = _minecraft_mod_metadata(self.path) or MinecraftModMetadata()
-        super().sync_metadata()
+    def _read_metadata(self) -> None:
+        self._detected_metadata = _minecraft_mod_metadata(self.path) or _EMPTY_MOD_METADATA
         detected_page = _minecraft_mod_page(self._detected_metadata.homepage)
         if detected_page is not None:
             detected_provider = known_mod_page_provider_for_url(detected_page.url)

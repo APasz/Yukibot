@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { offered } from '../api';
 import {
   indexCatalogue,
@@ -87,6 +87,35 @@ it('keeps Workshop IDs searchable and reserves removal for permitted client down
   expect(selectableRow(item)).toBe(false);
   expect(selectableRow(client)).toBe(true);
   expect(selectableRow({ ...client, actions: [] })).toBe(false);
+});
+
+it('indexes large search fields and timestamps once and only for queries that need them', () => {
+  const row = mod();
+  const description = vi.fn(() => 'Detects weather');
+  const added = vi.fn(() => '2026-04-05T00:00:00Z');
+  const items = indexCatalogue([
+    {
+      ...row,
+      get description() {
+        return description();
+      },
+      get added() {
+        return added();
+      },
+    },
+    mod({ placement: 'server_disabled' }),
+  ]);
+  expect(orderedMods(items, 'source')).toBe(items);
+  expect(visibleMods(items, '', 'server_enabled', 'all')).toHaveLength(1);
+  expect(visibleMods(items, 'weather', 'server_disabled', 'all')).toHaveLength(0);
+  expect(description).not.toHaveBeenCalled();
+  expect(visibleMods(items, 'weather', 'all', 'all')).toHaveLength(1);
+  expect(visibleMods(items, 'detects', 'all', 'all')).toHaveLength(1);
+  expect(description).toHaveBeenCalledTimes(1);
+  expect(added).not.toHaveBeenCalled();
+  expect(orderedMods(items, 'newest')[0]).toBe(items[0]);
+  expect(orderedMods(items, 'oldest')[0]).toBe(items[1]);
+  expect(added).toHaveBeenCalledTimes(1);
 });
 
 it('sorts known sizes first while preserving the original source order', () => {

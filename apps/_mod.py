@@ -474,11 +474,15 @@ class Mod(ABC):
 
     def sync_metadata(self) -> None:
         self.sync_placement()
+        self._read_metadata()
         detected_version = self.detect_version()
         if detected_version is not None or self.cfg.version is None:
             self.cfg.version = detected_version
         friendly = self.cfg.metadata_overrides.friendly_name or self._default_friendly or self.detect_friendly()
         self.friendly = friendly.strip() if friendly and friendly.strip() else self.name
+
+    def _read_metadata(self) -> None:
+        """Read adapter metadata once the installed file's placement is known."""
 
     @classmethod
     async def sync_external_metadata_batch(cls, mods: Iterable["Mod"]) -> None:
@@ -799,8 +803,9 @@ class Mod_Manager:
             raise RunningModClassificationError(self.app_name)
         if mod.cfg.classification_override != classification:
             mod.cfg.classification_override = classification
-            mod.sync_metadata()
-        elif friendly is not None:
+            # Discovery already inspected this file. Only its target placement can change.
+            mod.sync_classification_placement()
+        if friendly is not None:
             mod.friendly = friendly
         if shared is not None and mod.cfg.classification_override != shared.classification_override:
             self.shared_metadata.set(
@@ -906,7 +911,11 @@ class Mod_Manager:
         original = self.db_path.read_bytes() if self.db_path.exists() else b""
         saved = self._parse_database(original)
         for name, cfg in saved.items():
-            mod = self.mod_cls(cfg.model_copy(deep=True))
+            # Keep the mutable settings inherited on rename isolated from adapter discovery.
+            draft = cfg.model_copy()
+            draft.client_pack = cfg.client_pack.model_copy()
+            draft.metadata_overrides = cfg.metadata_overrides.model_copy()
+            mod = self.mod_cls(draft)
             self._identify(mod)
             exists = mod.exists()
             if not exists and mod.has_legacy_disabled_file() and self._running():

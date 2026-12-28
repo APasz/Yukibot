@@ -12,7 +12,7 @@
     playerPolicy,
     selectableRow,
     types,
-    type Item,
+    type CatalogueItem,
     type Row,
     type RowAction,
   } from './catalogue';
@@ -28,7 +28,7 @@
     disabled,
     act,
   }: {
-    items: Item[];
+    items: readonly CatalogueItem[];
     checks: UpdateChecks | undefined;
     portal: boolean;
     pack: boolean;
@@ -90,7 +90,7 @@
     {#if !exported && !workshopOnly}<span class="number">Size</span>{/if}
   </div>
   {#each items as item, index (item.row.id)}
-    {@const { row, title, pages, position, workshop } = item}
+    {@const { row, title, position, workshop } = item}
     {@const check = checks?.rows.get(row.id)}
     {@const open = !selection && row.id === expanded}
     {@const requirement = showPlayer ? playerPolicy(row) : undefined}
@@ -99,11 +99,10 @@
       exported && !workshop
         ? 'Manual'
         : (row.download_block_label ?? (row.mod_type === 'builtin' ? types.builtin : null))}
-    {@const fields = [row.size_bytes === null ? '' : bytes(row.size_bytes), player]
-      .filter(Boolean)
-      .join(' · ')}
+    {@const size = bytes(row.size_bytes)}
     {@const file = workshop?.id ?? row.name}
     {#snippet metadata()}
+      {@const fields = row.size_bytes === null ? player : player ? size + ' · ' + player : size}
       {#if workshopOnly}
         {#if title !== file && !title.endsWith(' ' + file)}{file} ·
         {/if}
@@ -165,9 +164,7 @@
             {:else if !exported}<span class="column number version"
                 >{@render version(row, check)}</span
               >{/if}
-            {#if !exported && !workshopOnly}<span class="column number"
-                >{bytes(row.size_bytes)}</span
-              >{/if}
+            {#if !exported && !workshopOnly}<span class="column number">{size}</span>{/if}
           </button>
           {#if workshop}
             <a
@@ -197,6 +194,7 @@
         </div>
       {/if}
       {#if open}
+        {@const pages = item.pages}
         {@const showType = !['regular', 'client', 'builtin'].includes(row.mod_type)}
         {@const reasons = new Set(Object.values(row.disabled))}
         <div class="details" id={id + '-' + index}>
@@ -325,6 +323,17 @@
   .entry {
     scroll-margin-block: calc(var(--panel-scroll-margin) + var(--bar-height)) 70px;
     border-top: 1px solid var(--mod-border);
+  }
+  @media screen {
+    /* Remembered heights go stale when switching layouts or resizing the viewport. */
+    .entry:not(.open) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: var(--row);
+    }
+    .table.selecting {
+      /* Estimate two lines of text plus padding, respecting the minimum touch target. */
+      --row: max(var(--control-height), 3rem);
+    }
   }
   .line {
     display: grid;
@@ -605,7 +614,15 @@
       flex-basis: 44px;
     }
   }
+  @media (pointer: coarse) {
+    .table {
+      --row: 44px;
+    }
+  }
   @container mods (width <= 540px) {
+    .table {
+      --row: 52px;
+    }
     .table:not(.exported) {
       --columns: minmax(0, 1fr) var(--target);
     }
@@ -617,7 +634,6 @@
       display: none;
     }
     .disclosure {
-      min-height: 52px;
       padding-block: 8px;
     }
     .title {
@@ -660,11 +676,6 @@
     }
     .entry:first-of-type {
       border-top: 0;
-    }
-  }
-  @media (pointer: coarse) {
-    .table {
-      --row: 44px;
     }
   }
 </style>

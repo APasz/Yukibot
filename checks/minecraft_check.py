@@ -5,6 +5,7 @@ import json
 import threading
 import unittest
 import zipfile
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -14,8 +15,9 @@ from unittest.mock import AsyncMock, Mock, call, patch
 import config
 from _relay_embeds import build_app_lifecycle_embed
 from apps._console import ConsoleResponseSource, execute_console_action
-from apps.minecraft import recipes
 from apps._config import Mod_Config, ModType
+from apps._mod import Mod_Manager
+from apps.minecraft import recipes
 from apps.minecraft import (
     Activities as MinecraftActivities,
 )
@@ -49,15 +51,15 @@ class _RecordingActivityManager:
 
 
 class MinecraftConsoleActionTests(unittest.IsolatedAsyncioTestCase):
-    def _console_app(self) -> Minecraft:
-        app = cast(Minecraft, object.__new__(Minecraft))
-        app.friendly = "Minecraft Test"
-        app.cfg = SimpleNamespace(rcon_requires_online_players=False)
-        app._relay = SimpleNamespace(send=AsyncMock(side_effect=["saved", "stopped"]))
-        return app
-
     async def test_stop_server_sends_save_all_before_stop(self) -> None:
-        app = self._console_app()
+        app = object.__new__(Minecraft)
+        app.friendly = "Minecraft Test"
+        send = AsyncMock(side_effect=["saved", "stopped"])
+        self.enterContext(patch.multiple(
+            app, create=True,
+            cfg=SimpleNamespace(rcon_requires_online_players=False),
+            _relay=SimpleNamespace(send=send),
+        ))
         action = next(action for action in app.console_actions if action.key == "stop_server")
 
         result = await execute_console_action(
@@ -68,7 +70,7 @@ class MinecraftConsoleActionTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
-            app._relay.send.await_args_list,
+            send.await_args_list,
             [
                 call("save-all"),
                 call("stop"),
@@ -80,17 +82,29 @@ class MinecraftConsoleActionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MinecraftRuntimeTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        self.app = object.__new__(Minecraft)
-        self.app.name = "minecraft_demo"
-        self.app._activities = SimpleNamespace(stop=AsyncMock())
-        self.app._players = SimpleNamespace(stop=AsyncMock())
-        self.app._relay = SimpleNamespace(is_connected=False, teardown=AsyncMock())
-        self.app._terminate = AsyncMock()
-        self.app._drain_stderr_task = AsyncMock()
+    @cached_property
+    def terminate(self) -> AsyncMock:
+        return AsyncMock()
+
+    @cached_property
+    def teardown(self) -> AsyncMock:
+        return AsyncMock()
+
+    def _runtime_app(self, *, connected: bool = False) -> Minecraft:
+        app = object.__new__(Minecraft)
+        app.name = "minecraft_demo"
+        self.enterContext(patch.multiple(
+            app, create=True,
+            _activities=SimpleNamespace(stop=AsyncMock()),
+            _players=SimpleNamespace(stop=AsyncMock()),
+            _relay=SimpleNamespace(is_connected=connected, teardown=self.teardown),
+            _terminate=self.terminate,
+            _drain_stderr_task=AsyncMock(),
+        ))
+        return app
 
     async def test_player_polling_preserves_log_events_received_during_startup(self) -> None:
-        players = Players(self.app)
+        players = Players(self._runtime_app())
         players.reset_session()
         players.note_uuid("Alice", "12345678-1234-1234-1234-123456789abc")
         await players.start()
@@ -101,30 +115,31 @@ class MinecraftRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(players.has_seen("Alice"))
 
     async def test_early_exit_retains_exit_code_instead_of_waiting_for_readiness(self) -> None:
-        self.app.process = Mock()
-        self.app.process.poll.return_value = 2
+        app = self._runtime_app()
+        app.process = Mock(poll=Mock(return_value=2))
         with self.assertRaisesRegex(RuntimeError, "exited during startup"):
-            await asyncio.wait_for(self.app._start_runtime(), 1)
-        self.assertIsNone(self.app.process)
-        self.assertEqual(self.app.consume_unexpected_stop_exit_code(), 2)
-        self.app._relay.teardown.assert_awaited_once()
-        self.app._terminate.assert_not_awaited()
+            await asyncio.wait_for(app._start_runtime(), 1)
+        self.assertIsNone(app.process)
+        self.assertEqual(app.consume_unexpected_stop_exit_code(), 2)
+        self.teardown.assert_awaited_once()
+        self.terminate.assert_not_awaited()
 
     async def test_stop_discards_relay_even_without_a_log_reader(self) -> None:
-        self.assertTrue(await self.app.stop())
-        self.app._terminate.assert_awaited_once()
-        self.app._relay.teardown.assert_awaited_once()
+        self.assertTrue(await self._runtime_app().stop())
+        self.terminate.assert_awaited_once()
+        self.teardown.assert_awaited_once()
 
     async def test_graceful_stop_releases_the_socket_before_restart(self) -> None:
-        self.app._relay.is_connected = True
-        self.app._tail = tail = SimpleNamespace(stop=AsyncMock())
+        app = self._runtime_app(connected=True)
+        stop_tail = AsyncMock()
+        self.enterContext(patch.object(app, "_tail", SimpleNamespace(stop=stop_tail)))
         with patch("apps.minecraft._request_graceful_stop", new_callable=AsyncMock) as request:
-            self.assertFalse(await self.app.stop())
-        request.assert_awaited_once_with(self.app)
-        self.app._terminate.assert_not_awaited()
-        self.app._relay.teardown.assert_awaited_once()
-        tail.stop.assert_awaited_once()
-        self.assertIsNone(self.app._tail)
+            self.assertFalse(await app.stop())
+        request.assert_awaited_once_with(app)
+        self.terminate.assert_not_awaited()
+        self.teardown.assert_awaited_once()
+        stop_tail.assert_awaited_once()
+        self.assertIsNone(app._tail)
 
 
 class MinecraftModVersionDetectionTests(unittest.TestCase):
@@ -376,7 +391,9 @@ class MinecraftModVersionDetectionTests(unittest.TestCase):
                 )
 
             mod = Mod_MC(Mod_Config(name=filename, directory=directory, enabled=False))
-            mod.sync_metadata()
+            with patch.object(mod, "sync_enabled_state", wraps=mod.sync_enabled_state) as placement:
+                mod.sync_metadata()
+            placement.assert_called_once_with()
 
             self.assertEqual(mod.friendly, "Disabled Example")
             self.assertFalse(mod.cfg.enabled)
@@ -401,7 +418,7 @@ class MinecraftModVersionDetectionTests(unittest.TestCase):
         self.assertIs(mod.mod_type, ModType.SERVER)
         self.assertIsNone(mod.cfg.download_block_reason)
 
-    def test_started_embed_includes_squaremap_link(self) -> None:
+    def _started_description(self, *, squaremap_enabled: bool) -> str | None:
         with TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
             app = object.__new__(Minecraft)
@@ -410,70 +427,34 @@ class MinecraftModVersionDetectionTests(unittest.TestCase):
             app.scope = "minecraft"
             app.directory = directory
             app.manage_embed_color = 0x22C55E
-            app.mods = cast(
-                Any,
-                SimpleNamespace(
-                    list_mods=lambda state=None: [
-                    Mod_MC(Mod_Config(name="squaremap-forge-mc1.20.1-1.2.0.jar", directory=directory / "mods"))
-                    ]
-                ),
-            )
-            app.cfg = Minecraft_Config(
+            mod = Mod_MC(Mod_Config(
+                name="squaremap-forge-mc1.20.1-1.2.0.jar",
+                directory=directory / "mods",
+                enabled=squaremap_enabled,
+            ))
+            app.mods = object.__new__(Mod_Manager)
+            app.mods.index = {mod.name: mod}
+            cfg = Minecraft_Config(
                 name=app.name,
                 instance_key="alpha",
                 friendly_name=app.friendly,
                 directory=directory,
                 apps_dir=directory,
-                scope="minecraft",
+                scope=app.scope,
                 join_host="play.example.com",
                 join_port=25565,
             )
+            with patch.object(app, "cfg", cfg, create=True), patch.dict(vars(config), _MAP_ENDPOINTS):
+                return build_app_lifecycle_embed(app, started=True).description
 
-            with patch.dict(vars(config), _MAP_ENDPOINTS):
-                embed = build_app_lifecycle_embed(app, started=True)
-
+    def test_started_embed_includes_squaremap_link(self) -> None:
         self.assertEqual(
-            embed.description,
+            self._started_description(squaremap_enabled=True),
             "Join: `play.example.com:25565`\n[Squaremap](https://maps.example.com/squaremap/?world=minecraft_overworld)",
         )
 
     def test_started_embed_omits_squaremap_link_when_mod_is_disabled(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            directory = Path(temp_dir)
-            app = object.__new__(Minecraft)
-            app.name = "minecraft_alpha"
-            app.friendly = "Minecraft Alpha"
-            app.scope = "minecraft"
-            app.directory = directory
-            app.manage_embed_color = 0x22C55E
-            disabled_squaremap_mod = Mod_MC(
-                Mod_Config(
-                    name="squaremap-forge-mc1.20.1-1.2.0.jar",
-                    directory=directory / "mods",
-                    enabled=False,
-                )
-            )
-            app.mods = cast(
-                Any,
-                SimpleNamespace(
-                    list_mods=lambda state=None: [] if state is True else [disabled_squaremap_mod]
-                ),
-            )
-            app.cfg = Minecraft_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name=app.friendly,
-                directory=directory,
-                apps_dir=directory,
-                scope="minecraft",
-                join_host="play.example.com",
-                join_port=25565,
-            )
-
-            with patch.dict(vars(config), _MAP_ENDPOINTS):
-                embed = build_app_lifecycle_embed(app, started=True)
-
-        self.assertEqual(embed.description, "Join: `play.example.com:25565`")
+        self.assertEqual(self._started_description(squaremap_enabled=False), "Join: `play.example.com:25565`")
 
 
 class MinecraftBackgroundTaskCancellationTests(unittest.TestCase):
@@ -616,7 +597,7 @@ class MinecraftActivityTests(unittest.IsolatedAsyncioTestCase):
         ]
         activities = MinecraftActivities(cast(Any, app))
         provider = activities.providers[0]
-        provider.task_funcs = [background_worker]
+        provider.task_funcs = (background_worker,)
 
         await activities.start()
         await activities.stop()

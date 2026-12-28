@@ -276,6 +276,8 @@ Villager Names and Rebirth Light convert commas within an entry to spaces. Rebir
 
 The [Mods panel](src/lib/workspace/mods/Mods.svelte) loads on first use and opens at `?tab=mods` for instances with a mod catalogue. It uses the App Settings row count as its initial page size. Tables and copied lists default to source order. Search, filtering and sorting run locally. Selection spans pages and **Select page** only changes the visible page. Expand a row to see descriptions, notes, filenames, project links and permitted actions. Downloads and Workshop links stay on the right, including on phones.
 
+Editors and dialogs load their code on first use. You can close them while they load. The table builds search text and date sort keys on demand for each catalogue revision. With **All rows** selected, the browser can skip laying out offscreen rows while keeping them available for keyboard navigation and search.
+
 The toolbar moves actions to **⋯** as space decreases. Games with client packs show **Client pack** when it fits. If only private packs are available, use **⋯ → Packs**. Use **Install** to select a source supported by the instance.
 
 ETS2 and ATS preserve export order across searches and filters. Workshop IDs are searchable and visible in expanded rows. A truncated export title ends in an ellipsis. Sudo users can edit descriptions in **Properties** even for built-ins and Workshop or exported packages. The node shares these annotations across instances of the same game and leaves the source files unchanged. Clear an override to restore the detected description.

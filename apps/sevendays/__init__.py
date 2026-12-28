@@ -1805,9 +1805,12 @@ class Mod_7D2D(Mod):
     def detect_mod_page(self) -> ModPageLink | None:
         return _mod_page_from_sevendays_website(self._mod_info_value("Website"))
 
+    def sync_classification_placement(self) -> None:
+        self._migrate_managed_mod_classification(self.cfg)
+        super().sync_classification_placement()
+
     def sync_metadata(self) -> None:
         self._mod_info = None
-        self._migrate_managed_mod_classification(self.cfg)
         super().sync_metadata()
         detected_page = self.detect_mod_page()
         if detected_page is None:

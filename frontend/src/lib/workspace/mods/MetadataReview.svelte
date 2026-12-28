@@ -29,7 +29,7 @@
 
   const entries = untrack(() => review.entries);
   const exact = entries.filter((entry) => entry.status === 'exact').map(({ id }) => id);
-  const excluded = new SvelteSet<string>();
+  let excluded = $state.raw(new SvelteSet<string>());
   const changes = new SvelteSet<string>();
   let query = $state('');
   let filter = $state<Match['status'] | 'all'>('all');
@@ -99,7 +99,7 @@
           onchange={(event) => {
             if (event.currentTarget.checked) excluded.clear();
             else {
-              for (const id of exact) excluded.add(id);
+              excluded = new SvelteSet(exact);
               changes.clear();
             }
           }}

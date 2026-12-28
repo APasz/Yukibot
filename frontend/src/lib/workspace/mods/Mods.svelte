@@ -14,10 +14,9 @@
   import type { Runtime } from '../model';
   import { checkPosition, checkSequence, updateChecks, type UpdateChecks } from './factorio';
   import OverflowActions, { type ToolbarAction } from '../OverflowActions.svelte';
-  import FactorioDrawer from './FactorioDrawer.svelte';
+  import DeferredPanel from '../DeferredPanel.svelte';
   import { download, saveWorkshop, type Run } from './requests';
   import WorkshopBar from './WorkshopBar.svelte';
-  import WorkshopEditor from './WorkshopEditor.svelte';
   import type { WorkshopMode, WorkshopState, WorkshopEdit } from './workshop';
   import {
     indexCatalogue,
@@ -44,13 +43,9 @@
   } from './catalogue';
   import ModTable from './ModTable.svelte';
   import { metadataNotices } from './metadataNotices';
-  import MetadataDialog from './MetadataDialog.svelte';
   import { editableMetadata } from './metadata';
   import { LauncherDraft } from './launcherDraft.svelte';
-  import ModEditor from './ModEditor.svelte';
-  import ModList from './ModList.svelte';
-  import Upload from './Upload.svelte';
-  import Packs from './Packs.svelte';
+  import type ModEditor from './ModEditor.svelte';
 
   let {
     path,
@@ -85,7 +80,6 @@
     list: 'Mod list',
   };
   const formId = $props.id();
-  const selected = new SvelteSet<string>();
   const url = untrack(() => workspaceEvents(path, '/mods'));
   const center = untrack(() => notificationsFor(userId));
   const notices = untrack(() => metadataNotices(center, path));
@@ -95,13 +89,20 @@
   let sequence: ReturnType<typeof checkSequence> | undefined;
   const progress = $derived(displayedCheck ?? reportedProgress);
   let panel = $state.raw<Review>();
+  let editor = $state<ModEditor>();
   let stopReason = $state('');
   let connected = $state(false);
   let busy = $state(false);
   let error = $state('');
   let selecting = $state(false);
+  let selected = $state.raw(new SvelteSet<string>());
   let checks = $state.raw<UpdateChecks>();
-  let outcomes = $state.raw<{ title: string; outcome: Schema['ModOutcome'] }[]>([]);
+  let report = $state.raw<{
+    results: Schema['ModOutcome'][];
+    failed: number;
+    names?: ReadonlyMap<string, string>;
+  }>();
+  let resultsOpen = $derived(!!report?.failed);
   let search = $state('');
   let filter = $state<Filter | 'review'>('all');
   let origin = $state<Origin>('all');
@@ -142,7 +143,7 @@
   const limit = $derived(pageSize === 'all' ? Math.max(1, visible.length) : pageSize);
   const last = $derived(Math.max(0, Math.ceil(visible.length / limit) - 1));
   const start = $derived(Math.min(last, page) * limit);
-  const current = $derived(visible.slice(start, start + limit));
+  const current = $derived(last ? visible.slice(start, start + limit) : visible);
   const selectable = $derived(
     workshopSource ? current.filter(({ row }) => selectableRow(row)) : current,
   );
@@ -290,9 +291,11 @@
       if (selecting && !multi.length) cancelSelection();
       if (checks && checks.revision !== catalogue.revision) setChecks();
       if (selected.size) {
-        const ids = new Set<string>();
-        for (const row of rows) if (selectableRow(row)) ids.add(row.id);
-        for (const id of selected) if (!ids.has(id)) selected.delete(id);
+        const retained = new SvelteSet<string>();
+        for (const row of rows) {
+          if (selected.has(row.id) && selectableRow(row)) retained.add(row.id);
+        }
+        if (retained.size !== selected.size) selected = retained;
       }
     }
     connected = true;
@@ -329,7 +332,7 @@
       panel = undefined;
       stopReason = message;
       cancelSelection();
-      outcomes = [];
+      report = undefined;
     },
   });
 
@@ -392,12 +395,22 @@
     selected.clear();
   }
 
+  /** Publish bulk edits once. Each live set change invalidates every unchecked row. */
+  function updateSelection(change: (ids: Set<string>) => void) {
+    const next = new SvelteSet(selected);
+    change(next);
+    selected = next;
+  }
+
   function togglePage() {
     const adding = !selectedPage;
-    for (const { row } of selectable) {
-      if (adding) selected.add(row.id);
-      else selected.delete(row.id);
-    }
+    if (!adding && selected.size === selectable.length) return selected.clear();
+    updateSelection((ids) => {
+      for (const { row } of selectable) {
+        if (adding) ids.add(row.id);
+        else ids.delete(row.id);
+      }
+    });
   }
 
   function editWorkshop(mode: WorkshopMode) {
@@ -441,7 +454,7 @@
         if (!sequence) return;
         // The shared feed can still hold an earlier snapshot when the local check ends.
         if (reportedProgress?.action === 'check_update') reportedProgress = null;
-        outcomes = [];
+        report = undefined;
         if (revision === catalogue?.revision) {
           const updated = updateChecks(revision, results, checks);
           setChecks(updated.checks);
@@ -449,10 +462,18 @@
         }
         return;
       }
-      const names = new Map(targets.map((row) => [row.id, row.friendly]));
-      outcomes = results.map((outcome) => ({ outcome, title: names.get(outcome.id) ?? 'Mod' }));
-      for (const outcome of results) if (outcome.success) selected.delete(outcome.id);
-      selecting = !!selected.size;
+      const failed = results.reduce((count, outcome) => count + Number(!outcome.success), 0);
+      report = {
+        results,
+        failed,
+        names: failed ? new Map(targets.map((row) => [row.id, row.friendly])) : undefined,
+      };
+      if (selected.size) {
+        updateSelection((ids) => {
+          for (const outcome of results) if (outcome.success) ids.delete(outcome.id);
+        });
+      }
+      selecting = selected.size > 0;
     });
   }
 
@@ -561,19 +582,20 @@
         </div>
       {/if}
     {/each}
-    {#if outcomes.length}
-      {@const failed = outcomes.filter((item) => !item.outcome.success).length}
+    {#if report?.results.length}
+      {@const { results, failed, names } = report}
       <div class="results panel">
-        <details open={!!failed}>
-          <summary>{outcomes.length - failed} of {outcomes.length} succeeded</summary>
-          {#each outcomes as { outcome, title } (outcome.id)}
-            <div class:off={!outcome.success}>
-              {#if !outcome.success}{title} ·
-              {/if}{outcome.message}
-            </div>
-          {/each}
+        <details bind:open={resultsOpen}>
+          <summary>{results.length - failed} of {results.length} succeeded</summary>
+          {#if resultsOpen}
+            {#each results as outcome (outcome.id)}
+              <div class:off={!outcome.success}>
+                {#if !outcome.success}{names?.get(outcome.id) ?? 'Mod'} ·{' '}{/if}{outcome.message}
+              </div>
+            {/each}
+          {/if}
         </details>
-        <button aria-label="Dismiss results" onclick={() => (outcomes = [])}
+        <button aria-label="Dismiss results" onclick={() => (report = undefined)}
           ><Icon name="close" /></button
         >
       </div>
@@ -713,42 +735,73 @@
 </div>
 
 {#if panel?.kind === 'workshop'}
-  <WorkshopEditor
-    mode={panel.mode}
-    workshop={panel.state}
-    revision={panel.catalogue.revision}
-    {busy}
-    {blocked}
-    bind:error
-    stale={!!stale}
-    onclose={close}
-    save={saveWorkshopEdit}
-  />
+  {@const { mode, state, catalogue: reviewed } = panel}
+  <DeferredPanel
+    active
+    label="Workshop editor"
+    load={() => import('./WorkshopEditor.svelte')}
+    dialog={{ onclose: close }}
+  >
+    {#snippet children(WorkshopEditor)}
+      <WorkshopEditor
+        {mode}
+        workshop={state}
+        revision={reviewed.revision}
+        {busy}
+        {blocked}
+        bind:error
+        stale={!!stale}
+        onclose={close}
+        save={saveWorkshopEdit}
+      />
+    {/snippet}
+  </DeferredPanel>
 {:else if panel?.kind === 'portal'}
-  <FactorioDrawer
-    {path}
-    {runtime}
-    revision={panel.catalogue.revision}
-    limits={panel.catalogue.upload_limits}
-    row={panel.row}
-    review={panel.review}
-    {blocked}
-    stale={!!stale}
-    onclose={close}
-    {reload}
-  />
+  {@const { row, review, catalogue: reviewed } = panel}
+  <DeferredPanel
+    active
+    label={row ? 'Mod Portal' : titles.upload}
+    load={() => import('./FactorioDrawer.svelte')}
+    dialog={{ layout: 'drawer', onclose: close }}
+  >
+    {#snippet children(FactorioDrawer)}
+      <FactorioDrawer
+        {path}
+        {runtime}
+        revision={reviewed.revision}
+        limits={reviewed.upload_limits}
+        {row}
+        {review}
+        {blocked}
+        stale={!!stale}
+        onclose={close}
+        {reload}
+      />
+    {/snippet}
+  </DeferredPanel>
 {:else if panel?.kind === 'metadata' && catalogue && hasMetadata}
-  <MetadataDialog
-    {notices}
-    {path}
-    {active}
-    {blocked}
-    {pageSize}
-    {reload}
-    revision={catalogue.revision}
-    ids={panel.ids}
-    onclose={close}
-  />
+  {@const { ids } = panel}
+  {@const revision = catalogue.revision}
+  <DeferredPanel
+    active
+    label="Launcher metadata"
+    load={() => import('./MetadataDialog.svelte')}
+    dialog={{ onclose: close }}
+  >
+    {#snippet children(MetadataDialog)}
+      <MetadataDialog
+        {notices}
+        {path}
+        {active}
+        {blocked}
+        {pageSize}
+        {reload}
+        {revision}
+        {ids}
+        onclose={close}
+      />
+    {/snippet}
+  </DeferredPanel>
 {:else if panel && panel.kind !== 'metadata'}
   {@const review = panel}
   {@const removal =
@@ -779,27 +832,32 @@
       </div>{/if}
     <fieldset disabled={blocked || (stale && !canSaveDraft)}>
       {#if review.kind === 'editor'}
-        <ModEditor
-          {notices}
-          {path}
-          revision={review.catalogue.revision}
-          draft={review.draft}
-          {reload}
-          mode={review.mode}
-          row={review.row}
-          capabilities={review.catalogue.capabilities}
-          {formId}
-          save={(change) =>
-            run(
-              async () =>
-                result(
-                  await api.PUT(`${modsPath}/edit`, {
-                    params: { path },
-                    body: { id: review.row.id, change, revision: review.catalogue.revision },
-                  }),
-                ).message,
-            )}
-        />
+        <DeferredPanel active label={titles[review.mode]} load={() => import('./ModEditor.svelte')}>
+          {#snippet children(Editor)}
+            <Editor
+              bind:this={editor}
+              {notices}
+              {path}
+              revision={review.catalogue.revision}
+              draft={review.draft}
+              {reload}
+              mode={review.mode}
+              row={review.row}
+              capabilities={review.catalogue.capabilities}
+              {formId}
+              save={(change) =>
+                run(
+                  async () =>
+                    result(
+                      await api.PUT(`${modsPath}/edit`, {
+                        params: { path },
+                        body: { id: review.row.id, change, revision: review.catalogue.revision },
+                      }),
+                    ).message,
+                )}
+            />
+          {/snippet}
+        </DeferredPanel>
       {:else if review.kind === 'confirm'}
         <div class="confirm">
           <p>
@@ -816,18 +874,30 @@
             </div>{/each}
         </div>
       {:else if review.kind === 'upload'}
-        <Upload {path} catalogue={review.catalogue} {run} />
+        <DeferredPanel active label={titles.upload} load={() => import('./Upload.svelte')}>
+          {#snippet children(Upload)}
+            <Upload {path} catalogue={review.catalogue} {run} />
+          {/snippet}
+        </DeferredPanel>
       {:else if review.kind === 'packs'}
-        <Packs
-          {path}
-          catalogue={review.catalogue}
-          {run}
-          {blocked}
-          stale={!!stale}
-          onstale={reviewChanges}
-        />
+        <DeferredPanel active label={titles.packs} load={() => import('./Packs.svelte')}>
+          {#snippet children(Packs)}
+            <Packs
+              {path}
+              catalogue={review.catalogue}
+              {run}
+              {blocked}
+              stale={!!stale}
+              onstale={reviewChanges}
+            />
+          {/snippet}
+        </DeferredPanel>
       {:else}
-        <ModList {path} catalogue={review.catalogue} />
+        <DeferredPanel active label={titles.list} load={() => import('./ModList.svelte')}>
+          {#snippet children(ModList)}
+            <ModList {path} catalogue={review.catalogue} />
+          {/snippet}
+        </DeferredPanel>
       {/if}
     </fieldset>
     {#snippet footerActions()}
@@ -845,7 +915,8 @@
             class="primary"
             type="submit"
             form={formId}
-            disabled={blocked || stale || review.draft.blocked}><Icon name="save" />Save</button
+            disabled={!editor || blocked || stale || review.draft.blocked}
+            ><Icon name="save" />Save</button
           >
         {/if}
       {/if}
