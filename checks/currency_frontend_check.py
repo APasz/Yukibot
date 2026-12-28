@@ -13,8 +13,8 @@ from fastapi import FastAPI
 from playwright.sync_api import expect
 
 import currency_conversion as conversion
-from checks.user_settings_frontend_check import SettingsFixture
-from checks.user_settings_frontend_check import settings as settings
+from checks.user_settings_helpers import SettingsFixture
+from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
 from country import Country
 from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH

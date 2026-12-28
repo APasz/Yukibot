@@ -7,46 +7,45 @@ import math
 import os
 import subprocess
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Callable, cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 
+from _manager import App_Manager, AppInstallInput, AppSteamInstallRecipe
 from _security import Power_Level
-from _manager import AppInstallInput, AppSteamInstallRecipe, App_Manager
 from apps._app import AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig
 from apps._mod_catalog import ModSourceKind
 from apps._setting_metadata import SettingsConflictError
 from apps._settings import Settings_Manager
-from apps._updater import SteamCmd_Update_Manager
-from apps._update_models import AppUpdateOperationKind
-from checks.update_helpers import discover_steam, reviewed_target, start_update
 from apps._steam import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
+from apps._update_models import AppUpdateOperationKind
+from apps._updater import SteamCmd_Update_Manager
 from apps.gmod import (
     GMOD_DEFAULT_GAMEMODE,
+    GMOD_DEFAULT_INSTALL_SUBFOLDER,
     GMOD_DEFAULT_MAX_PLAYERS,
     GMOD_DEFAULT_PORT,
     GMOD_DEFAULT_STARTUP_MAP,
     GMOD_DEFAULT_WORKSHOP_AUTO_UPDATE,
-    GMOD_DEFAULT_INSTALL_SUBFOLDER,
     GMOD_MANAGE_EMBED_COLOR,
     GMOD_X64_STEAM_BRANCH,
     STEAM_APP_ID,
     STEAM_GAME_APP_ID,
-    STEAM_UPDATE_PRESET,
     Gmod,
     Gmod_Settings,
-    _GmodStartupStatusPhase,
     _advance_gmod_startup_status_phase,
+    _GmodStartupStatusPhase,
     _read_gmod_game_server_login_token,
     ensure_gmod_managed_files,
     gmod_game_server_login_token_path,
-    gmod_server_info_responds,
     gmod_server_config_path,
+    gmod_server_info_responds,
     gmod_settings_path,
     gmod_start_command,
     gmod_workshop_manifest_path,
@@ -54,7 +53,9 @@ from apps.gmod import (
     resolve_gmod_game_port,
     sync_gmod_workshop_manifest,
 )
-from node_api.app_installer import NodeAppInstallInputKind, NodeAppInstallRequest, NodeAppInstallerService
+from checks.gmod_helpers import gmod_app, gmod_config
+from checks.update_helpers import discover_steam, reviewed_target, start_update
+from node_api.app_installer import NodeAppInstallerService, NodeAppInstallInputKind, NodeAppInstallRequest
 from node_api.service import NodeApiService
 
 
@@ -435,37 +436,6 @@ class GmodReadinessTests(unittest.TestCase):
 
 
 class GmodIntegrationTests(unittest.TestCase):
-    @staticmethod
-    def _config(
-        directory: Path,
-        *,
-        port: int | None = None,
-        steam_update: bool = True,
-        version: AppVersion | None = None,
-    ) -> App_Config:
-        return App_Config(
-            name="gmod_alpha",
-            instance_key="alpha",
-            friendly_name="GMod Alpha",
-            directory=directory,
-            apps_dir=directory / "apps" / "gmod",
-            join_port=port,
-            scope="gmod",
-            version=version,
-            steam_update=STEAM_UPDATE_PRESET.build_config() if steam_update else None,
-        )
-
-    @classmethod
-    def _app(
-        cls,
-        directory: Path,
-        *,
-        port: int | None = None,
-        version: AppVersion | None = None,
-    ) -> Gmod:
-        with patch("apps._updater.resolve_steamcmd_command_prefix", return_value=("steamcmd",)):
-            return Gmod(Mock(), Mock(), cls._config(directory, port=port, version=version))
-
     def test_fresh_install_loads_and_displays_the_steam_manifest_build(self) -> None:
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"
         request = NodeAppInstallerService._create_request(
@@ -485,7 +455,7 @@ class GmodIntegrationTests(unittest.TestCase):
             directory = Path(temporary_directory)
             _write_gmod_steam_manifest(directory, build_id=1234567)
 
-            app = self._app(directory)
+            app = gmod_app(directory)
             update_info = app.update_info
 
         self.assertEqual(app.cfg.version, AppVersion(steam_branch=GMOD_X64_STEAM_BRANCH, steam_build=1234567))
@@ -497,7 +467,7 @@ class GmodIntegrationTests(unittest.TestCase):
 
     def test_legacy_placeholder_is_not_reported_without_a_manifest(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(
+            app = gmod_app(
                 Path(temporary_directory),
                 version=AppVersion(main="0.0", steam_branch="public"),
             )
@@ -509,7 +479,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_steam_manifest(directory, build_id=100)
-                app = self._app(directory, version=AppVersion(main="0.0"))
+                app = gmod_app(directory, version=AppVersion(main="0.0"))
                 assert isinstance(app.updater, SteamCmd_Update_Manager)
                 self.assertEqual(app.version_display, f"Steam {GMOD_X64_STEAM_BRANCH} build 100")
                 builds = iter((200, 300))
@@ -539,7 +509,7 @@ class GmodIntegrationTests(unittest.TestCase):
 
     def test_port_claims_reserve_only_the_configured_udp_game_port(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory), port=27031)
+            app = gmod_app(Path(temporary_directory), port=27031)
 
             claims = app.listening_port_claims
 
@@ -559,14 +529,14 @@ class GmodIntegrationTests(unittest.TestCase):
 
     def test_manage_embed_color_uses_gmod_blue(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
 
         self.assertEqual(GMOD_MANAGE_EMBED_COLOR, 0x1194F0)
         self.assertEqual(app.manage_embed_color, GMOD_MANAGE_EMBED_COLOR)
 
     def test_workshop_ids_use_a_valid_settings_input_representation(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
             settings_manager = app.settings
             assert settings_manager is not None
             setting = settings_manager.app.get_setting("client_content_workshop_ids")
@@ -584,14 +554,14 @@ class GmodIntegrationTests(unittest.TestCase):
 
     def test_gmod_registers_the_read_only_steam_workshop_mod_source(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
 
         catalog = app.has_mod_catalog
         self.assertEqual(tuple(source.kind for source in catalog.sources), (ModSourceKind.STEAM_WORKSHOP,))
 
     def test_workshop_settings_are_not_exposed_on_the_ordinary_settings_surface(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
             settings_manager = app.settings
             assert settings_manager is not None
 
@@ -604,7 +574,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_workshop_source_mutations_persist_and_regenerate_client_manifest(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.update_workshop_collection("123456789")
             app.update_workshop_auto_update(False)
             manifest_path = app.update_client_content_workshop_ids((" 234567890 ", "345678901", "234567890"))
@@ -636,7 +606,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_collection_item_client_requirement_updates_only_the_explicit_client_manifest(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.update_workshop_collection("100")
 
             with patch.object(
@@ -669,7 +639,7 @@ class GmodIntegrationTests(unittest.TestCase):
 
     def test_collection_item_client_requirement_rejects_items_outside_the_collection(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
 
             with (
                 patch.object(app.workshop_source, "is_server_mounted_item", return_value=False),
@@ -680,7 +650,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_client_content_item_mutations_accept_an_id_or_workshop_url(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.add_client_content_workshop_item(" 234567890 ")
             app.add_client_content_workshop_item(
                 "https://steamcommunity.com/sharedfiles/filedetails/?id=345678901&utm_source=discord"
@@ -716,7 +686,7 @@ class GmodIntegrationTests(unittest.TestCase):
 
     def test_client_content_item_remove_rejects_an_unconfigured_item(self) -> None:
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
             app.add_client_content_workshop_item("234567890")
 
             with self.assertRaisesRegex(ValueError, "is not configured"):
@@ -725,7 +695,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_client_content_rejects_the_configured_collection_id_before_persisting(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.update_workshop_collection("100")
 
             with self.assertRaisesRegex(ValueError, "configured Workshop collection ID"):
@@ -741,7 +711,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_client_content_allows_a_collection_member_id(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.update_workshop_collection("100")
             manifest_path = app.update_client_content_workshop_ids(("200",))
             manifest = manifest_path.read_text(encoding="utf-8")
@@ -751,7 +721,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_client_content_manifest_failure_restores_persisted_settings_and_manifest(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             manifest_path = app.update_client_content_workshop_ids(("200",))
             previous_manifest = manifest_path.read_text(encoding="utf-8")
 
@@ -779,7 +749,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_expired_gslt_exit_has_a_safe_actionable_diagnosis(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.file_stdout = directory / "stdout.log"
             app.file_stdout.write_text(
                 "\x1b[38;2;255;90;90mCould not establish connection to Steam servers. (GSL token expired)\n",
@@ -802,7 +772,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_unrelated_gmod_exit_does_not_claim_a_known_diagnosis(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.file_stdout = directory / "stdout.log"
             app.file_stdout.write_text("Server quit after receiving a shutdown command.\n", encoding="utf-8")
             app._stdout_capture_started = True
@@ -824,7 +794,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_x64_runtime(directory)
-                app = self._app(directory)
+                app = gmod_app(directory)
                 app.file_stdout = directory / "stdout.log"
                 app.set_steam_game_server_login_token("A0B1C2D3E4F5G6H7I8J9K0L1M2")
                 process = _ExitedProcess()
@@ -862,7 +832,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_x64_runtime(directory)
-                app = self._app(directory)
+                app = gmod_app(directory)
                 app.file_stdout = directory / "stdout.log"
                 app.chat_channel = hikari.Snowflake(123)
                 app.set_steam_game_server_login_token("A0B1C2D3E4F5G6H7I8J9K0L1M2")
@@ -937,7 +907,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_x64_runtime(directory)
-                app = self._app(directory)
+                app = gmod_app(directory)
                 app.file_stdout = directory / "stdout.log"
                 app.file_stdout.write_text("FATAL ERROR: GSL token expired\n", encoding="utf-8")
                 app.chat_channel = hikari.Snowflake(123)
@@ -966,7 +936,7 @@ class GmodIntegrationTests(unittest.TestCase):
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.set_steam_game_server_login_token(f"  {token}  ")
             token_path = gmod_game_server_login_token_path(directory)
 
@@ -1024,7 +994,7 @@ class GmodIntegrationTests(unittest.TestCase):
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             server_config = gmod_server_config_path(directory)
             server_config.write_text(
                 f'hostname "Foo"; sv_setsteamaccount "{token}"; sv_lan 0\n',
@@ -1045,7 +1015,7 @@ class GmodIntegrationTests(unittest.TestCase):
         content = f'// sv_setsteamaccount {token}\nhostname "Foo" // sv_setsteamaccount {token}\n'
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             server_config = gmod_server_config_path(directory)
             server_config.write_text(content, encoding="utf-8")
 
@@ -1061,7 +1031,7 @@ class GmodIntegrationTests(unittest.TestCase):
         content = f'hostname "Foo // Preview"; sv_setsteamaccount "{token}"; sv_lan 0\n'
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             server_config = gmod_server_config_path(directory)
             server_config.write_text(content, encoding="utf-8")
 
@@ -1086,7 +1056,7 @@ class GmodIntegrationTests(unittest.TestCase):
         )
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             server_config = gmod_server_config_path(directory)
             server_config.write_text(content, encoding="utf-8")
 
@@ -1109,7 +1079,7 @@ class GmodIntegrationTests(unittest.TestCase):
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             server_config = gmod_server_config_path(directory)
             server_config.write_text(
                 f'hostname "Foo"; sv_setsteamaccount {token}; sv_lan 0\n',
@@ -1133,7 +1103,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_steam_updater_uses_gmod_dedicated_server_app_id_and_verify_flow(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             self.assertIsInstance(app.updater, SteamCmd_Update_Manager)
             assert isinstance(app.updater, SteamCmd_Update_Manager)
             self.assertTrue(app.supports_updates)
@@ -1167,7 +1137,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_legacy_steam_branch_is_migrated_to_x64_and_cannot_be_selected(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            cfg = self._config(directory)
+            cfg = gmod_config(directory)
             cfg.steam_update = SteamUpdateConfig(
                 app_id=STEAM_APP_ID,
                 branches=(
@@ -1192,7 +1162,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_start_requires_the_x64_launcher(self) -> None:
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"
         with TemporaryDirectory() as temporary_directory:
-            app = self._app(Path(temporary_directory))
+            app = gmod_app(Path(temporary_directory))
             app.set_steam_game_server_login_token(token)
 
             with self.assertRaisesRegex(FileNotFoundError, "64-bit launcher"):
@@ -1203,7 +1173,7 @@ class GmodIntegrationTests(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
             (directory / "srcds_run_x64").write_text("#!/bin/sh\n", encoding="utf-8")
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.set_steam_game_server_login_token(token)
 
             with self.assertRaisesRegex(FileNotFoundError, "engine binary"):
@@ -1214,7 +1184,7 @@ class GmodIntegrationTests(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
             _write_gmod_x64_runtime(directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.set_steam_game_server_login_token(token)
 
             async def _start() -> RuntimeError:
@@ -1235,7 +1205,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_stdout_capture_marks_a_complete_console_status_ready(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app._reset_startup_status_probe()
 
             asyncio.run(
@@ -1262,7 +1232,7 @@ class GmodIntegrationTests(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
             _write_gmod_x64_runtime(directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             app.set_steam_game_server_login_token(token)
             app.update_workshop_collection("100")
 
@@ -1295,7 +1265,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_x64_runtime(directory)
-                app = self._app(directory)
+                app = gmod_app(directory)
                 app.set_steam_game_server_login_token(token)
                 process = _RunningProcess()
 
@@ -1341,7 +1311,7 @@ class GmodIntegrationTests(unittest.TestCase):
                 with TemporaryDirectory() as temporary_directory:
                     directory = Path(temporary_directory)
                     _write_gmod_x64_runtime(directory)
-                    app = self._app(directory, port=port)
+                    app = gmod_app(directory, port=port)
                     app.set_steam_game_server_login_token(token)
                     process = _RunningProcess()
 
@@ -1378,7 +1348,7 @@ class GmodIntegrationTests(unittest.TestCase):
 
         async def run() -> tuple[str, AsyncMock]:
             with TemporaryDirectory() as temporary_directory:
-                app = self._app(Path(temporary_directory))
+                app = gmod_app(Path(temporary_directory))
                 process = _RunningProcess()
                 app.process = cast(subprocess.Popen[str], cast(object, process))
                 app._reset_startup_status_probe()
@@ -1424,7 +1394,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_x64_runtime(directory)
-                app = self._app(directory)
+                app = gmod_app(directory)
                 app.set_steam_game_server_login_token(token)
                 process = _RunningProcess()
                 launch_started = asyncio.Event()
@@ -1466,7 +1436,7 @@ class GmodIntegrationTests(unittest.TestCase):
             with TemporaryDirectory() as temporary_directory:
                 directory = Path(temporary_directory)
                 _write_gmod_x64_runtime(directory)
-                app = self._app(directory)
+                app = gmod_app(directory)
                 app.set_steam_game_server_login_token(token)
                 process = _RunningProcess()
 
@@ -1489,7 +1459,7 @@ class GmodIntegrationTests(unittest.TestCase):
     def test_process_detection_only_matches_this_instance_directory(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
-            app = self._app(directory)
+            app = gmod_app(directory)
             expected = tuple(part.casefold() for part in app.proc_cmd)
 
             matches = app._matches_leftover_process(

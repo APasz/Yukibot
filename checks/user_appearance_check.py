@@ -6,6 +6,7 @@ from typing import cast
 
 import pytest
 
+from checks.browser_layout import PREVIEW_LAUNCH_TIMEOUT_MS, chromium_session
 from user_appearance import appearance_css_variables
 from user_preferences import ModWebAppearanceSettings
 
@@ -44,17 +45,11 @@ def test_explicit_semantic_overrides_drive_shared_base_variables() -> None:
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium palette check")
 def test_derived_colours_follow_base_overrides() -> None:
-    from playwright.sync_api import sync_playwright
-
     appearance = ModWebAppearanceSettings(
         primary_color_hex="#22c55e", info_color_hex="#0ea5e9", negative_color_hex="#ef4444",
     )
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
-        )
-        try:
-            page = browser.new_page()
+    with chromium_session(timeout_ms=PREVIEW_LAUNCH_TIMEOUT_MS) as browser:
+        with browser.new_page() as page:
             probe = '<span id="probe" style="color: var(--mod-info-text)">Info</span>'
             page.set_content(probe)
             stylesheet = Path(__file__).resolve().parents[1] / "frontend/src/generated/theme.css"
@@ -82,5 +77,3 @@ def test_derived_colours_follow_base_overrides() -> None:
                 }
             }""")
             assert text_colour() == [199, 199, 199, 255]
-        finally:
-            browser.close()

@@ -16,12 +16,12 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Access_Control, Power_Level
-from checks.browser_layout import assert_connected
-from checks.name_cache_check import isolated_name_cache
+from checks.browser_layout import assert_connected, chromium_session
+from checks.browser_server import PORTAL_AUTH, portal_service, stub_frontend
+from checks.identity_helpers import isolated_name_cache
 from deployment_metadata import DeploymentMetadata
-from mod_web_auth import ModWebAuthService, ModWebUser
+from mod_web_auth import ModWebUser
 from web_api.about_routes import create_about_router
-from web_dash.backend import ModWebDashboardBackend
 from web_dash.service import ModWebService
 
 type AboutFixture = tuple[TestClient, ModWebService]
@@ -29,30 +29,20 @@ type AboutFixture = tuple[TestClient, ModWebService]
 
 @pytest.fixture
 def about(tmp_path: Path) -> Iterator[AboutFixture]:
-    auth = ModWebAuthService(
-        config.ModWebAuthConfig(
-            discord_client_id=None,
-            discord_client_secret=None,
-            redirect_url="http://testserver/auth/discord/callback",
-            bypass_enabled=True,
-            session_cache_directory=tmp_path / "sessions",
-        )
-    )
-    service = ModWebService(backend=ModWebDashboardBackend(auth=auth))
-    users = tmp_path / "users.json"
-    users.write_text("{}", encoding="utf-8")
-    service.set_acl(Access_Control(users))
-    assets = tmp_path / "frontend"
-    assets.mkdir()
-    (assets / "index.html").write_text('<html><div id="app"></div></html>', encoding="utf-8")
-    application = FastAPI()
-    application.include_router(create_about_router(service.about_configuration, frontend_root=assets))
+    with portal_service(tmp_path, auth=replace(PORTAL_AUTH, bypass_enabled=True)) as service:
+        auth = service._auth
+        users = tmp_path / "users.json"
+        users.write_text("{}", encoding="utf-8")
+        service.set_acl(Access_Control(users))
+        assets = tmp_path / "frontend"
+        stub_frontend(assets)
+        application = FastAPI()
+        application.include_router(create_about_router(service.about_configuration, frontend_root=assets))
 
-    def current_user(request: Request) -> ModWebUser | None:
-        level = request.headers.get("x-test-level")
-        return auth.dev_bypass_user(Power_Level[level]) if level is not None else None
+        def current_user(request: Request) -> ModWebUser | None:
+            level = request.headers.get("x-test-level")
+            return auth.dev_bypass_user(Power_Level[level]) if level is not None else None
 
-    try:
         with (
             patch.object(auth, "current_user", side_effect=current_user),
             isolated_name_cache(tmp_path),
@@ -62,8 +52,6 @@ def about(tmp_path: Path) -> Iterator[AboutFixture]:
             TestClient(application) as client,
         ):
             yield client, service
-    finally:
-        auth.close()
 
 
 @pytest.mark.parametrize("indev", [False, True])
@@ -164,7 +152,7 @@ def test_about_reports_missing_frontend_build(tmp_path: Path) -> None:
 @pytest.mark.parametrize("width", [320, 390, 768, 1440])
 @pytest.mark.parametrize("signed_in", [False, True])
 def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, signed_in: bool) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     client, _ = about
     headers = {"x-test-level": "sudo"} if signed_in else {}
@@ -177,15 +165,13 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
     )
     with patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", metadata):
         configuration = client.get("/api/about/config", headers=headers).json()
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
-        try:
-            page = browser.new_page(
+    with chromium_session() as browser:
+        with browser.new_page(
                 viewport={"width": width, "height": 1000},
                 locale="en-GB",
                 timezone_id="Australia/Melbourne",
                 has_touch=width < 768,
-            )
+            ) as page:
             errors: list[str] = []
             requests: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -371,5 +357,3 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             assert not errors
             assert not any("_nicegui" in url or "socket.io" in url for url in requests)
             assert not any("/api/network/" in url or "/api/aliases/" in url for url in requests)
-        finally:
-            browser.close()

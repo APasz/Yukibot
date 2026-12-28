@@ -15,19 +15,26 @@ from xml.etree import ElementTree as ET
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from PIL import ExifTags, Image, JpegImagePlugin
+from PIL import Image, JpegImagePlugin
 from pydantic import ValidationError
 
 import ykart
 from _api_forms import MAX_JSON_FORM_BYTES
 from _security import Power_Level
 from apps._artwork import (
-    ArtworkBinding, ArtworkMapping, ArtworkSignal, ArtworkSlot, ArtworkState, channel_values, import_artwork,
-    prepare_artwork, validate_artwork,
+    ArtworkBinding,
+    ArtworkMapping,
+    ArtworkSignal,
+    ArtworkSlot,
+    ArtworkState,
+    channel_values,
+    import_artwork,
+    prepare_artwork,
+    validate_artwork,
 )
 from apps.factorio import Factorio
 from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, workspace
-from checks.workspace_shell_check import BASE, NODE, USER, runtime_summary
+from checks.workspace_helpers import BASE, NODE, USER, raster, runtime_summary, svg
 from node_api.artwork import InstanceArtwork, workspace_images
 from node_auth import NodeApiScope
 from web_api.artwork_routes import create_artwork_router
@@ -39,23 +46,6 @@ _ICON = ArtworkSlot.ICON
 _NODE = "/api/node/apps/example/artwork"
 _PORTAL = f"{BASE}/artwork"
 _SOURCE = "layers/main.svg"
-_MARK = '<g opacity="0.4" data-yk-channel="lights"><circle cx="300" cy="100" r="4" fill="#fc3"/></g>'
-
-
-def svg(body: str = _MARK, box: str = "1280 256") -> bytes:
-    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {box}">{body}</svg>'.encode()
-
-
-def raster(fmt: str, size: tuple[int, int] = (1280, 256), *, rotate: bool = False) -> bytes:
-    buf = BytesIO()
-    image = Image.new("RGB", size, "#123456")
-    if rotate:
-        exif = Image.Exif()
-        exif[ExifTags.Base.Orientation] = 6
-        image.save(buf, fmt, exif=exif)
-    else:
-        image.save(buf, fmt)
-    return buf.getvalue()
 
 
 def archive(manifest: bytes, data: bytes, *, source: str = _SOURCE, extra: str | None = None, link: bool = False) -> bytes:

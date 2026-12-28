@@ -16,7 +16,6 @@ from typing import Any, cast, get_type_hints
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 
-import hikari
 import requests
 from fastapi import FastAPI, HTTPException, Request, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -31,6 +30,7 @@ from _async_utils import run_blocking
 from _manager import App_Manager, AppStartBlocker, AppStartBlockerKind
 from _mod_ops import ArchiveDataEntry, ArchiveEntry, ClientPackSelection, WritableArchiveEntry, client_pack_content_hash
 from _security import Access_Control, Power_Level
+from apps import _console_hints as console_hints
 from apps._app import (
     App,
     AppActivityProvider,
@@ -41,6 +41,7 @@ from apps._app import (
     AppVersionSource,
     ChatRelaySupport,
 )
+from apps._blueprint_models import NodeBlueprintList, NodeBlueprintMutationResult
 from apps._client_pack_changelog import client_pack_changelog
 from apps._config import (
     CLIENT_PACK_CHANGELOG_MAX_LENGTH,
@@ -69,7 +70,6 @@ from apps._config import (
 )
 from apps._config_files import AppConfigFileRoot
 from apps._config_models import AppConfigFileKind, ConfigDocument, NodeFactorioModSettings
-from apps import _console_hints as console_hints
 from apps._console import (
     ConsoleAction,
     ConsoleActionParameter,
@@ -78,19 +78,15 @@ from apps._console import (
 )
 from apps._logs import LOG_PREVIEW_BYTES
 from apps._mod import Mod, Mod_Manager
-from apps._platform import LINUX_X86_64
-from apps._name_files import load_name_groups
-from apps._names import NameGroup, NodeNameGroupUpdate
-from checks.storage_helpers import manager_for, name_group
-from apps._workshop_models import WorkshopState
 from apps._mod_catalog import (
     LocalModSource,
     ModAction,
-    ModCatalog,
     ModReference,
     ModSourceKind,
     ModSourceStatus,
 )
+from apps._name_files import load_name_groups
+from apps._names import NameGroup, NodeNameGroupUpdate
 from apps._node_api import NodeModUploadSource
 from apps._save_files import (
     AppSaveEntry,
@@ -99,23 +95,28 @@ from apps._save_files import (
     AppSaveRootMode,
 )
 from apps._settings import (
-    App_Settings,
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
     ForcedSettingState,
-    IntSettingSpec,
     Setting,
     Settings_Manager,
     SettingStateForceRule,
     StringSettingSpec,
 )
 from apps._steam import SteamGameServerLoginTokenStatus
-from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateBranchConflict, UpdateProgress
+from apps._update_models import (
+    AppUpdateOperationKind,
+    AppUpdateState,
+    AppUpdateStatus,
+    UpdateBranchConflict,
+    UpdateProgress,
+)
 from apps._updater import AppUpdateOperationResult
+from apps._workshop_models import WorkshopState
 from apps.factorio import (
-    Mod_Factorio,
     Factorio,
+    Mod_Factorio,
 )
 from apps.factorio.node_api import (
     FACTORIO_MOD_SETTINGS_ACCESS_LEVEL,
@@ -129,8 +130,6 @@ from apps.satisfactory import (
     Satisfactory,
     SatisfactoryServerState,
 )
-from apps._blueprint_models import NodeBlueprintList, NodeBlueprintMutationResult
-from checks.storage_helpers import blueprint_game, legacy_blueprint_owners
 from apps.sevendays import (
     Players as SevenDaysPlayers,
 )
@@ -143,6 +142,17 @@ from chat_hub import (
     ChatEvent,
     ChatHub,
 )
+from checks.node_api_helpers import (
+    NodeAppStub,
+    SettingsAppStub,
+    _app_config,
+    _app_fixture,
+    _attach_settings,
+    _build_app,
+    _setting,
+    _TestMod,
+)
+from checks.storage_helpers import blueprint_game, legacy_blueprint_owners, manager_for, name_group
 from deployment_metadata import DeploymentMetadata
 from maintenance import MaintenanceService
 from node_api.app_installer import (
@@ -151,20 +161,20 @@ from node_api.app_installer import (
     NodeAppInstallScopeOption,
 )
 from node_api.app_state import (
+    NODE_APP_MUTATION_ADAPTER,
     NodeAppActionRequest,
-    NodeAppUpdateRequest,
-    NodeAppDetailsRequest,
-    NodeAppRenameRequest,
-    NodeAppTokenRequest,
     NodeAppActivityProviderEntry,
+    NodeAppDetailsRequest,
     NodeAppEntry,
     NodeAppMutationAction,
-    NODE_APP_MUTATION_ADAPTER,
     NodeAppMutationResult,
+    NodeAppRenameRequest,
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
+    NodeAppTokenRequest,
     NodeAppTransitionState,
+    NodeAppUpdateRequest,
     NodeStateStreamEvent,
     NodeStateTopic,
     required_app_mutation_level,
@@ -248,15 +258,7 @@ async def _asgi_request(
         return await client.request(method, path, headers=headers, json=json_payload)
 
 
-class _DummyApp(App[App_Config]):
-    async def start(self) -> bool:
-        return True
-
-    async def stop(self) -> bool:
-        return True
-
-
-class _RelayApp(_DummyApp):
+class _RelayApp(NodeAppStub):
     _relay_enabled = False
 
     @property
@@ -271,14 +273,14 @@ class _RelayApp(_DummyApp):
         self._relay_enabled = enabled
 
 
-class _DayCounter(AppActivityProvider[_DummyApp]):
+class _DayCounter(AppActivityProvider[NodeAppStub]):
     metadata = AppActivityProviderMetadata(provider_id="day", label="Day Counter")
 
     async def get(self) -> str:
         return "D2"
 
 
-class _SteamGameServerLoginTokenApp(_DummyApp):
+class _SteamGameServerLoginTokenApp(NodeAppStub):
     _steam_game_server_login_token: str | None = None
 
     @property
@@ -297,17 +299,12 @@ class _LeakySteamGameServerLoginTokenApp(_SteamGameServerLoginTokenApp):
         raise ValueError(f"Unable to persist {token}")
 
 
-class _ConsoleActionApp(_DummyApp):
+class _ConsoleActionApp(NodeAppStub):
     _console_actions: tuple[ConsoleAction, ...] = ()
 
     @property
     def console_actions(self) -> tuple[ConsoleAction, ...]:
         return self.available_console_actions(self._console_actions)
-
-
-class _TestMod(Mod):
-    async def install(self, src: Path, atomic: bool = True) -> None:
-        del src, atomic
 
 
 class _FileUploadMod(Mod):
@@ -404,22 +401,6 @@ class _DummyReceiver:
         del payload
 
 
-class _DummySettingsApp(App_Settings):
-    def __init__(self, pointer: Path, options: list[Setting[Any]]) -> None:
-        self.saved = False
-        self.loaded = False
-        super().__init__(pointer, options)
-
-    def _load(self) -> None:
-        self.loaded = True
-        for setting in self.options:
-            if isinstance(setting.value, hikari.UndefinedType):
-                setting.value = setting.default
-
-    def save(self) -> None:
-        self.saved = True
-
-
 def _allow_permissions(service: NodeApiService) -> AsyncMock:
     """Allow permission checks and retain the mock for assertions."""
     perm_check = AsyncMock()
@@ -442,42 +423,6 @@ def _submitted_details(update: Mock) -> NodeAppDetailsRequest:
     _, details = args
     assert isinstance(details, NodeAppDetailsRequest)
     return details
-
-
-def _app_config(directory: Path | None = None, *, apps_dir: Path | None = None) -> App_Config:
-    directory = directory or Path(".")
-    return App_Config(
-        name="minecraft_alpha", instance_key="alpha", friendly_name="Minecraft Alpha",
-        directory=directory, apps_dir=apps_dir or directory, scope="minecraft",
-    )
-
-
-def _app_fixture[T: _DummyApp](app_type: type[T], cfg: App_Config, *, running: bool) -> T:
-    """Initialise the real base app without starting adapter services or writing to node logs."""
-    app = object.__new__(app_type)
-    with (
-        TemporaryDirectory() as logs,
-        patch.object(config, "DIR_LOG", Path(logs)),
-        patch.object(app_type, "require_supported_platform", return_value=LINUX_X86_64),
-    ):
-        App.__init__(app, bot=Mock(), activity_manager=Mock(), cfg=cfg)
-    app.check_running = Mock(return_value=running)
-    return app
-
-
-def _build_app(
-    mod_manager: object, *, running: bool = False, app_type: type[_DummyApp] = _DummyApp, cfg: App_Config | None = None,
-) -> _DummyApp:
-    if isinstance(mod_manager, Mock):
-        if isinstance(mod_manager.list_mods.return_value, Mock):
-            mod_manager.list_mods.return_value = ()
-        if isinstance(mod_manager.mod_cls, Mock):
-            mod_manager.mod_cls = _TestMod
-    app = _app_fixture(app_type, cfg or _app_config(), running=running)
-    if mod_manager is not None:
-        app.mods = cast(Mod_Manager, mod_manager)
-        app.mod_catalog = ModCatalog((LocalModSource(app.mods),))
-    return app
 
 
 def _build_console_action_app(
@@ -505,121 +450,6 @@ def _build_factorio_app(directory: Path) -> Factorio:
     app.scope = "factorio"
     app.directory = directory
     return app
-
-
-def _attach_settings(app: _DummyApp, settings_app: App_Settings) -> None:
-    app.settings = Settings_Manager(app.cfg, settings_app)
-
-
-def _string_setting(
-    label: str,
-    key: str,
-    *,
-    value: str,
-    choice_spec: ChoiceSpec | None,
-    power_level: Power_Level,
-    is_sensitive: bool = False,
-    do_hide: Power_Level | None = None,
-    paragraph: bool = False,
-) -> Setting[str]:
-    spec = StringSettingSpec(choice_spec, allow_blank=True, is_sensitive=is_sensitive, do_hide=do_hide)
-    setting = Setting(
-        spec,
-        label,
-        key,
-        [],
-        default=spec.parse_input(value),
-        power_level=power_level,
-        paragraph=paragraph,
-    )
-    setting.update(value)
-    return setting
-
-
-def _bool_setting(
-    label: str,
-    key: str,
-    *,
-    value: str,
-    choice_spec: ChoiceSpec | None,
-    power_level: Power_Level,
-    do_hide: Power_Level | None = None,
-) -> Setting[bool]:
-    spec = BoolSettingSpec(choice_spec, do_hide=do_hide)
-    setting = Setting(
-        spec,
-        label,
-        key,
-        [],
-        default=spec.parse_input(value),
-        power_level=power_level,
-    )
-    setting.update(value)
-    return setting
-
-
-def _int_setting(
-    label: str,
-    key: str,
-    *,
-    value: str,
-    choice_spec: ChoiceSpec | None,
-    power_level: Power_Level,
-    do_hide: Power_Level | None = None,
-) -> Setting[int]:
-    spec = IntSettingSpec(choice_spec, do_hide=do_hide)
-    setting = Setting(
-        spec,
-        label,
-        key,
-        [],
-        default=spec.parse_input(value),
-        power_level=power_level,
-    )
-    setting.update(value)
-    return setting
-
-
-def _setting(
-    value_type: type[str] | type[bool] | type[int],
-    label: str,
-    key: str,
-    *,
-    value: str,
-    choice_spec: ChoiceSpec | None = None,
-    power_level: Power_Level = Power_Level.guest,
-    is_sensitive: bool = False,
-    do_hide: Power_Level | None = None,
-) -> Setting[Any]:
-    if value_type is str:
-        return _string_setting(
-            label,
-            key,
-            value=value,
-            choice_spec=choice_spec,
-            power_level=power_level,
-            is_sensitive=is_sensitive,
-            do_hide=do_hide,
-        )
-    if value_type is bool:
-        return _bool_setting(
-            label,
-            key,
-            value=value,
-            choice_spec=choice_spec,
-            power_level=power_level,
-            do_hide=do_hide,
-        )
-    if value_type is int:
-        return _int_setting(
-            label,
-            key,
-            value=value,
-            choice_spec=choice_spec,
-            power_level=power_level,
-            do_hide=do_hide,
-        )
-    raise TypeError(f"Unsupported test setting value type: {value_type!r}")
 
 
 class NodeApiTests(unittest.TestCase):
@@ -2081,7 +1911,7 @@ class NodeApiTests(unittest.TestCase):
             )
             target = Setting(BoolSettingSpec(), "Webdashboard", "dashboard", [], default=False)
             app = _build_app(Mock())
-            app.settings = Settings_Manager(app.cfg, _DummySettingsApp(pointer, [trigger, target]))
+            app.settings = Settings_Manager(app.cfg, SettingsAppStub(pointer, [trigger, target]))
             acl = Mock(spec=Access_Control)
             acl.can.return_value = True
             service = NodeApiService()
@@ -2114,8 +1944,8 @@ class NodeApiTests(unittest.TestCase):
             root = Path(temp_dir)
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
-            app: _DummyApp = _build_app(Mock())
-            settings_app: _DummySettingsApp = _DummySettingsApp(
+            app: NodeAppStub = _build_app(Mock())
+            settings_app: SettingsAppStub = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2183,7 +2013,7 @@ class NodeApiTests(unittest.TestCase):
                 default="",
                 show_in_settings=False,
             )
-            settings_app = _DummySettingsApp(settings_pointer, [visible_setting, hidden_setting])
+            settings_app = SettingsAppStub(settings_pointer, [visible_setting, hidden_setting])
             _attach_settings(app, settings_app)
             users_pointer = root / "users.json"
             users_pointer.write_text('{"sudo": [42]}', encoding="utf-8")
@@ -2205,7 +2035,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2243,7 +2073,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2282,7 +2112,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2319,7 +2149,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2349,7 +2179,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2389,7 +2219,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2421,7 +2251,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(actor_b_view.has_pending_changes)
 
     def test_build_save_list_uses_app_save_entries(self) -> None:
-        class _SaveListApp(_DummyApp):
+        class _SaveListApp(NodeAppStub):
             _save_file_roots: tuple[AppSaveRoot, ...]
 
             @property
@@ -2806,7 +2636,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2845,7 +2675,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -2881,7 +2711,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [
                     _setting(
@@ -3178,7 +3008,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(service._should_log_missing_route_warning("apps/minecraft_alpha/map/assets/spawn.png"))
 
     def test_list_apps_includes_chat_support_flag(self) -> None:
-        class _MappedApp(_DummyApp):
+        class _MappedApp(NodeAppStub):
             @property
             def public_map_url(self) -> str | None:
                 return "https://example.invalid/squaremap/?world=minecraft_overworld"
@@ -3231,7 +3061,7 @@ class NodeApiTests(unittest.TestCase):
             NodeAppEntry.from_mapping({**mapped, "install_profile": "unknown"})
 
     def test_build_app_entry_captures_dashboard_metadata(self) -> None:
-        class _MappedApp(_DummyApp):
+        class _MappedApp(NodeAppStub):
             @property
             def steam_update_supported(self) -> bool:
                 return False
@@ -3364,7 +3194,7 @@ class NodeApiTests(unittest.TestCase):
         server = FastAPI()
         service = NodeApiService()
         app = _build_app(Mock(), app_type=_RelayApp)
-        _attach_settings(app, _DummySettingsApp(Path(__file__), [_setting(int, "Max players", "max", value="8")]))
+        _attach_settings(app, SettingsAppStub(Path(__file__), [_setting(int, "Max players", "max", value="8")]))
         app.set_activity_providers((_DayCounter(app),))
         app.cfg.disabled_activity_provider_ids = ("day",)
         with (
@@ -3423,7 +3253,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertNotIn("sensitive input", str(failure.exception))
 
     def test_unreadable_token_config_does_not_break_app_listing_or_leak_values(self) -> None:
-        class DamagedConfig(_DummyApp):
+        class DamagedConfig(NodeAppStub):
             @property
             def steam_game_server_login_token_status(self) -> SteamGameServerLoginTokenStatus:
                 raise ValueError("sensitive input")
@@ -3471,8 +3301,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(entry.activity_providers[0].enabled)
 
     def test_app_activity_provider_requires_explicit_metadata(self) -> None:
-        def define_provider() -> type[AppActivityProvider[_DummyApp]]:
-            class _InvalidActivityProvider(AppActivityProvider[_DummyApp]):
+        def define_provider() -> type[AppActivityProvider[NodeAppStub]]:
+            class _InvalidActivityProvider(AppActivityProvider[NodeAppStub]):
                 async def get(self) -> str | None:
                     return None
 
@@ -3482,7 +3312,7 @@ class NodeApiTests(unittest.TestCase):
             define_provider()
 
     def test_build_app_entry_captures_generic_relay_notice_metadata(self) -> None:
-        class _RelayNoticeApp(_DummyApp):
+        class _RelayNoticeApp(NodeAppStub):
             relay_notice_player_session_supported = True
             relay_notice_player_death_supported = True
             relay_notice_progress_supported = True
@@ -3995,7 +3825,7 @@ class NodeApiTests(unittest.TestCase):
             settings_pointer = root / "settings.json"
             settings_pointer.write_text("{}", encoding="utf-8")
             app = _build_app(Mock())
-            settings_app = _DummySettingsApp(
+            settings_app = SettingsAppStub(
                 settings_pointer,
                 [_setting(str, "Level Seed", "level-seed", value="8675309")],
             )
@@ -4179,7 +4009,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(restored.source_statuses[1].workshop, workshop_state)
 
     def test_app_can_register_a_catalog_source_without_a_local_mod_manager(self) -> None:
-        app = object.__new__(_DummyApp)
+        app = object.__new__(NodeAppStub)
         app.mod_catalog = None
 
         app.add_mod_source(LocalModSource(Mock(spec=Mod_Manager)))
@@ -5161,7 +4991,7 @@ class NodeApiTests(unittest.TestCase):
     def test_pending_names_entries_survive_reload_without_duplicates_and_support_reverts(self) -> None:
         persisted_overrides: list[dict[str, object]] = []
 
-        def load_app(cfg: App_Config | None = None) -> _DummyApp:
+        def load_app(cfg: App_Config | None = None) -> NodeAppStub:
             app = _build_app(Mock(), cfg=cfg)
             app.set_instance_config_change_handler(
                 lambda changed_app: persisted_overrides.append(dict(changed_app.instance_config_overrides))
@@ -5802,7 +5632,7 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
 
-        def _update_details(current_app: _DummyApp, details: NodeAppDetailsRequest) -> str:
+        def _update_details(current_app: NodeAppStub, details: NodeAppDetailsRequest) -> str:
             current_app.friendly = details.friendly_name
             current_app.cfg.notes = details.notes
             current_app.cfg.lifecycle_notice_started = details.lifecycle_notice_started
@@ -6083,7 +5913,7 @@ class NodeApiTests(unittest.TestCase):
     def test_mutate_app_update_details_passes_generic_relay_notice_toggles(
         self,
     ) -> None:
-        class _RelayNoticeApp(_DummyApp):
+        class _RelayNoticeApp(NodeAppStub):
             relay_notice_player_session_supported = True
             relay_notice_player_death_supported = True
             relay_notice_progress_supported = True
@@ -7974,7 +7804,7 @@ class NodeApiTests(unittest.TestCase):
                 (directory / name).mkdir()
                 (directory / name / "test.toml").write_text("enabled=true\n")
 
-            class ConfigApp(_DummyApp):
+            class ConfigApp(NodeAppStub):
                 @property
                 def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
                     return tuple(
@@ -8013,7 +7843,7 @@ class NodeApiTests(unittest.TestCase):
             second_path.write_text("{}", encoding="utf-8")
             archive_path = temp_path / "Minecraft_Alpha_mod-configs_configs.zip"
 
-            class _ConfigDownloadApp(_DummyApp):
+            class _ConfigDownloadApp(NodeAppStub):
                 @property
                 def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
                     return (
@@ -8079,7 +7909,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(state.file_exists)
 
     def test_list_apps_uses_lowest_config_root_read_level(self) -> None:
-        class _ConfigRootsApp(_DummyApp):
+        class _ConfigRootsApp(NodeAppStub):
             @property
             def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
                 return (

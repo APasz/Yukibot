@@ -1,117 +1,34 @@
 """Browser chat access, presentation and relay contracts."""
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 import identity
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from chat_contracts import CHAT_HISTORY_LIMIT, WEB_CHAT_MESSAGE_MAX_LENGTH
 from chat_hub import (
-    DEFAULT_CHAT_AUTHOR_COLOR_HEX, ChatAuthor, ChatAuthorKind, ChatEndpointId, ChatEvent, ChatLink,
-    ChatMessageReference, ChatReferenceKind,
+    DEFAULT_CHAT_AUTHOR_COLOR_HEX,
+    ChatAuthor,
+    ChatAuthorKind,
+    ChatMessageReference,
+    ChatReferenceKind,
 )
-from checks.name_cache_check import isolated_name_cache
-from checks.workspace_shell_check import runtime_summary
+from checks.chat_helpers import AUTH, CHAT_API, ENTRY, NODE, USER, ChatFixture, event
+from checks.chat_helpers import chat as chat
+from checks.identity_helpers import isolated_name_cache
+from checks.workspace_helpers import runtime_summary
 from mod_web_auth import ModWebUser
-from node_api.app_state import NodeAppEntry
-from node_api.chat import NodeChatRoomSnapshot
-from user_preferences import ModWebUserSettings
-from web_api.browser import BrowserIdentity, sign_in_url
+from web_api.browser import sign_in_url
 from web_api.chat_models import ChatMessage, ChatSnapshot
-from web_api.chat_routes import create_chat_router
 from web_api.theme import CHAT_AUTHOR_COLORS
 from web_dash.service import ModWebService
-from web_dash.types import ModWebNodeLink, RemoteNodeCircuitOpenError, _ModWebChatPanelSignal
-
-AUTH = {"x-test-auth": "yes"}
-CHAT_API = "/api/chat/erin/game"
-USER = ModWebUser(42, "Finch", None, None)
-NODE = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
-ENTRY = NodeAppEntry(
-    name="game",
-    friendly="Game",
-    node="erin",
-    running=True,
-    enabled=True,
-    supports_mods=False,
-    supports_configs=False,
-    supports_chat=True,
-    scope="minecraft",
-    map_url="https://example.com/map",
-)
-type Callback = Callable[[_ModWebChatPanelSignal], None]
-
-
-def event(content: str = "Hello **world**", *, id: str = "event-1") -> ChatEvent:
-    return ChatEvent(
-        room_id=ENTRY.name,
-        source=ChatEndpointId.app(ENTRY.name),
-        author=ChatAuthor(kind=ChatAuthorKind.GAME_PLAYER, display_name=USER.display_name),
-        content=content,
-        id=id,
-        created_at=123.0,
-        links=(ChatLink(url="https://example.com/image.png", label="Picture"),),
-    )
-
-
-@dataclass
-class ChatFixture:
-    client: TestClient
-    service: ModWebService
-    callbacks: list[Callback]
-    read_history: AsyncMock
-    read_stats: AsyncMock
-
-    def stream(self) -> AsyncGenerator[str]:
-        request = Request({"type": "http", "method": "GET", "path": "/", "headers": [(b"x-test-auth", b"yes")]})
-        return self.service.browser_chat_events(request, USER, NODE, ENTRY.name)
-
-
-@pytest.fixture
-def chat(tmp_path: Path) -> Iterator[ChatFixture]:
-    service = ModWebService()
-    snapshot = NodeChatRoomSnapshot(room_id=ENTRY.name, endpoint_count=1, events=(event(),), revision=1)
-    assets = tmp_path / "frontend"
-    assets.mkdir()
-    (assets / "index.html").write_text('<div id="app"></div>', encoding="utf-8")
-    application = FastAPI()
-    application.include_router(create_chat_router(service, frontend_root=assets))
-    callbacks: list[Callback] = []
-
-    def subscribe(node: ModWebNodeLink, name: str, user: ModWebUser, callback: Callback) -> Callable[[], None]:
-        assert (node, name, user) == (NODE, ENTRY.name, USER)
-        callbacks.append(callback)
-        return lambda: callbacks.remove(callback)
-
-    def authorize(request: Request, **_: object) -> ModWebUser:
-        if request.headers.get("x-test-auth") != "yes":
-            raise HTTPException(401, "Sign in required.")
-        return USER
-
-    with (
-        patch.object(service, "_require_http_user", side_effect=authorize),
-        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
-        patch.object(service, "_default_mod_web_node_name", return_value=NODE.node_name),
-        patch.object(service, "_remote_node_link", return_value=NODE),
-        patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=ENTRY)),
-        patch.object(service, "_remote_chat_snapshot_async", new=AsyncMock(return_value=snapshot)) as read_history,
-        patch.object(service, "_remote_app_runtime_summary_async", new=AsyncMock(return_value=None)) as read_stats,
-        patch.object(service, "_subscribe_chat_updates", side_effect=subscribe),
-        patch.object(
-            service,
-            "browser_identity_for",
-            return_value=BrowserIdentity(user_id="42", display_name="Finch", is_admin=False),
-        ),
-        TestClient(application) as client,
-    ):
-        yield ChatFixture(client, service, callbacks, read_history, read_stats)
+from web_dash.types import RemoteNodeCircuitOpenError, _ModWebChatPanelSignal
 
 
 def test_chat_page_requires_a_session(chat: ChatFixture) -> None:

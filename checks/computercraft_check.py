@@ -3,33 +3,18 @@
 import asyncio
 import tomllib
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
 
-from _security import Access_Control
 from apps._setting_metadata import SETTING_ISSUES
 from apps._setting_models import SettingsEdit
 from apps._structured_settings import SetValue, StructuredField
 from apps.minecraft import Minecraft, Minecraft_Settings
 from apps.minecraft.computercraft import RULES_KEY, ComputerCraftConfig
-from checks.node_api_check import _DummyApp, _attach_settings, _build_app
-from checks.settings_check import _write_computercraft_config
-from node_api.service import NodeApiService
-
-
-def minecraft_fixture(root: Path, sudo: int) -> tuple[NodeApiService, _DummyApp, Path]:
-    properties = root / "server.properties"
-    properties.write_text("level-name=world\n")
-    path = _write_computercraft_config(root)
-    app = _build_app(Mock())
-    _attach_settings(app, Minecraft_Settings(properties))
-    users = root / "users.json"
-    users.write_text(f'{{"sudo": [{sudo}], "admin": [124]}}')
-    node = NodeApiService()
-    node.set_acl(Access_Control(users))
-    return node, app, path
+from checks.app_settings_helpers import minecraft_fixture
+from checks.settings_helpers import _write_computercraft_config
 
 
 def _rules(path: Path) -> list[dict[str, object]]:

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from itertools import pairwise
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
 if TYPE_CHECKING:
     from typing import Literal, Protocol
 
-    from playwright.sync_api import Browser, Locator, Page
+    from playwright.sync_api import Browser, BrowserType, Locator, Page
 
     class TouchSession(Protocol):
         def send(
@@ -24,15 +24,34 @@ if TYPE_CHECKING:
         ) -> object: ...
 
 
-@pytest.fixture(scope="module")
-def browser() -> Iterator[Browser]:
+PREVIEW_LAUNCH_TIMEOUT_MS: Final = 15_000
+
+
+@contextmanager
+def chromium_session(
+    *,
+    browser_type: BrowserType | None = None,
+    native_scrollbars: bool = False,
+    timeout_ms: int | None = None,
+) -> Generator[Browser]:
+    """Launch an isolated browser, reusing the active Playwright driver when supplied."""
     from playwright.sync_api import sync_playwright
 
-    with sync_playwright() as playwright:
-        with playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with ExitStack() as stack:
+        if browser_type is None:
+            browser_type = stack.enter_context(sync_playwright()).chromium
+        with browser_type.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
+            ignore_default_args=["--hide-scrollbars"] if native_scrollbars else None,
+            timeout=timeout_ms,
         ) as chromium:
             yield chromium
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    with chromium_session() as chromium:
+        yield chromium
 
 
 @pytest.fixture

@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
-import socket
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -16,18 +13,27 @@ from typing import cast
 from unittest.mock import patch
 
 import pytest
-import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
-from fastapi.staticfiles import StaticFiles
-from playwright.sync_api import Browser, Locator, Route, expect, sync_playwright
+from fastapi import HTTPException
+from playwright.sync_api import Browser, Locator, Route, expect
 
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from apps._artwork import IconImage
 from apps._install_types import AppInstallProfile
+from checks.browser_layout import browser as browser
 from checks.browser_layout import strip_directions
-from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
-from checks.home_frontend_check import home as home
+from checks.home_helpers import (
+    ENTRY,
+    NODE,
+    SNAPSHOT,
+    SUMMARY,
+    UPDATED,
+)
+from checks.home_helpers import (
+    home as home,
+)
+from checks.home_helpers import (
+    home_server as home_server,
+)
 from node_api.app_state import NodeAppTransitionState
 from node_api.route_contracts import (
     NODE_LATENCY_WARNING_MS,
@@ -35,7 +41,8 @@ from node_api.route_contracts import (
 )
 from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BrowserIdentity
-from web_api.home_models import HOME_HEARTBEAT_SECONDS, HomeAvailability as RemoteNodeAvailability
+from web_api.home_models import HOME_HEARTBEAT_SECONDS
+from web_api.home_models import HomeAvailability as RemoteNodeAvailability
 from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
@@ -44,48 +51,6 @@ pytestmark = pytest.mark.skipif(
     not os.environ.get("YUKIBOT_HOME_BROWSER"), reason="Opt-in browser checks."
 )
 APP_URL = f"/mod-web/nodes/{NODE.node_name}/mods/{ENTRY.name}"
-
-
-@pytest.fixture
-def browser() -> Iterator[Browser]:
-    with sync_playwright() as playwright:
-        with playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        ) as chromium:
-            yield chromium
-
-
-@pytest.fixture
-def home_server(
-    home: tuple[TestClient, ModWebService], tmp_path: Path
-) -> Iterator[tuple[str, ModWebService]]:
-    client, service = home
-    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-    shutil.copy2(dist / "index.html", tmp_path / "frontend" / "index.html")
-    assert isinstance(client.app, FastAPI)
-    client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
-    server = uvicorn.Server(
-        uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error")
-    )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        thread = threading.Thread(
-            target=server.run, kwargs={"sockets": [sock]}, daemon=True
-        )
-        thread.start()
-        try:
-            deadline = time.monotonic() + 10
-            while not server.started:
-                if time.monotonic() > deadline:
-                    raise RuntimeError("Home browser test server did not start.")
-                time.sleep(0.01)
-            yield base_url, service
-        finally:
-            server.should_exit = True
-            thread.join(timeout=10)
-            if thread.is_alive():
-                raise RuntimeError("Home browser test server did not stop.")
 
 
 def _serve_avatar(route: Route) -> None:
@@ -169,13 +134,13 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             side_effect=lambda *, node: snapshots[node.node_name],
         ),
         patch.object(service, "_subscribe_remote_node_monitor", side_effect=subscribe),
-    ):
-        page = browser.new_page(
+        browser.new_page(
             extra_http_headers={"x-test-auth": "yes"},
             locale="en-GB",
             timezone_id="UTC",
             viewport={"width": 1440, "height": 1000},
-        )
+        ) as page,
+    ):
         page.set_default_timeout(5_000)
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -411,8 +376,8 @@ def test_home_strips_distinguish_transitions_and_inactive_states(
     with (
         patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
         patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
     ):
-        page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
         page.goto(base_url)
         strips = page.locator(".app-state-strip")
         expect(strips).to_have_count(4)
@@ -499,8 +464,8 @@ def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
     with (
         patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
         patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
     ):
-        page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
         page.goto(base_url)
         images = page.locator(".home-art img")
         expect(images).to_have_count(2)
@@ -542,11 +507,11 @@ def test_narrow_sticky_heading_keeps_keyboard_focus_visible(
         patch.object(
             service, "_subscribe_remote_node_monitor", return_value=lambda: None
         ),
-    ):
-        page = browser.new_page(
+        browser.new_page(
             extra_http_headers={"x-test-auth": "yes"},
             viewport={"width": 320, "height": 480},
-        )
+        ) as page,
+    ):
         page.route("**/avatar.png", _serve_avatar)
         page.goto(base_url)
         expect(page.locator(".home-running")).to_have_text("6 running")
@@ -597,8 +562,8 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
         patch.object(
             service, "_subscribe_remote_node_monitor", return_value=lambda: None
         ) as subscribe,
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
     ):
-        page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
         page.set_default_timeout(5_000)
         page.clock.install(time=UPDATED)
         page.clock.pause_at(UPDATED + timedelta(seconds=1))
@@ -685,15 +650,15 @@ def test_touch_hints_and_degraded_node(
             return_value={NODE.node_name: probe},
         ),
         patch.object(service, "browser_identity_for") as identity,
-    ):
-        page = browser.new_page(
+        browser.new_page(
             extra_http_headers={"x-test-auth": "yes"},
             has_touch=True,
             is_mobile=True,
             locale="en-GB",
             timezone_id="UTC",
             viewport={"width": 320, "height": 640},
-        )
+        ) as page,
+    ):
         page.set_default_timeout(5_000)
         page.clock.install(time=UPDATED)
         touch = page.context.new_cdp_session(page)
@@ -785,11 +750,11 @@ def test_long_player_list_remains_readable_on_a_small_screen(
         patch.object(
             service, "_subscribe_remote_node_monitor", return_value=lambda: None
         ),
-    ):
-        page = browser.new_page(
+        browser.new_page(
             extra_http_headers={"x-test-auth": "yes"},
             viewport={"width": 320, "height": 480},
-        )
+        ) as page,
+    ):
         page.set_default_timeout(5_000)
         page.goto(base_url)
         summary = page.locator(".home-summary")

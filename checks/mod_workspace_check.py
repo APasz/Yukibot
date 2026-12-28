@@ -1,7 +1,7 @@
 """The same reviewed selection must reach the filesystem through the Mods API."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -19,104 +19,25 @@ from httpx2 import ASGITransport, AsyncClient
 import config
 from _security import Power_Level
 from apps._app import App
-from apps._config import App_Config
 from apps._mod import Mod, Mod_Manager
-from apps._mod_catalog import ModCatalog
 from apps._mod_models import ModReference, ModType
 from apps._mod_workspace import ModFeed
-from apps._scs_truck_simulator import (
-    ETS2_PROFILE,
-    ScsServerPackageModSource,
-    scs_server_config_path,
-    scs_server_package_paths,
-)
-from checks.node_api_check import _build_app, _TestMod
-from checks.workspace_shell_check import BASE, NODE, USER
-from node_api.app_routes import register_app_routes
+from checks.mod_workspace_helpers import MODS, export_workspace, install_export, local_workspace
+from checks.node_api_helpers import _TestMod
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.app_state import ClientPackFilePreview
 from node_api.client_pack import NodeClientPackService
-from node_api.mod_routes import register_mod_routes
 from node_api.mod_service import NodeModService
-from node_api.mod_workspace import NodeModWorkspace
 from node_auth import NodeApiScope
 from web_api.browser import BrowserBodyLimitMiddleware
 from web_api.mod_routes import create_mod_router
 from web_api.save_routes import create_save_router
 from web_dash.service import ModWebService
 
-MODS = "/api/node/apps/minecraft_alpha/mods"
-
 
 @pytest.fixture
 def workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
     return local_workspace(tmp_path)
-
-
-def local_workspace(tmp_path: Path, *, actor: Callable[[], int] = lambda: 42) -> tuple[FastAPI, Mod_Manager, Mock]:
-    folder = tmp_path / "mods"
-    folder.mkdir()
-    for name in ("alpha.jar", "beta.jar", "gamma.jar"):
-        (folder / name).write_bytes(b"original")
-    cfg = App_Config(
-        name="minecraft_alpha",
-        instance_key="alpha",
-        friendly_name="Alpha",
-        directory=tmp_path,
-        apps_dir=tmp_path,
-        scope="minecraft",
-        mods_dir=folder,
-        join_host="127.0.0.1",
-    )
-    manager = Mod_Manager(cfg, mod_cls=_TestMod, db_path=tmp_path / "mods.jsonl")
-    app = _build_app(manager, cfg=cfg)
-    manager.bind_app(app)
-    api, acl = _node_workspace(app, actor=actor)
-    return api, manager, acl
-
-
-def _node_workspace(app: App, *, actor: Callable[[], int] = lambda: 42) -> tuple[FastAPI, Mock]:
-    acl = Mock(perm_check=AsyncMock())
-    acl.level_of.return_value = Power_Level.sudo
-    runtime = AsyncMock(return_value=None)
-    service = NodeModService(
-        node_name=lambda: "test",
-        require_acl=lambda: acl,
-        build_runtime_summary=runtime,
-        invalidate_client_pack_content=Mock(),
-        invalidate_mod_inventory=lambda name: service.invalidate_inventory(name),
-    )
-    packs = NodeClientPackService(
-        node_name=lambda: "test",
-        require_acl=lambda: acl,
-        http_exception=HTTPException,
-        invalidate_app_state=Mock(),
-        invalidate_mod_inventory=service.invalidate_inventory,
-    )
-    app.set_instance_config_change_handler(lambda _: None)
-
-    async def check_level(_context: object, level: Power_Level) -> None:
-        if acl.level_of(actor()) < level:
-            raise HTTPException(403, "Insufficient permissions.")
-
-    auth = Mock(require_actor_level=check_level)
-    auth.require_access.return_value.grant = None
-    auth.require_access.return_value.web_user = USER
-    auth.require_actor.return_value.require_actor_user_id.side_effect = actor
-    api = FastAPI()
-    register_app_routes(
-        api, auth=auth, resolve_app=lambda _: app, mod_service=service,
-        build_cached_runtime_summary=runtime, build_process_summary=Mock(), mutations=Mock(), realtime=Mock(),
-        api_prefix="/api/node", http_exception=HTTPException, traffic_log=Mock(),
-    )
-    register_mod_routes(
-        api,
-        auth=auth,
-        resolve_app=lambda _: app,
-        workspace=NodeModWorkspace(service, packs),
-        api_prefix="/api/node",
-        traffic_log=Mock(),
-    )
-    return api, acl
 
 
 def test_builtin_description_preserves_protection(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
@@ -182,24 +103,6 @@ def test_failed_description_write_is_rolled_back(workspace: tuple[FastAPI, Mod_M
         assert mod.cfg.metadata_overrides.description is None
         assert client.get(f"{MODS}/catalogue").json()["catalogue"] == catalogue
         assert client.put(f"{MODS}/edit", json=edit).status_code == 200
-
-
-def export_workspace(directory: Path) -> FastAPI:
-    app = _build_app(None)
-    app.cfg.apps_dir = directory
-    app.scope = ETS2_PROFILE.scope
-    app.mod_catalog = ModCatalog((ScsServerPackageModSource(directory, profile=ETS2_PROFILE),))
-    return _node_workspace(app)[0]
-
-
-def install_export(tmp_path: Path) -> Path:
-    config_path = scs_server_config_path(tmp_path, profile=ETS2_PROFILE)
-    config_path.parent.mkdir(parents=True)
-    config_path.write_text("server_config : Server {\n mods_optioning: true\n}\n", encoding="utf-8")
-    packages, _ = scs_server_package_paths(tmp_path, profile=ETS2_PROFILE)
-    original = (Path(__file__).parent / "fixtures/scs/server_packages.sii").read_bytes()
-    packages.write_bytes(original)
-    return packages
 
 
 def test_export_description_is_shared_and_reversible(tmp_path: Path) -> None:
@@ -603,7 +506,7 @@ def test_publication_rechecks_changes_during_preflight(
 
 
 def test_visitor_mod_list_and_published_details() -> None:
-    from checks.home_frontend_check import ENTRY
+    from checks.home_helpers import ENTRY
     from checks.mod_page_helpers import mod_entry, mod_list
 
     service = ModWebService()

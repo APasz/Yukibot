@@ -5,12 +5,12 @@ import operator
 import tomllib
 import unittest
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, MutableMapping
+from collections.abc import MutableMapping
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
-from unittest.mock import Mock, call, patch
+from unittest.mock import call, patch
 
 from _security import Access_Control, Power_Level
 from apps._config import App_Config, AppVersion
@@ -25,21 +25,29 @@ from apps._settings import (
     Setting,
     Setting_Group,
     Setting_Label,
-    SettingStateForceRule,
-    SettingsConflictError,
     Settings_Manager,
+    SettingsConflictError,
+    SettingStateForceRule,
     StringSettingSpec,
 )
-from apps.ats import ATS_Settings
 from apps._structured_settings import SetValue
+from apps.ats import ATS_Settings
 from apps.beammp import BeamMP_Settings
 from apps.ets import ETS_Settings
 from apps.factorio import Factorio_Settings
 from apps.gmod import Gmod_Settings
 from apps.minecraft import Minecraft_Settings
-from apps.sevendays import SevenDays, SevenDays_Settings, _world_directories
-from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
+from apps.sevendays import SevenDays_Settings, _world_directories
+from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST
 from apps.sevendays.overhaul_settings import UNDEAD_LEGACY_SOURCE, SevenDaysSettingGroup
+from checks.settings_helpers import (
+    _factorio_settings_with_instance_config,
+    _read_sevendays_properties,
+    _sevendays_settings_manager,
+    _write_computercraft_config,
+    _write_sevendays_xml_files,
+    undead_legacy_settings,
+)
 from node_api.app_operations import NodeAppOperationsService
 from node_api.settings import NodeSettingEntry
 
@@ -47,114 +55,6 @@ from node_api.settings import NodeSettingEntry
 class _TestSettingGroup(Setting_Group):
     network = "Network"
     proxy = "Proxy"
-
-
-def _write_sevendays_xml_files(
-    root: Path,
-    *,
-    server_properties: Mapping[str, str],
-    trader_biomes: Mapping[str, str] | None = None,
-) -> tuple[Path, Path]:
-    trader_biome_map = {
-        "trader_rekt": "forest",
-        "trader_jen": "burntforest",
-        "trader_bob": "desert",
-        "trader_hugh": "snow",
-        "trader_joel": "wasteland",
-    }
-    if trader_biomes is not None:
-        trader_biome_map.update(trader_biomes)
-
-    server_pointer = root / "serverconfig.xml"
-    server_xml = "\n".join(
-        f'    <property name="{name}" value="{value}"/>' for name, value in server_properties.items()
-    )
-    server_pointer.write_text(
-        f'<?xml version="1.0"?>\n<ServerSettings>\n{server_xml}\n</ServerSettings>\n',
-        encoding="utf-8",
-    )
-
-    rwgmixer_pointer = root / "Data" / "Config" / "rwgmixer.xml"
-    rwgmixer_pointer.parent.mkdir(parents=True, exist_ok=True)
-    rwgmixer_xml = "\n".join(
-        (
-            f'    <prefab_spawn_adjust partial_name="{partial_name}" biomeTags="{biome}" '
-            'bias="20" min_count="2" max_count="4"/>'
-        )
-        for partial_name, biome in trader_biome_map.items()
-    )
-    rwgmixer_pointer.write_text(
-        f'<?xml version="1.0"?>\n<rwgmixer>\n{rwgmixer_xml}\n</rwgmixer>\n',
-        encoding="utf-8",
-    )
-    return server_pointer, rwgmixer_pointer
-
-
-def _sevendays_config(root: Path) -> App_Config:
-    return App_Config(name="sevendays_alpha", instance_key="alpha", directory=root, apps_dir=root, scope="sevendays")
-
-
-def _sevendays_settings_manager(settings: SevenDays_Settings) -> Settings_Manager:
-    return Settings_Manager(_sevendays_config(settings.pointer.parent), settings)
-
-
-def _sevendays_startup_app(root: Path, version: str) -> SevenDays:
-    cfg = _sevendays_config(root)
-    cfg.version = AppVersion(main=version)
-    with patch("apps._app.config.DIR_LOG", root / "logs"), patch("apps._app.Mod_Manager"):
-        return SevenDays(Mock(), Mock(), cfg)
-
-
-def _read_sevendays_properties(pointer: Path) -> dict[str, str]:
-    return {
-        element.attrib["name"]: element.attrib["value"]
-        for element in ET.parse(pointer).getroot().findall("property")
-    }
-
-
-def _write_computercraft_config(root: Path, *, level_name: str = "world") -> Path:
-    pointer = root / level_name / "serverconfig" / "computercraft-server.toml"
-    pointer.parent.mkdir(parents=True)
-    pointer.write_text(
-        "\n".join((
-            "[http]",
-            "enabled = true",
-            "websocket_enabled = true",
-            "",
-            "[http.proxy]",
-            'type = "HTTP"',
-            'host = "" # Proxy hostname',
-            "port = 8080",
-            "",
-            "[[http.rules]]",
-            'host = "$private"',
-            'action = "deny"',
-            "",
-            "[[http.rules]]",
-            'host = "*"',
-            'action = "allow"',
-            "",
-            "[peripheral]",
-            "command_block_enabled = false",
-            "modem_range = 64",
-            "modem_high_altitude_range = 384",
-            "modem_range_during_storm = 64",
-            "modem_high_altitude_range_during_storm = 384",
-            'unmanaged_setting = "preserved"',
-        )),
-        encoding="utf-8",
-    )
-    return pointer
-
-
-def _factorio_settings_with_instance_config(root: Path) -> tuple[Factorio_Settings, App_Config, Path]:
-    pointer = root / "data" / "server-settings.json"
-    pointer.parent.mkdir()
-    pointer.write_text("{}", encoding="utf-8")
-    cfg = App_Config(name="factorio_alpha", instance_key="alpha", directory=root, apps_dir=root, scope="factorio")
-    instances = root / "instances.json"
-    instances.write_text(json.dumps({"alpha": {"enabled": True}, "other": {"enabled": False}}))
-    return Factorio_Settings(pointer, saves_directory=root / "saves", cfg=cfg), cfg, instances
 
 
 class SettingTests(unittest.TestCase):
@@ -2537,34 +2437,12 @@ class SettingTests(unittest.TestCase):
 
 
 class UndeadLegacySettingTests(unittest.TestCase):
-    @staticmethod
-    def _settings(root: Path, **properties: str) -> SevenDays_Settings:
-        pointer, _ = _write_sevendays_xml_files(
-            root,
-            server_properties={
-                "GameWorld": "Navezgane",
-                "GameName": "Review",
-                **properties,
-            },
-        )
-        manifest = root / UNDEAD_LEGACY_MANIFEST
-        manifest.parent.mkdir(exist_ok=True)
-        manifest.write_text(
-            UndeadLegacyInstallation(
-                version=UNDEAD_LEGACY_RELEASE.version,
-                game_version=UNDEAD_LEGACY_RELEASE.game_version,
-                core_sha256=UNDEAD_LEGACY_RELEASE.core_sha256,
-                mod_names=("UndeadLegacy",),
-            ).model_dump_json()
-        )
-        return SevenDays_Settings(pointer, version_getter=lambda: AppVersion(main="2.6"))
-
     def test_all_sevendays_numeric_editors_have_sliders_with_profile_specific_stops(self) -> None:
         for version, ul in (("1.4", False), ("2.6", False), ("3.5", False), ("2.6", True)):
             with self.subTest(version=version, ul=ul), TemporaryDirectory() as temp:
                 root = Path(temp)
                 if ul:
-                    settings = self._settings(root)
+                    settings = undead_legacy_settings(root)
                 else:
                     pointer, _ = _write_sevendays_xml_files(root, server_properties={})
                     settings = SevenDays_Settings(pointer, version_getter=lambda: AppVersion(main=version))
@@ -2610,7 +2488,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
         )
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            settings = self._settings(root)
+            settings = undead_legacy_settings(root)
             manager = _sevendays_settings_manager(settings)
             users = root / "users.json"
             users.write_text('{"admin": [42]}', encoding="utf-8")
@@ -2654,7 +2532,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
             "PersistentPlayerProfiles": "true",
         }
         with TemporaryDirectory() as temp:
-            pointer = self._settings(Path(temp), **properties).pointer
+            pointer = undead_legacy_settings(Path(temp), **properties).pointer
             version = AppVersion(main="2.6", build=14)
             settings = SevenDays_Settings(pointer, version_getter=lambda: version)
             settings.save()
@@ -2667,7 +2545,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_ul_built_version_loads_and_repairs_blank_gameplay_preferences(self) -> None:
         with TemporaryDirectory() as temp:
-            pointer = self._settings(Path(temp), BiomeProgression="", GameDifficulty="").pointer
+            pointer = undead_legacy_settings(Path(temp), BiomeProgression="", GameDifficulty="").pointer
             settings = SevenDays_Settings(pointer, version_getter=lambda: AppVersion(main="2.6", build=14))
             biome_progression = settings.get_setting("BiomeProgression")
             difficulty = settings.get_setting("GameDifficulty")
@@ -2686,7 +2564,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
     def test_ul_source_is_only_available_for_managed_overhaul_instances(self) -> None:
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            settings = self._settings(root)
+            settings = undead_legacy_settings(root)
             options = settings.settings_page_options
             legacy = [item for item in options if item.source_label == UNDEAD_LEGACY_SOURCE]
             self.assertEqual(len(legacy), 18)
@@ -2700,7 +2578,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
         self,
     ) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp), CustomPreference="untouched", OverrideBrightness="-1")
+            settings = undead_legacy_settings(Path(temp), CustomPreference="untouched", OverrideBrightness="-1")
             manager = _sevendays_settings_manager(settings)
             manager.config.version = AppVersion(main="2.6")
             for key, value in (
@@ -2732,7 +2610,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_ul_settings_save_larger_world_sizes_and_midnight_dusk(self) -> None:
         with TemporaryDirectory() as temporary:
-            settings = self._settings(Path(temporary))
+            settings = undead_legacy_settings(Path(temporary))
             manager = _sevendays_settings_manager(settings)
             world_size = settings.get_setting("WorldGenSize")
             dusk = settings.get_setting("DuskTime")
@@ -2756,7 +2634,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_wandering_horde_limit_is_checked_before_accepting_a_draft(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp))
+            settings = undead_legacy_settings(Path(temp))
             manager = _sevendays_settings_manager(settings)
             count = settings.get_setting("WanderingHordeEnemyCount")
             random_range = settings.get_setting("WanderingHordeEnemyRange")
@@ -2772,7 +2650,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
     def test_batch_checks_the_final_horde_in_both_orders_and_preserves_rejected_drafts(self) -> None:
         for reverse in (False, True):
             with self.subTest(reverse=reverse), TemporaryDirectory() as temp:
-                settings = self._settings(Path(temp), WanderingHordeEnemyCount="50", WanderingHordeEnemyRange="10")
+                settings = undead_legacy_settings(Path(temp), WanderingHordeEnemyCount="50", WanderingHordeEnemyRange="10")
                 manager = _sevendays_settings_manager(settings)
                 count = settings.get_setting("WanderingHordeEnemyCount")
                 spread = settings.get_setting("WanderingHordeEnemyRange")
@@ -2792,7 +2670,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_batch_world_and_trader_edits_use_the_final_selection(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp))
+            settings = undead_legacy_settings(Path(temp))
             manager = _sevendays_settings_manager(settings)
             world = settings.get_setting("GameWorld")
             name = settings.get_setting("GameName")
@@ -2812,7 +2690,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_unchanged_ul_defaults_are_not_written_to_the_server_config(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp))
+            settings = undead_legacy_settings(Path(temp))
             settings.save()
             stored_keys = {node.get("name") for node in ET.parse(settings.pointer).getroot()}
             ul_keys = {setting.key for setting in settings.options if setting.source_label == UNDEAD_LEGACY_SOURCE}
@@ -2820,7 +2698,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_ul_horde_size_and_cooldown_overrides_are_saved_against_native_defaults(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp))
+            settings = undead_legacy_settings(Path(temp))
             manager = _sevendays_settings_manager(settings)
             for key, native_default, override in (
                 ("WanderingHordeEnemyCount", 5, 10),
@@ -2843,7 +2721,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_conflicting_user_drafts_do_not_change_saved_values_after_a_failed_save(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp))
+            settings = undead_legacy_settings(Path(temp))
             manager = _sevendays_settings_manager(settings)
             count = settings.get_setting("WanderingHordeEnemyCount")
             random_range = settings.get_setting("WanderingHordeEnemyRange")
@@ -2863,7 +2741,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_ul_bounds_and_integer_preferences_reject_invalid_values(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp))
+            settings = undead_legacy_settings(Path(temp))
             for key, value in (
                 ("RecipeFilter", "3"),
                 ("DawnTime", "24"),
@@ -2881,7 +2759,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_reload_restores_default_when_a_ul_property_is_removed(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp), ActionSkillXPMultiplier="150")
+            settings = undead_legacy_settings(Path(temp), ActionSkillXPMultiplier="150")
             setting = settings.get_setting("ActionSkillXPMultiplier")
             assert setting is not None
             self.assertEqual(setting.value, 150)
@@ -2895,7 +2773,7 @@ class UndeadLegacySettingTests(unittest.TestCase):
 
     def test_duplicate_ul_properties_fail_with_a_clear_error(self) -> None:
         with TemporaryDirectory() as temp:
-            settings = self._settings(Path(temp), ActionSkillXPMultiplier="150")
+            settings = undead_legacy_settings(Path(temp), ActionSkillXPMultiplier="150")
             tree = ET.parse(settings.pointer)
             ET.SubElement(tree.getroot(), "property", {"name": "ActionSkillXPMultiplier", "value": "100"})
             tree.write(settings.pointer)

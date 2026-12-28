@@ -1,19 +1,12 @@
 """Opt-in compiled browser coverage for chat."""
 
 import os
-import shutil
-import socket
-import threading
-import time
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-import uvicorn
-from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Browser, Page, Request, Route, expect
 
 import identity
@@ -21,8 +14,10 @@ from chat_contracts import CHAT_HISTORY_LIMIT
 from chat_hub import ChatAuthor, ChatAuthorKind, ChatEndpointId, ChatLink, ChatMessageReference, ChatReferenceKind
 from checks.browser_layout import browser as browser
 from checks.browser_layout import error_toast
-from checks.chat_frontend_check import AUTH, CHAT_API, USER, ChatFixture, chat as chat, event
-from checks.name_cache_check import isolated_name_cache
+from checks.browser_server import serve_frontend
+from checks.chat_helpers import AUTH, CHAT_API, USER, ChatFixture, event
+from checks.chat_helpers import chat as chat
+from checks.identity_helpers import isolated_name_cache
 from relay_notices import GameEventNotice, RelayNoticeSeverity, RelayNoticeSource
 from web_dash.types import _ModWebChatPanelSignal
 
@@ -39,48 +34,29 @@ def serve_test_image(route: Route) -> None:
 @pytest.fixture
 def chat_page(browser: Browser, chat: ChatFixture, tmp_path: Path) -> Iterator[Page]:
     client = chat.client
-    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-    shutil.copy2(dist / "index.html", tmp_path / "frontend" / "index.html")
-    assert isinstance(client.app, FastAPI)
-    client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
-    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error"))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        try:
-            deadline = time.monotonic() + 10
-            while not server.started:
-                if time.monotonic() > deadline:
-                    raise RuntimeError("Chat browser test server did not start.")
-                time.sleep(0.01)
-            with browser.new_page(
-                extra_http_headers=AUTH,
-                viewport={"width": 600, "height": 900},
-                timezone_id="UTC",
-                locale="en-US",
-            ) as page:
-                page.set_default_timeout(5000)
-                errors: list[str] = []
+    with serve_frontend(client, tmp_path / "frontend") as base_url:
+        with browser.new_page(
+            extra_http_headers=AUTH,
+            viewport={"width": 600, "height": 900},
+            timezone_id="UTC",
+            locale="en-US",
+        ) as page:
+            page.set_default_timeout(5000)
+            errors: list[str] = []
 
-                def check_request(request: Request) -> None:
-                    if "/api/transfers" in request.url or request.resource_type == "media":
-                        errors.append(f"Unexpected background request to {request.url}")
+            def check_request(request: Request) -> None:
+                if "/api/transfers" in request.url or request.resource_type == "media":
+                    errors.append(f"Unexpected background request to {request.url}")
 
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.on("request", check_request)
-                page.route("https://example.com/**", serve_test_image)
-                page.route("https://cdn.discordapp.com/**", serve_test_image)
-                page.goto(f"{base_url}/mod-web/nodes/erin/chat/game")
-                expect(page.get_by_text("Live", exact=True)).to_be_visible()
-                assert len(chat.callbacks) == 1
-                yield page
-                assert not errors
-        finally:
-            server.should_exit = True
-            thread.join(timeout=10)
-            assert not thread.is_alive()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", check_request)
+            page.route("https://example.com/**", serve_test_image)
+            page.route("https://cdn.discordapp.com/**", serve_test_image)
+            page.goto(f"{base_url}/mod-web/nodes/erin/chat/game")
+            expect(page.get_by_text("Live", exact=True)).to_be_visible()
+            assert len(chat.callbacks) == 1
+            yield page
+            assert not errors
 
 
 def test_chat_live_page_and_reply(chat: ChatFixture, chat_page: Page) -> None:

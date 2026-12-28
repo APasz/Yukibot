@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
 from unittest.mock import patch
 
 import aiohttp
@@ -28,9 +27,16 @@ from apps._mod_catalog import (
     ModSourceStatus,
 )
 from apps.gmod.workshop import GmodWorkshopSource
-
-_COLLECTION_ENDPOINT = "https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/"
-_DETAILS_ENDPOINT = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+from checks.gmod_helpers import (
+    _COLLECTION_ENDPOINT,
+    _DETAILS_ENDPOINT,
+    _collection_payload,
+    _detail,
+    _details_payload,
+    _FakeResponse,
+    _FakeSessionFactory,
+    _SteamTransport,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,83 +61,6 @@ class _MonotonicClock:
         return self.seconds
 
 
-@dataclass(frozen=True, slots=True)
-class _SteamRequest:
-    url: str
-    data: dict[str, str]
-
-
-class _FakeResponse:
-    def __init__(self, payload: object, *, json_error: BaseException | None = None) -> None:
-        self._payload = payload
-        self._json_error = json_error
-
-    async def __aenter__(self) -> _FakeResponse:
-        return self
-
-    async def __aexit__(
-        self,
-        exception_type: object,
-        exception: object,
-        traceback: object,
-    ) -> bool:
-        del exception_type, exception, traceback
-        return False
-
-    def raise_for_status(self) -> None:
-        return None
-
-    async def json(self, *, content_type: str | None = None) -> object:
-        del content_type
-        if self._json_error is not None:
-            raise self._json_error
-        return self._payload
-
-
-class _SteamTransport:
-    def __init__(self, responder: Callable[[str, Mapping[str, str]], object]) -> None:
-        self._responder = responder
-        self.requests: list[_SteamRequest] = []
-        self.failure: BaseException | None = None
-        self.json_error: BaseException | None = None
-
-    def post(self, url: str, *, data: Mapping[str, str]) -> _FakeResponse:
-        self.requests.append(_SteamRequest(url=url, data=dict(data)))
-        if self.failure is not None:
-            raise self.failure
-        return _FakeResponse(self._responder(url, data), json_error=self.json_error)
-
-
-class _FakeSession:
-    def __init__(self, transport: _SteamTransport) -> None:
-        self._transport = transport
-
-    async def __aenter__(self) -> _FakeSession:
-        return self
-
-    async def __aexit__(
-        self,
-        exception_type: object,
-        exception: object,
-        traceback: object,
-    ) -> bool:
-        del exception_type, exception, traceback
-        return False
-
-    def post(self, url: str, *, data: Mapping[str, str]) -> _FakeResponse:
-        return self._transport.post(url, data=data)
-
-
-class _FakeSessionFactory:
-    def __init__(self, transport: _SteamTransport) -> None:
-        self._transport = transport
-        self.timeouts: list[aiohttp.ClientTimeout] = []
-
-    def __call__(self, *, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
-        self.timeouts.append(timeout)
-        return cast(aiohttp.ClientSession, cast(object, _FakeSession(self._transport)))
-
-
 class _StaticLocalSource:
     kind = ModSourceKind.LOCAL
     label = ModSourceKind.LOCAL.label
@@ -148,44 +77,6 @@ class _StaticLocalSource:
 
     def list_entries(self) -> tuple[ModInventoryEntry, ...]:
         return self._entries
-
-
-def _collection_payload(collection_id: str, child_ids: tuple[str, ...]) -> dict[str, object]:
-    return {
-        "response": {
-            "collectiondetails": [
-                {
-                    "publishedfileid": collection_id,
-                    "result": 1,
-                    "children": [{"publishedfileid": item_id} for item_id in child_ids],
-                }
-            ]
-        }
-    }
-
-
-def _detail(
-    item_id: str,
-    *,
-    title: str,
-    result: int = 1,
-    description: str = "",
-    revision: int | str | None = None,
-) -> dict[str, object]:
-    payload: dict[str, object] = {
-        "publishedfileid": item_id,
-        "result": result,
-        "title": title,
-        "description": description,
-        "time_created": 1_700_000_000,
-    }
-    if revision is not None:
-        payload["revision_change_number"] = revision
-    return payload
-
-
-def _details_payload(*details: Mapping[str, object]) -> dict[str, object]:
-    return {"response": {"publishedfiledetails": list(details)}}
 
 
 class GmodWorkshopSourceTests(unittest.IsolatedAsyncioTestCase):

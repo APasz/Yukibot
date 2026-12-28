@@ -9,8 +9,8 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import Request, expect
 
-from checks.user_settings_frontend_check import SettingsFixture
-from checks.user_settings_frontend_check import settings as settings
+from checks.user_settings_helpers import SettingsFixture
+from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import guest_page
 from discord_time import MAX_TIME_INPUT_LENGTH, ROUNDING_LABELS, TimeInputKind, TimestampStyle
 from web_api.browser import DISCORD_TIME_PREFIX, MAX_BROWSER_JSON_BYTES

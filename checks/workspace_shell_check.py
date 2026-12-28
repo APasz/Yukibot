@@ -17,15 +17,15 @@ from starlette.websockets import WebSocketDisconnect
 
 import config
 from _manager import App_Manager
-from _security import Access_Control, Power_Level
-from apps._app import AppRuntimeFault, AppRuntimeFaultKind, AppVersionSource, ChatRelaySupport
+from _security import Power_Level
+from apps._app import AppRuntimeFault, AppRuntimeFaultKind, AppVersionSource
 from apps._artwork import BannerImage, IconImage
-from apps._config import App_Config, AppVersion, Mod_Config
+from apps._config import Mod_Config
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from apps.satisfactory import Satisfactory, Satisfactory_Config
-from apps.sevendays import Mod_7D2D, SevenDays
-from checks.settings_check import _write_sevendays_xml_files
-from mod_web_auth import ModWebAuthService, ModWebUser
+from apps.sevendays import Mod_7D2D
+from checks.workspace_helpers import APP_NAME, BASE, NODE, USER, _workspace_acl, runtime_summary, workspace_map_app
+from mod_web_auth import ModWebAuthService
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
     NodeAppEntry,
@@ -58,38 +58,9 @@ from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
 from web_dash.types import (
     ModWebConsoleStdoutUpdate,
-    ModWebNodeLink,
     RemoteNodeCircuitOpenError,
 )
 from web_dash.workspace import _TAB_RULES, workspace_tabs
-
-USER = ModWebUser(42, "Tester", None, None)
-NODE = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
-APP_NAME = "example"
-BASE = f"/api/workspace/{NODE.node_name}/{APP_NAME}"
-
-
-def runtime_summary() -> NodeAppRuntimeSummary:
-    return NodeAppRuntimeSummary(
-        running=False,
-        enabled=True,
-        version="1.0",
-        player_count=0,
-        player_capacity=8,
-        relay_support=ChatRelaySupport.BIDIRECTIONAL,
-        storage_percent=None,
-        storage_free_bytes=None,
-        storage_total_bytes=None,
-    )
-
-
-def _workspace_acl(service: ModWebService) -> Access_Control:
-    """Exercise the real permission checks without reading the host's users file."""
-    with patch.object(Access_Control, "reload", return_value=True):
-        acl = Access_Control()
-    service._acl = acl
-    acl._roles[USER.discord_id] = Power_Level.visitor
-    return acl
 
 
 def test_power_control_rejects_kill_without_confirmation() -> None:
@@ -433,19 +404,6 @@ def test_generation_tab_requires_factorio_and_sudo() -> None:
             if expected:
                 generation = tabs.index(WorkspaceSection.GENERATION)
                 assert tabs.index(WorkspaceSection.SETTINGS) < generation < tabs.index(WorkspaceSection.SAVES)
-
-
-def workspace_map_app(root: Path) -> SevenDays:
-    """Use the actual map provider even before rendering is enabled."""
-    mods = root / "Mods"
-    mods.mkdir()
-    _write_sevendays_xml_files(root, server_properties={"EnableMapRendering": "false"})
-    cfg = App_Config(
-        name="sevendays_alpha", instance_key="alpha", scope="sevendays", version=AppVersion(main="3.5"),
-        directory=root, apps_dir=root / "apps", mods_dir=mods,
-    )
-    with patch.object(config, "DIR_LOG", root / "logs"):
-        return SevenDays(Mock(), Mock(), cfg)
 
 
 def test_portal_requests_use_exact_ids_without_changing_direct_node_lookups(tmp_path: Path) -> None:

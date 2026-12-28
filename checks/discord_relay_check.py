@@ -12,8 +12,8 @@ from unittest.mock import AsyncMock, Mock, patch
 import hikari
 from hikari import messages as hikari_messages
 
-import identity
 import config
+import identity
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -50,6 +50,7 @@ from chat_hub import (
     ChatMessageReference,
     ChatReferenceKind,
 )
+from checks.identity_helpers import RelayNamesStub
 from relay_notices import GameDeathKind, GameDeathNotice, PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource
 
 
@@ -614,7 +615,7 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_chat_event_to_app_uses_display_name_when_discord_user_has_no_game_alias(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -642,7 +643,7 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_chat_event_to_app_uses_scoped_relay_name_for_non_minecraft_app(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub(relay_display_name="FactorioAlice")
+        cast(Any, relay).names = RelayNamesStub(relay_display_name="FactorioAlice")
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -669,14 +670,14 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(getattr(payload, "player"), "FactorioAlice")
         self.assertEqual(getattr(payload, "alias"), "FactorioAlice")
         self.assertEqual(
-            cast(_NamesStub, cast(Any, relay).names).relay_display_name_calls,
+            cast(RelayNamesStub, cast(Any, relay).names).relay_display_name_calls,
             [(42, "Tester", "factorio", (), None, 100)],
         )
 
     async def test_send_chat_event_to_app_uses_scoped_relay_name_for_sevendays(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub(relay_display_name="SevenAlice")
+        cast(Any, relay).names = RelayNamesStub(relay_display_name="SevenAlice")
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -704,14 +705,14 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(getattr(payload, "player"), "SevenAlice")
         self.assertEqual(getattr(payload, "content"), "hello")
         self.assertEqual(
-            cast(_NamesStub, cast(Any, relay).names).relay_display_name_calls,
+            cast(RelayNamesStub, cast(Any, relay).names).relay_display_name_calls,
             [(42, "Tester", "sevendays", (), None, 100)],
         )
 
     async def test_send_chat_event_to_app_keeps_parsed_links_when_event_links_are_empty(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -739,7 +740,7 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_chat_event_to_app_skips_reenrichment_when_event_links_are_present(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -782,7 +783,7 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_chat_event_to_app_renders_typed_notice_content(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -811,7 +812,7 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_chat_event_to_app_renders_typed_notice_content_with_scoped_relay_name(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay).bot = cast(hikari.GatewayBot, object())
-        cast(Any, relay).names = _NamesStub(relay_display_name="FactorioAlice")
+        cast(Any, relay).names = RelayNamesStub(relay_display_name="FactorioAlice")
         receiver = _RecordingReceiver()
         app = SimpleNamespace(
             _running=True,
@@ -842,93 +843,10 @@ class DiscordRelayAppDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(getattr(payload, "player"), "FactorioAlice")
         self.assertEqual(getattr(payload, "content"), "FactorioAlice joined Factorio Lab")
         self.assertEqual(
-            cast(_NamesStub, cast(Any, relay).names).relay_display_name_calls,
+            cast(RelayNamesStub, cast(Any, relay).names).relay_display_name_calls,
             [(42, "Tester", "factorio", (), None, 100)],
         )
         self.assertIs(getattr(payload, "notice"), notice)
-
-
-class _NamesStub:
-    def __init__(
-        self,
-        *,
-        parsed_text: str | None = None,
-        parsed_mentions: set[int] | None = None,
-        relay_display_name: str | None = None,
-        discord_fallback_name: str | None = None,
-    ) -> None:
-        self.names: list[object] = []
-        self.parse_mention_calls: list[tuple[str, str | None, tuple[object, ...], object | None]] = []
-        self.relay_display_name_calls: list[
-            tuple[object, str, str | None, tuple[object, ...], object | None, object | None]
-        ] = []
-        self._parsed_text = parsed_text
-        self._parsed_mentions = set() if parsed_mentions is None else set(parsed_mentions)
-        self._relay_display_name = relay_display_name
-        self._discord_fallback_name = discord_fallback_name
-
-    def parse_mentions(
-        self,
-        text: str,
-        *,
-        scope: str | None = None,
-        platforms: tuple[object, ...] = (),
-        preferred_platform: object | None = None,
-    ) -> tuple[str, set[int]]:
-        self.parse_mention_calls.append((text, scope, platforms, preferred_platform))
-        return self._parsed_text or text, set(self._parsed_mentions)
-
-    def set_names(self, user: object) -> None:
-        self.names.append(user)
-
-    def cached_display_name(
-        self,
-        user_id: object,
-        fallback: str,
-        *,
-        preferred_guild_id: object | None = None,
-    ) -> str:
-        del user_id, preferred_guild_id
-        return fallback
-
-    def discord_display_name(
-        self,
-        user_id: object,
-        fallback: str,
-        *,
-        fallback_display_name: str | None = None,
-    ) -> str:
-        del user_id
-        return fallback_display_name or fallback
-
-    def discord_identity_label(self, global_name: str | None, username: str | None) -> str | None:
-        return global_name or username
-
-    def relay_display_name(
-        self,
-        user_id: object,
-        fallback: str,
-        *,
-        scope: str | None = None,
-        platforms: tuple[object, ...] = (),
-        preferred_platform: object | None = None,
-        preferred_guild_id: object | None = None,
-    ) -> str:
-        self.relay_display_name_calls.append(
-            (user_id, fallback, scope, platforms, preferred_platform, preferred_guild_id)
-        )
-        return self._relay_display_name or fallback
-
-    def discord_fallback_name(
-        self,
-        user_id: object,
-        fallback: str,
-        *,
-        scope: str | None = None,
-        fallback_display_name: str | None = None,
-    ) -> str:
-        del user_id, scope
-        return self._discord_fallback_name or fallback_display_name or fallback
 
 
 class _RelayAppStub:
@@ -941,7 +859,7 @@ class _RelayAppStub:
 class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_event_from_app_bound_prefers_scoped_relay_display_name(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub(relay_display_name="AliceGame")
+        cast(Any, relay).names = RelayNamesStub(relay_display_name="AliceGame")
         channel = hikari.TextableChannel(
             app=cast(Any, object()),
             id=hikari.Snowflake(321),
@@ -957,7 +875,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_event_from_app_bound_preserves_discord_guild_name(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub(relay_display_name="AliceGame")
+        cast(Any, relay).names = RelayNamesStub(relay_display_name="AliceGame")
         cast(Any, relay).bot = SimpleNamespace(
             cache=SimpleNamespace(
                 get_guild=lambda guild_id: SimpleNamespace(name="Friends") if int(guild_id) == 100 else None
@@ -978,7 +896,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_event_from_app_bound_uses_minecraft_head_for_known_discord_user(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub(relay_display_name="AliceGame")
+        cast(Any, relay).names = RelayNamesStub(relay_display_name="AliceGame")
         channel = hikari.TextableChannel(
             app=cast(Any, object()),
             id=hikari.Snowflake(321),
@@ -1079,7 +997,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_mentions_author_when_user_is_in_target_guild(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1104,7 +1022,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_uses_game_alias_when_author_is_not_in_target_guild(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1127,7 +1045,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_uses_username_without_alias_or_membership(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub(discord_fallback_name="nameA")
+        cast(Any, relay).names = RelayNamesStub(discord_fallback_name="nameA")
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1150,7 +1068,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_preserves_body_mentions_without_allowing_author_prefix_ping(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub(parsed_text="hello <@77>", parsed_mentions={77})
+        cast(Any, relay).names = RelayNamesStub(parsed_text="hello <@77>", parsed_mentions={77})
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1174,7 +1092,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_uses_system_plate_for_system_author(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1196,7 +1114,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_includes_reply_prefix_when_reference_is_present(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1221,7 +1139,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_text_skips_reply_prefix_when_native_reply_is_used(self) -> None:
         relay = object.__new__(DC_Relay)
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
                 friendly="Minecraft Alpha",
@@ -1825,7 +1743,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         relay = object.__new__(DC_Relay)
         relay.chat_hub = ChatHub()
         cast(Any, relay)._chat_apps = {}
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         room_id = "minecraft_alpha"
         source_event = ChatEvent(
             room_id=room_id,
@@ -1885,7 +1803,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_reference_from_discord_message_fetches_missing_referenced_message(self) -> None:
         relay = object.__new__(DC_Relay)
         cast(Any, relay)._chat_apps = {}
-        cast(Any, relay).names = _NamesStub()
+        cast(Any, relay).names = RelayNamesStub()
         cast(Any, relay).reso = SimpleNamespace(
             message=AsyncMock(
                 return_value=SimpleNamespace(
@@ -2169,7 +2087,7 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         relay._channel_objects = {}
         relay.seen_messages_id = set()
         relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
+        setattr(cast(Any, relay), "names", RelayNamesStub())
         cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
         cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
         cast(Any, relay)._deliver_chat_event = AsyncMock()
@@ -2227,7 +2145,7 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         relay._channel_objects = {}
         relay.seen_messages_id = set()
         relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
+        setattr(cast(Any, relay), "names", RelayNamesStub())
         cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
         cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
         cast(Any, relay)._deliver_chat_event = AsyncMock()

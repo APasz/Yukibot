@@ -1,7 +1,7 @@
 """Opt-in Chromium checks against a built frontend with simulated install APIs."""
 
-import os
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,32 +10,33 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from checks.browser_layout import error_toast
-from checks.app_installer_frontend_check import RECIPE, STATUS
+from apps._config import FactorioUpdateConfig
 from apps._install_types import AppInstallProfile
 from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults
-from apps._config import FactorioUpdateConfig
 from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
-from node_api.app_installer import NodeAppInstallerService
+from checks.browser_layout import browser as browser
+from checks.browser_layout import error_toast
+from checks.installer_helpers import RECIPE, STATUS
 from node_api.app_install_models import (
     NodeAppInstallBranch,
     NodeAppInstallCatalog,
     NodeAppInstallProfile,
     NodeAppInstallState,
 )
+from node_api.app_installer import NodeAppInstallerService
 from web_api.app_installer_routes import (
+    InstallAvailability,
     InstallerConfiguration,
     InstallerNode,
-    InstallAvailability,
     InstallJob,
 )
 from web_api.browser import BrowserDeployment, BrowserIdentity
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
+    from playwright.sync_api import Browser, Page
 
 
-def _check_secret_visibility(page: "Page", label: str, value: str) -> None:
+def _check_secret_visibility(page: Page, label: str, value: str) -> None:
     from playwright.sync_api import expect
 
     control = page.get_by_label(label, exact=True)
@@ -67,9 +68,9 @@ def _configuration(*nodes: str) -> InstallerConfiguration:
 )
 @pytest.mark.parametrize("width", [320, 1280])
 def test_app_artwork_loads_and_recovers_after_a_failed_image(
-    width: int, tmp_path: Path
+    browser: Browser, width: int, tmp_path: Path
 ) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import Route, expect
 
     recipes = (
         RECIPE,
@@ -100,77 +101,70 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
             )
             route.fulfill(json=recipe.to_mapping())
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(
+            os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(
-                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
+        node = page.get_by_role("button", name="Erin", exact=True)
+        expect(page.locator(".site-header").get_by_role("heading", name="App Installer", level=1, exact=True)).to_be_visible()
+        expect(page.locator("main h1")).to_have_count(0)
+        avatar = node.locator("img")
+        expect(avatar).not_to_have_js_property("naturalWidth", 0)
+        node_bounds = node.bounding_box()
+        avatar_bounds = avatar.bounding_box()
+        assert node_bounds is not None and avatar_bounds is not None
+        assert avatar_bounds["height"] == pytest.approx(avatar_bounds["width"])
+        assert avatar_bounds["height"] == pytest.approx(node_bounds["height"])
+        node.click()
+        game = page.get_by_role("button", name="Garry's Mod", exact=True)
+        expect(game.locator(".app-icon img")).to_be_visible()
+        expect(
+            page.get_by_role("button", name="Custom app", exact=True).locator(
+                ".app-icon svg"
             )
-            node = page.get_by_role("button", name="Erin", exact=True)
-            expect(page.locator(".site-header").get_by_role("heading", name="App Installer", level=1, exact=True)).to_be_visible()
-            expect(page.locator("main h1")).to_have_count(0)
-            avatar = node.locator("img")
-            expect(avatar).not_to_have_js_property("naturalWidth", 0)
-            node_bounds = node.bounding_box()
-            avatar_bounds = avatar.bounding_box()
-            assert node_bounds is not None and avatar_bounds is not None
-            assert avatar_bounds["height"] == pytest.approx(avatar_bounds["width"])
-            assert avatar_bounds["height"] == pytest.approx(node_bounds["height"])
-            node.click()
-            game = page.get_by_role("button", name="Garry's Mod", exact=True)
-            expect(game.locator(".app-icon img")).to_be_visible()
-            expect(
-                page.get_by_role("button", name="Custom app", exact=True).locator(
-                    ".app-icon svg"
-                )
-            ).to_be_visible()
-            expect(game.locator("img")).not_to_have_js_property("naturalWidth", 0)
-            minecraft = page.get_by_role("button", name="Minecraft", exact=True)
-            expect(minecraft.locator("img")).not_to_have_js_property("naturalWidth", 0)
-            directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
-            directory.mkdir(parents=True, exist_ok=True)
-            page.screenshot(
-                path=str(directory / f"app-icons-choices-{width}.png"), full_page=True
-            )
-            deferred: list[Route] = []
-            page.route("**/apps/gmod", lambda route: deferred.append(route), times=1)
-            game.click()
-            header_status = page.locator(".wizard-header").get_by_role("status")
-            expect(header_status).to_have_text("Loading branches")
-            icon = page.locator(".selected-app .app-icon")
-            expect(icon.locator("img")).to_be_visible()
-            icon.locator("img").dispatch_event("error")
-            expect(icon.locator("svg")).to_be_visible()
-            assert len(deferred) == 1
-            deferred[0].fulfill(json=RECIPE.to_mapping())
-            expect(header_status).to_have_text("Branches loaded")
-            expect(icon.locator("img")).to_have_count(0)
-            expect(icon.locator("svg")).to_be_visible()
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Factorio", exact=True).click()
-            expect(icon.locator("img")).to_be_visible()
-            expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
-            page.get_by_role("button", name="Back", exact=True).click()
-            minecraft.click()
-            expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
-            page.get_by_role("button", name="Back", exact=True).click()
-            game.click()
-            expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
-            assert page.evaluate(
-                "document.documentElement.scrollWidth <= window.innerWidth"
-            )
-        finally:
-            browser.close()
+        ).to_be_visible()
+        expect(game.locator("img")).not_to_have_js_property("naturalWidth", 0)
+        minecraft = page.get_by_role("button", name="Minecraft", exact=True)
+        expect(minecraft.locator("img")).not_to_have_js_property("naturalWidth", 0)
+        directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+        directory.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(directory / f"app-icons-choices-{width}.png"), full_page=True
+        )
+        deferred: list[Route] = []
+        page.route("**/apps/gmod", lambda route: deferred.append(route), times=1)
+        game.click()
+        header_status = page.locator(".wizard-header").get_by_role("status")
+        expect(header_status).to_have_text("Loading branches")
+        icon = page.locator(".selected-app .app-icon")
+        expect(icon.locator("img")).to_be_visible()
+        icon.locator("img").dispatch_event("error")
+        expect(icon.locator("svg")).to_be_visible()
+        assert len(deferred) == 1
+        deferred[0].fulfill(json=RECIPE.to_mapping())
+        expect(header_status).to_have_text("Branches loaded")
+        expect(icon.locator("img")).to_have_count(0)
+        expect(icon.locator("svg")).to_be_visible()
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Factorio", exact=True).click()
+        expect(icon.locator("img")).to_be_visible()
+        expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
+        page.get_by_role("button", name="Back", exact=True).click()
+        minecraft.click()
+        expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
+        page.get_by_role("button", name="Back", exact=True).click()
+        game.click()
+        expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("width", [320, 1280])
-def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int, tmp_path: Path) -> None:
+    from playwright.sync_api import Route, expect
 
     template = FACTORIO_REGISTRATION.template
     recipe = NodeAppInstallerService._catalog_recipe(
@@ -233,148 +227,143 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
         else:
             raise AssertionError(path)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
-            page.get_by_role("button", name="Erin", exact=True).click()
-            page.get_by_role("button", name="Factorio", exact=True).click()
-            expect(page.get_by_label("Release branch")).to_have_value("stable")
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_label("Server listing")).to_have_value("direct")
-            expect(page.get_by_label("Factorio username")).to_have_count(0)
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_text("Installation checks a disposable world.", exact=True)).to_be_visible()
-            page.get_by_role("button", name="Review install", exact=True).click()
-            expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
-            assert preflights[-1]["public_listing"] is False and preflights[-1]["inputs"] == {}
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_label("Server listing").select_option("public")
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(error_toast(page, "App Installer")).to_contain_text("Factorio username is required")
-            page.get_by_label("Factorio username", exact=True).fill("factory")
-            page.get_by_label("Factorio token", exact=True).fill("secret-token")
-            page.get_by_label("Authentication", exact=True).select_option("factorio_password")
-            expect(page.get_by_label("Factorio account password", exact=True)).to_have_value("")
-            page.get_by_label("Factorio account password", exact=True).fill(" secret-password ")
-            page.get_by_label("Authentication", exact=True).select_option("factorio_token")
-            expect(page.get_by_label("Factorio token", exact=True)).to_have_value("")
-            page.get_by_label("Factorio token", exact=True).fill("secret-token")
-            _check_secret_visibility(page, "Factorio token", "secret-token")
-            expect(page.get_by_role("button", name="Show Factorio username", exact=True)).to_have_count(0)
-            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            screenshot_directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
-            screenshot_directory.mkdir(parents=True, exist_ok=True)
-            page.screenshot(path=str(screenshot_directory / f"factorio-public-{width}.png"), full_page=True)
-            page.get_by_role("button", name="Show Factorio token", exact=True).click()
-            page.get_by_role("button", name="Next", exact=True).click()
-            page.get_by_role("button", name="Review install", exact=True).click()
-            expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
-            assert preflights[-1]["public_listing"] is True
-            assert preflights[-1]["inputs"] == {"factorio_username": "factory", "factorio_token": "preflight-secret"}
-            expect(page.locator("body")).not_to_contain_text("secret-token")
-            assert "secret-token" not in page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Back", exact=True).click()
-            expect(page.get_by_label("Factorio token", exact=True)).to_have_attribute("type", "password")
-            page.get_by_label("Authentication source", exact=True).select_option("existing")
-            source_select = page.get_by_label("Existing Factorio instance", exact=True)
-            expect(source_select).to_be_enabled()
-            groups = source_select.locator("optgroup")
-            assert groups.evaluate_all("groups => groups.map(group => group.label)") == [
-                "Nova", "Unconfigured",
-            ]
-            expect(source_select.get_by_role("option", name="Unconfigured Factory", exact=False)).to_be_disabled()
-            option_background = source_select.locator("option").first.evaluate(
-                "element => getComputedStyle(element).backgroundColor"
-            )
-            for group in groups.all():
-                assert group.evaluate("element => getComputedStyle(element).backgroundColor") == option_background
-            expect(page.get_by_label("Factorio username", exact=True)).to_have_count(0)
-            expect(page.get_by_label("Factorio token", exact=True)).to_have_count(0)
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(error_toast(page, "App Installer")).to_contain_text("Choose a Factorio instance")
-            source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
-            expect(page.get_by_label("Authentication", exact=True)).to_have_value("factorio_token")
-            page.get_by_label("Authentication", exact=True).select_option("factorio_password")
-            expect(page.get_by_text("Node: Nova · Username: factory", exact=True)).to_be_visible()
-            expect(error_toast(page, "App Installer")).to_have_count(0)
-            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            page.screenshot(path=str(screenshot_directory / f"factorio-copy-{width}.png"), full_page=True)
-            page.get_by_role("button", name="Next", exact=True).click()
-            page.get_by_role("button", name="Review install", exact=True).click()
-            expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
-            assert preflights[-1]["inputs"] == {}
-            assert preflights[-1]["factorio_credential_source"] == {"node_name": "nova", "app_name": "factorio_alpha", "kind": "factorio_password"}
-            expect(page.get_by_text("Authentication", exact=True).locator("..").locator("dd")).to_have_text(
-                "Nova / Existing Factory · Account password"
-            )
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Back", exact=True).click()
-            defer_sources = True
-            page.get_by_role("button", name="Refresh instances", exact=True).click()
-            expect(source_select).to_be_disabled()
-            page.get_by_role("button", name="Back", exact=True).click()
-            assert len(deferred_sources) == 1
-            deferred_sources[0].fulfill(status=401, json={"detail": "Stale authentication error"})
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(source_select).to_be_enabled()
-            expect(error_toast(page, "App Installer")).to_have_count(0)
-            defer_sources = False
-            sources_failed = True
-            page.get_by_role("button", name="Refresh instances", exact=True).click()
-            toast = page.get_by_role("region", name="Notifications").get_by_role("article", name="Authentication sources unavailable")
-            expect(toast).to_be_visible()
-            expect(error_toast(page, "App Installer")).to_have_count(0)
-            sources_failed = False
-            next_step = page.get_by_role("button", name="Next", exact=True)
-            next_step.evaluate("element => element.scrollIntoView({block: 'center'})")
-            next_step.click()
-            toast.get_by_role("button", name="Retry", exact=True).click()
-            expect(toast).to_have_count(0)
-            expect(source_select).to_be_visible()
-            source_available = False
-            page.get_by_role("button", name="Refresh instances", exact=True).click()
-            expect(error_toast(page, "App Installer")).to_contain_text("no longer available")
-            expect(source_select).to_have_value("")
-            source_available = True
-            page.get_by_role("button", name="Refresh instances", exact=True).click()
-            expect(source_select).to_be_enabled()
-            source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
-            page.get_by_role("button", name="Next", exact=True).click()
-            page.get_by_role("button", name="Review install", exact=True).click()
-            page.get_by_role("button", name="Install", exact=True).click()
-            expect(error_toast(page, "App Installer")).to_contain_text("Source server settings read access denied")
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_label("Authentication source", exact=True).select_option("manual")
-            page.get_by_label("Factorio username", exact=True).fill("factory")
-            page.get_by_label("Authentication", exact=True).select_option("factorio_password")
-            page.get_by_label("Factorio account password", exact=True).fill("   ")
-            page.get_by_role("button", name="Next", exact=True).click()
-            page.get_by_role("button", name="Review install", exact=True).click()
-            expect(page.get_by_text("Factorio account password", exact=True).locator("..").locator("dd")).to_have_text("ready")
-            expect(page.get_by_role("button", name="Install", exact=True)).to_be_enabled()
-            page.locator(".wizard-header").get_by_role("button", name="Install", exact=True).click()
-            expect(page.get_by_role("region", name="Install status")).to_be_visible()
-            assert submissions[-1]["inputs"] == {"factorio_username": "factory", "factorio_password": "   "}
-            assert "factorio_credential_source" not in submissions[-1]
-            assert not errors
-        finally:
-            browser.close()
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
+        page.get_by_role("button", name="Erin", exact=True).click()
+        page.get_by_role("button", name="Factorio", exact=True).click()
+        expect(page.get_by_label("Release branch")).to_have_value("stable")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_label("Server listing")).to_have_value("direct")
+        expect(page.get_by_label("Factorio username")).to_have_count(0)
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_text("Installation checks a disposable world.", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Review install", exact=True).click()
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+        assert preflights[-1]["public_listing"] is False and preflights[-1]["inputs"] == {}
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_label("Server listing").select_option("public")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(error_toast(page, "App Installer")).to_contain_text("Factorio username is required")
+        page.get_by_label("Factorio username", exact=True).fill("factory")
+        page.get_by_label("Factorio token", exact=True).fill("secret-token")
+        page.get_by_label("Authentication", exact=True).select_option("factorio_password")
+        expect(page.get_by_label("Factorio account password", exact=True)).to_have_value("")
+        page.get_by_label("Factorio account password", exact=True).fill(" secret-password ")
+        page.get_by_label("Authentication", exact=True).select_option("factorio_token")
+        expect(page.get_by_label("Factorio token", exact=True)).to_have_value("")
+        page.get_by_label("Factorio token", exact=True).fill("secret-token")
+        _check_secret_visibility(page, "Factorio token", "secret-token")
+        expect(page.get_by_role("button", name="Show Factorio username", exact=True)).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        screenshot_directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+        screenshot_directory.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshot_directory / f"factorio-public-{width}.png"), full_page=True)
+        page.get_by_role("button", name="Show Factorio token", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("button", name="Review install", exact=True).click()
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+        assert preflights[-1]["public_listing"] is True
+        assert preflights[-1]["inputs"] == {"factorio_username": "factory", "factorio_token": "preflight-secret"}
+        expect(page.locator("body")).not_to_contain_text("secret-token")
+        assert "secret-token" not in page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Back", exact=True).click()
+        expect(page.get_by_label("Factorio token", exact=True)).to_have_attribute("type", "password")
+        page.get_by_label("Authentication source", exact=True).select_option("existing")
+        source_select = page.get_by_label("Existing Factorio instance", exact=True)
+        expect(source_select).to_be_enabled()
+        groups = source_select.locator("optgroup")
+        assert groups.evaluate_all("groups => groups.map(group => group.label)") == [
+            "Nova", "Unconfigured",
+        ]
+        expect(source_select.get_by_role("option", name="Unconfigured Factory", exact=False)).to_be_disabled()
+        option_background = source_select.locator("option").first.evaluate(
+            "element => getComputedStyle(element).backgroundColor"
+        )
+        for group in groups.all():
+            assert group.evaluate("element => getComputedStyle(element).backgroundColor") == option_background
+        expect(page.get_by_label("Factorio username", exact=True)).to_have_count(0)
+        expect(page.get_by_label("Factorio token", exact=True)).to_have_count(0)
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(error_toast(page, "App Installer")).to_contain_text("Choose a Factorio instance")
+        source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
+        expect(page.get_by_label("Authentication", exact=True)).to_have_value("factorio_token")
+        page.get_by_label("Authentication", exact=True).select_option("factorio_password")
+        expect(page.get_by_text("Node: Nova · Username: factory", exact=True)).to_be_visible()
+        expect(error_toast(page, "App Installer")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.screenshot(path=str(screenshot_directory / f"factorio-copy-{width}.png"), full_page=True)
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("button", name="Review install", exact=True).click()
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+        assert preflights[-1]["inputs"] == {}
+        assert preflights[-1]["factorio_credential_source"] == {"node_name": "nova", "app_name": "factorio_alpha", "kind": "factorio_password"}
+        expect(page.get_by_text("Authentication", exact=True).locator("..").locator("dd")).to_have_text(
+            "Nova / Existing Factory · Account password"
+        )
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Back", exact=True).click()
+        defer_sources = True
+        page.get_by_role("button", name="Refresh instances", exact=True).click()
+        expect(source_select).to_be_disabled()
+        page.get_by_role("button", name="Back", exact=True).click()
+        assert len(deferred_sources) == 1
+        deferred_sources[0].fulfill(status=401, json={"detail": "Stale authentication error"})
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(source_select).to_be_enabled()
+        expect(error_toast(page, "App Installer")).to_have_count(0)
+        defer_sources = False
+        sources_failed = True
+        page.get_by_role("button", name="Refresh instances", exact=True).click()
+        toast = page.get_by_role("region", name="Notifications").get_by_role("article", name="Authentication sources unavailable")
+        expect(toast).to_be_visible()
+        expect(error_toast(page, "App Installer")).to_have_count(0)
+        sources_failed = False
+        next_step = page.get_by_role("button", name="Next", exact=True)
+        next_step.evaluate("element => element.scrollIntoView({block: 'center'})")
+        next_step.click()
+        toast.get_by_role("button", name="Retry", exact=True).click()
+        expect(toast).to_have_count(0)
+        expect(source_select).to_be_visible()
+        source_available = False
+        page.get_by_role("button", name="Refresh instances", exact=True).click()
+        expect(error_toast(page, "App Installer")).to_contain_text("no longer available")
+        expect(source_select).to_have_value("")
+        source_available = True
+        page.get_by_role("button", name="Refresh instances", exact=True).click()
+        expect(source_select).to_be_enabled()
+        source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("button", name="Review install", exact=True).click()
+        page.get_by_role("button", name="Install", exact=True).click()
+        expect(error_toast(page, "App Installer")).to_contain_text("Source server settings read access denied")
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_label("Authentication source", exact=True).select_option("manual")
+        page.get_by_label("Factorio username", exact=True).fill("factory")
+        page.get_by_label("Authentication", exact=True).select_option("factorio_password")
+        page.get_by_label("Factorio account password", exact=True).fill("   ")
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("button", name="Review install", exact=True).click()
+        expect(page.get_by_text("Factorio account password", exact=True).locator("..").locator("dd")).to_have_text("ready")
+        expect(page.get_by_role("button", name="Install", exact=True)).to_be_enabled()
+        page.locator(".wizard-header").get_by_role("button", name="Install", exact=True).click()
+        expect(page.get_by_role("region", name="Install status")).to_be_visible()
+        assert submissions[-1]["inputs"] == {"factorio_username": "factory", "factorio_password": "   "}
+        assert "factorio_credential_source" not in submissions[-1]
+        assert not errors
 
 
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 @pytest.mark.parametrize("width", [320, 768, 1920])
-def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int, tmp_path: Path) -> None:
+    from playwright.sync_api import Route, expect
 
     config = _configuration("erin")
     status = replace(STATUS, log_lines=("Downloading game files",))
@@ -438,136 +427,129 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             app_url=None,
         ).model_dump(mode="json")
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        errors: list[str] = []
+        requests: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(
+            os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            errors: list[str] = []
-            requests: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on("request", lambda request: requests.append(request.url))
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(
-                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
-            )
-            page.get_by_role("button", name="Erin", exact=True).click()
-            expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
-            page.get_by_role("button", name="Garry's Mod", exact=True).click()
-            expect(page.get_by_label("Release branch")).to_have_value("public")
-            page.get_by_role("button", name="Next", exact=True).click()
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(error_toast(page, "App Installer")).to_contain_text("GSLT is required")
-            page.get_by_label("GSLT", exact=True).fill("write-only-secret")
-            _check_secret_visibility(page, "GSLT", "write-only-secret")
-            page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_label("Server name")).to_have_value("Garry's Mod")
-            page.get_by_label("Server name").fill("")
-            page.get_by_role("button", name="Review install", exact=True).click()
-            assert not preflight_requests
-            assert not page.get_by_label("Server name").evaluate("element => element.validity.valid")
-            page.get_by_label("Server name").fill("  Garry's Mod  ")
-            page.get_by_label("Game port").fill("00027015")
-            server_field_height = page.get_by_label("Server name").locator("..").evaluate(
-                "element => element.getBoundingClientRect().height"
-            )
-            page.get_by_role("button", name="Show advanced settings").click()
-            expect(page.get_by_label("Instance ID")).to_have_value("alpha")
-            page.get_by_label("Instance ID").fill("beta")
-            page.get_by_label("Install folder").fill("gmod-beta")
-            page.get_by_label("Install folder").press("Enter")
-            header_status = page.locator(".wizard-header").get_by_role("status")
-            expect(header_status).to_have_text("Checking setup")
-            expect(page.get_by_role("button", name="Review install", exact=True)).to_be_disabled()
-            expect(page.get_by_role("button", name="Back", exact=True)).to_be_disabled()
-            assert len(preflight_requests) == 1
-            preflight_requests[0].fulfill(
-                json={
-                    "node": "erin",
-                    "scope": "gmod",
-                    "message": "Server setup is ready to install.",
-                }
-            )
-            expect(header_status).to_have_text("Ready to install")
-            expect(
-                page.get_by_text("Server setup is ready to install.", exact=True)
-            ).to_have_count(0)
-            expect(
-                page.get_by_role("heading", name="Review install", exact=True)
-            ).to_be_visible()
-            review_field = page.locator("dl").get_by_text("Server name", exact=True).locator("..")
-            assert review_field.evaluate(
-                "element => element.getBoundingClientRect().height"
-            ) == pytest.approx(server_field_height)
-            assert review_field.locator("dd").text_content() == "Garry's Mod"
-            expect(page.locator("dl").get_by_text("Game port", exact=True).locator("..").locator("dd")).to_have_text("27015")
-            expect(page.locator("body")).not_to_contain_text("write-only-secret")
-            assert page.evaluate(
-                "document.documentElement.scrollWidth <= window.innerWidth"
-            )
-            page.screenshot(
-                path=str(tmp_path / f"installer-review-{width}.png"), full_page=True
-            )
-            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
-                page.screenshot(
-                    path=str(Path(directory) / f"installer-review-{width}.png"),
-                    full_page=True,
-                )
-            page.get_by_role("button", name="Install", exact=True).click()
-            expect(page.get_by_role("region", name="Install status")).to_be_visible()
-            expect(
-                page.get_by_label("Installer output", exact=True)
-            ).not_to_be_visible()
-            page.locator("details.install-log > summary").click()
-            expect(page.get_by_label("Installer output", exact=True)).to_be_visible()
-            assert submissions[0]["inputs"] == {
-                "steam_game_server_login_token": "write-only-secret"
+        page.get_by_role("button", name="Erin", exact=True).click()
+        expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
+        page.get_by_role("button", name="Garry's Mod", exact=True).click()
+        expect(page.get_by_label("Release branch")).to_have_value("public")
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(error_toast(page, "App Installer")).to_contain_text("GSLT is required")
+        page.get_by_label("GSLT", exact=True).fill("write-only-secret")
+        _check_secret_visibility(page, "GSLT", "write-only-secret")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_label("Server name")).to_have_value("Garry's Mod")
+        page.get_by_label("Server name").fill("")
+        page.get_by_role("button", name="Review install", exact=True).click()
+        assert not preflight_requests
+        assert not page.get_by_label("Server name").evaluate("element => element.validity.valid")
+        page.get_by_label("Server name").fill("  Garry's Mod  ")
+        page.get_by_label("Game port").fill("00027015")
+        server_field_height = page.get_by_label("Server name").locator("..").evaluate(
+            "element => element.getBoundingClientRect().height"
+        )
+        page.get_by_role("button", name="Show advanced settings").click()
+        expect(page.get_by_label("Instance ID")).to_have_value("alpha")
+        page.get_by_label("Instance ID").fill("beta")
+        page.get_by_label("Install folder").fill("gmod-beta")
+        page.get_by_label("Install folder").press("Enter")
+        header_status = page.locator(".wizard-header").get_by_role("status")
+        expect(header_status).to_have_text("Checking setup")
+        expect(page.get_by_role("button", name="Review install", exact=True)).to_be_disabled()
+        expect(page.get_by_role("button", name="Back", exact=True)).to_be_disabled()
+        assert len(preflight_requests) == 1
+        preflight_requests[0].fulfill(
+            json={
+                "node": "erin",
+                "scope": "gmod",
+                "message": "Server setup is ready to install.",
             }
-            assert submissions[0]["instance_key"] == "beta"
-            assert "job=job-1" in page.url
-            assert (
-                page.evaluate(
-                    "JSON.stringify(localStorage) + JSON.stringify(sessionStorage)"
-                ).find("write-only-secret")
-                == -1
+        )
+        expect(header_status).to_have_text("Ready to install")
+        expect(
+            page.get_by_text("Server setup is ready to install.", exact=True)
+        ).to_have_count(0)
+        expect(
+            page.get_by_role("heading", name="Review install", exact=True)
+        ).to_be_visible()
+        review_field = page.locator("dl").get_by_text("Server name", exact=True).locator("..")
+        assert review_field.evaluate(
+            "element => element.getBoundingClientRect().height"
+        ) == pytest.approx(server_field_height)
+        assert review_field.locator("dd").text_content() == "Garry's Mod"
+        expect(page.locator("dl").get_by_text("Game port", exact=True).locator("..").locator("dd")).to_have_text("27015")
+        expect(page.locator("body")).not_to_contain_text("write-only-secret")
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        page.screenshot(
+            path=str(tmp_path / f"installer-review-{width}.png"), full_page=True
+        )
+        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            page.screenshot(
+                path=str(Path(directory) / f"installer-review-{width}.png"),
+                full_page=True,
             )
-            page.reload()
-            expect(page.get_by_role("button", name="Cancel install")).to_be_visible()
-            assert status_reads > 0
-            status_failure = True
-            toast = page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
-            expect(toast).to_contain_text(
-                "Node temporarily unavailable", timeout=10000
-            )
-            status_failure = False
-            toast.get_by_role("button", name="Retry", exact=True).click()
-            expect(toast).to_have_count(0)
-            # The button changes immediately, before the node acknowledges cancellation.
-            with page.expect_response("**/jobs/job-1/cancel"):
-                page.get_by_role("button", name="Cancel install").click()
-            expect(
-                page.get_by_role("button", name="Cancellation requested…")
-            ).to_be_disabled()
-            status = replace(
-                status, state=NodeAppInstallState.CANCELLED, summary="Install cancelled"
-            )
-            page.get_by_role("button", name="Install another app").click(timeout=10000)
-            expect(
-                page.get_by_role("heading", name="Choose a node", exact=True)
-            ).to_be_visible()
-            assert "job=" not in page.url
-            assert not errors
-            assert not any("socket.io" in url or "_nicegui" in url for url in requests)
-        finally:
-            browser.close()
+        page.get_by_role("button", name="Install", exact=True).click()
+        expect(page.get_by_role("region", name="Install status")).to_be_visible()
+        expect(
+            page.get_by_label("Installer output", exact=True)
+        ).not_to_be_visible()
+        page.locator("details.install-log > summary").click()
+        expect(page.get_by_label("Installer output", exact=True)).to_be_visible()
+        assert submissions[0]["inputs"] == {
+            "steam_game_server_login_token": "write-only-secret"
+        }
+        assert submissions[0]["instance_key"] == "beta"
+        assert "job=job-1" in page.url
+        assert (
+            page.evaluate(
+                "JSON.stringify(localStorage) + JSON.stringify(sessionStorage)"
+            ).find("write-only-secret")
+            == -1
+        )
+        page.reload()
+        expect(page.get_by_role("button", name="Cancel install")).to_be_visible()
+        assert status_reads > 0
+        status_failure = True
+        toast = page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+        expect(toast).to_contain_text(
+            "Node temporarily unavailable", timeout=10000
+        )
+        status_failure = False
+        toast.get_by_role("button", name="Retry", exact=True).click()
+        expect(toast).to_have_count(0)
+        # The button changes immediately, before the node acknowledges cancellation.
+        with page.expect_response("**/jobs/job-1/cancel"):
+            page.get_by_role("button", name="Cancel install").click()
+        expect(
+            page.get_by_role("button", name="Cancellation requested…")
+        ).to_be_disabled()
+        status = replace(
+            status, state=NodeAppInstallState.CANCELLED, summary="Install cancelled"
+        )
+        page.get_by_role("button", name="Install another app").click(timeout=10000)
+        expect(
+            page.get_by_role("heading", name="Choose a node", exact=True)
+        ).to_be_visible()
+        assert "job=" not in page.url
+        assert not errors
+        assert not any("socket.io" in url or "_nicegui" in url for url in requests)
 
 
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
-def test_switching_nodes_ignores_late_catalog_and_availability() -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_switching_nodes_ignores_late_catalog_and_availability(browser: Browser) -> None:
+    from playwright.sync_api import Route, expect
 
     deferred: dict[str, Route] = {}
 
@@ -584,36 +566,29 @@ def test_switching_nodes_ignores_late_catalog_and_availability() -> None:
         else:
             raise AssertionError(path)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page() as page:
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(
+            os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
-        try:
-            page = browser.new_page()
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(
-                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
-            )
-            page.get_by_role("button", name="Slow", exact=True).click()
-            expect(page.get_by_text("Loading app choices…", exact=True)).to_be_visible()
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Fast", exact=True).click()
-            expect(
-                page.get_by_text("This node has no installable apps.", exact=True)
-            ).to_be_visible()
-            last = page.get_by_role("link", name="View last install")
-            expect(last).to_be_visible()
-            assert set(deferred) == {"catalog", "availability"}
-            deferred["availability"].fulfill(json={"node": "slow", "blocked": True, "job_id": "slow-job"})
-            deferred["catalog"].fulfill(json={"node": "slow", "recipes": [RECIPE.to_mapping()]})
-            expect(
-                page.get_by_text("This node has no installable apps.", exact=True)
-            ).to_be_visible()
-            expect(
-                page.get_by_role("button", name="Garry's Mod", exact=True)
-            ).to_have_count(0)
-        finally:
-            browser.close()
+        page.get_by_role("button", name="Slow", exact=True).click()
+        expect(page.get_by_text("Loading app choices…", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Fast", exact=True).click()
+        expect(
+            page.get_by_text("This node has no installable apps.", exact=True)
+        ).to_be_visible()
+        last = page.get_by_role("link", name="View last install")
+        expect(last).to_be_visible()
+        assert set(deferred) == {"catalog", "availability"}
+        deferred["availability"].fulfill(json={"node": "slow", "blocked": True, "job_id": "slow-job"})
+        deferred["catalog"].fulfill(json={"node": "slow", "recipes": [RECIPE.to_mapping()]})
+        expect(
+            page.get_by_text("This node has no installable apps.", exact=True)
+        ).to_be_visible()
+        expect(
+            page.get_by_role("button", name="Garry's Mod", exact=True)
+        ).to_have_count(0)
 
 
 @pytest.mark.skipif(
@@ -621,8 +596,8 @@ def test_switching_nodes_ignores_late_catalog_and_availability() -> None:
 )
 @pytest.mark.parametrize("width", [320, 1280])
 @pytest.mark.parametrize("scope", ["sevendays", "ets", "ats"])
-def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_branch_order_indicators_and_compact_status(browser: Browser, scope: str, width: int) -> None:
+    from playwright.sync_api import Route, expect
 
     beta_id = "latest_experimental" if scope == "sevendays" else "public_beta"
     pinned_id = "v3.5" if scope == "sevendays" else "temporary_1_56"
@@ -668,133 +643,126 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
         else:
             raise AssertionError(path)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(
+            os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(
-                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
-            )
-            page.get_by_role("button", name="Erin", exact=True).click()
-            page.get_by_role("button", name=recipe.label, exact=True).click()
-            header_status = page.locator(".wizard-header").get_by_role("status")
-            expect(header_status).to_have_text("Loading branches")
-            expect(page.get_by_role("button", name="Next", exact=True)).to_be_disabled()
-            expect(
-                page.get_by_text("Loading current release options…", exact=True)
-            ).to_have_count(0)
-            assert len(deferred) == 1
-            deferred[0].fulfill(json=recipe.to_mapping())
-            expect(header_status).to_have_text("Branches loaded")
-            assert header_status.locator(".status-message").evaluate("""element =>
+        page.get_by_role("button", name="Erin", exact=True).click()
+        page.get_by_role("button", name=recipe.label, exact=True).click()
+        header_status = page.locator(".wizard-header").get_by_role("status")
+        expect(header_status).to_have_text("Loading branches")
+        expect(page.get_by_role("button", name="Next", exact=True)).to_be_disabled()
+        expect(
+            page.get_by_text("Loading current release options…", exact=True)
+        ).to_have_count(0)
+        assert len(deferred) == 1
+        deferred[0].fulfill(json=recipe.to_mapping())
+        expect(header_status).to_have_text("Branches loaded")
+        assert header_status.locator(".status-message").evaluate("""element =>
                 [...element.children].every(child => {
                     const style = getComputedStyle(child);
                     const parent = getComputedStyle(element);
                     return style.color === parent.color && style.fontSize === parent.fontSize;
                 })
             """)
-            selector = page.get_by_role(
-                "combobox", name="Release branch", exact=True
+        selector = page.get_by_role(
+            "combobox", name="Release branch", exact=True
+        )
+        expect(selector).to_have_value("public")
+        expect(selector).to_have_accessible_description(
+            "Stable branch: follows the current stable release."
+        )
+        assert selector.locator("option").evaluate_all(
+            "options => options.map(option => option.value)"
+        ) == ["public", beta_id, pinned_id]
+        expect(
+            page.get_by_role("img", name="Stable branch:", exact=False)
+        ).to_be_visible()
+        selector.select_option(beta_id)
+        expect(
+            page.get_by_role("img", name="Experimental branch:", exact=False)
+        ).to_be_visible()
+        expect(
+            page.get_by_text(
+                "This selection appears to be an experimental or beta release.",
+                exact=True,
             )
-            expect(selector).to_have_value("public")
-            expect(selector).to_have_accessible_description(
-                "Stable branch: follows the current stable release."
+        ).to_have_count(0)
+        expect(page.get_by_text("Node default:", exact=False)).to_have_count(0)
+        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            page.screenshot(
+                path=str(
+                    Path(directory) / f"installer-branches-{scope}-{width}.png"
+                ),
+                full_page=True,
             )
-            assert selector.locator("option").evaluate_all(
-                "options => options.map(option => option.value)"
-            ) == ["public", beta_id, pinned_id]
-            expect(
-                page.get_by_role("img", name="Stable branch:", exact=False)
-            ).to_be_visible()
-            selector.select_option(beta_id)
-            expect(
-                page.get_by_role("img", name="Experimental branch:", exact=False)
-            ).to_be_visible()
-            expect(
-                page.get_by_text(
-                    "This selection appears to be an experimental or beta release.",
-                    exact=True,
-                )
-            ).to_have_count(0)
-            expect(page.get_by_text("Node default:", exact=False)).to_have_count(0)
-            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
-                page.screenshot(
-                    path=str(
-                        Path(directory) / f"installer-branches-{scope}-{width}.png"
-                    ),
-                    full_page=True,
-                )
-            selector.select_option(pinned_id)
+        selector.select_option(pinned_id)
+        expect(
+            page.get_by_role(
+                "img", name="Pinned to a specific version branch.", exact=True
+            )
+        ).to_be_visible()
+        if scope == "sevendays":
+            artwork = page.locator(".selected-app .app-icon img")
+            vanilla = artwork.get_attribute("src")
+            assert vanilla
+            installation = page.get_by_role("combobox", name="Installation", exact=True)
+            installation.select_option("undead_legacy")
+            overhaul = artwork.get_attribute("src")
+            assert overhaul and overhaul != vanilla
+            artwork.dispatch_event("error")
+            expect(page.locator(".selected-app .app-icon svg")).to_be_visible()
+            installation.select_option("standard")
+            expect(artwork).to_have_attribute("src", vanilla)
+            installation.select_option("undead_legacy")
+            expect(artwork).to_have_attribute("src", overhaul)
+            expect(artwork).not_to_have_js_property("naturalWidth", 0)
+            expect(page.locator(".selected-app .game-label")).to_have_text("Undead Legacy")
             expect(
                 page.get_by_role(
                     "img", name="Pinned to a specific version branch.", exact=True
                 )
             ).to_be_visible()
-            if scope == "sevendays":
-                artwork = page.locator(".selected-app .app-icon img")
-                vanilla = artwork.get_attribute("src")
-                assert vanilla
-                installation = page.get_by_role("combobox", name="Installation", exact=True)
-                installation.select_option("undead_legacy")
-                overhaul = artwork.get_attribute("src")
-                assert overhaul and overhaul != vanilla
-                artwork.dispatch_event("error")
-                expect(page.locator(".selected-app .app-icon svg")).to_be_visible()
-                installation.select_option("standard")
-                expect(artwork).to_have_attribute("src", vanilla)
-                installation.select_option("undead_legacy")
-                expect(artwork).to_have_attribute("src", overhaul)
-                expect(artwork).not_to_have_js_property("naturalWidth", 0)
-                expect(page.locator(".selected-app .game-label")).to_have_text("Undead Legacy")
-                expect(
-                    page.get_by_role(
-                        "img", name="Pinned to a specific version branch.", exact=True
-                    )
-                ).to_be_visible()
-                page.get_by_role("button", name="Next", exact=True).click()
-                expect(page.get_by_label("Server name", exact=True)).to_have_value("7D2D Undead Legacy")
-                page.get_by_role("button", name="Back", exact=True).click()
-                installation.select_option("standard")
-                expect(artwork).to_have_attribute("src", vanilla)
-                expect(page.locator(".selected-app .game-label")).to_have_text(recipe.label)
-                page.get_by_role("button", name="Next", exact=True).click()
-                expect(page.get_by_label("Server name", exact=True)).to_have_value(recipe.label)
-                page.get_by_role("button", name="Back", exact=True).click()
-            assert page.evaluate(
-                "document.documentElement.scrollWidth <= window.innerWidth"
-            )
-            page.get_by_role("button", name="Back", exact=True).click()
-            page.get_by_role("button", name="Back", exact=True).click()
-            expect(
-                page.get_by_role("heading", name="Choose a node", exact=True)
-            ).to_be_visible()
-            expect(
-                page.get_by_role("button", name="Erin", exact=True)
-            ).to_have_attribute("aria-pressed", "false")
-            expect(page.locator(".wizard-header")).not_to_contain_text(recipe.label)
-            page.get_by_role("button", name="Erin", exact=True).click()
-            page.get_by_role("button", name=recipe.label, exact=True).click()
-            assert len(deferred) == 2
-            deferred[-1].fulfill(status=503, json={"detail": "Release options temporarily unavailable"})
-            toast = page.get_by_role("region", name="Notifications").get_by_role("article")
-            expect(toast).to_contain_text("using cached choices")
             page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_label("Server name")).to_be_visible()
-            toast.get_by_role("button", name="Retry", exact=True).click()
-            expect(header_status).to_have_text("Loading branches")
-            expect(selector).to_be_visible()
-            assert len(deferred) == 3
-            deferred[-1].fulfill(json=recipe.to_mapping())
-            expect(header_status).to_have_text("Branches loaded")
-            expect(toast).to_have_count(0)
-            assert not errors
-        finally:
-            browser.close()
+            expect(page.get_by_label("Server name", exact=True)).to_have_value("7D2D Undead Legacy")
+            page.get_by_role("button", name="Back", exact=True).click()
+            installation.select_option("standard")
+            expect(artwork).to_have_attribute("src", vanilla)
+            expect(page.locator(".selected-app .game-label")).to_have_text(recipe.label)
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(page.get_by_label("Server name", exact=True)).to_have_value(recipe.label)
+            page.get_by_role("button", name="Back", exact=True).click()
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        page.get_by_role("button", name="Back", exact=True).click()
+        page.get_by_role("button", name="Back", exact=True).click()
+        expect(
+            page.get_by_role("heading", name="Choose a node", exact=True)
+        ).to_be_visible()
+        expect(
+            page.get_by_role("button", name="Erin", exact=True)
+        ).to_have_attribute("aria-pressed", "false")
+        expect(page.locator(".wizard-header")).not_to_contain_text(recipe.label)
+        page.get_by_role("button", name="Erin", exact=True).click()
+        page.get_by_role("button", name=recipe.label, exact=True).click()
+        assert len(deferred) == 2
+        deferred[-1].fulfill(status=503, json={"detail": "Release options temporarily unavailable"})
+        toast = page.get_by_role("region", name="Notifications").get_by_role("article")
+        expect(toast).to_contain_text("using cached choices")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_label("Server name")).to_be_visible()
+        toast.get_by_role("button", name="Retry", exact=True).click()
+        expect(header_status).to_have_text("Loading branches")
+        expect(selector).to_be_visible()
+        assert len(deferred) == 3
+        deferred[-1].fulfill(json=recipe.to_mapping())
+        expect(header_status).to_have_text("Branches loaded")
+        expect(toast).to_have_count(0)
+        assert not errors
 
 
 @pytest.mark.skipif(
@@ -806,9 +774,9 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
     (NodeAppInstallState.READY, NodeAppInstallState.FAILED),
 )
 def test_monitor_preserves_log_disclosure_and_follows_output(
-    width: int, terminal_state: NodeAppInstallState
+    browser: Browser, width: int, terminal_state: NodeAppInstallState
 ) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import Route, expect
 
     reads = 0
     state = NodeAppInstallState.INSTALLING
@@ -835,24 +803,19 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
         else:
             raise AssertionError(path)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        page.clock.install()
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(
+            os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
+            + "/?page=installer&node=erin&job=job-1"
         )
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            page.clock.install()
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(
-                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
-                + "/?page=installer&node=erin&job=job-1"
-            )
-            output = page.get_by_label("Installer output", exact=True)
-            summary = page.locator("details.install-log > summary")
-            expect(summary).to_be_visible()
-            expect(page.locator(".selected-app img")).to_have_js_property("naturalWidth", 64)
-            expect(output).not_to_be_visible()
-            assert page.locator(".progress-row > span").evaluate("""element => {
+        output = page.get_by_label("Installer output", exact=True)
+        summary = page.locator("details.install-log > summary")
+        expect(summary).to_be_visible()
+        expect(page.locator(".selected-app img")).to_have_js_property("naturalWidth", 64)
+        expect(output).not_to_be_visible()
+        assert page.locator(".progress-row > span").evaluate("""element => {
                 const label = element.getBoundingClientRect();
                 const bar = element.previousElementSibling.getBoundingClientRect();
                 const text = document.createRange();
@@ -860,42 +823,38 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
                 return text.getClientRects().length === 1 && label.left >= bar.right
                     && Math.abs((label.top + label.bottom - bar.top - bar.bottom) / 2) < 1;
             }""")
-            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-
-            summary.click()
-            for read in (1, 2):
-                expect(page.get_by_text(f"Status read {read}", exact=True)).to_be_visible()
-                expect(output).to_be_visible()
-                page.wait_for_function("""() => {
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        summary.click()
+        for read in (1, 2):
+            expect(page.get_by_text(f"Status read {read}", exact=True)).to_be_visible()
+            expect(output).to_be_visible()
+            page.wait_for_function("""() => {
                     const output = document.querySelector('textarea[aria-label="Installer output"]');
                     return output.scrollTop > 0
                         && output.scrollTop + output.clientHeight >= output.scrollHeight - 1;
                 }""")
-                if read == 1:
-                    page.clock.run_for(1500)
-
+            if read == 1:
+                page.clock.run_for(1500)
+        summary.click()
+        page.clock.run_for(1500)
+        expect(page.get_by_text("Status read 3", exact=True)).to_be_visible()
+        expect(output).not_to_be_visible()
+        summary.click()
+        expect(output).to_be_visible()
+        if terminal_state is not NodeAppInstallState.READY:
             summary.click()
-            page.clock.run_for(1500)
-            expect(page.get_by_text("Status read 3", exact=True)).to_be_visible()
-            expect(output).not_to_be_visible()
-            summary.click()
-            expect(output).to_be_visible()
-            if terminal_state is not NodeAppInstallState.READY:
-                summary.click()
-            state = terminal_state
-            page.clock.run_for(1500)
-            expect(page.get_by_role("button", name="Install another app")).to_be_visible()
-            expect(output).to_be_visible()
-        finally:
-            browser.close()
+        state = terminal_state
+        page.clock.run_for(1500)
+        expect(page.get_by_role("button", name="Install another app")).to_be_visible()
+        expect(output).to_be_visible()
 
 
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 @pytest.mark.parametrize("outcome", [200, 401, 403, 404, 502])
-def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+def test_monitor_polling_stops_or_backs_off_as_appropriate(browser: Browser, outcome: int) -> None:
+    from playwright.sync_api import Route, expect
 
     reads = 0
     availability_reads = 0
@@ -932,80 +891,73 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
         else:
             raise AssertionError(path)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page() as page:
+        page.clock.install(time=datetime(2026, 12, 17, tzinfo=timezone.utc))
+        # UI and network waits must not advance the exact backoff boundary.
+        page.clock.pause_at(datetime(2026, 12, 17, 0, 0, 1, tzinfo=timezone.utc))
+        page.route("**/api/app-installer/**", route_api)
+        page.goto(
+            os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
+            + "/?page=installer&node=erin&job=job-1"
         )
-        try:
-            page = browser.new_page()
-            page.clock.install(time=datetime(2026, 12, 17, tzinfo=timezone.utc))
-            # UI and network waits must not advance the exact backoff boundary.
-            page.clock.pause_at(datetime(2026, 12, 17, 0, 0, 1, tzinfo=timezone.utc))
-            page.route("**/api/app-installer/**", route_api)
-            page.goto(
-                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
-                + "/?page=installer&node=erin&job=job-1"
+        expect(page.get_by_text("Status read 1", exact=True)).to_be_visible()
+        page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
+        return_path = urlsplit(page.url).path + '?' + urlsplit(page.url).query
+        assert availability_reads == 0
+        if outcome == 200:
+            page.evaluate(
+                "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
             )
-            expect(page.get_by_text("Status read 1", exact=True)).to_be_visible()
-            page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
-            return_path = urlsplit(page.url).path + '?' + urlsplit(page.url).query
-            assert availability_reads == 0
-            if outcome == 200:
-                page.evaluate(
-                    "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
-                )
-                page.clock.run_for(10000)
-                assert reads == 1
-                page.evaluate(
-                    "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
-                )
-                expect(page.get_by_text("Status read 2", exact=True)).to_be_visible()
+            page.clock.run_for(10000)
+            assert reads == 1
+            page.evaluate(
+                "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
+            )
+            expect(page.get_by_text("Status read 2", exact=True)).to_be_visible()
+            finished = True
+            page.clock.run_for(1500)
+            expect(
+                page.get_by_role("button", name="Install another app")
+            ).to_be_visible()
+            assert reads == 3
+        else:
+            response_code = outcome
+            page.clock.run_for(1500)
+            if outcome == 401:
+                page.wait_for_url('**/auth/signin?*')
+                assert parse_qs(urlsplit(page.url).query)['next_path'] == [return_path]
+                assert availability_reads == 0
+                return
+            error_notice = error_toast(page)
+            expect(error_notice).to_contain_text(f"Monitor error {outcome}")
+            if outcome == 502:
+                page.clock.run_for(2999)
+                assert reads == 2
+                page.clock.run_for(1)
+                expect(error_notice).to_contain_text("(read 3)")
+                assert reads == 3
+                response_code = 200
+                page.clock.run_for(6000)
+                expect(
+                    page.get_by_text("Status read 4", exact=True)
+                ).to_be_visible()
                 finished = True
                 page.clock.run_for(1500)
                 expect(
                     page.get_by_role("button", name="Install another app")
                 ).to_be_visible()
-                assert reads == 3
-            else:
-                response_code = outcome
-                page.clock.run_for(1500)
-                if outcome == 401:
-                    page.wait_for_url('**/auth/signin?*')
-                    assert parse_qs(urlsplit(page.url).query)['next_path'] == [return_path]
-                    assert availability_reads == 0
-                    return
-                error_notice = error_toast(page)
-                expect(error_notice).to_contain_text(f"Monitor error {outcome}")
-                if outcome == 502:
-                    page.clock.run_for(2999)
-                    assert reads == 2
-                    page.clock.run_for(1)
-                    expect(error_notice).to_contain_text("(read 3)")
-                    assert reads == 3
-                    response_code = 200
-                    page.clock.run_for(6000)
-                    expect(
-                        page.get_by_text("Status read 4", exact=True)
-                    ).to_be_visible()
-                    finished = True
-                    page.clock.run_for(1500)
-                    expect(
-                        page.get_by_role("button", name="Install another app")
-                    ).to_be_visible()
-                elif outcome == 404:
-                    expect(
-                        page.get_by_role("button", name="Back to installer")
-                    ).to_be_visible()
-            if finished:
+            elif outcome == 404:
                 expect(
-                    page.get_by_label("Installer output", exact=True)
+                    page.get_by_role("button", name="Back to installer")
                 ).to_be_visible()
-            stopped_reads = reads
-            page.clock.run_for(30000)
-            assert reads == stopped_reads
-            assert availability_reads == 0
-        finally:
-            browser.close()
+        if finished:
+            expect(
+                page.get_by_label("Installer output", exact=True)
+            ).to_be_visible()
+        stopped_reads = reads
+        page.clock.run_for(30000)
+        assert reads == stopped_reads
+        assert availability_reads == 0
 
 
 @pytest.mark.skipif(
@@ -1013,9 +965,9 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
 )
 @pytest.mark.parametrize("width", [320, 1280])
 def test_busy_installer_hides_setup_and_restores_the_draft(
-    width: int, tmp_path: Path,
+    browser: Browser, width: int, tmp_path: Path,
 ) -> None:
-    from playwright.sync_api import Route, expect, sync_playwright
+    from playwright.sync_api import Route, expect
 
     configuration = _configuration("erin")
     busy = InstallAvailability(node="erin", blocked=True, job_id="job-1")
@@ -1044,61 +996,51 @@ def test_busy_installer_hides_setup_and_restores_the_draft(
         else:
             raise AssertionError(f"Unexpected installer request: {route.request.method} {path}")
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
-        )
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 900})
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.clock.install()
-            page.route("**/api/app-installer/**", route_api)
-            installer_url = os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
-            page.goto(installer_url)
-            page.get_by_role("button", name="Erin", exact=True).click()
-            title = "Another install is active"
-            expect(page.get_by_role("status", name=title, exact=True)).to_be_visible()
-            expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
-            expect(page.locator(".wizard")).to_have_count(0)
-            link = page.get_by_role("link", name="View active install", exact=True)
-            expect(link).to_have_attribute("href", installer_url + "&node=erin&job=job-1")
-            page.get_by_role("button", name="Choose another node").click()
-            expect(page.get_by_role("heading", name="Choose a node")).to_be_visible()
-            directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
-            directory.mkdir(parents=True, exist_ok=True)
-            page.screenshot(path=str(directory / f"installer-busy-{width}.png"))
-
-            availability = available
-            page.get_by_role("button", name="Erin", exact=True).click()
-            page.get_by_role("button", name="Garry's Mod", exact=True).click()
-            page.get_by_role("button", name="Next", exact=True).click()
-            page.get_by_label("Server name", exact=True).fill("Keep this setup")
-            availability = busy
-            page.clock.run_for(5000)
-            expect(page.locator(".wizard")).to_have_count(0)
-            expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
-            availability_failed = True
-            page.clock.run_for(5000)
-            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
-            expect(toast).to_contain_text("Availability temporarily unavailable.")
-            expect(page.locator(".wizard")).to_have_count(0)
-
-            availability_failed = False
-            availability = available
-            page.clock.run_for(10000)
-            expect(page.get_by_label("Server name", exact=True)).to_have_value("Keep this setup")
-            expect(toast).to_have_count(0)
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-
-            availability = busy
-            page.goto(installer_url + "&node=erin&job=job-1")
-            expect(page.get_by_role("region", name="Install status", exact=True)).to_be_visible()
-            expect(page.get_by_role("button", name="Cancel install", exact=True)).to_be_visible()
-            expect(page.locator(".wizard")).to_have_count(0)
-            page.get_by_role("button", name="Choose another node").click()
-            expect(page.get_by_role("heading", name="Choose a node")).to_be_visible()
-            assert "job=" not in page.url and "node=" not in page.url
-            assert not errors
-        finally:
-            browser.close()
+    with browser.new_page(viewport={"width": width, "height": 900}) as page:
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.clock.install()
+        page.route("**/api/app-installer/**", route_api)
+        installer_url = os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
+        page.goto(installer_url)
+        page.get_by_role("button", name="Erin", exact=True).click()
+        title = "Another install is active"
+        expect(page.get_by_role("status", name=title, exact=True)).to_be_visible()
+        expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
+        expect(page.locator(".wizard")).to_have_count(0)
+        link = page.get_by_role("link", name="View active install", exact=True)
+        expect(link).to_have_attribute("href", installer_url + "&node=erin&job=job-1")
+        page.get_by_role("button", name="Choose another node").click()
+        expect(page.get_by_role("heading", name="Choose a node")).to_be_visible()
+        directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+        directory.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(directory / f"installer-busy-{width}.png"))
+        availability = available
+        page.get_by_role("button", name="Erin", exact=True).click()
+        page.get_by_role("button", name="Garry's Mod", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_label("Server name", exact=True).fill("Keep this setup")
+        availability = busy
+        page.clock.run_for(5000)
+        expect(page.locator(".wizard")).to_have_count(0)
+        expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
+        availability_failed = True
+        page.clock.run_for(5000)
+        toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+        expect(toast).to_contain_text("Availability temporarily unavailable.")
+        expect(page.locator(".wizard")).to_have_count(0)
+        availability_failed = False
+        availability = available
+        page.clock.run_for(10000)
+        expect(page.get_by_label("Server name", exact=True)).to_have_value("Keep this setup")
+        expect(toast).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        availability = busy
+        page.goto(installer_url + "&node=erin&job=job-1")
+        expect(page.get_by_role("region", name="Install status", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Cancel install", exact=True)).to_be_visible()
+        expect(page.locator(".wizard")).to_have_count(0)
+        page.get_by_role("button", name="Choose another node").click()
+        expect(page.get_by_role("heading", name="Choose a node")).to_be_visible()
+        assert "job=" not in page.url and "node=" not in page.url
+        assert not errors

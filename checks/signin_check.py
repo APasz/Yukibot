@@ -3,94 +3,43 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from typing import Literal
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.testclient import TestClient
 from fastapi.responses import RedirectResponse
+from fastapi.testclient import TestClient
 
 import config
 from _security import Access_Control, Power_Level
+from checks.signin_helpers import SignInFixture
+from checks.signin_helpers import dashboard as dashboard
+from checks.signin_helpers import signin as signin
 from mod_web_auth import (
-    ModWebAuthService,
+    _OAUTH_STATE_COOKIE_NAME,
+    _SESSION_COOKIE_NAME,
     ModWebAuthError,
+    ModWebAuthService,
     ModWebSession,
     ModWebSessionPersistence,
     ModWebUser,
     PendingOAuthState,
-    _OAUTH_STATE_COOKIE_NAME,
-    _SESSION_COOKIE_NAME,
 )
 from web_api.browser import BROWSER_UTILITY_DIALOGS, safe_next_path, sign_in_url
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
-from web_dash.backend import ModWebDashboardBackend
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
 )
-from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
-
-type SignInFixture = tuple[TestClient, ModWebService]
-
-
-@pytest.fixture
-def signin(tmp_path: Path) -> Iterator[SignInFixture]:
-    auth = ModWebAuthService(
-        config.ModWebAuthConfig(
-            discord_client_id="123456789012345678",
-            discord_client_secret="server-only-secret",
-            redirect_url="https://portal.example/auth/discord/callback",
-            session_cache_directory=tmp_path / "sessions",
-        )
-    )
-    service = ModWebService(backend=ModWebDashboardBackend(auth=auth))
-    users = tmp_path / "users.json"
-    users.write_text(json.dumps({"root": [42], "admin": [43]}), encoding="utf-8")
-    service.set_acl(Access_Control(users))
-    names = Mock()
-    names.web_display_name.side_effect = lambda user_id, default: {
-        42: "Root Riley",
-        43: "Admin Alice",
-    }.get(user_id, default)
-    names.discord_avatar_hash.return_value = None
-    assets = tmp_path / "frontend"
-    assets.mkdir()
-    (assets / "index.html").write_text(
-        '<html><div id="app"></div></html>', encoding="utf-8"
-    )
-    application = FastAPI()
-    application.include_router(
-        create_signin_router(
-            service.signed_in,
-            service.sign_in_configuration,
-            service.sign_in_nodes,
-            frontend_root=assets,
-        )
-    )
-    try:
-        with (
-            patch.object(config, "INDEV", False),
-            patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", None),
-            patch.object(config, "MOD_WEB_BUILD_SHA", None),
-            patch.object(service, "_known_bot_snapshots", return_value=()),
-            patch("web_dash.status_pages.identity.Name_Cache", return_value=names),
-            TestClient(application) as client,
-        ):
-            yield client, service
-    finally:
-        auth.close()
 
 
 @pytest.mark.parametrize(
@@ -429,20 +378,6 @@ def test_missing_frontend_build_is_explicit(tmp_path: Path) -> None:
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
     assert "frontend has not been built" in response.text
-
-
-@pytest.fixture
-def dashboard(signin: SignInFixture) -> Iterator[SignInFixture]:
-    _, service = signin
-    application = FastAPI()
-    with (
-        patch.object(service, "_remote_portal_redirect", return_value=None),
-        patch.object(config, "mirror_hosting_enabled", return_value=False),
-    ):
-        service.register_routes(application)
-
-        with TestClient(application) as client:
-            yield client, service
 
 
 @pytest.mark.parametrize(

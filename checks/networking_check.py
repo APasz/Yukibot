@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
 from threading import Barrier
 from types import SimpleNamespace
 from typing import cast
@@ -16,6 +15,7 @@ from aiohttp import web
 
 import config
 from _authority import AuthorityClient
+from checks.transfer_helpers import _serve
 from http_sessions import ThreadLocalHttpSessions
 from mod_web_auth import ModWebUser
 from node_api.route_contracts import NODE_LATENCY_WARNING_MS, PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
@@ -23,19 +23,6 @@ from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_auth import NodeApiScope
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
-
-
-@asynccontextmanager
-async def _serve(application: web.Application) -> AsyncGenerator[str, None]:
-    runner = web.AppRunner(application, shutdown_timeout=1.0)
-    await runner.setup()
-    try:
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        port = cast(tuple[str, int], runner.addresses[0])[1]
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        await runner.cleanup()
 
 
 def test_http_requests_keep_capacity_when_websocket_pool_is_full() -> None:

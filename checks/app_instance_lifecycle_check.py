@@ -1,8 +1,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, create_autospec
 
+import hikari
 import pytest
 
 import config
@@ -13,13 +14,13 @@ from apps._config import App_Config
 from apps._installation_models import AppInstanceCreateRequest
 from apps._instances import AppInstanceStore
 from apps._updater import AppUpdateState, AppUpdateStatus
-from checks.app_manage_check import _build_dummy_app, _DummyApp
+from checks.app_manage_helpers import ManagedAppStub, _build_dummy_app, managed_app
 
 
 @pytest.fixture
 def instance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[App_Manager, _DummyApp]:
+) -> tuple[App_Manager, ManagedAppStub]:
     scope_path = tmp_path / "apps" / "demo"
     scope_path.mkdir(parents=True)
     (scope_path / "__init__.py").touch()
@@ -27,8 +28,7 @@ def instance(
     directory.mkdir(parents=True)
     store = AppInstanceStore(scope_path / "instances.json")
     store.add("alpha", {"friendly_name": "Demo", "directory": str(directory)})
-    app = _build_dummy_app()
-    app.cfg = App_Config(
+    cfg = App_Config(
         name="demo_alpha",
         scope="demo",
         instance_key="alpha",
@@ -36,19 +36,16 @@ def instance(
         directory=directory,
         apps_dir=scope_path,
     )
-    app.name = app.cfg.name
-    app.scope = app.cfg.scope
-    app.directory = directory
-    app.file_instances = store.path
+    app = managed_app(ManagedAppStub, cfg)
     monkeypatch.setattr(app, "post_init", AsyncMock())
     monkeypatch.setattr(app, "deregister_activity_providers", Mock())
     monkeypatch.setattr(app, "set_instance_config_change_handler", Mock())
     manager = object.__new__(App_Manager)
     App_Manager.__init__(manager)
-    manager.bot = Mock()
+    manager.bot = Mock(spec=hikari.GatewayBot)
     manager._bot_configuration_path = tmp_path / "configuration.json"
     monkeypatch.setattr(
-        manager, "_load_scope_types", Mock(return_value=(_DummyApp, App_Config))
+        manager, "_load_scope_types", Mock(return_value=(ManagedAppStub, App_Config))
     )
     monkeypatch.setattr(manager, "_instantiate_app", Mock(return_value=app))
     monkeypatch.setattr(manager, "dump_enabled", Mock())
@@ -59,9 +56,24 @@ def instance(
     return manager, app
 
 
+def _bot(manager: App_Manager) -> hikari.GatewayBot:
+    assert manager.bot is not None
+    return manager.bot
+
+
+def _recorded(method: Callable[..., object]) -> Mock:
+    assert isinstance(method, Mock)
+    return method
+
+
+def _assert_bindings_released(app: ManagedAppStub) -> None:
+    _recorded(app.deregister_activity_providers).assert_called_once_with()
+    _recorded(app.set_instance_config_change_handler).assert_called_once_with(None)
+
+
 @pytest.mark.parametrize("force", (False, True))
 def test_dashboard_restart_keeps_pollers_on_the_bot_runtime_loop(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
     force: bool,
 ) -> None:
@@ -131,7 +143,7 @@ def test_dashboard_restart_keeps_pollers_on_the_bot_runtime_loop(
     asyncio.run(exercise())
 
 
-def test_running_update_excludes_launch_and_removal(instance: tuple[App_Manager, _DummyApp]) -> None:
+def test_running_update_excludes_launch_and_removal(instance: tuple[App_Manager, ManagedAppStub]) -> None:
     manager, app = instance
     manager.apps[app.name] = app
     status = AppUpdateStatus(state=AppUpdateState.RUNNING, summary="Updating")
@@ -149,7 +161,7 @@ def test_running_update_excludes_launch_and_removal(instance: tuple[App_Manager,
 
 
 def test_interrupted_update_blocks_launch_across_node_restarts(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
 ) -> None:
     manager, app = instance
     manager.apps[app.name] = app
@@ -168,7 +180,7 @@ def test_interrupted_update_blocks_launch_across_node_restarts(
 
 
 def test_dashboard_launch_propagates_runtime_errors_and_cancellation(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -232,7 +244,7 @@ def test_dashboard_launch_propagates_runtime_errors_and_cancellation(
 
 
 def test_concurrent_load_cannot_replace_an_initialising_instance(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -271,7 +283,7 @@ def test_concurrent_load_cannot_replace_an_initialising_instance(
     "error", (RuntimeError("setup failed"), asyncio.CancelledError())
 )
 def test_failed_load_cleans_bindings_and_allows_retry(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
     error: BaseException,
 ) -> None:
@@ -280,14 +292,13 @@ def test_failed_load_cleans_bindings_and_allows_retry(
     with pytest.raises(type(error)):
         asyncio.run(manager.load_instance(scope="demo", instance_key="alpha"))
     assert manager.apps == {}
-    app.deregister_activity_providers.assert_called_once_with()
-    app.set_instance_config_change_handler.assert_called_once_with(None)
+    _assert_bindings_released(app)
     monkeypatch.setattr(app, "post_init", AsyncMock())
     assert asyncio.run(manager.load_instance(scope="demo", instance_key="alpha")) is app
 
 
 def test_deleting_instance_cannot_be_recreated_or_restarted_during_removal(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -332,7 +343,7 @@ def test_deleting_instance_cannot_be_recreated_or_restarted_during_removal(
 
 
 def test_installation_rejects_symlink_resolving_to_the_app_root(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
 ) -> None:
     manager, app = instance
     (app.directory.parent / "root-alias").symlink_to(
@@ -350,7 +361,7 @@ def test_installation_rejects_symlink_resolving_to_the_app_root(
 
 
 def test_cleanup_failure_preserves_setup_error_and_releases_other_bindings(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -364,12 +375,12 @@ def test_cleanup_failure_preserves_setup_error_and_releases_other_bindings(
     )
     with pytest.raises(ValueError, match="setup failed"):
         asyncio.run(manager.load_instance(scope="demo", instance_key="alpha"))
-    app.set_instance_config_change_handler.assert_called_once_with(None)
-    DC_Relay.unregister_app.assert_called_once_with(app)
+    _recorded(app.set_instance_config_change_handler).assert_called_once_with(None)
+    _recorded(DC_Relay.unregister_app).assert_called_once_with(app)
 
 
 def test_relay_setup_failure_unwinds_constructor_bindings(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -379,15 +390,15 @@ def test_relay_setup_failure_unwinds_constructor_bindings(
     )
     with pytest.raises(OSError, match="relay setup failed"):
         App_Manager._instantiate_app(
-            manager, bot=manager.bot, app_cls=Mock(return_value=app), cfg=app.cfg
+            manager, bot=_bot(manager), app_cls=create_autospec(ManagedAppStub, return_value=app), cfg=app.cfg
         )
-    app.deregister_activity_providers.assert_called_once_with()
-    assert app.set_instance_config_change_handler.call_args.args == (None,)
-    DC_Relay.unregister_app.assert_called_once_with(app)
+    _recorded(app.deregister_activity_providers).assert_called_once_with()
+    _recorded(app.set_instance_config_change_handler).assert_called_with(None)
+    _recorded(DC_Relay.unregister_app).assert_called_once_with(app)
 
 
 def test_bulk_load_releases_bindings_when_metadata_sync_fails(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -396,14 +407,13 @@ def test_bulk_load_releases_bindings_when_metadata_sync_fails(
         "_sync_app_instance_config",
         Mock(side_effect=OSError("metadata failure")),
     )
-    asyncio.run(manager.load_apps(manager.bot))
+    asyncio.run(manager.load_apps(_bot(manager)))
     assert manager.apps == {}
-    app.deregister_activity_providers.assert_called_once_with()
-    app.set_instance_config_change_handler.assert_called_once_with(None)
+    _assert_bindings_released(app)
 
 
 def test_bulk_load_releases_bindings_when_post_init_fails(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
@@ -411,16 +421,15 @@ def test_bulk_load_releases_bindings_when_post_init_fails(
         app, "post_init", AsyncMock(side_effect=RuntimeError("post-init failure"))
     )
     with pytest.raises(RuntimeError, match="post-init failure"):
-        asyncio.run(manager.load_apps(manager.bot))
+        asyncio.run(manager.load_apps(_bot(manager)))
     assert manager.apps == {}
-    app.deregister_activity_providers.assert_called_once_with()
-    app.set_instance_config_change_handler.assert_called_once_with(None)
+    _assert_bindings_released(app)
 
 
 @pytest.mark.parametrize("bulk", (False, True))
 @pytest.mark.parametrize("stage", ("relay", "aliases", "dump"))
 def test_failed_publication_rolls_back_management_and_bindings(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
     bulk: bool,
     stage: str,
@@ -428,7 +437,7 @@ def test_failed_publication_rolls_back_management_and_bindings(
     manager, app = instance
     original_apps = manager.apps
 
-    def fail_aliases(_name: str, _app: _DummyApp) -> None:
+    def fail_aliases(_name: str, _app: ManagedAppStub) -> None:
         manager._lookup["partial-alias"] = app.name
         raise OSError("publication failure")
 
@@ -446,20 +455,19 @@ def test_failed_publication_rolls_back_management_and_bindings(
         )
     with pytest.raises(OSError, match="publication failure"):
         asyncio.run(
-            manager.load_apps(manager.bot)
+            manager.load_apps(_bot(manager))
             if bulk
             else manager.load_instance(scope="demo", instance_key="alpha")
         )
     assert manager.apps is original_apps
     assert manager.apps == {}
     assert manager._lookup == {}
-    app.deregister_activity_providers.assert_called_once_with()
-    app.set_instance_config_change_handler.assert_called_once_with(None)
+    _assert_bindings_released(app)
 
 
 @pytest.mark.parametrize("failure", ("providers", "restart"))
 def test_deletion_finishes_bookkeeping_after_cleanup_failure(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
 ) -> None:
@@ -486,7 +494,7 @@ def test_deletion_finishes_bookkeeping_after_cleanup_failure(
     assert manager._reserved_port_claims_by_name() == {}
     assert manager._notified_runtime_fault_names == set()
     remove_restart.assert_called_once_with(app.name)
-    manager.dump_enabled.assert_called_once_with()
+    _recorded(manager.dump_enabled).assert_called_once_with()
 
 
 @pytest.mark.parametrize(
@@ -499,7 +507,7 @@ def test_deletion_finishes_bookkeeping_after_cleanup_failure(
     ),
 )
 def test_instance_document_cannot_override_managed_identity(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     field: str,
     value: str,
 ) -> None:
@@ -515,7 +523,7 @@ def test_instance_document_cannot_override_managed_identity(
 
 
 def test_cloning_a_template_drops_its_managed_identity(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
 ) -> None:
     manager, app = instance
     store = AppInstanceStore(app.file_instances)
@@ -541,7 +549,7 @@ def test_cloning_a_template_drops_its_managed_identity(
 
 
 def test_enabled_dump_failure_keeps_previous_file(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -559,11 +567,11 @@ def test_enabled_dump_failure_keeps_previous_file(
 
 
 def test_cancellation_during_bulk_failure_cleanup_waits_and_releases_bindings(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, app = instance
-    other = Mock(spec=_DummyApp)
+    other = Mock(spec=ManagedAppStub)
     other.name = "demo_beta"
     AppInstanceStore(app.file_instances).add("beta", {"directory": str(app.directory)})
     monkeypatch.setattr(manager, "_instantiate_app", Mock(side_effect=(app, other)))
@@ -591,7 +599,7 @@ def test_cancellation_during_bulk_failure_cleanup_waits_and_releases_bindings(
 
         monkeypatch.setattr(app, "post_init", fail_setup)
         other.post_init = blocked_setup
-        loading = asyncio.create_task(manager.load_apps(manager.bot))
+        loading = asyncio.create_task(manager.load_apps(_bot(manager)))
         await cleanup_started.wait()
         loading.cancel()
         allow_cleanup.set()
@@ -600,14 +608,14 @@ def test_cancellation_during_bulk_failure_cleanup_waits_and_releases_bindings(
         assert cleanup_finished.is_set()
 
     asyncio.run(exercise())
-    app.deregister_activity_providers.assert_called_once_with()
+    _recorded(app.deregister_activity_providers).assert_called_once_with()
     other.deregister_activity_providers.assert_called_once_with()
     assert manager.apps == {}
 
 
 @pytest.mark.parametrize("reverse", (False, True))
 def test_friendly_aliases_cannot_shadow_canonical_instance_names(
-    instance: tuple[App_Manager, _DummyApp],
+    instance: tuple[App_Manager, ManagedAppStub],
     reverse: bool,
 ) -> None:
     manager, app = instance

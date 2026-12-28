@@ -1,6 +1,6 @@
 """Names workspace permissions, transport validation and archive streaming."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from _security import Power_Level
 from apps._names import NameGroup, NameGroupError, NodeNameGroups
 from checks.storage_helpers import name_group
-from checks.workspace_shell_check import BASE, NODE, USER, _workspace_acl
+from checks.workspace_helpers import BASE, NODE, USER, _workspace_acl
 from mod_web_auth import ModWebAuthService
 from node_api.app_state import NodeAppEntry
 from node_auth import NodeApiScope
@@ -39,7 +39,7 @@ def test_names_tab_requires_a_readable_group_or_client_archive() -> None:
 
 
 @contextmanager
-def _portal(service: ModWebService) -> Iterator[TestClient]:
+def _portal(service: ModWebService) -> Generator[TestClient]:
     api = FastAPI()
     api.add_middleware(BrowserBodyLimitMiddleware)
     api.add_middleware(_ModWebGZipMiddleware, minimum_size=1)

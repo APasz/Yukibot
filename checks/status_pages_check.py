@@ -2,29 +2,25 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
-from collections.abc import Iterator
-from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
-import config
 from _security import Power_Level
+from checks.preview_helpers import status_app as status_app
 from mod_web_auth import ModWebUser
 from web_api.browser import browser_request_path, frontend_page
 from web_api.status_content import http_error_configuration
-from web_api.status_models import StatusPageDocument, StatusPageError
+from web_api.status_models import StatusPageDocument
 from web_api.status_pages import status_page_response
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink, ModWebNodeStatus
-
 
 _DOCUMENT_ADAPTER = TypeAdapter(StatusPageDocument)
 
@@ -33,56 +29,6 @@ def bootstrap(html: str) -> StatusPageDocument:
     match = re.search(r'<script id="yukibot-status" type="application/json">(.*?)</script>', html, re.DOTALL)
     assert match is not None
     return _DOCUMENT_ADAPTER.validate_json(match[1])
-
-
-@pytest.fixture
-def status_app(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
-    (tmp_path / "index.html").write_text('<html><title>Yukibot</title><div id="app"></div></html>', encoding="utf-8")
-    service = ModWebService()
-    application = FastAPI()
-    with (
-        patch.object(service, "_remote_portal_redirect", return_value=None),
-        patch.object(config, "mirror_hosting_enabled", return_value=False),
-        patch("web_dash.status_pages.status_page_response", partial(status_page_response, frontend_root=tmp_path)),
-    ):
-        service.register_routes(application)
-
-        @application.get("/http/{status_code}")
-        @application.get("/api/http/{status_code}")
-        def http_failure(status_code: int) -> None:
-            raise HTTPException(status_code, "A diagnostic message", headers={"Retry-After": "7"})
-
-        @application.get("/page-sync")
-        def page_sync() -> None:
-            page = service._error_page_config(title="Chat unavailable", detail="The chat could not load.")
-            raise StatusPageError(page, status_code=500)
-
-        @application.get("/page-async")
-        async def page_async() -> None:
-            await asyncio.sleep(0)
-            page = service._error_page_config(title="Page unavailable", detail="ConnectionError: offline")
-            raise StatusPageError(page, status_code=503, recovery_node="erin", recovery_app="test_app")
-
-        @application.get("/page-unexpected")
-        async def page_unexpected() -> None:
-            raise RuntimeError("Unexpected builder error")
-
-        @application.get("/forbidden")
-        def forbidden() -> None:
-            page = service._forbidden_page_config(current_level=Power_Level.user, required_level=Power_Level.admin)
-            raise StatusPageError(page, status_code=403)
-
-        @application.get("/terminal-error")
-        def terminal_error() -> HTMLResponse:
-            response = HTMLResponse("Old framework error", status_code=500, headers={
-                "Retry-After": "7", "ETag": '"old-body"',
-            })
-            response.set_cookie("first", "one")
-            response.set_cookie("second", "two")
-            return response
-
-        with TestClient(application, raise_server_exceptions=False) as client:
-            yield client, service
 
 
 @pytest.mark.parametrize("status_code", [400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504])

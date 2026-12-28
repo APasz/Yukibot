@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import ast
 import io
-from pathlib import Path
 import re
 import subprocess
 import tokenize
 import unittest
-
+from dataclasses import dataclass
+from pathlib import Path
 
 _CHECK_PATH = Path(__file__).resolve()
 REPO_ROOT = _CHECK_PATH.parents[1]
 
-_TEXT_FILE_NAMES = frozenset({"README.md", "changelog.txt", "env.example", "users.json.example"})
+_TEXT_FILE_NAMES = frozenset({"README.md", "env.example", "users.json.example"})
 _TEXT_SUFFIXES = frozenset({".py"})
 
 _AMERICAN_TO_BRITISH = {

@@ -21,10 +21,10 @@ import config
 from _security import Access_Control, Power_Level
 from apps._admission import AppAdmissionSummary
 from checks.browser_layout import assert_connected
-from checks.home_browser_check import browser as browser
-from checks.home_browser_check import home_server as home_server
-from checks.home_frontend_check import NODE, SNAPSHOT, SUMMARY
-from checks.home_frontend_check import home as home
+from checks.home_helpers import NODE, SNAPSHOT, SUMMARY
+from checks.home_helpers import browser as browser
+from checks.home_helpers import home as home
+from checks.home_helpers import home_server as home_server
 from mod_web_auth import ModWebUser
 from node_api.app_installer import (
     NodeAppInstallerSettingsState,
@@ -201,7 +201,6 @@ class Monitor:
         )
         for listener in tuple(self.listeners):
             listener(self.state)
-
 
 
 @pytest.fixture

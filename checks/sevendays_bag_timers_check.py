@@ -13,8 +13,8 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi import HTTPException
 
-from _security import Access_Control
 from _mod_ops import ClientPackSelection, ModArchiveEntry, build_client_pack_entries
+from _security import Access_Control
 from apps._config import (
     App_Config,
     AppVersion,
@@ -42,12 +42,12 @@ from apps.sevendays.bag_timers import (
     sync_bag_timer_mod,
 )
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
-from checks import settings_check as settings_fixtures
-from checks.settings_check import (
+from checks.settings_helpers import (
     _read_sevendays_properties,
     _sevendays_settings_manager,
     _sevendays_startup_app,
     _write_sevendays_xml_files,
+    undead_legacy_settings,
 )
 from node_api.app_operations import NodeAppOperationsService
 from node_api.mod import NodeModEntry, NodeModMutationAction
@@ -172,7 +172,7 @@ def test_older_versions_can_omit_specialized_zombie_bag_definitions(timer_root: 
 
 
 def test_ul_defaults_are_preserved_until_explicitly_overridden(timer_root: Path) -> None:
-    settings = settings_fixtures.UndeadLegacySettingTests._settings(timer_root)
+    settings = undead_legacy_settings(timer_root)
     manager = _manager(settings, "2.6")
     settings.save()
     assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
@@ -626,7 +626,7 @@ def test_managed_mod_is_yukibot_and_excluded_from_client_packs(managed_timer_mod
 def test_managed_mod_file_actions_return_a_conflict_without_changing_files(
     managed_timer_mod: Mod_7D2D, action: NodeModMutationAction, timer_root: Path,
 ) -> None:
-    from checks.node_api_check import _build_app
+    from checks.node_api_helpers import _build_app
 
     users = timer_root / "users.json"
     users.write_text('{"sudo": [42]}')

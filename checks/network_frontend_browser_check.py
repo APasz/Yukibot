@@ -12,14 +12,15 @@ from uuid import uuid4
 import pytest
 
 from checks.browser_layout import assert_connected, error_toast
+from checks.browser_layout import browser as browser
 from user_preferences import ModWebUserPlateAction
 from web_api.browser import BrowserDeployment, BrowserIdentity, BrowserUtilityLink
 from web_api.network_models import (
     NETWORK_LIMITS,
-    NetworkConfiguration,
     NetworkAppList,
     NetworkBandwidthEndpoint,
     NetworkBandwidthGrant,
+    NetworkConfiguration,
     NetworkContext,
     NetworkMarker,
     NetworkMonitoredApp,
@@ -33,9 +34,8 @@ from web_api.network_models import (
     SuccessfulProbe,
 )
 
-
 if TYPE_CHECKING:
-    from playwright.sync_api import Page, Route
+    from playwright.sync_api import Browser, Page, Route
 
 
 def _mock_network(page: Page, handler: Callable[[Route], None]) -> None:
@@ -48,8 +48,8 @@ def _mock_network(page: Page, handler: Callable[[Route], None]) -> None:
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 @pytest.mark.parametrize("width", [320, 360, 390, 601, 768, 1920])
-def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> None:
-    from playwright.sync_api import expect, sync_playwright
+def test_responsive_workspace_preserves_recording_and_inspection(browser: Browser, width: int) -> None:
+    from playwright.sync_api import expect
 
     targets = [
         NetworkTarget(
@@ -187,268 +187,254 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             )
         route.fulfill(content_type="application/json", body=body)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
-        try:
-            page = browser.new_page(
-                viewport={"width": width, "height": 1080}, has_touch=width < 768
-            )
-
-            def screenshot(state: str) -> None:
-                if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
-                    Path(directory).mkdir(parents=True, exist_ok=True)
-                    page.screenshot(
-                        path=str(Path(directory) / f"network-{state}-{width}.png"),
-                        full_page=True,
-                    )
-
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            _mock_network(page, api_route)
-            if width == 320:
-                page.route("**/api/network/apps", lambda route: route.fulfill(status=503), times=1)
-            page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
-            expect(
-                page.get_by_role("heading", name="Ready when you are")
-            ).to_be_visible()
-            page.clock.install()
-            expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
-            expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
-            account = page.get_by_role("button", name="Account · Root", exact=True)
-            expect(account).to_have_accessible_description(identity.display_name)
-            expect(
-                page.get_by_role("heading", name="Network", exact=True, level=1)
-            ).to_be_visible()
-            expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
-            assert_connected(
-                page.locator(".site-header"),
-                page.locator(".network-toolbar"),
-                page.get_by_role("tablist"),
-                page.get_by_role("region", name="Recording controls"),
-                stacked=True,
-            )
-            expect(page.get_by_text("Root", exact=True)).to_be_visible()
-            expect(account.locator("img")).to_be_visible()
-            page.get_by_label("Utilities", exact=True).click()
-            expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
-                "href", "/mod-web/settings?utility=unit_converter"
-            )
-            expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
-                "aria-haspopup", "dialog"
-            )
-            page.keyboard.press("Escape")
-            expect(page.get_by_role("link", name="Unit converter")).not_to_be_visible()
-            screenshot("empty")
-
-            if monitored_app is None:
-                empty_apps = page.get_by_text("No running apps.", exact=True)
-                expect(empty_apps).to_be_visible()
-                controls = page.locator(".session-controls")
-
-                def controls_top() -> float:
-                    bounds = controls.bounding_box()
-                    assert bounds is not None
-                    return bounds["y"]
-
-                initial_top = controls_top()
-                hold_app_refresh = True
-                with page.expect_request("**/api/network/apps"):
-                    page.clock.fast_forward(10000)
-                expect(empty_apps).to_be_visible()
-                assert controls_top() == initial_top
-                assert len(pending_app_refreshes) == 1
-                hold_app_refresh = False
-                pending_app_refreshes.pop().fulfill(
-                    content_type="application/json", body=app_list.model_dump_json()
+    with browser.new_page(
+        viewport={"width": width, "height": 1080}, has_touch=width < 768
+    ) as page:
+        def screenshot(state: str) -> None:
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                Path(directory).mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(Path(directory) / f"network-{state}-{width}.png"),
+                    full_page=True,
                 )
-                expect(empty_apps).to_be_visible()
-                assert controls_top() == initial_top
-
-            recording_tab = page.get_by_role("tab", name="Recording", exact=True)
-            speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
-            sessions_tab = page.get_by_role("tab", name="Saved sessions", exact=False)
-            destinations = page.get_by_role("group", name="Destinations", exact=True)
-            portal = destinations.get_by_role("checkbox", name="Portal", exact=True)
-            speed_cell = page.locator(".bandwidth-opt-in")
-            include_speed = speed_cell.get_by_role("checkbox", name="Speed test at start", exact=True)
-            expect(speed_cell).to_have_css("font-weight", "500")
-            expect(speed_cell.locator(".selection-check")).not_to_be_visible()
-            original_bounds = speed_cell.bounding_box()
-            assert original_bounds is not None
-            include_speed.focus()
-            include_speed.press("Space")
-            expect(speed_cell).to_have_css("font-weight", "700")
-            expect(speed_cell.locator(".selection-check")).to_be_visible()
-            checked_bounds = speed_cell.bounding_box()
-            assert checked_bounds is not None
-            assert (checked_bounds["width"], checked_bounds["height"]) == pytest.approx(
-                (original_bounds["width"], original_bounds["height"]), abs=0.1
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        _mock_network(page, api_route)
+        if width == 320:
+            page.route("**/api/network/apps", lambda route: route.fulfill(status=503), times=1)
+        page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
+        expect(
+            page.get_by_role("heading", name="Ready when you are")
+        ).to_be_visible()
+        page.clock.install()
+        expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
+        expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
+        account = page.get_by_role("button", name="Account · Root", exact=True)
+        expect(account).to_have_accessible_description(identity.display_name)
+        expect(
+            page.get_by_role("heading", name="Network", exact=True, level=1)
+        ).to_be_visible()
+        expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
+        assert_connected(
+            page.locator(".site-header"),
+            page.locator(".network-toolbar"),
+            page.get_by_role("tablist"),
+            page.get_by_role("region", name="Recording controls"),
+            stacked=True,
+        )
+        expect(page.get_by_text("Root", exact=True)).to_be_visible()
+        expect(account.locator("img")).to_be_visible()
+        page.get_by_label("Utilities", exact=True).click()
+        expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
+            "href", "/mod-web/settings?utility=unit_converter"
+        )
+        expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
+            "aria-haspopup", "dialog"
+        )
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("link", name="Unit converter")).not_to_be_visible()
+        screenshot("empty")
+        if monitored_app is None:
+            empty_apps = page.get_by_text("No running apps.", exact=True)
+            expect(empty_apps).to_be_visible()
+            controls = page.locator(".session-controls")
+            def controls_top() -> float:
+                bounds = controls.bounding_box()
+                assert bounds is not None
+                return bounds["y"]
+            initial_top = controls_top()
+            hold_app_refresh = True
+            with page.expect_request("**/api/network/apps"):
+                page.clock.fast_forward(10000)
+            expect(empty_apps).to_be_visible()
+            assert controls_top() == initial_top
+            assert len(pending_app_refreshes) == 1
+            hold_app_refresh = False
+            pending_app_refreshes.pop().fulfill(
+                content_type="application/json", body=app_list.model_dump_json()
             )
-            include_speed.press("Space")
-            expect(include_speed).not_to_be_checked()
-            expect(portal).to_be_checked()
-            portal.focus()
-            portal.press("Space")
-            expect(portal).not_to_be_checked()
-            recording_tab.focus()
-            page.keyboard.press("ArrowRight")
-            expect(speed_tab).to_be_focused()
-            expect(page.get_by_role("button", name="Run speed test")).to_be_visible()
-            screenshot("speed")
-            recording_tab.click()
-            expect(portal).not_to_be_checked()
-            portal.focus()
-            portal.press("Space")
-            expect(portal).to_be_checked()
-            if width == 320:
-                expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_contain_text("App list unavailable")
-            page.get_by_role("button", name="Start recording", exact=True).click()
-            expect(
-                page.get_by_role("button", name="Stop recording", exact=True)
-            ).to_be_visible()
-            expect(portal).to_be_disabled()
-            speed_tab.click()
-            expect(page.locator(".session-status")).to_contain_text("Recording")
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            page.get_by_role("button", name="View recording", exact=True).click()
-            expect(recording_tab).to_have_attribute("aria-selected", "true")
-            if width == 320:
-                toast = page.get_by_role("region", name="Notifications").get_by_role("article")
-                toast.get_by_role("button", name="Retry", exact=True).click()
-                expect(toast).to_have_count(0)
-            expand_button = page.get_by_role(
+            expect(empty_apps).to_be_visible()
+            assert controls_top() == initial_top
+        recording_tab = page.get_by_role("tab", name="Recording", exact=True)
+        speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
+        sessions_tab = page.get_by_role("tab", name="Saved sessions", exact=False)
+        destinations = page.get_by_role("group", name="Destinations", exact=True)
+        portal = destinations.get_by_role("checkbox", name="Portal", exact=True)
+        speed_cell = page.locator(".bandwidth-opt-in")
+        include_speed = speed_cell.get_by_role("checkbox", name="Speed test at start", exact=True)
+        expect(speed_cell).to_have_css("font-weight", "500")
+        expect(speed_cell.locator(".selection-check")).not_to_be_visible()
+        original_bounds = speed_cell.bounding_box()
+        assert original_bounds is not None
+        include_speed.focus()
+        include_speed.press("Space")
+        expect(speed_cell).to_have_css("font-weight", "700")
+        expect(speed_cell.locator(".selection-check")).to_be_visible()
+        checked_bounds = speed_cell.bounding_box()
+        assert checked_bounds is not None
+        assert (checked_bounds["width"], checked_bounds["height"]) == pytest.approx(
+            (original_bounds["width"], original_bounds["height"]), abs=0.1
+        )
+        include_speed.press("Space")
+        expect(include_speed).not_to_be_checked()
+        expect(portal).to_be_checked()
+        portal.focus()
+        portal.press("Space")
+        expect(portal).not_to_be_checked()
+        recording_tab.focus()
+        page.keyboard.press("ArrowRight")
+        expect(speed_tab).to_be_focused()
+        expect(page.get_by_role("button", name="Run speed test")).to_be_visible()
+        screenshot("speed")
+        recording_tab.click()
+        expect(portal).not_to_be_checked()
+        portal.focus()
+        portal.press("Space")
+        expect(portal).to_be_checked()
+        if width == 320:
+            expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_contain_text("App list unavailable")
+        page.get_by_role("button", name="Start recording", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Stop recording", exact=True)
+        ).to_be_visible()
+        expect(portal).to_be_disabled()
+        speed_tab.click()
+        expect(page.locator(".session-status")).to_contain_text("Recording")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="View recording", exact=True).click()
+        expect(recording_tab).to_have_attribute("aria-selected", "true")
+        if width == 320:
+            toast = page.get_by_role("region", name="Notifications").get_by_role("article")
+            toast.get_by_role("button", name="Retry", exact=True).click()
+            expect(toast).to_have_count(0)
+        expand_button = page.get_by_role(
+            "button", name="Expand connection timeline", exact=True
+        )
+        expand_button.scroll_into_view_if_needed()
+        before_expansion = page.evaluate("window.scrollY")
+        expand_button.click()
+        live_dialog = page.get_by_role("dialog", name="Connection timeline")
+        assert live_dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(
+            min(24, max(12, width * 0.03)), abs=1
+        )
+        page.wait_for_function(
+            "document.querySelectorAll('dialog .timeline circle').length >= 3"
+        )
+        page.clock.fast_forward(2500)
+        page.wait_for_function(
+            "document.querySelectorAll('dialog .timeline circle').length >= 6"
+        )
+        live_dialog.get_by_role(
+            "button", name="Close expanded connection timeline", exact=True
+        ).click()
+        expect(live_dialog).not_to_be_visible()
+        assert abs(page.evaluate("window.scrollY") - before_expansion) <= 1
+        speed_tab.click()
+        sessions_tab.click()
+        expect(
+            page.get_by_role("button", name="Open", exact=True).first
+        ).to_be_disabled()
+        screenshot("sessions")
+        recording_tab.click()
+        page.get_by_label("Event description").fill("Player action delayed")
+        page.get_by_role("button", name="Mark event", exact=True).click()
+        page.get_by_role("button", name="Stop recording", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Player action delayed", exact=False)
+        ).to_be_visible()
+        sessions_tab.click()
+        page.get_by_role("button", name="Open", exact=True).first.click()
+        expect(recording_tab).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_role("tabpanel")).to_be_focused()
+        expect(page.get_by_role("textbox", name="Session name")).to_have_value(
+            "Game connection check"
+        )
+        expect(page.locator(".chart-marker")).to_have_count(1)
+        disclosures = page.locator(".individual-probes")
+        expect(disclosures.locator("tbody tr")).to_have_count(0)
+        disclosures.locator("summary").click()
+        expect(disclosures.locator("tbody tr")).to_have_count(100)
+        slider = page.get_by_role("slider", name="Inspect timeline")
+        slider.focus()
+        slider.press("Home")
+        expect(
+            page.get_by_role("button", name="Latest", exact=True)
+        ).to_be_enabled()
+        expand_button.scroll_into_view_if_needed()
+        before_expansion = page.evaluate("window.scrollY")
+        expand_button.click()
+        dialog = page.get_by_role("dialog", name="Connection timeline")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role("slider", name="Inspect timeline")).to_have_value(
+            "0"
+        )
+        scroll_position = page.evaluate("window.scrollY")
+        page.mouse.move(0, 0)
+        page.mouse.wheel(0, 500)
+        assert page.evaluate("window.scrollY") == scroll_position
+        expect(dialog.locator(".individual-probes")).to_have_attribute("open", "")
+        top = dialog.evaluate("element => element.getBoundingClientRect().top")
+        for _ in range(2):
+            dialog.locator(".individual-probes > summary").click()
+            assert dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(top, abs=1)
+        screenshot("expanded")
+        dialog.get_by_role("combobox").select_option("erin")
+        expect(dialog.locator(".chart-legend")).to_contain_text("Erin")
+        expect(dialog.locator(".chart-legend")).not_to_contain_text("Yuki")
+        dialog.get_by_role("button", name="Latest", exact=True).click()
+        dialog.get_by_role("slider", name="Inspect timeline").press("Home")
+        if width == 320:
+            page.mouse.click(2, 2)
+        else:
+            page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        expect(
+            page.get_by_role(
                 "button", name="Expand connection timeline", exact=True
             )
-            expand_button.scroll_into_view_if_needed()
-            before_expansion = page.evaluate("window.scrollY")
-            expand_button.click()
-            live_dialog = page.get_by_role("dialog", name="Connection timeline")
-            assert live_dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(
-                min(24, max(12, width * 0.03)), abs=1
-            )
-            page.wait_for_function(
-                "document.querySelectorAll('dialog .timeline circle').length >= 3"
-            )
-            page.clock.fast_forward(2500)
-            page.wait_for_function(
-                "document.querySelectorAll('dialog .timeline circle').length >= 6"
-            )
-            live_dialog.get_by_role(
-                "button", name="Close expanded connection timeline", exact=True
-            ).click()
-            expect(live_dialog).not_to_be_visible()
-            assert abs(page.evaluate("window.scrollY") - before_expansion) <= 1
-            speed_tab.click()
-            sessions_tab.click()
-            expect(
-                page.get_by_role("button", name="Open", exact=True).first
-            ).to_be_disabled()
-            screenshot("sessions")
-            recording_tab.click()
-            page.get_by_label("Event description").fill("Player action delayed")
-            page.get_by_role("button", name="Mark event", exact=True).click()
-            page.get_by_role("button", name="Stop recording", exact=True).click()
-            expect(
-                page.get_by_role("button", name="Player action delayed", exact=False)
-            ).to_be_visible()
-
-            sessions_tab.click()
-            page.get_by_role("button", name="Open", exact=True).first.click()
-            expect(recording_tab).to_have_attribute("aria-selected", "true")
-            expect(page.get_by_role("tabpanel")).to_be_focused()
-            expect(page.get_by_role("textbox", name="Session name")).to_have_value(
-                "Game connection check"
-            )
-            expect(page.locator(".chart-marker")).to_have_count(1)
-            disclosures = page.locator(".individual-probes")
-            expect(disclosures.locator("tbody tr")).to_have_count(0)
-            disclosures.locator("summary").click()
-            expect(disclosures.locator("tbody tr")).to_have_count(100)
-            slider = page.get_by_role("slider", name="Inspect timeline")
-            slider.focus()
-            slider.press("Home")
-            expect(
-                page.get_by_role("button", name="Latest", exact=True)
-            ).to_be_enabled()
-            expand_button.scroll_into_view_if_needed()
-            before_expansion = page.evaluate("window.scrollY")
-            expand_button.click()
-            dialog = page.get_by_role("dialog", name="Connection timeline")
-            expect(dialog).to_be_visible()
-            expect(dialog.get_by_role("slider", name="Inspect timeline")).to_have_value(
-                "0"
-            )
-            scroll_position = page.evaluate("window.scrollY")
-            page.mouse.move(0, 0)
-            page.mouse.wheel(0, 500)
-            assert page.evaluate("window.scrollY") == scroll_position
-            expect(dialog.locator(".individual-probes")).to_have_attribute("open", "")
-            top = dialog.evaluate("element => element.getBoundingClientRect().top")
-            for _ in range(2):
-                dialog.locator(".individual-probes > summary").click()
-                assert dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(top, abs=1)
-            screenshot("expanded")
-            dialog.get_by_role("combobox").select_option("erin")
-            expect(dialog.locator(".chart-legend")).to_contain_text("Erin")
-            expect(dialog.locator(".chart-legend")).not_to_contain_text("Yuki")
-            dialog.get_by_role("button", name="Latest", exact=True).click()
-            dialog.get_by_role("slider", name="Inspect timeline").press("Home")
-            if width == 320:
-                page.mouse.click(2, 2)
-            else:
-                page.keyboard.press("Escape")
-            expect(dialog).not_to_be_visible()
-            expect(
-                page.get_by_role(
-                    "button", name="Expand connection timeline", exact=True
-                )
-            ).to_be_focused()
-            assert abs(page.evaluate("window.scrollY") - before_expansion) <= 1
-            expect(slider).to_have_value("0")
-            expect(disclosures).to_have_attribute("open", "")
-            disclosures.locator("summary").click()
-            expect(disclosures.locator("tbody tr")).to_have_count(0)
-            page.get_by_role(
-                "combobox", name="Destination", exact=True
-            ).first.select_option("")
-            page.get_by_role("button", name="Latest", exact=True).click()
-            expect(
-                page.get_by_role("button", name="Latest", exact=True)
-            ).to_be_disabled()
-
-            sessions_tab.click()
-            page.get_by_role("button", name="Compare", exact=True).last.click()
-            expect(recording_tab).to_have_attribute("aria-selected", "true")
-            expect(
-                page.get_by_text("aligned by clock time", exact=False)
-            ).to_be_visible()
-            expect(page.locator(".chart-marker")).to_have_count(2)
-            page.get_by_role("button", name="Remove", exact=True).click()
-            page.get_by_role("textbox", name="Session notes").fill(
-                "Session notes survive switching workspaces."
-            )
-            speed_tab.click()
-            recording_tab.click()
-            expect(page.get_by_role("textbox", name="Session notes")).to_have_value(
-                "Session notes survive switching workspaces."
-            )
-            page.get_by_role("button", name="Save report", exact=True).click()
-            expect(
-                page.get_by_role("button", name="Saved", exact=True)
-            ).to_be_disabled()
-
-            slider.focus()
-            slider.press("Home")
-            page.get_by_role("textbox", name="Session notes").fill(
-                "Keep this unsaved draft."
-            )
-            sessions_tab.click()
-            page.get_by_role("button", name="Open", exact=True).last.click()
-            page.clock.fast_forward(600)
-            draft_json = page.evaluate(
-                """async (userId) => {
+        ).to_be_focused()
+        assert abs(page.evaluate("window.scrollY") - before_expansion) <= 1
+        expect(slider).to_have_value("0")
+        expect(disclosures).to_have_attribute("open", "")
+        disclosures.locator("summary").click()
+        expect(disclosures.locator("tbody tr")).to_have_count(0)
+        page.get_by_role(
+            "combobox", name="Destination", exact=True
+        ).first.select_option("")
+        page.get_by_role("button", name="Latest", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Latest", exact=True)
+        ).to_be_disabled()
+        sessions_tab.click()
+        page.get_by_role("button", name="Compare", exact=True).last.click()
+        expect(recording_tab).to_have_attribute("aria-selected", "true")
+        expect(
+            page.get_by_text("aligned by clock time", exact=False)
+        ).to_be_visible()
+        expect(page.locator(".chart-marker")).to_have_count(2)
+        page.get_by_role("button", name="Remove", exact=True).click()
+        page.get_by_role("textbox", name="Session notes").fill(
+            "Session notes survive switching workspaces."
+        )
+        speed_tab.click()
+        recording_tab.click()
+        expect(page.get_by_role("textbox", name="Session notes")).to_have_value(
+            "Session notes survive switching workspaces."
+        )
+        page.get_by_role("button", name="Save report", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Saved", exact=True)
+        ).to_be_disabled()
+        slider.focus()
+        slider.press("Home")
+        page.get_by_role("textbox", name="Session notes").fill(
+            "Keep this unsaved draft."
+        )
+        sessions_tab.click()
+        page.get_by_role("button", name="Open", exact=True).last.click()
+        page.clock.fast_forward(600)
+        draft_json = page.evaluate(
+            """async (userId) => {
                 const database = await new Promise((resolve, reject) => {
                     const request = indexedDB.open('yukibot-network-diagnostics', 1);
                     request.onsuccess = () => resolve(request.result);
@@ -462,55 +448,53 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
                     });
                 } finally { database.close(); }
             }""",
-                identity.user_id,
-            )
-            draft = NetworkReportInput.model_validate_json(draft_json)
-            assert draft.id == recording.id
-            assert draft.notes == "Keep this unsaved draft."
-            page.get_by_role("textbox", name="Session notes").fill(
-                "Notes for the earlier session."
-            )
-            page.get_by_role("button", name="New recording", exact=True).click()
-            expect(page.get_by_role("textbox", name="Session notes")).to_have_value("")
-            page.get_by_role("button", name="Stop recording", exact=True).click()
-
-            page.mouse.move(0, 0)
-            sessions_tab.click()
-            page.get_by_role("button", name="Open", exact=True).first.click()
-            plot = page.locator(".timeline")
-            plot.scroll_into_view_if_needed()
-            plot.locator("circle").last.hover()
-            last_probe = recording.probes[-1]
-            assert isinstance(last_probe, SuccessfulProbe)
-            expect(page.get_by_role("tooltip")).to_have_text(f"Erin · {int(last_probe.rtt_ms + 0.5)} ms")
-            page.keyboard.press("Escape")
-            plot_box = plot.bounding_box()
-            assert plot_box is not None
-            page.mouse.move(plot_box["x"] + plot_box["width"] * 0.5, plot_box["y"] + 80)
-            expect(
-                page.get_by_role("button", name="Latest", exact=True)
-            ).to_be_enabled()
-
-            screenshot("recording")
-            assert page.evaluate(
-                "document.documentElement.scrollWidth <= innerWidth"
-            ), page.evaluate(
-                """() => Array.from(document.querySelectorAll('body *')).map(e => ({tag:e.tagName, cls:e.className, right:e.getBoundingClientRect().right, width:e.getBoundingClientRect().width})).filter(e=>e.right>innerWidth)"""
-            )
-            if width == 1920:
-                assert (
-                    page.locator(".app-shell").evaluate(
-                        "element => element.getBoundingClientRect().width"
-                    )
-                    == 1280
+            identity.user_id,
+        )
+        draft = NetworkReportInput.model_validate_json(draft_json)
+        assert draft.id == recording.id
+        assert draft.notes == "Keep this unsaved draft."
+        page.get_by_role("textbox", name="Session notes").fill(
+            "Notes for the earlier session."
+        )
+        page.get_by_role("button", name="New recording", exact=True).click()
+        expect(page.get_by_role("textbox", name="Session notes")).to_have_value("")
+        page.get_by_role("button", name="Stop recording", exact=True).click()
+        page.mouse.move(0, 0)
+        sessions_tab.click()
+        page.get_by_role("button", name="Open", exact=True).first.click()
+        plot = page.locator(".timeline")
+        plot.scroll_into_view_if_needed()
+        plot.locator("circle").last.hover()
+        last_probe = recording.probes[-1]
+        assert isinstance(last_probe, SuccessfulProbe)
+        expect(page.get_by_role("tooltip")).to_have_text(f"Erin · {int(last_probe.rtt_ms + 0.5)} ms")
+        page.keyboard.press("Escape")
+        plot_box = plot.bounding_box()
+        assert plot_box is not None
+        page.mouse.move(plot_box["x"] + plot_box["width"] * 0.5, plot_box["y"] + 80)
+        expect(
+            page.get_by_role("button", name="Latest", exact=True)
+        ).to_be_enabled()
+        screenshot("recording")
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        ), page.evaluate(
+            """() => Array.from(document.querySelectorAll('body *')).map(e => ({tag:e.tagName, cls:e.className, right:e.getBoundingClientRect().right, width:e.getBoundingClientRect().width})).filter(e=>e.right>innerWidth)"""
+        )
+        if width == 1920:
+            assert (
+                page.locator(".app-shell").evaluate(
+                    "element => element.getBoundingClientRect().width"
                 )
-            assert page.locator(".timeline").evaluate(
-                "element => element.getBoundingClientRect().width <= element.parentElement.clientWidth"
+                == 1280
             )
-            assert errors == []
-            if width == 320:
-                destination = urlsplit(page.url).path
-                page.evaluate("""() => {
+        assert page.locator(".timeline").evaluate(
+            "element => element.getBoundingClientRect().width <= element.parentElement.clientWidth"
+        )
+        assert errors == []
+        if width == 320:
+            destination = urlsplit(page.url).path
+            page.evaluate("""() => {
                     const transaction = IDBDatabase.prototype.transaction;
                     window.blockDraftWrites = true;
                     IDBDatabase.prototype.transaction = function (...args) {
@@ -519,36 +503,34 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
                         return transaction.apply(this, args);
                     };
                 }""")
-                page.get_by_role('textbox', name='Session notes').fill('Preserved before the sign-in redirect.')
-                sessions_tab.click()
-                page.route('**/api/network/reports', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}))
-                page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
-                page.get_by_role('button', name='Refresh', exact=True).click()
-                toast = page.get_by_role("region", name="Notifications").get_by_role("article")
-                expect(toast).to_contain_text("before signing in")
-                recording_tab.click()
-                page.get_by_role("textbox", name="Session notes").fill("Preserved after storage recovery.")
-                page.clock.fast_forward(600)
-                expect(toast).to_have_count(1)
-                expect(toast).to_contain_text("before signing in")
-                page.evaluate("window.blockDraftWrites = false")
-                toast.get_by_role("button", name="Retry", exact=True).click()
-                page.wait_for_url('**/auth/signin?*')
-                assert parse_qs(urlsplit(page.url).query)['next_path'] == [destination]
-                page.unroute('**/api/network/reports')
-                page.goto(os.environ['YUKIBOT_FRONTEND_URL'])
-                expect(page.get_by_role('textbox', name='Session notes')).to_have_value('Preserved after storage recovery.')
-                assert errors == []
-        finally:
-            browser.close()
+            page.get_by_role('textbox', name='Session notes').fill('Preserved before the sign-in redirect.')
+            sessions_tab.click()
+            page.route('**/api/network/reports', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}))
+            page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
+            page.get_by_role('button', name='Refresh', exact=True).click()
+            toast = page.get_by_role("region", name="Notifications").get_by_role("article")
+            expect(toast).to_contain_text("before signing in")
+            recording_tab.click()
+            page.get_by_role("textbox", name="Session notes").fill("Preserved after storage recovery.")
+            page.clock.fast_forward(600)
+            expect(toast).to_have_count(1)
+            expect(toast).to_contain_text("before signing in")
+            page.evaluate("window.blockDraftWrites = false")
+            toast.get_by_role("button", name="Retry", exact=True).click()
+            page.wait_for_url('**/auth/signin?*')
+            assert parse_qs(urlsplit(page.url).query)['next_path'] == [destination]
+            page.unroute('**/api/network/reports')
+            page.goto(os.environ['YUKIBOT_FRONTEND_URL'])
+            expect(page.get_by_role('textbox', name='Session notes')).to_have_value('Preserved after storage recovery.')
+            assert errors == []
 
 
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 @pytest.mark.parametrize("width", [320, 768, 1280])
-def test_speed_test_activity_tracks_real_progress_and_cleans_up(width: int) -> None:
-    from playwright.sync_api import expect, sync_playwright
+def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser, width: int) -> None:
+    from playwright.sync_api import expect
 
     target = NetworkTarget(
         id="erin",
@@ -613,138 +595,126 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(width: int) -> N
                 )
         route.fulfill(content_type="application/json", body=body)
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        _mock_network(page, api_route)
+        page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
+        expect(
+            page.get_by_role("heading", name="Ready when you are")
+        ).to_be_visible()
+        page.clock.install()
+        speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
+        recording_tab = page.get_by_role("tab", name="Recording", exact=True)
+        speed_tab.click()
+        run = page.get_by_role("button", name="Run speed test", exact=True)
+        activity = page.get_by_role(
+            "region", name="Speed test progress", exact=True
         )
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            _mock_network(page, api_route)
-            page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
-            expect(
-                page.get_by_role("heading", name="Ready when you are")
-            ).to_be_visible()
-            page.clock.install()
-            speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
-            recording_tab = page.get_by_role("tab", name="Recording", exact=True)
-            speed_tab.click()
-            run = page.get_by_role("button", name="Run speed test", exact=True)
-            activity = page.get_by_role(
-                "region", name="Speed test progress", exact=True
-            )
-            with page.expect_request("**/api/network/bandwidth/erin"):
-                run.click()
-            expect(activity).to_have_attribute("data-phase", "connecting")
-            expect(activity.get_by_role("status")).to_contain_text(target.label)
-            page.get_by_role("button", name="Cancel test", exact=True).click()
-            expect(activity).to_have_count(0)
-            expect(run).to_be_enabled()
-            grant_requests.clear()
-
-            with page.expect_request("**/api/network/bandwidth/erin"):
-                run.click()
-            page.evaluate("""() => {
+        with page.expect_request("**/api/network/bandwidth/erin"):
+            run.click()
+        expect(activity).to_have_attribute("data-phase", "connecting")
+        expect(activity.get_by_role("status")).to_contain_text(target.label)
+        page.get_by_role("button", name="Cancel test", exact=True).click()
+        expect(activity).to_have_count(0)
+        expect(run).to_be_enabled()
+        grant_requests.clear()
+        with page.expect_request("**/api/network/bandwidth/erin"):
+            run.click()
+        page.evaluate("""() => {
                 Object.defineProperty(document, 'hidden', { configurable: true, value: true });
                 document.dispatchEvent(new Event('visibilitychange'));
             }""")
-            expect(activity).to_have_count(0, timeout=1500)
-            expect(run).to_be_enabled()
-            page.evaluate("""() => {
+        expect(activity).to_have_count(0, timeout=1500)
+        expect(run).to_be_enabled()
+        page.evaluate("""() => {
                 delete document.hidden;
                 document.dispatchEvent(new Event('visibilitychange'));
             }""")
-            grant_requests.clear()
-
-            def phase_is(
-                phase: Literal["connecting", "idle", "download", "upload"],
-            ) -> None:
-                expect(activity).to_have_attribute("data-phase", phase)
-                assert page.evaluate(
-                    "document.documentElement.scrollWidth <= innerWidth"
+        grant_requests.clear()
+        def phase_is(
+            phase: Literal["connecting", "idle", "download", "upload"],
+        ) -> None:
+            expect(activity).to_have_attribute("data-phase", phase)
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth"
+            )
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                Path(directory).mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(Path(directory) / f"speed-{phase}-{width}.png"),
+                    full_page=True,
                 )
-                if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
-                    Path(directory).mkdir(parents=True, exist_ok=True)
-                    page.screenshot(
-                        path=str(Path(directory) / f"speed-{phase}-{width}.png"),
-                        full_page=True,
-                    )
-
-            with page.expect_request("**/api/network/bandwidth/erin"):
-                run.click()
-            grant_requests.pop().fulfill(
-                content_type="application/json", body=endpoint.model_dump_json()
-            )
-            phase_is("idle")
-            with page.expect_request("**/api/test-bandwidth/download?*"):
-                page.clock.fast_forward(endpoint.grant.limits.idle_duration_ms)
-            phase_is("download")
-            download_direction = activity.locator(".packet").first.evaluate(
-                "element => getComputedStyle(element).animationDirection"
-            )
-            page.emulate_media(reduced_motion="reduce")
-            expect(activity.locator(".probe")).to_have_css("animation-name", "none")
-            expect(activity.locator(".caret")).not_to_be_visible()
-            page.emulate_media(reduced_motion="no-preference")
-            for index in range(2):
-                request = downloads.pop(0)
-                size = int(parse_qs(urlsplit(request.request.url).query)["size"][0])
-                with page.expect_request(
-                    "**/api/test-bandwidth/download?*"
-                    if index == 0
-                    else "**/api/test-bandwidth/upload"
-                ):
-                    request.fulfill(
-                        content_type="application/octet-stream", body=b"x" * size
-                    )
-                if index == 0:
-                    expect(activity.locator(".transfer-count")).to_have_text(
-                        "0.1 MiB received"
-                    )
-            phase_is("upload")
-            upload_direction = activity.locator(".packet").first.evaluate(
-                "element => getComputedStyle(element).animationDirection"
-            )
-            assert upload_direction != download_direction
-            for index in range(2):
-                request = uploads.pop(0)
-                payload = request.request.post_data_buffer
-                assert payload is not None
-                if index == 0:
-                    with page.expect_request("**/api/test-bandwidth/upload"):
-                        request.fulfill(json={"received_bytes": len(payload)})
-                    expect(activity.locator(".transfer-count")).to_have_text(
-                        "0.1 MiB sent"
-                    )
-                else:
+        with page.expect_request("**/api/network/bandwidth/erin"):
+            run.click()
+        grant_requests.pop().fulfill(
+            content_type="application/json", body=endpoint.model_dump_json()
+        )
+        phase_is("idle")
+        with page.expect_request("**/api/test-bandwidth/download?*"):
+            page.clock.fast_forward(endpoint.grant.limits.idle_duration_ms)
+        phase_is("download")
+        download_direction = activity.locator(".packet").first.evaluate(
+            "element => getComputedStyle(element).animationDirection"
+        )
+        page.emulate_media(reduced_motion="reduce")
+        expect(activity.locator(".probe")).to_have_css("animation-name", "none")
+        expect(activity.locator(".caret")).not_to_be_visible()
+        page.emulate_media(reduced_motion="no-preference")
+        for index in range(2):
+            request = downloads.pop(0)
+            size = int(parse_qs(urlsplit(request.request.url).query)["size"][0])
+            with page.expect_request(
+                "**/api/test-bandwidth/download?*"
+                if index == 0
+                else "**/api/test-bandwidth/upload"
+            ):
+                request.fulfill(
+                    content_type="application/octet-stream", body=b"x" * size
+                )
+            if index == 0:
+                expect(activity.locator(".transfer-count")).to_have_text(
+                    "0.1 MiB received"
+                )
+        phase_is("upload")
+        upload_direction = activity.locator(".packet").first.evaluate(
+            "element => getComputedStyle(element).animationDirection"
+        )
+        assert upload_direction != download_direction
+        for index in range(2):
+            request = uploads.pop(0)
+            payload = request.request.post_data_buffer
+            assert payload is not None
+            if index == 0:
+                with page.expect_request("**/api/test-bandwidth/upload"):
                     request.fulfill(json={"received_bytes": len(payload)})
-            expect(activity).to_have_count(0)
-            expect(page.get_by_text("Complete", exact=True)).to_be_visible()
-            expect(
-                page.get_by_role("button", name="Export test", exact=True)
-            ).to_be_visible()
-
-            with page.expect_request("**/api/network/bandwidth/erin"):
-                run.click()
-            grant_requests.pop().fulfill(status=503)
-            expect(activity).to_have_count(0)
-            expect(error_toast(page)).to_contain_text("Speed test unavailable")
-
-            recording_tab.click()
-            include_speed = page.get_by_role(
-                "checkbox", name="Speed test at start", exact=True
-            )
-            include_speed.focus()
-            include_speed.press("Space")
-            with page.expect_request("**/api/network/bandwidth/erin"):
-                page.get_by_role("button", name="Start recording", exact=True).click()
-            phase_is("connecting")
-            speed_tab.click()
-            expect(activity).to_have_count(1)
-            recording_tab.click()
-            page.get_by_role("button", name="Stop recording", exact=True).click()
-            expect(activity).to_have_count(0)
-            assert errors == []
-        finally:
-            browser.close()
+                expect(activity.locator(".transfer-count")).to_have_text(
+                    "0.1 MiB sent"
+                )
+            else:
+                request.fulfill(json={"received_bytes": len(payload)})
+        expect(activity).to_have_count(0)
+        expect(page.get_by_text("Complete", exact=True)).to_be_visible()
+        expect(
+            page.get_by_role("button", name="Export test", exact=True)
+        ).to_be_visible()
+        with page.expect_request("**/api/network/bandwidth/erin"):
+            run.click()
+        grant_requests.pop().fulfill(status=503)
+        expect(activity).to_have_count(0)
+        expect(error_toast(page)).to_contain_text("Speed test unavailable")
+        recording_tab.click()
+        include_speed = page.get_by_role(
+            "checkbox", name="Speed test at start", exact=True
+        )
+        include_speed.focus()
+        include_speed.press("Space")
+        with page.expect_request("**/api/network/bandwidth/erin"):
+            page.get_by_role("button", name="Start recording", exact=True).click()
+        phase_is("connecting")
+        speed_tab.click()
+        expect(activity).to_have_count(1)
+        recording_tab.click()
+        page.get_by_role("button", name="Stop recording", exact=True).click()
+        expect(activity).to_have_count(0)
+        assert errors == []

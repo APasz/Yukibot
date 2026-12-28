@@ -18,9 +18,19 @@ import pytest
 from fastapi import Request
 
 from _json_data import decode_json
-from checks.browser_layout import assert_connected, error_toast, strip_directions, swipe
-from checks.browser_layout import browser as browser
-from checks.browser_layout import page as page
+from checks.browser_layout import (
+    assert_connected,
+    chromium_session,
+    error_toast,
+    strip_directions,
+    swipe,
+)
+from checks.browser_layout import (
+    browser as browser,
+)
+from checks.browser_layout import (
+    page as page,
+)
 from node_api.app_state import NodeAppTransitionState
 
 if TYPE_CHECKING:
@@ -2970,7 +2980,7 @@ def test_workspace_mods_workshop_live_selection(workspace_preview: str, page: Pa
 def test_workspace_mods_workshop_offline(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    from checks.workshop_workspace_check import OFFLINE_COLLECTION
+    from checks.gmod_helpers import OFFLINE_COLLECTION
 
     def read_only(route: Route) -> None:
         response = route.fetch()
@@ -3229,10 +3239,7 @@ def test_workspace_mods_portal_review(workspace_preview: str, page: Page, width:
 def test_workspace_drawer_native_scrollbar(workspace_preview: str, browser: Browser) -> None:
     from playwright.sync_api import expect
 
-    with browser.browser_type.launch(
-        executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
-        ignore_default_args=["--hide-scrollbars"],
-    ) as native, native.new_page() as page:
+    with chromium_session(browser_type=browser.browser_type, native_scrollbars=True) as native, native.new_page() as page:
         page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
         row = page.locator(".entry").filter(has_text="Rail Logistics")
         row.get_by_role("button", expanded=False).click()
@@ -3301,7 +3308,7 @@ def test_workspace_mods_portal_install(workspace_preview: str, page: Page) -> No
 def test_workspace_mods_zip_install(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
-    from checks.factorio_mod_portal_check import mod_zip
+    from checks.factorio_portal_helpers import mod_zip
 
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{workspace_preview}/?app_name=space_age&tab=mods")
@@ -3358,7 +3365,7 @@ def test_workspace_mods_zip_install(workspace_preview: str, page: Page, width: i
 def test_workspace_mods_cancel_zip_transfer(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    from checks.factorio_mod_portal_check import mod_zip
+    from checks.factorio_portal_helpers import mod_zip
 
     def warns_before_leaving() -> bool:
         return page.evaluate("() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
@@ -3733,7 +3740,7 @@ def test_workspace_mods_launcher_preview(workspace_preview: str, page: Page, wid
 
     from apps._launcher_models import LauncherLookup
     from apps._mod_workspace import ModEdit, ModPropertiesEdit
-    from checks.launcher_workspace_check import PROJECT
+    from checks.mod_workspace_helpers import PROJECT
 
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
@@ -5647,8 +5654,8 @@ def test_admin_artwork_page_and_channel_edits(workspace_preview: str, page: Page
 
     import ykart
     from apps.factorio import Factorio
-    from checks.artwork_check import raster, svg
     from checks.storage_helpers import game, workspace
+    from checks.workspace_helpers import raster, svg
 
     def admin(route: Route) -> None:
         response = route.fetch()
@@ -5771,7 +5778,7 @@ def test_artwork_manager_follows_replacements_without_discarding_edits(workspace
 
     import ykart
     from apps._artwork import ArtworkBinding, ArtworkSignal, ArtworkSlot, ArtworkState
-    from checks.artwork_check import svg
+    from checks.workspace_helpers import svg
 
     sources = {ArtworkSlot.BANNER: svg(), ArtworkSlot.ICON: svg("", "256 256")}
     current = "none"
@@ -5837,7 +5844,7 @@ def test_workspace_caches_layers_and_swaps_complete_banners(workspace_preview: s
 
     import ykart
     from apps._artwork import ArtworkSlot, ArtworkState
-    from checks.artwork_check import raster, svg
+    from checks.workspace_helpers import raster, svg
 
     base = raster("WEBP")
     document = ykart.Manifest(
@@ -5931,7 +5938,7 @@ def test_workspace_falls_back_on_invalid_layer_and_cancels_other_downloads(
 
     import ykart
     from apps._artwork import ArtworkSlot, ArtworkState
-    from checks.artwork_check import svg
+    from checks.workspace_helpers import svg
 
     layers = (ykart.Layer(source="layers/first.svg"), ykart.Layer(source="layers/second.svg"))
     state = ArtworkState(
@@ -7474,7 +7481,7 @@ def _open_structured_editor(workspace_preview: str, page: Page, field: Structure
 def test_fixed_tuple_inputs_and_mixed_colour_ranges(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
-    from checks.app_settings_check import tuple_fixture
+    from checks.app_settings_helpers import tuple_fixture
 
     page.set_viewport_size({"width": width, "height": 860})
     field = tuple_fixture()
@@ -7517,7 +7524,7 @@ def test_fixed_tuple_inputs_and_mixed_colour_ranges(workspace_preview: str, page
 def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page, limit: int | None) -> None:
     from playwright.sync_api import expect
 
-    from checks.app_settings_check import range_fixture
+    from checks.app_settings_helpers import range_fixture
 
     field = range_fixture(maximum=limit)
     editor = _open_structured_editor(workspace_preview, page, field)
@@ -7603,7 +7610,7 @@ def test_decimal_sliders_need_reachable_endpoints(workspace_preview: str, page: 
 def test_range_sliders_respect_individual_limits_and_steps(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    from checks.app_settings_check import range_fixture
+    from checks.app_settings_helpers import range_fixture
 
     field = range_fixture(maximum=10)
     assert field.shape.positions
@@ -7621,7 +7628,7 @@ def test_range_sliders_respect_individual_limits_and_steps(workspace_preview: st
 def test_conditional_properties_change_only_their_own_row(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    from checks.app_settings_check import conditional_fixture
+    from checks.app_settings_helpers import conditional_fixture
 
     editor = _open_structured_editor(workspace_preview, page, conditional_fixture())
     first = editor.get_by_role("group", name="Rule 1", exact=True)
@@ -7642,7 +7649,7 @@ def test_conditional_properties_change_only_their_own_row(workspace_preview: str
 def test_app_settings_tagged_variant_switch(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
-    from checks.app_settings_check import variant_fixture
+    from checks.app_settings_helpers import variant_fixture
 
     editor = _open_structured_editor(workspace_preview, page, variant_fixture())
     row = editor.get_by_role("group", name="Item 1", exact=True)
@@ -7758,7 +7765,10 @@ def test_workspace_sandbox(workspace_preview: str, page: Page, width: int) -> No
     from playwright.sync_api import expect
 
     from apps._sandbox_models import (
-        SandboxCodeEdit, SandboxCodeSettings, SevenDaysSandboxOption, SevenDaysSandboxOptionsSnapshot,
+        SandboxCodeEdit,
+        SandboxCodeSettings,
+        SevenDaysSandboxOption,
+        SevenDaysSandboxOptionsSnapshot,
     )
     from web_api.workspace_shell import ConsoleCommand, WorkspaceSandbox
 
@@ -7950,7 +7960,7 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
     from playwright.sync_api import expect
 
     from apps._map_models import MapAnnotationDraft, MapAnnotationEdit
-    from checks.sevendays_map_check import browser_map
+    from checks.sevendays_helpers import browser_map
 
     api, base = browser_map(tmp_path)
     actor = "2"
@@ -8129,15 +8139,16 @@ def _serve_preview(port: int) -> None:
     from tempfile import TemporaryDirectory, mkdtemp
     from unittest.mock import AsyncMock, Mock, patch
 
-    import config
     import uvicorn
     from fastapi import FastAPI
     from fastapi.responses import RedirectResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
     from pydantic import BaseModel
 
+    import config
     from _security import Power_Level
-    from apps import _console_hints as hints, _launcher_metadata as launcher
+    from apps import _console_hints as hints
+    from apps import _launcher_metadata as launcher
     from apps._app import ChatRelaySupport
     from apps._artwork import BannerImage, IconImage
     from apps._console import ConsoleResponseSource
@@ -8146,14 +8157,20 @@ def _serve_preview(port: int) -> None:
     from apps._profile_models import ProfileMigrationRequest
     from apps._setting_models import SettingsEdit
     from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
-    from checks.app_settings_check import settings_fixture
-    from checks.computercraft_check import minecraft_fixture
-    from checks.factorio_mod_portal_check import Lab
-    from checks.launcher_workspace_check import file_candidate, matches, modrinth, project
-    from checks.mod_workspace_check import export_workspace, install_export, local_workspace
-    from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
-    from checks.workshop_workspace_check import workshop_api
-    from checks.workspace_shell_check import workspace_map_app
+    from checks.app_settings_helpers import minecraft_fixture, settings_fixture
+    from checks.factorio_portal_helpers import Lab
+    from checks.gmod_helpers import workshop_api
+    from checks.mod_workspace_helpers import (
+        export_workspace,
+        file_candidate,
+        install_export,
+        local_workspace,
+        matches,
+        modrinth,
+        project,
+    )
+    from checks.sevendays_helpers import install_ul_fixture, outdoor_fixture
+    from checks.workspace_helpers import workspace_map_app
     from mod_web_auth import ModWebUser
     from node_api.app_state import (
         NodeAppActivityProviderEntry,

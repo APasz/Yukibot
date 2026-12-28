@@ -9,8 +9,8 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import Locator, Page, expect
 
-from checks.user_settings_frontend_check import SettingsFixture
-from checks.user_settings_frontend_check import settings as settings
+from checks.user_settings_helpers import SettingsFixture
+from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
 from country import Country
 from standard_drinks import MAX_DRINK_EXPRESSION_LENGTH

@@ -16,16 +16,20 @@ from apps._config import App_Config
 from apps._config_files import AppConfigFileRoot, ConfigChangedError, ConfigFiles
 from apps._config_models import MAX_CONFIG_FILE_BYTES, AppConfigFileKind, ConfigCatalogue, ConfigDocument
 from apps._config_syntax import ConfigSyntax, config_syntax
-from apps._settings import SettingsConflictError, Settings_Manager
+from apps._generation_models import GenerationState
+from apps._settings import Settings_Manager, SettingsConflictError
 from apps.ets import ETS, ETS_Settings
 from apps.factorio import Factorio, FactorioMapExchangeData
-from apps._generation_models import GenerationState
 from apps.factorio.generation import generation_state
 from apps.minecraft import Minecraft, Minecraft_Settings
 from apps.sevendays import SevenDays, SevenDays_Settings
-from checks.settings_check import _factorio_settings_with_instance_config, _write_computercraft_config, _write_sevendays_xml_files
-from checks.storage_helpers import concurrent_edit, game, minecraft_config, workspace
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.settings_helpers import (
+    _factorio_settings_with_instance_config,
+    _write_computercraft_config,
+    _write_sevendays_xml_files,
+)
+from checks.storage_helpers import concurrent_edit, ets_config, game, minecraft_config, workspace
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.service import NodeApiService
 from node_auth import NodeApiScope
 from web_api.config_routes import create_config_router
@@ -36,8 +40,7 @@ SERVER = "server/server.properties"
 
 
 def minecraft(path: Path) -> Minecraft:
-    app = game(Minecraft, path)
-    app.cfg = minecraft_config(path)
+    app = game(Minecraft, path, cfg=minecraft_config(path))
     app._file_settings = path / "server.properties"
     app._file_settings.write_text("level-name=alpha\nmotd=original\n")
     app.settings = Settings_Manager(app.cfg, Minecraft_Settings(app._file_settings))
@@ -99,7 +102,9 @@ def test_revalidate_access_and_revision_on_every_mutation(tmp_path: Path) -> Non
         mod.write_text("[42]")
         assert client.post(f"{CONFIGS}/write", json=edit(document, "[]")).status_code == 412
         assert mod.read_text() == "[42]"
-        app.invalidate_client_pack_content.assert_not_called()
+        invalidate = app.invalidate_client_pack_content
+        assert isinstance(invalidate, Mock)
+        invalidate.assert_not_called()
         created = ConfigDocument.model_validate(client.post(f"{CONFIGS}/create", json=script).json())
         assert access.call_args.kwargs["scopes"] == (NodeApiScope.CONFIGS_WRITE,)
         assert created.file.can_delete
@@ -111,7 +116,7 @@ def test_revalidate_access_and_revision_on_every_mutation(tmp_path: Path) -> Non
         selection["revision"] = updated.revision
         assert client.post(f"{CONFIGS}/delete", json=selection).is_success
         assert client.post(f"{CONFIGS}/delete", json=selection).status_code == 412
-        assert app.invalidate_client_pack_content.call_count == 3
+        assert invalidate.call_count == 3
 
 
 @pytest.mark.parametrize("structured", [False, True])
@@ -285,8 +290,7 @@ def test_saved_config_reports_refresh_failure_and_can_reload(tmp_path: Path) -> 
 
 
 def test_expanded_game_limit_is_never_clamped_by_settings(tmp_path: Path) -> None:
-    app = game(ETS, tmp_path)
-    app.cfg = App_Config(name="ets_alpha", instance_key="alpha", directory=tmp_path, apps_dir=tmp_path, scope="ets")
+    app = game(ETS, tmp_path, cfg=ets_config(tmp_path))
     pointer = app.config_file_roots[0].path
     pointer.parent.mkdir(parents=True)
     pointer.write_text("max_players: 8\n")
@@ -319,8 +323,8 @@ def test_expanded_game_limit_is_never_clamped_by_settings(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("value", [{"format": "future"}, ["one", "two"], None, 17, True])
 def test_extended_json_fields_are_never_stringified_by_settings(tmp_path: Path, value: object) -> None:
-    app = game(Factorio, tmp_path)
-    settings, app.cfg, _ = _factorio_settings_with_instance_config(tmp_path)
+    settings, cfg, _ = _factorio_settings_with_instance_config(tmp_path)
+    app = game(Factorio, tmp_path, cfg=cfg)
     app.settings = Settings_Manager(app.cfg, settings)
     raw = json.dumps({"name": value, "description": "future"})
     saved = app.write_config_file("server/server-settings.json", raw)
@@ -338,8 +342,8 @@ def test_extended_json_fields_are_never_stringified_by_settings(tmp_path: Path, 
     r'{"name":"\ud800"}',
 ])
 def test_factorio_keeps_valid_json_that_structured_editors_cannot_rewrite(tmp_path: Path, raw: str) -> None:
-    app = game(Factorio, tmp_path)
-    settings, app.cfg, _ = _factorio_settings_with_instance_config(tmp_path)
+    settings, cfg, _ = _factorio_settings_with_instance_config(tmp_path)
+    app = game(Factorio, tmp_path, cfg=cfg)
     app.settings = Settings_Manager(app.cfg, settings)
     saved = app.write_config_file("server/server-settings.json", raw)
     assert saved.settings_warning
@@ -387,8 +391,7 @@ def test_sevendays_launch_syncs_only_managed_values_and_tracks_the_change(tmp_pa
         name="sevendays_alpha", instance_key="alpha", directory=tmp_path, apps_dir=tmp_path,
         scope="sevendays", join_port=26900,
     )
-    app = game(SevenDays, tmp_path)
-    app.cfg = config
+    app = game(SevenDays, tmp_path, cfg=config)
     app._maintenance_lock = asyncio.Lock()
     manager = app.settings = Settings_Manager(config, SevenDays_Settings(pointer, maintenance_lock=app._maintenance_lock))
     pointer.write_text(pointer.read_text().replace("<ServerSettings>", "<ServerSettings><!-- keep -->"))
@@ -406,8 +409,7 @@ def test_sevendays_launch_syncs_only_managed_values_and_tracks_the_change(tmp_pa
 
 
 def test_steam_token_update_uses_config_reservation_and_refreshes_settings(tmp_path: Path) -> None:
-    app = game(ETS, tmp_path)
-    app.cfg = App_Config(name="ets_alpha", instance_key="alpha", directory=tmp_path, apps_dir=tmp_path, scope="ets")
+    app = game(ETS, tmp_path, cfg=ets_config(tmp_path))
     pointer = app.config_file_roots[0].path
     pointer.parent.mkdir(parents=True)
     pointer.write_bytes(b'max_players: 8\r\nserver_logon_token: ""\r\n')

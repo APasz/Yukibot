@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -11,26 +9,10 @@ from unittest.mock import create_autospec, patch
 
 import hikari
 
-import identity
 import config
+import identity
 from _authority import NameMutationKind
-
-
-def _make_cache(pointer: Path) -> identity.Name_Cache:
-    cache = object.__new__(identity.Name_Cache)
-    cache.pointer = pointer
-    cache.by_id = {}
-    cache.by_alias = {}
-    cache.by_platform_id = {}
-    return cache
-
-
-@contextmanager
-def isolated_name_cache(tmp_path: Path) -> Generator[identity.Name_Cache]:
-    """Exercise normal name resolution without reading or migrating the user's cache."""
-    cache = _make_cache(tmp_path / "discord_names.json")
-    with patch.object(identity, "Name_Cache", return_value=cache):
-        yield cache
+from checks.identity_helpers import make_name_cache
 
 
 def _make_member(
@@ -56,7 +38,7 @@ def _make_member(
 class NameCacheTests(unittest.TestCase):
     def test_invalid_manual_names_do_not_create_or_modify_a_user(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(account="Finch")
             before = cache.serializable()
             invalid = "Invalid\nname"
@@ -70,8 +52,8 @@ class NameCacheTests(unittest.TestCase):
 
     def test_alias_clear_preserves_uuid_when_replayed_by_an_older_authority(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
-            replica = _make_cache(Path(tmp) / "replica.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
+            replica = make_name_cache(Path(tmp) / "replica.json")
             cache.by_id[1] = identity.UserNames(games={"factorio": ("Finch", "account-id")})
             replica.by_id[1] = cache.by_id[1].model_copy(deep=True)
 
@@ -86,7 +68,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_display_override_changes_update_alias_lookup_immediately(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(account="Finch")
             cache._rebuild_aliases()
             cache.set_display_override(1, "New display")
@@ -97,7 +79,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_remote_refresh_preserves_names_while_mutations_are_queued(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(account="pending")
             pending = Path(tmp) / "pending.jsonl"
             pending.write_text('{"kind": "set_names"}\n', encoding="utf-8")
@@ -112,7 +94,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_remote_refresh_loads_names_when_no_mutations_are_queued(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             with (
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
                 patch("authority_service.authority_pending_names_path", return_value=Path(tmp) / "pending.jsonl"),
@@ -125,7 +107,7 @@ class NameCacheTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "discord_names.json"
             path.write_text('{"existing": true}', encoding="utf-8")
-            cache = _make_cache(path)
+            cache = make_name_cache(path)
             cache.by_id[1] = identity.UserNames(account="updated")
             with patch("_authority.os.fsync", side_effect=OSError("sync failed")):
                 with self.assertRaisesRegex(OSError, "sync failed"):
@@ -135,7 +117,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_serializable_excludes_derived_names(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -153,7 +135,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_names_caches_discord_avatar_hash(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             cache.set_names(
                 _make_member(
@@ -171,7 +153,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_names_mutation_updates_cached_discord_avatar_hash(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(avatar_hash="old-avatar")
 
             changed = cache.apply_mutation_event(
@@ -187,7 +169,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_serializable_includes_game_profiles_and_platform_ids(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 games={"minecraft": ("Alice", "123e4567-e89b-12d3-a456-426614174000")},
                 platform_ids={"steam": "76561198000000001"},
@@ -203,7 +185,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_normalise_user_rebuilds_known_names_from_sources(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             entry = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -218,7 +200,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_names_replaces_guild_name_for_same_guild(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             cache.set_names(
                 _make_member(
@@ -259,7 +241,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_names_removes_guild_name_when_nickname_is_cleared(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             cache.set_names(
                 _make_member(
@@ -288,7 +270,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_remove_guild_name_clears_known_name(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.set_names(
                 _make_member(
                     user_id=1,
@@ -308,7 +290,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_cached_display_name_prefers_discord_identity_over_guild_names(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -321,7 +303,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_cached_display_name_can_use_discord_override(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -335,7 +317,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_relay_mention_name_prefers_scope_alias(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -350,7 +332,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_relay_display_name_prefers_scope_alias(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -365,7 +347,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_get_game_alias_returns_none_when_user_has_no_alias_in_scope(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -378,7 +360,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_relay_mention_name_falls_back_to_discord_global_name(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -392,7 +374,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_relay_display_name_ignores_guild_names_when_scope_alias_is_missing(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -406,7 +388,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_web_display_name_prefers_web_override_before_scope_and_discord_identity(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -422,7 +404,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_relay_display_name_prefers_platform_alias_after_scope(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="global-name",
@@ -435,7 +417,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_discord_fallback_name_prefers_combined_discord_identity(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="nameA",
                 global_name="nameB",
@@ -448,7 +430,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_command_resolution_prefers_unique_global_name_when_alias_is_ambiguous(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-one",
                 global_name="shared-name",
@@ -470,7 +452,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_numeric_alias_resolves_before_numeric_discord_user_id(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[123] = identity.UserNames(account="discord-user", names={"discord-user"})
             cache.by_id[456] = identity.UserNames(account="alias-owner", names={"alias-owner"}, nicknames={"123"})
             cache._rebuild_aliases()
@@ -482,7 +464,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_names_mutation_scoped_to_guild_preserves_other_guild_names(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="Erin",
@@ -509,7 +491,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_names_mutation_scoped_to_guild_can_clear_single_guild_name(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 account="user-name",
                 global_name="Erin",
@@ -534,7 +516,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_upsert_manual_user_creates_resolvable_display_and_game_alias(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             changed = cache.upsert_manual_user(
                 123,
@@ -550,7 +532,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_upsert_manual_user_mutation_round_trips(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             changed = cache.apply_mutation_event(
                 {
@@ -569,7 +551,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_display_override_mutation_round_trips(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             changed = cache.apply_mutation_event(
                 {
@@ -584,7 +566,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_add_name_rejects_alias_used_by_another_user(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(account="user-one", names={"user-one"}, nicknames={"shared"})
             cache.by_id[2] = identity.UserNames(account="user-two", names={"user-two"})
             cache._rebuild_aliases()
@@ -594,7 +576,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_game_alias_rejects_alias_used_by_another_user_in_scope(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(games={"minecraft": ("shared", None)})
             cache.by_id[2] = identity.UserNames()
 
@@ -603,7 +585,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_platform_id_rejects_id_used_by_another_user(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(platform_ids={"steam": "76561198000000001"})
             cache.by_id[2] = identity.UserNames()
             cache._rebuild_aliases()
@@ -613,7 +595,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_rejected_platform_id_does_not_create_a_user(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(platform_ids={"steam": "76561198000000001"})
             cache._rebuild_aliases()
             with self.assertRaises(ValueError):
@@ -624,7 +606,7 @@ class NameCacheTests(unittest.TestCase):
     def test_set_platform_id_persists_to_disk_and_round_trips(self) -> None:
         with TemporaryDirectory() as tmp:
             pointer = Path(tmp) / "discord_names.json"
-            cache = _make_cache(pointer)
+            cache = make_name_cache(pointer)
 
             changed = cache.set_platform_id(1, "steam", "76561198000000001")
 
@@ -639,7 +621,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_game_alias_preserves_existing_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 games={"minecraft": ("OldName", "123e4567-e89b-12d3-a456-426614174000")}
             )
@@ -653,7 +635,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_get_game_uuid_returns_linked_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 games={"minecraft": ("Alice", "123e4567-e89b-12d3-a456-426614174000")}
             )
@@ -662,7 +644,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_resolve_game_alias_to_id_ignores_non_game_alias_fallbacks(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(nicknames={"Alice"})
             cache.by_id[123] = identity.UserNames()
             cache.by_id[7] = identity.UserNames(
@@ -674,7 +656,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_parse_mentions_resolves_scoped_game_aliases_to_discord_mentions(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(nicknames={"Alice"})
             cache.by_id[7] = identity.UserNames(
                 games={"minecraft": ("Alice", "123e4567-e89b-12d3-a456-426614174000")}
@@ -688,7 +670,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_parse_mentions_resolves_platform_aliases_to_discord_mentions(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[7] = identity.UserNames(
                 games={"steam": ("SteamAlice", None)},
             )
@@ -704,7 +686,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_game_profile_normalises_minecraft_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             changed = cache.set_game_profile(1, "minecraft", "Alice", "123E4567E89B12D3A456426614174000")
 
@@ -717,7 +699,7 @@ class NameCacheTests(unittest.TestCase):
     def test_set_game_profile_persists_to_disk_and_round_trips(self) -> None:
         with TemporaryDirectory() as tmp:
             pointer = Path(tmp) / "discord_names.json"
-            cache = _make_cache(pointer)
+            cache = make_name_cache(pointer)
 
             changed = cache.set_game_profile(1, "minecraft", "Alice", "123E4567E89B12D3A456426614174000")
 
@@ -736,7 +718,7 @@ class NameCacheTests(unittest.TestCase):
     def test_set_game_uuid_persists_without_alias(self) -> None:
         with TemporaryDirectory() as tmp:
             pointer = Path(tmp) / "discord_names.json"
-            cache = _make_cache(pointer)
+            cache = make_name_cache(pointer)
 
             changed = cache.set_game_uuid(1, "minecraft", "123E4567E89B12D3A456426614174000")
 
@@ -758,7 +740,7 @@ class NameCacheTests(unittest.TestCase):
 
     def test_set_game_profile_rejects_duplicate_minecraft_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(
                 games={"minecraft": ("Alice", "123e4567-e89b-12d3-a456-426614174000")}
             )

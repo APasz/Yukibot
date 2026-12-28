@@ -1,65 +1,30 @@
 """Installer browser API permissions, secret handling and Portal orchestration."""
 
 import asyncio
-
-from collections.abc import Iterator
 from dataclasses import replace
-from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 from _json_data import is_mapping
-from _security import Power_Level
 from apps._install_types import AppInstallInput
+from checks.installer_helpers import RECIPE, STATUS, InstallerFixture
+from checks.installer_helpers import installer as installer
 from mod_web_auth import ModWebUser
 from node_api.app_install_models import (
-    NodeAppInstallBranch,
     NodeAppInstallCatalog,
-    NodeAppInstallField,
-    NodeAppInstallInputKind,
     NodeAppInstallPreflight,
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallState,
-    NodeAppInstallStatus,
 )
-from web_api.app_installer_routes import create_app_installer_router
 from web_api.browser import (
-    BrowserBodyLimitMiddleware,
-    BrowserIdentity,
     MAX_BROWSER_JSON_BYTES,
 )
-from web_dash.service import ModWebService
 from web_dash.node_transport import NodeHttpError
-from web_dash.types import ModWebNodeLink
 
-
-RECIPE = NodeAppInstallRecipe(
-    scope="gmod",
-    label="Garry's Mod",
-    default_port=27015,
-    default_branch_id="public",
-    branches=(NodeAppInstallBranch(branch_id="public", label="Stable"),),
-    fields=(
-        NodeAppInstallField(
-            key=AppInstallInput.GAME_SERVER_LOGIN_TOKEN,
-            label="GSLT",
-            kind=NodeAppInstallInputKind.PASSWORD,
-            required=True,
-        ),
-    ),
-)
-STATUS = NodeAppInstallStatus(
-    job_id="job-1",
-    node="erin",
-    scope="gmod",
-    state=NodeAppInstallState.INSTALLING,
-    summary="Downloading",
-)
 PAYLOAD = {
     "scope": "gmod",
     "instance_key": "alpha",
@@ -68,71 +33,6 @@ PAYLOAD = {
     "branch_id": "public",
     "inputs": {"steam_game_server_login_token": "write-only-secret"},
 }
-
-
-type InstallerFixture = tuple[TestClient, ModWebService]
-
-
-@pytest.fixture
-def installer(tmp_path: Path) -> Iterator[InstallerFixture]:
-    service = ModWebService()
-    node = ModWebNodeLink(
-        node_name="erin",
-        label="Erin",
-        url="/erin",
-        api_base_url="https://erin.example/api/node",
-        api_url="/erin/apps",
-        is_current=False,
-    )
-    portal = replace(node, node_name="portal", label="Portal")
-
-    def is_portal(candidate: ModWebNodeLink) -> bool:
-        return candidate.node_name == portal.node_name
-
-    def viewer(request: Request, *, required_level: Power_Level) -> ModWebUser:
-        level = request.headers.get("x-test-level")
-        if level is None:
-            raise HTTPException(401, "Sign in required.")
-        if Power_Level[level] < required_level:
-            raise HTTPException(403, "Insufficient permissions.")
-        return ModWebUser(42, "Finch", None, None)
-
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    (assets / "index.html").write_text('<html><div id="app"></div></html>')
-    app = FastAPI()
-    app.add_middleware(BrowserBodyLimitMiddleware)
-    app.include_router(create_app_installer_router(service, frontend_root=assets))
-    with (
-        patch.object(service, "_require_http_user", side_effect=viewer),
-        patch.object(
-            service,
-            "browser_identity_for",
-            return_value=BrowserIdentity(
-                user_id="42", display_name="Finch", is_admin=True
-            ),
-        ),
-        patch.object(service, "_node_bot_avatar_uri", return_value="/avatar.svg"),
-        patch.object(service, "_node_role_color_hex", return_value=None),
-        patch.object(service, "_node_links", return_value=(portal, node)),
-        patch.object(
-            service,
-            "_node_is_portal",
-            side_effect=is_portal,
-        ),
-        patch.object(
-            service,
-            "_app_install_catalog",
-            new=AsyncMock(
-                return_value=NodeAppInstallCatalog(node="erin", recipes=(RECIPE,))
-            ),
-        ),
-        patch.object(
-            service, "_app_install_recipe", new=AsyncMock(return_value=RECIPE)
-        ),
-        TestClient(app) as client,
-    ):
-        yield client, service
 
 
 @pytest.mark.parametrize("path", ["/app-installer", "/mod-web/app-installer"])

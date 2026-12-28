@@ -10,22 +10,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import pytest
-import config
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+import config
 from _security import Power_Level
 from apps._install_types import AppInstallInput, FactorioCredentialKind
 from apps.factorio.installation import (
     FactorioInstallCredentials,
     read_factorio_install_credentials,
 )
-from checks.app_installer_check import _RouteAuth
-from checks.app_installer_frontend_check import (
-    InstallerFixture,
-    STATUS,
-    installer as installer,
-)
+from checks.installer_helpers import STATUS, InstallerFixture, InstallerRouteAuth
+from checks.installer_helpers import installer as installer
 from node_api.app_install_models import (
     NodeAppInstallPreflight,
     NodeAppInstallRequest,
@@ -442,7 +438,7 @@ def test_removed_source_is_reported_by_preflight(installer: InstallerFixture) ->
 
 def test_node_export_requires_source_app_scope_and_actor_and_is_not_cached() -> None:
     app = FastAPI()
-    auth = _RouteAuth()
+    auth = InstallerRouteAuth()
     credentials = FactorioInstallCredentials("factory", PASSWORD, " password ")
     service = Mock(
         factorio_credentials=AsyncMock(return_value=credentials),
@@ -625,7 +621,7 @@ def test_node_credential_permission_denial_returns_forbidden(copy: bool) -> None
     )
     register_app_installer_routes(
         app,
-        auth=_RouteAuth(),
+        auth=InstallerRouteAuth(),
         installer=service,
         api_prefix="/api",
         http_exception=lambda code, detail: HTTPException(code, detail),
@@ -654,7 +650,7 @@ def test_removed_node_credential_source_returns_not_found() -> None:
     )
     register_app_installer_routes(
         app,
-        auth=_RouteAuth(),
+        auth=InstallerRouteAuth(),
         installer=service,
         api_prefix="/api",
         http_exception=lambda code, detail: HTTPException(code, detail),

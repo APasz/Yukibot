@@ -1,0 +1,124 @@
+"""Shared installation recipes, authorisation and Portal fixtures."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from apps._install_types import AppInstallInput
+from checks.browser_server import portal_service, request_viewer, stub_frontend
+from node_api.app_install_models import (
+    NodeAppInstallBranch,
+    NodeAppInstallCatalog,
+    NodeAppInstallField,
+    NodeAppInstallInputKind,
+    NodeAppInstallRecipe,
+    NodeAppInstallState,
+    NodeAppInstallStatus,
+)
+from node_api.request_auth import NodeRequestContext
+from node_auth import NodeApiScope
+from web_api.app_installer_routes import create_app_installer_router
+from web_api.browser import BrowserBodyLimitMiddleware, BrowserIdentity
+from web_dash.service import ModWebService
+from web_dash.types import ModWebNodeLink
+
+
+class InstallerRouteAuth:
+    node_name = "node-a"
+
+    def __init__(self) -> None:
+        self.access_requests: list[tuple[str | None, tuple[NodeApiScope, ...]]] = []
+
+    def require_access(
+        self,
+        request: Request,
+        access_token: str | None,
+        *,
+        app_name: str | None,
+        scopes: tuple[NodeApiScope, ...],
+    ) -> NodeRequestContext:
+        del request, access_token
+        self.access_requests.append((app_name, scopes))
+        return NodeRequestContext(grant=None)
+
+    def require_actor(self, context: NodeRequestContext) -> NodeRequestContext:
+        return replace(context, actor_user_id=42)
+
+
+RECIPE = NodeAppInstallRecipe(
+    scope="gmod",
+    label="Garry's Mod",
+    default_port=27015,
+    default_branch_id="public",
+    branches=(NodeAppInstallBranch(branch_id="public", label="Stable"),),
+    fields=(
+        NodeAppInstallField(
+            key=AppInstallInput.GAME_SERVER_LOGIN_TOKEN,
+            label="GSLT",
+            kind=NodeAppInstallInputKind.PASSWORD,
+            required=True,
+        ),
+    ),
+)
+STATUS = NodeAppInstallStatus(
+    job_id="job-1",
+    node="erin",
+    scope="gmod",
+    state=NodeAppInstallState.INSTALLING,
+    summary="Downloading",
+)
+type InstallerFixture = tuple[TestClient, ModWebService]
+
+
+@pytest.fixture
+def installer(tmp_path: Path) -> Iterator[InstallerFixture]:
+    with portal_service(tmp_path) as service:
+        node = ModWebNodeLink(
+            node_name="erin",
+            label="Erin",
+            url="/erin",
+            api_base_url="https://erin.example/api/node",
+            api_url="/erin/apps",
+            is_current=False,
+        )
+        portal = replace(node, node_name="portal", label="Portal")
+
+        def is_portal(candidate: ModWebNodeLink) -> bool:
+            return candidate.node_name == portal.node_name
+
+        assets = tmp_path / "assets"
+        stub_frontend(assets)
+        app = FastAPI()
+        app.add_middleware(BrowserBodyLimitMiddleware)
+        app.include_router(create_app_installer_router(service, frontend_root=assets))
+        with (
+            patch.object(service, "_require_http_user", side_effect=request_viewer),
+            patch.object(
+                service,
+                "browser_identity_for",
+                return_value=BrowserIdentity(user_id="42", display_name="Finch", is_admin=True),
+            ),
+            patch.object(service, "_node_bot_avatar_uri", return_value="/avatar.svg"),
+            patch.object(service, "_node_role_color_hex", return_value=None),
+            patch.object(service, "_node_links", return_value=(portal, node)),
+            patch.object(
+                service,
+                "_node_is_portal",
+                side_effect=is_portal,
+            ),
+            patch.object(
+                service,
+                "_app_install_catalog",
+                new=AsyncMock(return_value=NodeAppInstallCatalog(node="erin", recipes=(RECIPE,))),
+            ),
+            patch.object(service, "_app_install_recipe", new=AsyncMock(return_value=RECIPE)),
+            TestClient(app) as client,
+        ):
+            yield client, service

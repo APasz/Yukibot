@@ -21,9 +21,9 @@ from _resolator import Resolutator
 from apps._config import RelayChannelSource
 from chat_contracts import CHAT_HISTORY_LIMIT, WEB_CHAT_MESSAGE_MAX_LENGTH
 from chat_hub import ChatEndpointKind, ChatHub
-from checks.app_manage_check import _DummyApp, _RecordingReceiver, _build_dummy_app
-from checks.discord_relay_check import _NamesStub
-from checks.workspace_shell_check import runtime_summary
+from checks.app_manage_helpers import ManagedAppStub, RecordingReceiver, _build_dummy_app
+from checks.identity_helpers import RelayNamesStub
+from checks.workspace_helpers import runtime_summary
 from node_api.app_state import NodeAppStateStreamEvent
 from node_api.chat import NodeChatStreamEvent, NodeWebChatRequest
 from node_api.chat_routes import register_chat_routes
@@ -40,7 +40,7 @@ class _Bridge:
         config.Singleton._instances[Resolutator] = Mock(user=AsyncMock(return_value=None))
         test.enterContext(patch.object(DC_Relay, "_chat_apps", {}))
         test.enterContext(patch.object(DC_Relay, "_chat_channels", {}))
-        test.enterContext(patch.object(DC_Relay, "names", _NamesStub(relay_display_name="Finch")))
+        test.enterContext(patch.object(DC_Relay, "names", RelayNamesStub(relay_display_name="Finch")))
         bot = Mock(spec=hikari.GatewayBot)
         bot.get_me.return_value = SimpleNamespace(id=hikari.Snowflake(bot_id))
         bot.cache.get_guild.return_value = None
@@ -70,16 +70,16 @@ class _Bridge:
         overrides: tuple[int, ...] = (),
         defaults: tuple[int, ...] = (101, 201),
         running: bool = True,
-    ) -> tuple[_DummyApp, _RecordingReceiver]:
+    ) -> tuple[ManagedAppStub, RecordingReceiver]:
         app = _build_dummy_app(chat_relay_outbound=True, has_receiver=True)
         app.name = name
         app._running = running
-        app.am_receiver = receiver = _RecordingReceiver()
+        app.am_receiver = receiver = RecordingReceiver()
         self.link(app, overrides, defaults)
         return app, receiver
 
     @staticmethod
-    def link(app: _DummyApp, overrides: tuple[int, ...], defaults: tuple[int, ...]) -> None:
+    def link(app: ManagedAppStub, overrides: tuple[int, ...], defaults: tuple[int, ...]) -> None:
         app.chat_channels = tuple(map(hikari.Snowflake, overrides + defaults))
         app.chat_channel = app.chat_channels[0]
         app.chat_channel_overrides = tuple(map(hikari.Snowflake, overrides))

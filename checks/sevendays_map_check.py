@@ -2,12 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
-import struct
 import threading
 import time
-import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -22,117 +19,36 @@ from starlette.responses import Response
 
 from _api_forms import MAX_JSON_FORM_BYTES
 from _file import atomic_write_bytes
-from _security import Access_Control, Power_Level
+from _security import Power_Level
 from apps._map_models import (
-    MapAnnotationDraft, MapAnnotationShape, MapCoordinate, MapManifest, MapReadiness, MapTileRange, MapWorldSettings,
+    MapAnnotationDraft,
+    MapAnnotationShape,
+    MapCoordinate,
+    MapManifest,
+    MapReadiness,
+    MapTileRange,
+    MapWorldSettings,
 )
 from apps._telnet import TelnetClient
-from apps.sevendays import Players, SevenDays
+from apps.sevendays import SevenDays
 from apps.sevendays import map as rendered_map
-from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UndeadLegacyInstallation
-from apps.sevendays.map import MapTileIndex, SevenDaysMap, SevenDaysMapProvider
+from apps.sevendays.map import MapTileIndex, SevenDaysMap
+from checks.sevendays_helpers import _acl, _app, _configure, _node_map_api, _png, _tiles
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
-from node_api.map_routes import register_map_routes
 from node_api.map_service import NodeMapService
-from node_api.request_auth import NodeRequestAuth
 from node_api.upload import NodeApiRequestBodyLimitMiddleware
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 from web_api.map_routes import create_map_router
-from web_dash.workspace import workspace_tabs
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
-
-
-def _png(color: tuple[int, int, int, int] = (80, 120, 80, 255)) -> bytes:
-    def chunk(name: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
-
-    pixels = b"".join(b"\0" + bytes(color) * 128 for _ in range(128))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 6, 0, 0, 0)) + chunk(
-        b"IDAT", zlib.compress(pixels)
-    ) + chunk(b"IEND", b"")
-
-
-def _app(root: Path, *, overhaul: bool = False) -> SevenDays:
-    root.mkdir(exist_ok=True)
-    if overhaul:
-        manifest = root / UNDEAD_LEGACY_MANIFEST
-        manifest.parent.mkdir()
-        manifest.write_text(UndeadLegacyInstallation(
-            version="2.7.40", game_version="2.6", core_sha256="0" * 64, mod_names=("UndeadLegacy",),
-        ).model_dump_json())
-    app = object.__new__(SevenDays)
-    app.directory = root
-    app.name = "sevendays_alpha"
-    app.friendly = "7D2D"
-    app._tail_matchers = set()
-    app._console_response_matchers = set()
-    app._console_response_resetters = set()
-    app._players = Players(app)
-    app._map_provider = SevenDaysMapProvider(app._map_selection, app._players.map_snapshot)
-    _configure(app)
-    return app
-
-
-def _configure(app: SevenDays, *, enabled: bool = True, save: str = "The Leg") -> None:
-    (app.directory / "serverconfig.xml").write_text(
-        '<ServerSettings><property name="GameWorld" value="Kotavu County" />'
-        f'<property name="GameName" value="{save}" />'
-        f'<property name="EnableMapRendering" value="{str(enabled).lower()}" />'
-        '<property name="WebDashboardEnabled" value="false" /></ServerSettings>'
-    )
-
-
-def _tiles(app: SevenDays) -> Path:
-    save = app._save_directory_path()
-    assert save is not None
-    root = save / "map"
-    (root / "4" / "-2").mkdir(parents=True)
-    (root / "mapinfo.json").write_text('\ufeff{"blockSize":128,"maxZoom":4}')
-    (root / "4" / "-2" / "3.png").write_bytes(_png())
-    return root
+from web_dash.workspace import workspace_tabs
 
 
 def _world(app: SevenDays) -> str:
     manifest = app.map_provider.manifest()
     assert manifest.initial_world_name and len(manifest.worlds) == 1
     return manifest.initial_world_name
-
-
-def _acl() -> Access_Control:
-    acl = object.__new__(Access_Control)
-    acl._guests_enabled = False
-    acl._roles = {1: Power_Level.visitor, 2: Power_Level.user, 3: Power_Level.user, 4: Power_Level.admin}
-    return acl
-
-
-def _node_map_api(app: SevenDays) -> FastAPI:
-    def creator_name(_: object, actor: int, user: ModWebUser | None) -> str:
-        assert user is None or user.discord_id == actor
-        return f"Player {actor}"
-
-    acl = _acl()
-    auth = NodeRequestAuth(node_name=lambda: "erin", http_exception=HTTPException, logger=logging.getLogger(__name__))
-    auth.set_acl(acl)
-    web_auth = Mock(enabled=True)
-    web_auth.current_user.side_effect = lambda request: ModWebUser(
-        discord_id=int(request.headers.get("test-user", 1)), username="tester", global_name=None, avatar_hash=None,
-    )
-    auth.set_web_auth(web_auth)
-    api = FastAPI()
-    register_map_routes(
-        api, auth=auth, resolve_app=lambda _: app, maps=NodeMapService(lambda: acl), api_prefix="/api/node",
-        map_annotation_creator_name=creator_name,
-    )
-    return api
-
-
-def browser_map(root: Path) -> tuple[FastAPI, str]:
-    """Expose a temporary rendered save through the real node routes for Chromium."""
-    app = _app(root)
-    _tiles(app)
-    return _node_map_api(app), f"/api/node/apps/{app.name}/map"
 
 
 def _portal_map_api(service: ModWebService) -> FastAPI:

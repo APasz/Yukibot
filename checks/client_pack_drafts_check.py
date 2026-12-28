@@ -17,9 +17,9 @@ from apps._client_pack_changelog import client_pack_changelog
 from apps._config import ClientPackModSnapshot, ClientPackNameChange
 from apps._mod_models import CLIENT_PACK_CHANGELOG_MAX_LENGTH
 from apps._mod_workspace import NodeClientPackPublishRequest
-from checks.home_frontend_check import ENTRY
-from checks.node_api_check import _app_config, _build_app
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.home_helpers import ENTRY
+from checks.node_api_helpers import _app_config, _build_app
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.service import NodeApiService
 from node_auth import NodeApiScope
 from web_api.mod_models import ModPackDraft

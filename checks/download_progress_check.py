@@ -11,46 +11,20 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
-from starlette.types import Message, Scope
+from starlette.types import Message
 
-from mod_web_auth import ModWebUser
+from checks.transfer_helpers import _NODE, _USER, _chunks, _receive, _scope, _start_download
 from node_auth import NodeApiScope
 from web_api.notification_models import MAX_SAFE_INTEGER
-from web_api.transfers import Transfer, TransferRegistry
+from web_api.transfers import TransferRegistry
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.download_progress import DownloadStreamingResponse, retry_path
 from web_dash.service import ModWebService
-from web_dash.types import ModWebNodeLink
 
 
 @pytest.fixture
 def backend() -> ModWebDashboardBackend:
     return ModWebDashboardBackend()
-
-
-def _start_download(registry: TransferRegistry, *, owner: int = 42, resume: str | None = None) -> Transfer:
-    return registry.download(owner, node="review", app="game", label="mod.zip", retry_path=None, resume=resume)
-
-
-async def _chunks(*chunks: bytes) -> AsyncIterator[bytes]:
-    for chunk in chunks:
-        yield chunk
-
-
-async def _receive() -> Message:
-    await asyncio.Event().wait()
-    raise AssertionError("Unexpected receive completion")
-
-
-def _scope(spec_version: str = "2.4") -> Scope:
-    return {"type": "http", "asgi": {"spec_version": spec_version}}
-
-
-_USER = ModWebUser(discord_id=42, username="review", global_name=None, avatar_hash=None)
-_NODE = ModWebNodeLink(
-    node_name="review", label="Review", url="/mod-web/nodes/review", api_base_url="https://node.example/api/node",
-    api_url="/api/node-proxy/review/apps", is_current=False,
-)
 
 
 @pytest.fixture

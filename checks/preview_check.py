@@ -1,48 +1,28 @@
 """Development-only routes and shared status-page content."""
 
 import json
-from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
-from xml.etree.ElementTree import fromstring
 from urllib.parse import parse_qs, urlsplit
+from xml.etree.ElementTree import fromstring
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import config
-from _security import Access_Control, Power_Level
+from _security import Power_Level
 from chat_contracts import CHAT_HISTORY_LIMIT
-from web_api.about_routes import create_about_router
+from checks.preview_helpers import previews as previews
 from web_api.preview_routes import (
-    DEV_PREVIEWS, ErrorPagePreview, FrontendFailurePreview, SignInPagePreview, create_preview_router,
+    DEV_PREVIEWS,
+    ErrorPagePreview,
+    FrontendFailurePreview,
+    SignInPagePreview,
+    create_preview_router,
 )
 from web_api.theme import CHAT_AUTHOR_COLORS
 from web_dash.service import ModWebService
-
-
-@pytest.fixture
-def previews(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
-    service = ModWebService()
-    (tmp_path / "index.html").write_text('<html><div id="app"></div></html>', encoding="utf-8")
-    users = tmp_path / "users.json"
-    users.write_text("{}", encoding="utf-8")
-    service.set_acl(Access_Control(users))
-    app = FastAPI()
-    app.include_router(create_about_router(service.about_configuration, frontend_root=tmp_path))
-    app.include_router(create_preview_router(
-        service.authorize_dev_previews, service.dev_error_page, service.preview_chat_messages, frontend_root=tmp_path,
-    ))
-    with (
-        patch.object(config, "INDEV", True),
-        patch.object(service._auth, "_config", replace(service._auth._config, bypass_enabled=True)),
-        patch.object(service._auth, "current_user", return_value=service._auth.dev_bypass_user(Power_Level.root)),
-        TestClient(app) as client,
-    ):
-        yield client, service
-
 
 LEGACY_TOASTS = ("/mod-web/dev/toasts", "/mod-web/dev/toasts/config-failure", "/mod-web/dev/error/config-failure")
 PREVIEW_PAGES = (

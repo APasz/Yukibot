@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import socket
-import threading
 import time
 from collections.abc import Iterator
 from dataclasses import replace
@@ -15,15 +14,15 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
-import uvicorn
 
 import config
 from checks.browser_layout import assert_connected, swipe, touch_at
 from checks.browser_layout import browser as browser
 from checks.browser_layout import page as page
-from checks.signin_check import SignInFixture
-from checks.signin_check import dashboard as dashboard
-from checks.signin_check import signin as signin
+from checks.browser_server import live_server
+from checks.signin_helpers import SignInFixture
+from checks.signin_helpers import dashboard as dashboard
+from checks.signin_helpers import signin as signin
 from deployment_metadata import DeploymentMetadata
 from mod_web_auth import _SESSION_COOKIE_NAME
 from web_api.signin_routes import (
@@ -58,9 +57,6 @@ def _save_screenshot(page: Page, tmp_path: Path, filename: str) -> None:
 @pytest.fixture
 def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
     client, service = dashboard
-    server = uvicorn.Server(
-        uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error")
-    )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
@@ -89,9 +85,6 @@ def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
             )
             return f"data:image/svg+xml,{quote(svg, safe='')}"
 
-        thread = threading.Thread(
-            target=server.run, kwargs={"sockets": [sock]}, daemon=True
-        )
         with (
             patch.object(
                 config,
@@ -106,20 +99,9 @@ def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
             patch.object(
                 service._node_api, "portal_node_latencies_async", return_value={}
             ),
+            live_server(client, sock),
         ):
-            thread.start()
-            deadline = time.monotonic() + 10
-            try:
-                while not server.started:
-                    if time.monotonic() > deadline:
-                        raise RuntimeError("Sign-in browser test server did not start.")
-                    time.sleep(0.01)
-                yield base_url, service
-            finally:
-                server.should_exit = True
-                thread.join(timeout=10)
-                if thread.is_alive():
-                    raise RuntimeError("Sign-in browser test server did not stop.")
+            yield base_url, service
 
 
 @pytest.mark.parametrize("width", [320, 390, 768, 1440])

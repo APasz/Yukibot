@@ -3,24 +3,47 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock, create_autospec, patch
+from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
 import hikari
+import lightbulb
+from hikari_ui import EditorRequest, ModalRequest
 
 import cmd_alias
 import identity
 from _manager import App_Manager
-from _security import Power_Level
+from _security import Access_Control, Power_Level
+from checks.identity_helpers import make_name_cache
+
+_USER = hikari.Snowflake(42)
 
 
-class _FakeAcl:
-    LvL = Power_Level
+def _alias_acl() -> Access_Control:
+    return Mock(spec=Access_Control, LvL=Power_Level, perm_check=AsyncMock(return_value=True))
 
-    async def perm_check(self, user_id: int, required: Power_Level) -> bool:
-        del user_id, required
-        return True
+
+def _modal_request(*, action: str, values: dict[str, str] | None = None) -> ModalRequest:
+    return ModalRequest(
+        action=action,
+        user_id=_USER,
+        scope_id=_USER,
+        values={} if values is None else values,
+        interaction=Mock(spec=hikari.ModalInteraction, locale=hikari.Locale.EN_US, guild_locale=hikari.Locale.EN_US),
+    )
+
+
+def _editor_request(
+    *, action: str, values: tuple[str, ...] = (), interaction: hikari.ComponentInteraction | None = None,
+) -> EditorRequest:
+    return EditorRequest(
+        action=action,
+        user_id=_USER,
+        scope_id=_USER,
+        values=values,
+        locale=hikari.Locale.EN_US,
+        interaction=interaction or Mock(spec=hikari.ComponentInteraction),
+    )
 
 
 def _component_custom_ids(components: list[hikari.api.MessageActionRowBuilder]) -> tuple[str, ...]:
@@ -47,7 +70,7 @@ def _select_options(
 
 class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
     def test_alias_editor_paginates_names_and_resets_inactive_sections(self) -> None:
-        cache = object.__new__(identity.Name_Cache)
+        cache = make_name_cache(Path(self.enterContext(TemporaryDirectory())) / "discord_names.json")
         cache.by_id = {
             42: identity.UserNames(
                 account="TestUser",
@@ -83,19 +106,16 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_username_autocomplete_returns_only_accounts(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id = {
                 1: identity.UserNames(account="AlphaUser", global_name="Alpha Global", nicknames={"AliasOne"}),
                 2: identity.UserNames(account="BetaUser", global_name="Beta Global"),
                 3: identity.UserNames(global_name="Gamma Global", nicknames={"GammaAlias"}),
             }
-            cache.by_alias = {}
-            cache.by_platform_id = {}
             respond = AsyncMock()
 
             await cmd_alias.ac_discord_usernames(
-                SimpleNamespace(focused=SimpleNamespace(value="user"), respond=respond),
+                Mock(spec=lightbulb.AutocompleteContext, focused=Mock(value="user"), respond=respond),
                 cache,
             )
 
@@ -103,22 +123,20 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_username_autocomplete_filters_and_limits_results(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id = {
                 index: identity.UserNames(account=f"Alpha{index:02d}")
                 for index in range(30)
             }
-            cache.by_alias = {}
-            cache.by_platform_id = {}
             respond = AsyncMock()
 
             await cmd_alias.ac_discord_usernames(
-                SimpleNamespace(focused=SimpleNamespace(value="alpha"), respond=respond),
+                Mock(spec=lightbulb.AutocompleteContext, focused=Mock(value="alpha"), respond=respond),
                 cache,
             )
 
         respond.assert_awaited_once()
+        assert respond.await_args is not None
         suggestions = respond.await_args.args[0]
         self.assertEqual(len(suggestions), 25)
         self.assertEqual(suggestions[0], "Alpha00")
@@ -126,17 +144,13 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_raw_numeric_target_creates_manual_name_cache_entry(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             user_id = await cmd_alias._resolve_alias_target_user_id(
                 actor_user_id=1,
                 requested_user="123456789012345678",
                 target_display_name="Web Alice",
-                acl=_FakeAcl(),  # type: ignore[arg-type]
+                acl=_alias_acl(),
                 names_cache=cache,
             )
 
@@ -146,17 +160,13 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_raw_numeric_target_rejects_invalid_discord_snowflake(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
 
             with self.assertRaisesRegex(ValueError, "valid positive snowflake"):
                 await cmd_alias._resolve_alias_target_user_id(
                     actor_user_id=1,
                     requested_user=str(int(hikari.Snowflake.max()) + 1),
-                    acl=_FakeAcl(),  # type: ignore[arg-type]
+                    acl=_alias_acl(),
                     names_cache=cache,
                 )
 
@@ -164,8 +174,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_name_is_rejected_for_resolved_target(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             cache.by_id = {
                 123: identity.UserNames(
                     account="tester",
@@ -173,8 +182,6 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
                     names={"tester", "Tester"},
                 )
             }
-            cache.by_alias = {}
-            cache.by_platform_id = {}
             cache._rebuild_aliases()
 
             with self.assertRaisesRegex(
@@ -185,31 +192,24 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
                     actor_user_id=1,
                     requested_user="Tester",
                     target_display_name="Web Tester",
-                    acl=_FakeAcl(),  # type: ignore[arg-type]
+                    acl=_alias_acl(),
                     names_cache=cache,
                 )
 
     async def test_display_override_modal_sets_shared_display_name(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             manager = create_autospec(App_Manager, instance=True)
             manager.apps = {}
             service = cmd_alias.AliasEditorService()
 
             response = await service._on_display_override_modal_submit(
-                SimpleNamespace(
+                _modal_request(
                     action=service._action_codec.build(
                         cmd_alias.AliasActionKind.SET_DISPLAY_OVERRIDE,
                         page=0,
                     ),
-                    user_id=42,
-                    scope_id=42,
                     values={cmd_alias._DISPLAY_OVERRIDE_MODAL_FIELD_ID: "Portal Alice"},
-                    interaction=SimpleNamespace(locale=hikari.Locale.EN_US, guild_locale=hikari.Locale.EN_US),
                 ),
                 {"names_cache": cache, "manager": manager},
             )
@@ -222,25 +222,18 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_steam_modal_sets_platform_id(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             manager = create_autospec(App_Manager, instance=True)
             manager.apps = {}
             service = cmd_alias.AliasEditorService()
 
             response = await service._on_steam_modal_submit(
-                SimpleNamespace(
+                _modal_request(
                     action=service._build_section_state_action(
                         cmd_alias.AliasActionKind.SET_STEAM,
                         cmd_alias.AliasEditorState(section=cmd_alias.AliasEditorSection.LINKED_ACCOUNTS, page=0),
                     ),
-                    user_id=42,
-                    scope_id=42,
                     values={cmd_alias._STEAM_MODAL_FIELD_ID: "76561198000000001"},
-                    interaction=SimpleNamespace(locale=hikari.Locale.EN_US, guild_locale=hikari.Locale.EN_US),
                 ),
                 {"names_cache": cache, "manager": manager},
             )
@@ -268,28 +261,21 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minecraft_profile_modal_sets_alias_and_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             manager = create_autospec(App_Manager, instance=True)
             manager.apps = {}
             service = cmd_alias.AliasEditorService()
 
             response = await service._on_minecraft_profile_modal_submit(
-                SimpleNamespace(
+                _modal_request(
                     action=service._build_section_state_action(
                         cmd_alias.AliasActionKind.SET_MINECRAFT_PROFILE,
                         cmd_alias.AliasEditorState(section=cmd_alias.AliasEditorSection.LINKED_ACCOUNTS, page=0),
                     ),
-                    user_id=42,
-                    scope_id=42,
                     values={
                         cmd_alias._MINECRAFT_PROFILE_NAME_FIELD_ID: "Alice",
                         cmd_alias._MINECRAFT_PROFILE_UUID_FIELD_ID: "123E4567E89B12D3A456426614174000",
                     },
-                    interaction=SimpleNamespace(locale=hikari.Locale.EN_US, guild_locale=hikari.Locale.EN_US),
                 ),
                 {"names_cache": cache, "manager": manager},
             )
@@ -302,11 +288,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minecraft_profile_modal_looks_up_uuid_from_username(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             manager = create_autospec(App_Manager, instance=True)
             manager.apps = {}
             service = cmd_alias.AliasEditorService()
@@ -324,15 +306,12 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ):
                 response = await service._on_minecraft_profile_modal_submit(
-                    SimpleNamespace(
+                    _modal_request(
                         action=service._action_codec.build(cmd_alias.AliasActionKind.SET_MINECRAFT_PROFILE, page=0),
-                        user_id=42,
-                        scope_id=42,
                         values={
                             cmd_alias._MINECRAFT_PROFILE_NAME_FIELD_ID: "apasz",
                             cmd_alias._MINECRAFT_PROFILE_UUID_FIELD_ID: "",
                         },
-                        interaction=SimpleNamespace(locale=hikari.Locale.EN_US, guild_locale=hikari.Locale.EN_US),
                     ),
                     {"names_cache": cache, "manager": manager},
                 )
@@ -345,11 +324,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minecraft_profile_lookup_multiple_results_requires_selection(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             manager = create_autospec(App_Manager, instance=True)
             manager.apps = {}
             service = cmd_alias.AliasEditorService()
@@ -360,15 +335,12 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
             with patch.object(service, "_lookup_minecraft_profiles", new=AsyncMock(return_value=candidates)):
                 response = await service._on_minecraft_profile_modal_submit(
-                    SimpleNamespace(
+                    _modal_request(
                         action=service._action_codec.build(cmd_alias.AliasActionKind.SET_MINECRAFT_PROFILE, page=0),
-                        user_id=42,
-                        scope_id=42,
                         values={
                             cmd_alias._MINECRAFT_PROFILE_NAME_FIELD_ID: "alice",
                             cmd_alias._MINECRAFT_PROFILE_UUID_FIELD_ID: "",
                         },
-                        interaction=SimpleNamespace(locale=hikari.Locale.EN_US, guild_locale=hikari.Locale.EN_US),
                     ),
                     {"names_cache": cache, "manager": manager},
                 )
@@ -380,13 +352,9 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
             )
 
             choose_response = await service._on_editor_action(
-                SimpleNamespace(
+                _editor_request(
                     action=service._action_codec.build(cmd_alias.AliasActionKind.CHOOSE_MINECRAFT_LOOKUP, page=0),
-                    user_id=42,
-                    scope_id=42,
                     values=("123e4567-e89b-12d3-a456-426614174001",),
-                    locale=hikari.Locale.EN_US,
-                    interaction=SimpleNamespace(),
                 ),
                 {"names_cache": cache, "manager": manager},
             )
@@ -399,23 +367,15 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_editor_action_opens_minecraft_profile_modal(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             manager = create_autospec(App_Manager, instance=True)
             manager.apps = {}
             service = cmd_alias.AliasEditorService()
-            interaction = SimpleNamespace(create_modal_response=AsyncMock())
+            interaction = Mock(spec=hikari.ComponentInteraction, create_modal_response=AsyncMock())
 
             response = await service._on_editor_action(
-                SimpleNamespace(
+                _editor_request(
                     action=service._action_codec.build(cmd_alias.AliasActionKind.SET_MINECRAFT_PROFILE, page=0),
-                    user_id=42,
-                    scope_id=42,
-                    values=(),
-                    locale=hikari.Locale.EN_US,
                     interaction=interaction,
                 ),
                 {"names_cache": cache, "manager": manager},
@@ -437,7 +397,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
         service = cmd_alias.AliasEditorService()
         for action_kind in (cmd_alias.AliasActionKind.SET_STEAM, cmd_alias.AliasActionKind.SET_MINECRAFT_PROFILE):
             deferral = service._defer_external_lookup_modal_submit(
-                SimpleNamespace(action=service._action_codec.build(action_kind, page=0)),
+                _modal_request(action=service._action_codec.build(action_kind, page=0)),
                 {},
             )
 
@@ -448,19 +408,16 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_long_general_alias_remains_renderable_and_removable(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(identity.Name_Cache)
-            cache.pointer = Path(tmp) / "discord_names.json"
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
             alias = "x" * 1025
             cache.by_id = {42: identity.UserNames(nicknames={alias})}
-            cache.by_alias = {}
-            cache.by_platform_id = {}
             cache._rebuild_aliases()
             service = cmd_alias.AliasEditorService()
 
             embed, components = service._render_editor(
+                locale=hikari.Locale.EN_US,
                 target_user_id=42,
                 actor_user_id=42,
-                locale=hikari.Locale.EN_US,
                 names_cache=cache,
                 state=cmd_alias.AliasEditorState(section=cmd_alias.AliasEditorSection.ALIASES, page=0),
             )
@@ -471,19 +428,16 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(options[0].value), 100)
 
             response = await service._on_editor_action(
-                SimpleNamespace(
+                _editor_request(
                     action=service._action_codec.build(cmd_alias.AliasActionKind.REMOVE_GENERAL, page=0),
-                    user_id=42,
-                    scope_id=42,
                     values=(options[0].value,),
-                    locale=hikari.Locale.EN_US,
-                    interaction=SimpleNamespace(),
                 ),
                 {"names_cache": cache},
             )
 
             self.assertIsNotNone(response)
             self.assertEqual(cache.by_id[42].nicknames, set())
+
 
 if __name__ == "__main__":
     unittest.main()

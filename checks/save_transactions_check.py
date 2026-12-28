@@ -10,11 +10,16 @@ import pytest
 
 from apps._save_models import SaveAction
 from apps._save_transactions import (
-    SaveRecoveryError, commit_saves, delete_save, pending_import, recover_save_import, save_state,
+    SaveRecoveryError,
+    commit_saves,
+    delete_save,
+    pending_import,
+    recover_save_import,
+    save_state,
 )
 from apps.ets import ETS
 from apps.minecraft import Minecraft
-from checks.saves_check import SAVES, archive, catalogue, game, workspace
+from checks.storage_helpers import SAVES, archive, catalogue, ets_config, game, workspace
 
 
 def test_failed_detached_save_inspection_restores_the_original(tmp_path: Path) -> None:
@@ -126,8 +131,7 @@ def test_ambiguous_pair_blocks_launch_and_writes_without_restoring_either_file(t
     _interrupt_install(tmp_path, files, 4)
     first, second = files
     second.write_bytes(b"unrelated change")
-    app = game(ETS, tmp_path)
-    app.cfg = Mock(enabled=True)
+    app = game(ETS, tmp_path, cfg=ets_config(tmp_path))
     app.start = AsyncMock()
     with workspace(app) as (client, manager, _, _), patch.object(manager, "start_blocker", return_value=None):
         with pytest.raises(SaveRecoveryError):

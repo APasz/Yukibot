@@ -3,22 +3,18 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.testclient import TestClient
+from fastapi import Request
 
 import config
 import identity
-from _security import Power_Level
-from checks.browser_layout import assert_connected, error_toast
-from checks.name_cache_check import isolated_name_cache
-from mod_web_auth import ModWebUser
+from checks.browser_layout import assert_connected, chromium_session, error_toast
+from checks.user_settings_helpers import SettingsFixture, settings_server
+from checks.user_settings_helpers import settings as settings
 from discord_time import RoundingUnit, TimestampStyle
 from user_preferences import (
     ModWebTimestampSettings,
@@ -26,65 +22,14 @@ from user_preferences import (
     ModWebUserSettings,
     UserSettingsAuthorityUpgradeRequiredError,
 )
-from user_settings_store import ModWebUserSettingsStore
-from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
-from web_api.home_routes import create_home_router
+from web_api.browser import MAX_BROWSER_JSON_BYTES
 from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
-from web_api.user_settings_routes import create_user_settings_router
-from web_dash.backend import ModWebDashboardBackend
-from web_dash.service import ModWebService
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
 
-type SettingsFixture = tuple[TestClient, ModWebUserSettingsStore, ModWebService, Path]
 AUTH = {"x-test-level": "visitor"}
-
-
-@pytest.fixture
-def settings(tmp_path: Path) -> Iterator[SettingsFixture]:
-    store = ModWebUserSettingsStore(tmp_path / "user_settings.json")
-    service = ModWebService(backend=ModWebDashboardBackend(user_settings=store))
-
-    def viewer(request: Request, *, required_level: Power_Level) -> ModWebUser:
-        level = request.headers.get("x-test-level")
-        if level is None:
-            raise HTTPException(401, "Sign in required.")
-        if Power_Level[level] < required_level:
-            raise HTTPException(403, "Insufficient permissions.")
-        return ModWebUser(int(request.headers.get("x-test-user", "42")), "Finch", None, None)
-
-    assets = tmp_path / "frontend"
-    assets.mkdir()
-    (assets / "index.html").write_text('<html><div id="app"></div></html>')
-    app = FastAPI()
-    app.add_middleware(BrowserBodyLimitMiddleware)
-    app.include_router(create_user_settings_router(service, frontend_root=assets))
-    app.include_router(create_home_router(service, frontend_root=assets))
-    with (
-        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
-        patch.object(config, "mirror_hosting_enabled", return_value=False),
-        patch.object(service, "_require_http_user", side_effect=viewer),
-        patch.object(
-            service,
-            "_user_has_level",
-            side_effect=lambda _user, level: level <= Power_Level.user,
-        ),
-        isolated_name_cache(tmp_path) as names,
-        patch.object(service, "_user_avatar_uri", return_value=None),
-        patch.object(service, "_user_level_label", return_value="Visitor"),
-        patch.object(service, "_user_level_tone", return_value="grey"),
-        TestClient(app) as client,
-    ):
-        names.by_id[42] = identity.UserNames(account="Finch", nicknames={"Bird"}, games={"minecraft": ("Miner", None)})
-        store.set(
-            user_id=42,
-            settings=ModWebUserSettings(
-                timestamp=ModWebTimestampSettings(style=TimestampStyle.FULL_DATE_TIME, rounding_unit=RoundingUnit.MINUTE),
-            ),
-        )
-        yield client, store, service, assets
 
 
 def configuration(settings: SettingsFixture) -> UserSettingsConfiguration:
@@ -135,12 +80,10 @@ def test_settings_configuration_accepts_legacy_return_queries(settings: Settings
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
 @pytest.mark.parametrize("legacy", [False, True])
 def test_settings_navigation_preserves_browser_back(settings: SettingsFixture, legacy: bool) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
-    with settings_server(settings) as base_url, sync_playwright() as playwright:
-        with playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
-        ) as browser:
+    with settings_server(settings) as base_url:
+        with chromium_session() as browser:
             page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
             origin = f"{base_url}/mod-web/settings?node=erin#apps"
             page.goto(origin)
@@ -839,57 +782,17 @@ def check_colour_picker(page: Page, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 1000})
 
 
-@contextmanager
-def settings_server(settings: SettingsFixture) -> Generator[str]:
-    """Serve a compiled Svelte shell with temporary account storage."""
-    import shutil
-    import socket
-    import threading
-    import time
-
-    import uvicorn
-    from fastapi.staticfiles import StaticFiles
-
-    client, _, _, assets = settings
-    dist = Path(__file__).resolve().parents[1] / "frontend/dist"
-    shutil.copy2(dist / "index.html", assets / "index.html")
-    assert isinstance(client.app, FastAPI)
-    client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
-    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error"))
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started:
-        if time.monotonic() > deadline:
-            raise RuntimeError("Browser test server did not start.")
-        time.sleep(0.01)
-    try:
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        assert not thread.is_alive()
-
-
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_SETTINGS_BROWSER"),
     reason="Opt-in Chromium integration check",
 )
 @pytest.mark.parametrize("width", [320, 760, 1440])
 def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: SettingsFixture, width: int) -> None:
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import expect
 
     _, store, _, _ = settings
     with settings_server(settings) as base_url:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
-                # Exercise the native scrollbar, which headless Chromium normally hides.
-                ignore_default_args=["--hide-scrollbars"],
-            )
+        with chromium_session(native_scrollbars=True) as browser:
             page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 320, extra_http_headers=AUTH)
             page.set_default_timeout(8000)
 
@@ -1068,4 +971,3 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
                 page.screenshot(path=str(Path(directory) / f"settings-{width}.png"), full_page=True)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert errors == []
-            browser.close()

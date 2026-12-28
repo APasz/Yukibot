@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from httpx2 import ASGITransport, AsyncClient, Response
 
 import config
@@ -26,25 +26,25 @@ from apps._config import AppInstallProfile, SteamUpdateBranch, SteamUpdateConfig
 from apps._install_types import FactorioCredentialKind
 from apps.factorio.installation import FactorioInstallCredentials
 from apps.sevendays.installation import UNDEAD_LEGACY_RELEASE
+from checks.installer_helpers import InstallerRouteAuth
+from node_api.app_install_models import InstallAvailability, NodeFactorioCredentialSources
 from node_api.app_installer import (
-    NodeAppInstallCatalog,
     NodeAppInstallBranch,
+    NodeAppInstallCatalog,
+    NodeAppInstallerService,
+    NodeAppInstallerSettingsMutationResult,
+    NodeAppInstallerSettingsState,
     NodeAppInstallField,
     NodeAppInstallPreflight,
     NodeAppInstallProfile,
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallScopeOption,
-    NodeAppInstallerService,
-    NodeAppInstallerSettingsMutationResult,
-    NodeAppInstallerSettingsState,
     NodeAppInstallState,
     NodeAppInstallStatus,
 )
-from node_api.app_install_models import InstallAvailability, NodeFactorioCredentialSources
 from node_api.app_installer_routes import register_app_installer_routes
 from node_api.node_routes import register_node_management_routes
-from node_api.request_auth import NodeRequestContext
 from node_auth import NodeApiScope
 
 
@@ -207,28 +207,6 @@ class _RouteService:
             state=NodeAppInstallState.CANCEL_REQUESTED,
             summary="Cancellation requested.",
         )
-
-
-class _RouteAuth:
-    node_name = "node-a"
-
-    def __init__(self) -> None:
-        self.access_requests: list[tuple[str | None, tuple[NodeApiScope, ...]]] = []
-
-    def require_access(
-        self,
-        request: Request,
-        access_token: str | None,
-        *,
-        app_name: str | None,
-        scopes: tuple[NodeApiScope, ...],
-    ) -> NodeRequestContext:
-        del request, access_token
-        self.access_requests.append((app_name, scopes))
-        return NodeRequestContext(grant=None)
-
-    def require_actor(self, context: NodeRequestContext) -> NodeRequestContext:
-        return replace(context, actor_user_id=42)
 
 
 class _NodeSettingsRouteService(_RouteService):
@@ -1035,7 +1013,7 @@ class AppInstallerCheck(unittest.TestCase):
     def test_routes_use_sudo_app_manage_scope_and_preserve_recipe_inputs(self) -> None:
         app = FastAPI()
         service = _RouteService()
-        auth = _RouteAuth()
+        auth = InstallerRouteAuth()
         register_app_installer_routes(
             app,
             auth=auth,
@@ -1121,7 +1099,7 @@ class AppInstallerCheck(unittest.TestCase):
         token = "gmod-secret-token"
         app = FastAPI()
         service = _RouteService()
-        auth = _RouteAuth()
+        auth = InstallerRouteAuth()
         register_app_installer_routes(
             app,
             auth=auth,
@@ -1173,7 +1151,7 @@ class AppInstallerCheck(unittest.TestCase):
     def test_cancel_route_uses_sudo_app_manage_scope(self) -> None:
         app = FastAPI()
         service = _RouteService()
-        auth = _RouteAuth()
+        auth = InstallerRouteAuth()
         register_app_installer_routes(
             app,
             auth=auth,
@@ -1206,7 +1184,7 @@ class AppInstallerCheck(unittest.TestCase):
     def test_start_route_returns_bad_request_for_invalid_install_details(self) -> None:
         app = FastAPI()
         service = _RouteService()
-        auth = _RouteAuth()
+        auth = InstallerRouteAuth()
         service.start_error = ValueError("That release channel is not available.")
         register_app_installer_routes(
             app,
@@ -1240,7 +1218,7 @@ class AppInstallerCheck(unittest.TestCase):
     def test_start_route_returns_conflict_for_an_active_install_target(self) -> None:
         app = FastAPI()
         service = _RouteService()
-        auth = _RouteAuth()
+        auth = InstallerRouteAuth()
         service.start_error = RuntimeError("An install is already using that folder.")
         register_app_installer_routes(
             app,
@@ -1274,7 +1252,7 @@ class AppInstallerCheck(unittest.TestCase):
     def test_node_settings_routes_use_root_node_manage_scope(self) -> None:
         app = FastAPI()
         service = _NodeSettingsRouteService()
-        auth = _RouteAuth()
+        auth = InstallerRouteAuth()
         register_node_management_routes(
             app,
             auth=Mock(wraps=auth),

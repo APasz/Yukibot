@@ -17,9 +17,9 @@ from apps._config import AppVersion
 from apps._sandbox_models import SandboxCodeSettings
 from apps._setting_models import SettingsEdit
 from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
-from checks.settings_check import _read_sevendays_properties
+from checks.settings_helpers import _read_sevendays_properties
 from checks.storage_helpers import concurrent_edit, workspace
-from checks.workspace_shell_check import BASE, NODE, USER, _workspace_acl, workspace_map_app
+from checks.workspace_helpers import BASE, NODE, USER, _workspace_acl, workspace_map_app
 from mod_web_auth import ModWebAuthService
 from node_api.request_auth import NodeRequestContext
 from node_api.service import NodeApiService
@@ -28,7 +28,6 @@ from web_api.workspace_routes import create_workspace_router
 from web_api.workspace_shell import WorkspaceSandbox
 from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
-
 
 _NODE = "/api/node/apps/sevendays_alpha/sevendays"
 _OPTIONS = f"{_NODE}/sandbox-options"

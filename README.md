@@ -549,6 +549,12 @@ Managed UL client packs support Windows and Proton. Extract the ZIP into a match
 
 The client runtime uses the official release's configuration defaults and verifies loader binaries against pinned sizes and SHA-256 digests. Server BepInEx settings, logs, caches, saves, and dedicated-server launchers are excluded. Client overrides are placed relative to the game root; Windows-incompatible names and conflicting archive paths are rejected. UL remains protected in mod management, while its files, version, loader, launcher, and instructions participate in client-pack publication hashing. Recorded asset digests are verified during that same hashing pass. Existing UL packs need republishing after this layout change.
 
+### Minecraft RCON setup
+
+In the instance's `server.properties`, set `enable-rcon=true` and set `rcon.password` to the same value as `APP_COMM_PASS` on the Yukibot node. Yukibot uses RCON for console commands and player counts.
+
+Yukibot connects to `localhost` unless the instance specifies `api_host`. It uses `api_port` if set, then `rcon.port` from `server.properties`, then `25575`. If you run several instances on the same host, give each a distinct `rcon.port` and keep any `api_port` override in sync.
+
 ### Satisfactory first claim
 
 New Satisfactory servers are claimed from the game client. Use the admin password entered during installation when claiming the server; Yukibot waits for that claim and enables API management automatically afterwards.

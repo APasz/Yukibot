@@ -23,27 +23,27 @@ from _manager import App_Manager
 from _security import Power_Level
 from apps._app import App
 from apps._save_files import AppSaveRoot, AppSaveRootMode, list_app_save_files
-from apps._save_models import SaveAction, SaveCatalogue, SaveKind, SavePreview, TerrainImport, WorldImport
+from apps._save_models import SaveAction, SaveKind, SavePreview, TerrainImport, WorldImport
 from apps._save_transactions import SaveChangedError, SaveRecoveryError, commit_saves, save_state
-from apps._settings import SettingsConflictError, Settings_Manager
+from apps._settings import Settings_Manager, SettingsConflictError
 from apps.ets import ETS
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft, Minecraft_Settings
 from apps.satisfactory import Satisfactory, SatisfactorySessionEnumerationSnapshot
 from apps.sevendays import SevenDays, SevenDays_Settings
 from apps.sevendays.profiles import PROFILE_SAVE_MAPPING_NAME
-from checks.satisfactory_check import _FakeBridge
-from checks.settings_check import (
-    _factorio_settings_with_instance_config, _sevendays_settings_manager, _write_sevendays_xml_files,
+from checks.satisfactory_helpers import SatisfactoryBridgeStub
+from checks.settings_helpers import (
+    _factorio_settings_with_instance_config,
+    _sevendays_settings_manager,
+    _write_sevendays_xml_files,
 )
-from checks.storage_helpers import game, minecraft_config, workspace
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.storage_helpers import SAVES, archive, catalogue, game, minecraft_config, workspace
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.request_auth import NodeRequestContext
 from node_auth import NodeApiScope
 from web_api.save_routes import create_save_router
 from web_dash.service import ModWebService
-
-SAVES = "/api/node/apps/example/saves"
 
 
 def _save_settings(app: Factorio | Minecraft, *, factorio_save: str | None = None) -> Settings_Manager:
@@ -60,18 +60,6 @@ def _save_settings(app: Factorio | Minecraft, *, factorio_save: str | None = Non
     object.__setattr__(app, "cfg", cfg)
     app.settings = Settings_Manager(cfg, settings)
     return app.settings
-
-
-def archive(files: dict[str, str]) -> bytes:
-    output = BytesIO()
-    with ZipFile(output, "w") as zipped:
-        for name, data in files.items():
-            zipped.writestr(name, data)
-    return output.getvalue()
-
-
-def catalogue(client: TestClient) -> SaveCatalogue:
-    return SaveCatalogue.model_validate(client.get(f"{SAVES}/catalogue").raise_for_status().json())
 
 
 def inspect(client: TestClient, name: str, data: bytes) -> SavePreview:
@@ -443,10 +431,10 @@ def test_portal_scopes_and_same_origin(action: str, scopes: tuple[NodeApiScope, 
 
 
 @contextmanager
-def live_workspace(path: Path) -> Generator[tuple[Satisfactory, _FakeBridge, TestClient, App_Manager]]:
+def live_workspace(path: Path) -> Generator[tuple[Satisfactory, SatisfactoryBridgeStub, TestClient, App_Manager]]:
     app = game(Satisfactory, path)
     app.check_running = Mock(return_value=True)
-    bridge = _FakeBridge()
+    bridge = SatisfactoryBridgeStub()
     with patch.object(app, "_bridge", bridge, create=True), workspace(app) as (client, manager, _, _):
         yield app, bridge, client, manager
 

@@ -6,18 +6,18 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from _security import Access_Control
 from apps._config import AppVersion, Mod_Config, ModType
-from _security import Access_Control, Power_Level
 from apps._setting_metadata import SETTING_ISSUES, SettingValidationError
 from apps._setting_models import SettingsEdit
+from apps._settings import IntSettingSpec, Setting
 from apps._spawn_models import SpawnPoolsField
-from apps._settings import IntSettingSpec, Setting, Settings_Manager
 from apps.sevendays import Mod_7D2D, SevenDays_Settings
 from apps.sevendays.bag_timers import BAG_TIMER_CONFIG_PATH, BAG_TIMER_MOD, BagTimerKey, bag_timer_files
 from apps.sevendays.installation import UndeadLegacyInstallation
@@ -36,80 +36,16 @@ from apps.sevendays.spawn_abundance import (
     spawn_abundance_files,
     sync_spawn_abundance_mod,
 )
-from checks import settings_check as settings_fixtures
-from checks.node_api_check import _DummyApp, _build_app
-from checks.settings_check import _read_sevendays_properties, _sevendays_settings_manager, _sevendays_startup_app
+from checks.settings_helpers import _read_sevendays_properties, _sevendays_startup_app
+from checks.sevendays_helpers import _manager, _settings, install_ul_fixture, outdoor_fixture
 from node_api.app_operations import NodeAppOperationsService
 from node_api.mod_service import NodeModService
-from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry, NodeSettingList
 
 
 @pytest.fixture
 def ul_root(tmp_path: Path) -> Path:
     return install_ul_fixture(tmp_path)
-
-
-def install_ul_fixture(tmp_path: Path) -> Path:
-    settings_fixtures.UndeadLegacySettingTests._settings(tmp_path, UserDataFolder="userdata")
-    groups = {
-        "ZombiesAll": "zombieBoe\nzombieMoe, .25\nzombieNurse, .75",
-        "ZombiesNight": "zombieBoe\nzombieBoeFeral, .25\nzombieMoe, .25",
-        "ZombiesDesert": "zombieRancher\nzombieMoe, .25\nzombieNurse, .25",
-        "ZombiesDesertNight": "zombieRancher\nzombieRancherFeral, .1\nzombieMoe, .5",
-        "ZombiesSnow": "zombieChuck\nzombieMoe, .5",
-        "ZombiesSnowNight": "zombieChuck\nzombieChuckFeral, .1\nzombieChuckRadiated, .1\nzombieChuckInfernal, .1\nzombieChuckCharged, .1\nzombieMoe, .5",
-        "EnemyAnimalsSnow": "animalBear\nnone, 99",
-        "QuestZombies": "zombieChuck\nzombieRancher",
-    }
-    root = ET.Element("entitygroups")
-    for name, text in groups.items():
-        ET.SubElement(root, "entitygroup", name=name).text = "\n" + text + "\n"
-    ET.ElementTree(root).write(tmp_path / "Data/Config/entitygroups.xml")
-    entities = ET.Element("entity_classes")
-    names = {line.partition(",")[0] for text in groups.values() for line in text.splitlines()} - {"none"}
-    for name in sorted(names):
-        ET.SubElement(entities, "entity_class", name=name)
-    backpack = ET.SubElement(entities, "entity_class", name="Backpack")
-    ET.SubElement(backpack, "property", name="TimeStayAfterDeath", value="3600")
-    ET.ElementTree(entities).write(tmp_path / "Data/Config/entityclasses.xml")
-
-    ul = tmp_path / "Mods/UndeadLegacy"
-    (ul / "Config").mkdir(parents=True)
-    (ul / "ModInfo.xml").write_text('<xml><Name value="UndeadLegacy"/></xml>')
-    (ul / "Config/entitygroups.xml").write_text('''<Subquake>
-      <set xpath="/entitygroups/entitygroup[@name='EnemyAnimalsSnow']">
-        animalBear, 20
-        ulmAnimalScorpionFrostbite, 30
-        none, 50
-      </set>
-      <append xpath="/entitygroups">
-        <entitygroup name="ulmScorpions">ulmAnimalScorpionFrostbite</entitygroup>
-      </append>
-    </Subquake>''')
-    (ul / "Config/entityclasses.xml").write_text('''<Subquake><append xpath="/entity_classes">
-      <entity_class name="ulmAnimalScorpionFrostbite"/>
-    </append></Subquake>''')
-    spawns = ET.Element("spawning")
-    for biome, day, night in (
-        ("snow", "ZombiesSnow", "ZombiesSnowNight"),
-        ("desert", "ZombiesDesert", "ZombiesDesertNight"),
-    ):
-        element = ET.SubElement(spawns, "biome", name=biome)
-        ET.SubElement(element, "spawn", id="day", entitygroup=day, maxcount="2", time="Day")
-        ET.SubElement(element, "spawn", id="night", entitygroup=night, maxcount="4", time="Night")
-        ET.SubElement(element, "spawn", id="town", entitygroup="ZombiesAll", tags="downtown")
-        if biome == "snow":
-            ET.SubElement(element, "spawn", id="animals", entitygroup="EnemyAnimalsSnow")
-    legacy = ET.SubElement(spawns, "entityspawner", name="SpawnSnowSmall")
-    ET.SubElement(legacy, "property", name="EntityGroupName", value="ZombiesSnow")
-    ET.ElementTree(spawns).write(tmp_path / "Data/Config/spawning.xml")
-    patches = ET.Element("Subquake")
-    for biome in spawns.findall("biome"):
-        operation = ET.SubElement(patches, "set", xpath=f"/spawning/biome[@name='{biome.attrib['name']}']")
-        operation.extend(list(biome))
-    ET.ElementTree(patches).write(ul / "Config/spawning.xml")
-    return tmp_path
 
 
 def _mod_path(root: Path, name: str) -> Path:
@@ -128,28 +64,6 @@ def _setting(settings: SevenDays_Settings, key: SpawnAbundanceKey) -> Setting[in
     result = settings.get_setting(key)
     assert result is not None and isinstance(result.spec, IntSettingSpec)
     return cast(Setting[int], result)
-
-
-def _settings(root: Path) -> SevenDays_Settings:
-    return SevenDays_Settings(root / "serverconfig.xml", version_getter=lambda: AppVersion(main="2.6"))
-
-
-def _manager(settings: SevenDays_Settings) -> Settings_Manager:
-    manager = _sevendays_settings_manager(settings)
-    manager.config.version = AppVersion(main="2.6")
-    return manager
-
-
-def outdoor_fixture(
-    root: Path, actor: int, *, level: Power_Level = Power_Level.admin,
-) -> tuple[NodeApiService, _DummyApp]:
-    app = _build_app(Mock())
-    app.settings = _manager(_settings(root))
-    users = root / "users.json"
-    users.write_text(f'{{"{level.name}": [{actor}], "user": [124]}}')
-    node = NodeApiService()
-    node.set_acl(Access_Control(users))
-    return node, app
 
 
 def test_horde_range_keys_survive_transport_and_require_compatible_settings(ul_root: Path) -> None:

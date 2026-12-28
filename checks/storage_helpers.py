@@ -3,8 +3,10 @@
 import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import DEFAULT, Mock, patch
+from zipfile import ZipFile
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -14,13 +16,16 @@ import config
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import App
+from apps._config import App_Config
 from apps._names import NameGroup
+from apps._save_models import SaveCatalogue
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft_Config
 from apps.satisfactory import Satisfactory
 from apps.satisfactory.blueprints import BlueprintStorage
 from apps.sevendays import SevenDays
-from checks.workspace_shell_check import NODE, USER
+from checks.app_manage_helpers import managed_app
+from checks.workspace_helpers import NODE, USER
 from node_api.artwork_routes import register_artwork_routes
 from node_api.blueprint_routes import register_blueprint_routes
 from node_api.config_routes import register_config_routes
@@ -64,8 +69,8 @@ def concurrent_edit(path: Path, content: bytes) -> Generator[None]:
     assert not list(path.parent.glob(".yukibot-*.tmp"))
 
 
-def game[T: App](game_type: type[T], path: Path) -> T:
-    app = object.__new__(game_type)
+def game[T: App](game_type: type[T], path: Path, *, cfg: App_Config | None = None) -> T:
+    app = object.__new__(game_type) if cfg is None else managed_app(game_type, cfg)
     app.directory = path
     app.name = "example"
     app.friendly = "Example"
@@ -182,5 +187,24 @@ def forward_workspace_json(node: TestClient, access: Mock) -> Callable[..., dict
     return forward
 
 
+def ets_config(path: Path) -> App_Config:
+    return App_Config(name="ets_alpha", instance_key="alpha", directory=path, apps_dir=path, scope="ets")
+
+
 def minecraft_config(path: Path) -> Minecraft_Config:
     return Minecraft_Config(name="minecraft_alpha", instance_key="alpha", directory=path, apps_dir=path, scope="minecraft")
+
+
+SAVES = "/api/node/apps/example/saves"
+
+
+def archive(files: dict[str, str]) -> bytes:
+    output = BytesIO()
+    with ZipFile(output, "w") as zipped:
+        for name, data in files.items():
+            zipped.writestr(name, data)
+    return output.getvalue()
+
+
+def catalogue(client: TestClient) -> SaveCatalogue:
+    return SaveCatalogue.model_validate(client.get(f"{SAVES}/catalogue").raise_for_status().json())

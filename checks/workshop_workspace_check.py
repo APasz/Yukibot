@@ -1,7 +1,6 @@
 """GMod Workshop configuration across the Mods feed, browser proxy and real settings files."""
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -16,9 +15,9 @@ from apps._mod_metadata import ScopeModMetadataStore
 from apps._mod_models import ModAction
 from apps._mod_workspace import ModCatalogue, ModFeed
 from apps.gmod import Gmod, gmod_settings_path, gmod_workshop_manifest_path
-from checks import gmod_check, gmod_workshop_check as steam
-from checks.mod_workspace_check import _node_workspace, local_workspace
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.gmod_helpers import _SteamTransport, workshop_api
+from checks.mod_workspace_helpers import local_workspace
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.mod_service import NodeModService
 from node_auth import NodeApiScope
 from web_api.mod_routes import create_mod_router
@@ -28,21 +27,6 @@ MODS = "/api/node/apps/gmod_alpha/mods"
 WORKSHOP = f"{MODS}/workshop"
 REFRESH = f"{MODS}/sources/steam_workshop/refresh"
 LINK = "https://steamcommunity.com/sharedfiles/filedetails/?id="
-OFFLINE_COLLECTION = "18446744073709551615"
-_TITLES = {"100": "Sandbox essentials", "200": "Wire tools", "300": "Precision builder"}
-
-
-def _respond(url: str, data: Mapping[str, str]) -> object:
-    if url == steam._COLLECTION_ENDPOINT:
-        collection = data["publishedfileids[0]"]
-        if collection == OFFLINE_COLLECTION:
-            raise TimeoutError()
-        return steam._collection_payload(collection, ("200", "300"))
-    assert url == steam._DETAILS_ENDPOINT
-    return steam._details_payload(*(
-        steam._detail(item, title=_TITLES.get(item, f"Addon {item}"))
-        for key, item in data.items() if key.startswith("publishedfileids")
-    ))
 
 
 @dataclass
@@ -50,7 +34,7 @@ class Workshop:
     app: Gmod
     client: TestClient
     acl: Mock
-    transport: steam._SteamTransport
+    transport: _SteamTransport
 
     def catalogue(self) -> ModCatalogue:
         response = self.client.get(f"{MODS}/catalogue")
@@ -69,15 +53,6 @@ class Workshop:
         return self.client.put(f"{MODS}/edit", json=dict(
             revision=revision, id=row_id, change=dict(action="update_client_required", client_required=required),
         ))
-
-
-@contextmanager
-def workshop_api(directory: Path) -> Iterator[tuple[FastAPI, Gmod, Mock, steam._SteamTransport]]:
-    game = gmod_check.GmodIntegrationTests._app(directory)
-    api, acl = _node_workspace(game)
-    transport = steam._SteamTransport(_respond)
-    with patch.object(game.workshop_source, "_session_factory", steam._FakeSessionFactory(transport)):
-        yield api, game, acl, transport
 
 
 @pytest.fixture

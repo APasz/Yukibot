@@ -18,10 +18,8 @@ from _security import Power_Level
 from apps import _launcher_metadata as launcher
 from apps._launcher_models import (
     BulkLauncherMetadataDiscovery,
-    BulkLauncherMetadataEntry,
     BulkLauncherMetadataStatus,
     CurseForgeModMetadata,
-    LauncherMetadataCandidate,
     LauncherMetadataMatchReason,
     LauncherMetadataProviderCandidates,
     LauncherPreview,
@@ -31,61 +29,31 @@ from apps._launcher_models import (
     MetadataPath,
     MetadataReview,
     MetadataState,
-    ModPageCandidate,
     ModPageMatchConfidence,
-    ModPageMatchReason,
     ModPageProviderCandidates,
     ModPlatformMetadata,
-    ModrinthModMetadata,
 )
 from apps._mod import Mod, Mod_Manager
 from apps._mod_models import ModAction, ModPageLink, ModType
 from apps._mod_workspace import ModCatalogue, ModEdit, ModPropertiesEdit
-from checks.mod_workspace_check import MODS, local_workspace
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.mod_workspace_helpers import (
+    FILE,
+    MODS,
+    PROJECT,
+    file_candidate,
+    local_workspace,
+    matches,
+    modrinth,
+    project,
+)
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.mod_service import NodeModService
 from node_auth import NodeApiScope
 from web_api.mod_routes import create_mod_router
 from web_dash.service import ModWebService
 
 ROOT = f"{MODS}/minecraft/metadata"
-PROJECT = "https://modrinth.com/mod/alpha"
-FILE = f"{PROJECT}/version/release"
 CURSEFORGE = "https://www.curseforge.com/minecraft/mc-mods/alpha/files/123"
-
-
-def modrinth(project: str) -> ModrinthModMetadata:
-    return ModrinthModMetadata(
-        project_id=project,
-        version_id="release",
-        page_url=f"https://modrinth.com/mod/{project}/version/release",
-        download_url=f"https://cdn.modrinth.com/private/{project}.jar",
-        sha1="1" * 40,
-    )
-
-
-async def matches(*, scope: str, targets: tuple[launcher.LauncherMetadataTarget, ...]) -> BulkLauncherMetadataDiscovery:
-    assert scope == "minecraft"
-    return BulkLauncherMetadataDiscovery(
-        entries=tuple(
-            BulkLauncherMetadataEntry(
-                mod_name=target.mod_name,
-                friendly_name=target.friendly_name,
-                status=BulkLauncherMetadataStatus.EXACT,
-                mod_pages=(ModPageLink(name="Modrinth", url=f"https://modrinth.com/mod/{target.local_path.stem}"),),
-                platforms=ModPlatformMetadata(modrinth=modrinth(target.local_path.stem)),
-                suggested_mod_type=ModType.CLIENT,
-                matched_providers=(Provider.MODRINTH,),
-            )
-            if target.mod_name != "gamma.jar"
-            else BulkLauncherMetadataEntry(
-                mod_name=target.mod_name,
-                friendly_name=target.friendly_name,
-                status=BulkLauncherMetadataStatus.UNMATCHED,
-            )
-            for target in targets
-        )
-    )
 
 
 class Workspace:
@@ -450,28 +418,6 @@ def test_preview_cannot_be_redirected_or_saved_after_replacement(workspace: Work
     assert w.manager.get(w.first.name).cfg.platforms.modrinth is None
 
 
-def project(confidence: ModPageMatchConfidence) -> ModPageCandidate:
-    return ModPageCandidate(
-        provider=Provider.MODRINTH,
-        page=ModPageLink(name="Modrinth", url=PROJECT),
-        title="Alpha",
-        project_id="alpha",
-        confidence=confidence,
-        match_reasons=(ModPageMatchReason.NAME,),
-    )
-
-
-def file_candidate(reason: LauncherMetadataMatchReason) -> LauncherMetadataCandidate:
-    return LauncherMetadataCandidate(
-        provider=Provider.MODRINTH,
-        project_page_url=PROJECT,
-        file_page_url=FILE,
-        version="1",
-        filename="alpha.jar",
-        match_reasons=(reason,),
-    )
-
-
 def test_detect_reuses_one_identity_and_requires_review_of_weak_matches(workspace: Workspace) -> None:
     w = workspace
     with (
@@ -723,7 +669,7 @@ def test_bulk_skips_directories_and_does_not_apply_ambiguous_fingerprints(worksp
 
 def test_conflicting_bulk_edits_cannot_overwrite_a_shared_classification(workspace: Workspace) -> None:
     w = workspace
-    with patch(f"{__name__}.modrinth", return_value=modrinth("shared")):
+    with patch("checks.mod_workspace_helpers.modrinth", return_value=modrinth("shared")):
         scan = w.scan()
         w.finish(scan)
     before = w.manager.db_path.read_bytes()

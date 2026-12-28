@@ -7,15 +7,15 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx2
 import pytest
 from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 from starlette.types import Message
 
-from checks.download_progress_check import _NODE, _USER, _start_download
+from checks.transfer_helpers import _NODE, _USER, _start_download
+from node_auth import NodeApiScope
 from web_api.transfer_routes import create_transfer_router
 from web_api.transfers import TRANSFER_LIMIT, TransferRegistry, TransferSnapshot
 from web_dash.service import ModWebService
-from node_auth import NodeApiScope
-from pydantic import BaseModel
 
 
 def _upload(*, length: int | None = 6) -> Request:

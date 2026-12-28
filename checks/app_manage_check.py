@@ -18,7 +18,7 @@ from hikari_ui import EditorCustomIdCodec, EditorRequest
 from hikari_ui.action import PagedActionCodec
 
 import config
-from _discord import App_Bound, DC_Relay
+from _discord import DC_Relay
 from _editor_session import EditorSessionNamespace
 from _manager import (
     App_Manager,
@@ -38,7 +38,6 @@ from _manager import (
 from _relay_embeds import build_app_lifecycle_embed
 from _security import Access_Control, Power_Level
 from apps._app import (
-    AM_Receiver,
     App,
     AppActivityProvider,
     AppActivityProviderMetadata,
@@ -55,7 +54,6 @@ from apps._config import (
     AppTitleFont,
     AppVersion,
     RelayChannelSource,
-    normalise_app_version,
 )
 from apps._console import (
     ConsoleAction,
@@ -64,7 +62,6 @@ from apps._console import (
     execute_console_action,
 )
 from apps._instances import AppInstanceStore
-from apps._platform import AppPlatform
 from apps._scs_truck_simulator import ATS_PROFILE, ETS2_PROFILE
 from apps._settings import ChoiceOption, ChoiceSpec
 from apps.gmod import GMOD_DEFAULT_INSTALL_SUBFOLDER
@@ -76,6 +73,8 @@ from apps.minecraft import (
 )
 from apps.sevendays import SevenDays
 from chat_hub import ChatAuthor, ChatAuthorKind, ChatEndpoint, ChatEndpointId, ChatEndpointKind, ChatEvent, ChatHub
+from checks.app_manage_helpers import ManagedAppStub, RecordingReceiver, _build_dummy_app, managed_app
+from checks.settings_helpers import _sevendays_config
 from cmd_app import (
     AppManageActionKind,
     AppManageMode,
@@ -111,48 +110,19 @@ class _RunningProcess:
         return None
 
 
-class _DummyReceiver(AM_Receiver):
-    async def send(self, payload: App_Bound) -> None:
-        return None
-
-
-class _RecordingReceiver(AM_Receiver):
-    def __init__(self) -> None:
-        self.payloads: list[App_Bound] = []
-
-    async def send(self, payload: App_Bound) -> None:
-        self.payloads.append(payload)
-
-
-class _DummyApp(App[App_Config]):
-    supported_platforms = frozenset({AppPlatform.current()})
-
-    _test_port_claims: tuple[AppPortClaim, ...] = ()
-
-    @property
-    def listening_port_claims(self) -> tuple[AppPortClaim, ...]:
-        return self._test_port_claims
-
-    async def start(self) -> bool:
-        return True
-
-    async def stop(self) -> bool:
-        return True
-
-
-class _ActivityProvider(AppActivityProvider[_DummyApp]):
+class _ActivityProvider(AppActivityProvider[ManagedAppStub]):
     metadata = AppActivityProviderMetadata(provider_id="clock", label="Clock")
 
     async def get(self) -> str | None:
         return None
 
 
-class _MissingFileApp(_DummyApp):
+class _MissingFileApp(ManagedAppStub):
     def __init__(self, bot: hikari.GatewayBot, am: Any, cfg: App_Config) -> None:  # pyright: ignore[reportMissingSuperCall]
         raise FileNotFoundError("App_Settings file missing")
 
 
-class _SlowStartApp(_DummyApp):
+class _SlowStartApp(ManagedAppStub):
     start_entered: asyncio.Event | None = None
     release_start: asyncio.Event | None = None
 
@@ -164,74 +134,14 @@ class _SlowStartApp(_DummyApp):
         return True
 
 
-def _build_dummy_app(
-    *,
-    chat_relay_outbound: bool = False,
-    has_receiver: bool = False,
-    join_host: str = "play.example.com",
-    join_port: int | None = None,
-    version: str | AppVersion | None = None,
-) -> _DummyApp:
-    resolved_version = normalise_app_version(version)
-    app = object.__new__(_DummyApp)
-    app.name = "dummy"
-    app.friendly = "Dummy"
-    app.scope = "dummy"
-    app.directory = Path(".")
-    app.file_instances = Path("instances.json")
-    app.updater = None
-    app.mods = None
-    app.settings = None
-    app.chat_channel = None
-    app.chat_channels = ()
-    app.chat_channel_override = None
-    app.chat_channel_overrides = ()
-    app.chat_channel_source = RelayChannelSource.NONE
-    app.chat_relay_outbound = chat_relay_outbound
-    app.am_receiver = _DummyReceiver() if has_receiver else None
-    app.manage_embed_color = 0x96212B
-    app.lifecycle_started_at = None
-    app.runtime_fault = None
-    app.cfg = App_Config(
-        name="dummy",
-        instance_key="alpha",
-        friendly_name="Dummy",
-        directory=Path("."),
-        apps_dir=Path("."),
-        scope="dummy",
-        join_host=join_host,
-        join_port=join_port,
-        version=resolved_version,
-    )
-    app.file_instances = app.cfg.apps_dir / "instances.json"
-    app.process = None
-    return app
-
-
 def _build_minecraft_app(
     *,
+    root: Path | None = None,
     relay_advancements: bool = True,
     minecraft_version: str | None = None,
     minecraft_loader: MinecraftLoader | None = None,
     minecraft_loader_version: str | None = None,
 ) -> Minecraft:
-    app = object.__new__(Minecraft)
-    app.name = "minecraft_alpha"
-    app.friendly = "Minecraft Alpha"
-    app.scope = "minecraft"
-    app.directory = Path(".")
-    app.file_instances = Path("instances.json")
-    app.updater = None
-    app.mods = None
-    app.settings = None
-    app.process = None
-    app.chat_channel = None
-    app.chat_channels = ()
-    app.chat_channel_override = None
-    app.chat_channel_overrides = ()
-    app.chat_channel_source = RelayChannelSource.NONE
-    app.am_receiver = None
-    app.runtime_fault = None
     version = (
         AppVersion(
             main=minecraft_version,
@@ -241,17 +151,17 @@ def _build_minecraft_app(
         if minecraft_version is not None
         else None
     )
-    app.cfg = Minecraft_Config(
-        name=app.name,
+    cfg = Minecraft_Config(
+        name="minecraft_alpha",
         instance_key="alpha",
-        friendly_name=app.friendly,
-        directory=Path("."),
-        apps_dir=Path("."),
+        friendly_name="Minecraft Alpha",
+        directory=Path(".") if root is None else root / "mc",
+        apps_dir=Path(".") if root is None else root,
         scope="minecraft",
         relay_advancements=relay_advancements,
         version=version,
     )
-    app.file_instances = app.cfg.apps_dir / "instances.json"
+    app = managed_app(Minecraft, cfg)
     app._runtime = MinecraftRuntimeInfo(
         minecraft_version=minecraft_version,
         loader=minecraft_loader,
@@ -558,16 +468,18 @@ class AppManageTests(unittest.TestCase):
         self.assertIn("shutdown", action_keys)
 
     def test_sevendays_exposes_sandbox_options_action_for_supported_versions(self) -> None:
-        app = object.__new__(SevenDays)
-        app.cfg = Mock(spec=App_Config, version=AppVersion(main="3.0", build=259))
+        cfg = _sevendays_config(Path("."))
+        cfg.version = AppVersion(main="3.0", build=259)
+        app = managed_app(SevenDays, cfg)
 
         action_keys = {action.key for action in app.console_actions}
 
         self.assertIn("getsandboxoptions", action_keys)
 
     def test_sevendays_hides_sandbox_options_action_before_supported_versions(self) -> None:
-        app = object.__new__(SevenDays)
-        app.cfg = Mock(spec=App_Config, version=AppVersion(main="3.0", build=258))
+        cfg = _sevendays_config(Path("."))
+        cfg.version = AppVersion(main="3.0", build=258)
+        app = managed_app(SevenDays, cfg)
 
         action_keys = {action.key for action in app.console_actions}
 
@@ -1113,7 +1025,6 @@ class AppManageTests(unittest.TestCase):
 
     def test_manager_toggle_updates_instances_json(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_dummy_app()
 
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -1122,17 +1033,7 @@ class AppManageTests(unittest.TestCase):
                 json.dumps({"alpha": {"friendly_name": "Dummy", "directory": "{APPS}/dummy", "enabled": False}}),
                 encoding="utf-8",
             )
-            app.name = "dummy_alpha"
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name="Dummy",
-                directory=temp_path / "dummy",
-                apps_dir=temp_path,
-                scope="dummy",
-                enabled=False,
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path, enabled=False)
             manager.apps = {app.name: app}
             manager._lookup = {app.name: app.name, app.name.lower(): app.name}
 
@@ -1173,19 +1074,15 @@ class AppManageTests(unittest.TestCase):
                 ),
             )
 
-            app = _build_dummy_app()
-            app.name = "minecraft_alpha"
-            app.friendly = "Minecraft Alpha"
-            app.directory = instance_directory
-            app.cfg = App_Config(
-                name=app.name,
+            cfg = App_Config(
+                name="minecraft_alpha",
                 instance_key="alpha",
-                friendly_name=app.friendly,
+                friendly_name="Minecraft Alpha",
                 directory=instance_directory,
                 apps_dir=instances_path.parent,
                 scope="minecraft",
             )
-            app.file_instances = instances_path
+            app = managed_app(ManagedAppStub, cfg)
             app.deregister_activity_providers = Mock()  # type: ignore[method-assign]
 
             manager = object.__new__(App_Manager)
@@ -1251,18 +1148,15 @@ class AppManageTests(unittest.TestCase):
             sentinel_file = outside_directory / "server.jar"
             sentinel_file.write_text("server", encoding="utf-8")
 
-            app = _build_dummy_app()
-            app.name = "minecraft_alpha"
-            app.friendly = "Minecraft Alpha"
-            app.directory = outside_directory
-            app.cfg = App_Config(
-                name=app.name,
+            cfg = App_Config(
+                name="minecraft_alpha",
                 instance_key="alpha",
-                friendly_name=app.friendly,
+                friendly_name="Minecraft Alpha",
                 directory=outside_directory,
                 apps_dir=temp_path / "minecraft",
                 scope="minecraft",
             )
+            app = managed_app(ManagedAppStub, cfg)
 
             manager = object.__new__(App_Manager)
             manager.apps = {app.name: app}
@@ -1570,7 +1464,6 @@ class AppManageTests(unittest.TestCase):
 
     def test_manager_updates_multiple_chat_channels_in_instances_json(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_dummy_app(has_receiver=True)
 
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -1579,16 +1472,7 @@ class AppManageTests(unittest.TestCase):
                 json.dumps({"alpha": {"friendly_name": "Dummy", "directory": "{APPS}/dummy"}}),
                 encoding="utf-8",
             )
-            app.name = "dummy_alpha"
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name="Dummy",
-                directory=temp_path / "dummy",
-                apps_dir=temp_path,
-                scope="dummy",
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path, has_receiver=True)
 
             try:
                 manager.set_app_chat_channels(app, (hikari.Snowflake(123), hikari.Snowflake(456)))
@@ -1609,7 +1493,6 @@ class AppManageTests(unittest.TestCase):
         manager.default_chat_channels = (hikari.Snowflake(123),)
         manager.default_chat_channel = hikari.Snowflake(123)
         manager.default_chat_channel_source = RelayChannelSource.DEFAULT
-        app = _build_dummy_app(has_receiver=True)
 
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -1618,16 +1501,7 @@ class AppManageTests(unittest.TestCase):
                 json.dumps({"alpha": {"friendly_name": "Dummy", "directory": "{APPS}/dummy"}}),
                 encoding="utf-8",
             )
-            app.name = "dummy_alpha"
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name="Dummy",
-                directory=temp_path / "dummy",
-                apps_dir=temp_path,
-                scope="dummy",
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path, has_receiver=True)
 
             with self.assertRaises(ValueError):
                 manager.set_app_chat_channels(app, (hikari.Snowflake(123),))
@@ -1666,7 +1540,6 @@ class AppManageTests(unittest.TestCase):
         manager.default_chat_channels = ()
         manager.default_chat_channel = None
         manager.default_chat_channel_source = RelayChannelSource.NONE
-        app = _build_dummy_app(has_receiver=True)
 
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -1685,16 +1558,7 @@ class AppManageTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            app.name = "dummy_alpha"
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name="Dummy",
-                directory=temp_path / "dummy",
-                apps_dir=temp_path,
-                scope="dummy",
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path, has_receiver=True)
             manager.apps = {app.name: cast(App[App_Config], app)}
             original_cwd = Path.cwd()
 
@@ -1717,8 +1581,6 @@ class AppManageTests(unittest.TestCase):
 
     def test_manager_updates_minecraft_advancement_relay_in_instances_json(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_minecraft_app(relay_advancements=True)
-
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             instances_path = temp_path / "instances.json"
@@ -1734,21 +1596,11 @@ class AppManageTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            app.cfg = Minecraft_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name=app.friendly,
-                directory=temp_path / "mc",
-                apps_dir=temp_path,
-                scope="minecraft",
-                relay_advancements=True,
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
-            managed_app = cast(App[App_Config], app)
-            manager.apps = {app.name: managed_app}
+            app = _build_minecraft_app(root=temp_path)
+            manager.apps = {app.name: app}
             manager._lookup = {app.name: app.name, app.name.lower(): app.name}
 
-            manager.set_app_relay_advancements_enabled(managed_app, False)
+            manager.set_app_relay_advancements_enabled(app, False)
 
             payload = json.loads(instances_path.read_text(encoding="utf-8"))
             self.assertEqual(app.relay_advancements_enabled, False)
@@ -1756,7 +1608,6 @@ class AppManageTests(unittest.TestCase):
 
     def test_manager_persists_generic_version_in_instances_json(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_dummy_app(version="1.2.3")
 
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -1765,16 +1616,7 @@ class AppManageTests(unittest.TestCase):
                 json.dumps({"alpha": {"friendly_name": "Dummy", "directory": "{APPS}/dummy"}}),
                 encoding="utf-8",
             )
-            app.cfg = App_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name=app.friendly,
-                directory=temp_path / "dummy",
-                apps_dir=temp_path,
-                scope="dummy",
-                version=AppVersion(main="1.2.3"),
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path, version="1.2.3")
 
             manager._sync_app_instance_config(cast(App[App_Config], app))
 
@@ -1784,12 +1626,6 @@ class AppManageTests(unittest.TestCase):
 
     def test_manager_persists_minecraft_runtime_version_in_instances_json(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_minecraft_app(
-            minecraft_version="1.20.1",
-            minecraft_loader=MinecraftLoader.FORGE,
-            minecraft_loader_version="47.4.0",
-        )
-
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             instances_path = temp_path / "instances.json"
@@ -1797,17 +1633,10 @@ class AppManageTests(unittest.TestCase):
                 json.dumps({"alpha": {"friendly_name": "Minecraft Alpha", "directory": "{APPS}/mc"}}),
                 encoding="utf-8",
             )
-            app.cfg = Minecraft_Config(
-                name=app.name,
-                instance_key="alpha",
-                friendly_name=app.friendly,
-                directory=temp_path / "mc",
-                apps_dir=temp_path,
-                scope="minecraft",
-                version=AppVersion(main="1.20.1", framework="47.4.0", loader="forge"),
+            app = _build_minecraft_app(
+                root=temp_path, minecraft_version="1.20.1",
+                minecraft_loader=MinecraftLoader.FORGE, minecraft_loader_version="47.4.0",
             )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
-            app._runtime = MinecraftRuntimeInfo("1.20.1", MinecraftLoader.FORGE, "47.4.0")
 
             manager._sync_app_instance_config(cast(App[App_Config], app))
 
@@ -2128,18 +1957,13 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
                 app_cls: type[App[App_Config]],
                 cfg: App_Config,
             ) -> App[App_Config]:
-                app = _build_dummy_app()
-                app.name = cfg.name
-                app.friendly = cfg.friendly_name or cfg.name
-                app.cfg = cfg
-                app.file_instances = cfg.apps_dir / "instances.json"
+                app = managed_app(ManagedAppStub, cfg)
                 app.proc_name = "java"
-                app.directory = cfg.directory
                 return app
 
             with (
                 patch("_manager.Path.iterdir", return_value=iter((scope_path,))),
-                patch.object(App_Manager, "_load_scope_types", return_value=(_DummyApp, App_Config)),
+                patch.object(App_Manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)),
                 patch.object(App_Manager, "_instantiate_app", side_effect=instantiate_dummy),
                 patch.object(DC_Relay, "unregister_app"),
                 patch.object(DC_Relay, "bind_app_channel"),
@@ -2284,7 +2108,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         bravo.player_count.assert_awaited_once()
 
     async def test_wait_for_ready_event_fails_when_process_stops_before_ready(self) -> None:
-        app = object.__new__(_DummyApp)
+        app = object.__new__(ManagedAppStub)
         app.name = "dummy_alpha"
         app.process = None
 
@@ -2348,7 +2172,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             try:
                 with (
                     patch.object(config, "APP_PATH", temp_path / "app_data"),
-                    patch.object(App_Manager, "_load_scope_types", return_value=(_DummyApp, App_Config)),
+                    patch.object(App_Manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)),
                     patch.object(App_Manager, "dump_enabled", return_value=0),
                 ):
                     await manager.load_apps(cast(Any, object()))
@@ -2413,18 +2237,15 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_end_resolves_app_name_with_mixed_case_instance_key(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_dummy_app()
-        app.name = "satisfactory_Prime"
-        app.friendly = "Satisfactory Prime"
-        app.cfg = App_Config(
-            name=app.name,
+        cfg = App_Config(
+            name="satisfactory_Prime",
             instance_key="Prime",
-            friendly_name=app.friendly,
+            friendly_name="Satisfactory Prime",
             directory=Path("."),
             apps_dir=Path("."),
             scope="satisfactory",
         )
-        app.file_instances = app.cfg.apps_dir / "instances.json"
+        app = managed_app(ManagedAppStub, cfg)
         manager.apps = {app.name: app}
         manager._lookup = {
             app.name: app.name,
@@ -3188,13 +3009,13 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         )
         running_app = _build_dummy_app(has_receiver=True)
         running_app._running = True
-        running_receiver = _RecordingReceiver()
+        running_receiver = RecordingReceiver()
         running_app.am_receiver = running_receiver
         stopped_app = _build_dummy_app(has_receiver=True)
         stopped_app.name = "stopped"
         stopped_app.friendly = "Stopped"
         stopped_app._running = False
-        stopped_receiver = _RecordingReceiver()
+        stopped_receiver = RecordingReceiver()
         stopped_app.am_receiver = stopped_receiver
         outbound_only_app = _build_dummy_app(chat_relay_outbound=True, has_receiver=False)
         outbound_only_app.name = "outbound"
@@ -3276,7 +3097,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     def test_instance_install_defaults_follow_existing_ids_and_use_gmod_folder(self) -> None:
         manager = object.__new__(App_Manager)
-        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(_DummyApp, App_Config)))
+        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)))
         original_cwd = Path.cwd()
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -3311,30 +3132,11 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_launch_waits_for_start_completion_before_marking_lifecycle_started(self) -> None:
         manager = object.__new__(App_Manager)
         manager.apps = {}
-        app = object.__new__(_SlowStartApp)
-        app.name = "satisfactory_alpha"
-        app.friendly = "Satisfactory"
-        app.directory = Path(".")
-        app.updater = None
-        app.mods = None
-        app.settings = None
-        app.chat_channel = None
-        app.chat_channel_override = None
-        app.chat_channel_source = RelayChannelSource.NONE
-        app.chat_relay_outbound = False
-        app.am_receiver = None
-        app.manage_embed_color = 0x96212B
-        app.lifecycle_started_at = None
-        app.cfg = App_Config(
-            name=app.name,
-            instance_key="alpha",
-            friendly_name=app.friendly,
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="satisfactory",
+        cfg = App_Config(
+            name="satisfactory_alpha", instance_key="alpha", friendly_name="Satisfactory",
+            directory=Path("."), apps_dir=Path("."), scope="satisfactory",
         )
-        app.file_instances = app.cfg.apps_dir / "instances.json"
-        app.process = None
+        app = managed_app(_SlowStartApp, cfg)
         app.start_entered = asyncio.Event()
         app.release_start = asyncio.Event()
         manager.apps = {app.name: app}
@@ -3430,20 +3232,12 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     def test_apply_relay_channel_purges_unsupported_override(self) -> None:
         manager = object.__new__(App_Manager)
-        app = _build_dummy_app()
+
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             instances_path = temp_path / "instances.json"
             instances_path.write_text(json.dumps({"alpha": {"chat_channel": "123"}}), encoding="utf-8")
-            app.cfg = App_Config(
-                name="dummy_alpha",
-                instance_key="alpha",
-                friendly_name="Dummy",
-                directory=temp_path,
-                apps_dir=temp_path,
-                scope="dummy",
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path)
             app.chat_channel = hikari.Snowflake(123)
             app.chat_channel_override = hikari.Snowflake(123)
             app.chat_channel_source = RelayChannelSource.INSTANCE
@@ -3466,23 +3260,12 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         manager.default_chat_channels = (hikari.Snowflake(123),)
         manager.default_chat_channel = hikari.Snowflake(123)
         manager.default_chat_channel_source = RelayChannelSource.DEFAULT
-        app = _build_dummy_app(join_port=25565)
 
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             instances_path = temp_path / "instances.json"
             instances_path.write_text(json.dumps({"alpha": {"friendly_name": "Dummy", "directory": "{APPS}/dummy"}}), encoding="utf-8")
-            app.cfg = App_Config(
-                name="dummy_alpha",
-                instance_key="alpha",
-                friendly_name="Dummy",
-                directory=temp_path,
-                apps_dir=temp_path,
-                scope="dummy",
-                join_host="play.example.com",
-                join_port=25565,
-            )
-            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app = _build_dummy_app(root=temp_path, join_port=25565)
             DC_Relay._chat_channels.clear()
 
             try:
@@ -3503,7 +3286,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     def test_create_instance_replaces_or_clears_template_version(self) -> None:
         manager = object.__new__(App_Manager)
-        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(_DummyApp, App_Config)))
+        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)))
         original_cwd = Path.cwd()
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -3729,7 +3512,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             os.chdir(temp_path)
             try:
                 with (
-                    patch.object(manager, "_load_scope_types", return_value=(_DummyApp, App_Config)),
+                    patch.object(manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)),
                     patch.object(manager, "_build_app_config", return_value=app_cfg),
                     patch.object(manager, "_instantiate_app", return_value=app),
                     patch.object(manager, "_sync_app_instance_config") as sync_instance,
@@ -3859,7 +3642,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     def test_list_create_scopes_includes_scope_with_builtin_template_and_no_instances(self) -> None:
         manager = object.__new__(App_Manager)
-        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(_DummyApp, App_Config)))
+        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)))
         original_cwd = Path.cwd()
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -3888,7 +3671,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     def test_create_instance_writes_new_entry_from_builtin_template(self) -> None:
         manager = object.__new__(App_Manager)
-        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(_DummyApp, App_Config)))
+        self.enterContext(patch.object(manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)))
         original_cwd = Path.cwd()
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -4164,7 +3947,6 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.cfg.disabled_activity_provider_ids, ("clock",))
             self.assertEqual(payload["alpha"]["disabled_activity_provider_ids"], ["clock"])
 
-
     def test_update_app_details_syncs_activity_provider_registration_while_running(self) -> None:
         manager = object.__new__(App_Manager)
         original_cwd = Path.cwd()
@@ -4208,7 +3990,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             app.activity_manager.deregister.assert_called_once_with(provider)
 
     def test_update_app_details_persists_generic_relay_notice_toggles_for_supported_apps(self) -> None:
-        class _RelayNoticeApp(_DummyApp):
+        class _RelayNoticeApp(ManagedAppStub):
             relay_notice_player_session_supported = True
             relay_notice_player_death_supported = True
             relay_notice_progress_supported = True

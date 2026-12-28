@@ -17,20 +17,32 @@ from pydantic import ValidationError
 import config
 from _security import Access_Control, Power_Level
 from apps._mod_catalog import ModReference
-from apps._setting_metadata import SETTING_ISSUES, SettingHints, SettingReference, SettingsConflictError, SettingValidationError
+from apps._setting_metadata import (
+    SETTING_ISSUES,
+    SettingHints,
+    SettingReference,
+    SettingsConflictError,
+    SettingValidationError,
+)
 from apps._setting_models import SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._settings import (
-    ChoiceOption, ChoiceSpec, ForcedSettingState, IntSettingSpec, Setting, SettingStateForceRule, StringSettingSpec,
+    ChoiceOption,
+    ChoiceSpec,
+    ForcedSettingState,
+    IntSettingSpec,
+    Setting,
+    SettingStateForceRule,
+    StringSettingSpec,
 )
 from apps._structured_settings import StructuredField, project_setting_schema
 from apps.beammp import BeamMP_Settings
 from apps.gmod import Gmod_Settings, ensure_gmod_managed_files, gmod_settings_path
 from apps.minecraft import Minecraft, Minecraft_Config, recipes
 from apps.sevendays import SevenDays_Settings
-from checks.app_settings_check import _submit_structured, settings_fixture
-from checks.node_api_check import _DummySettingsApp, _attach_settings
-from checks.settings_check import _factorio_settings_with_instance_config, _write_sevendays_xml_files
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.app_settings_helpers import _submit_structured, settings_fixture
+from checks.node_api_helpers import SettingsAppStub, _attach_settings
+from checks.settings_helpers import _factorio_settings_with_instance_config, _write_sevendays_xml_files
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.settings import NodeSettingList
 from node_api.settings_routes import register_settings_routes
 from node_auth import NodeApiScope
@@ -76,7 +88,7 @@ def test_reference_bindings_reject_ambiguous_or_confidential_shapes() -> None:
         StringSettingSpec(choices, hints=SettingHints.for_reference("items", strict=False), discover_choices=lambda: choices)
     with pytest.raises(ValueError, match="enumeration"):
         project_setting_schema({"type": "string", "const": "x", "x-settings": {"reference": {"source": "items"}}})
-    settings = _DummySettingsApp(Path(__file__), [])
+    settings = SettingsAppStub(Path(__file__), [])
     settings.register_reference_source("items", dict)
     with pytest.raises(ValueError, match="Duplicate"):
         settings.register_reference_source("items", dict)
@@ -102,7 +114,7 @@ def test_duplicate_field_keys_cannot_bind_different_permissions() -> None:
 def test_permissions_and_provider_lookups_skip_inline_discovery() -> None:
     node, app = settings_fixture()
     item = _reference("item")
-    settings = _DummySettingsApp(Path(__file__), [item])
+    settings = SettingsAppStub(Path(__file__), [item])
     settings.register_reference_source("items", lambda: {"one": "First"})
     _attach_settings(app, settings)
     assert app.settings
@@ -121,7 +133,7 @@ def test_permissions_and_provider_lookups_skip_inline_discovery() -> None:
 def test_reference_lookup_respects_read_only_fields_and_changes_during_authorisation() -> None:
     node, app = settings_fixture()
     item = _reference("item")
-    settings = _DummySettingsApp(Path(__file__), [item])
+    settings = SettingsAppStub(Path(__file__), [item])
     provider = Mock(return_value={"one": "First"})
     settings.register_reference_source("items", provider)
     _attach_settings(app, settings)
@@ -154,7 +166,7 @@ def test_inline_lookup_discovers_only_the_bound_field_off_loop() -> None:
         discover_choices=lambda: current if get_ident() == loop_thread else latest,
     )
     item = Setting(spec, "Map", "map", [], value="a", default="a", power_level=Power_Level.user)
-    settings = _DummySettingsApp(Path(__file__), [item])
+    settings = SettingsAppStub(Path(__file__), [item])
     settings.register_reference_source("maps", Mock(side_effect=AssertionError("broader catalogue")))
     _attach_settings(app, settings)
     query = SettingReferenceQuery(key="map", source="maps")
@@ -199,7 +211,7 @@ def test_save_search_keeps_editor_choices_and_conditions_together(tmp_path: Path
 def test_strict_ids_are_checked_once_per_edit_and_again_before_saving_drafts() -> None:
     node, app = settings_fixture()
     strict, other, free = _reference("loot"), _reference("cost"), _reference("hint", strict=False)
-    settings = _DummySettingsApp(Path(__file__), [strict, other, free])
+    settings = SettingsAppStub(Path(__file__), [strict, other, free])
     _attach_settings(app, settings)
     manager = app.settings
     assert manager
@@ -235,7 +247,7 @@ def test_reference_validation_uses_final_selectors_and_never_probes_inactive_sou
     node, app = settings_fixture()
     selector = Setting(StringSettingSpec(), "Mode", "mode", [], default="off", value="off")
     target = _reference("item")
-    settings = _DummySettingsApp(Path(__file__), [target, selector])
+    settings = SettingsAppStub(Path(__file__), [target, selector])
     _attach_settings(app, settings)
     manager = app.settings
     assert manager
@@ -268,7 +280,7 @@ def test_stored_reference_ids_are_not_display_labels() -> None:
     assert setting.value == "retired" and setting.parse_input("retired") == "retired"
     assert spec.input_text("new") == "retired"
     node, app = settings_fixture()
-    _attach_settings(app, _DummySettingsApp(Path(__file__), [setting]))
+    _attach_settings(app, SettingsAppStub(Path(__file__), [setting]))
     entry, = node.build_setting_list(app=app, actor_user_id=USER.discord_id).settings
     assert entry.current_input_value == "retired"
     assert [(choice.raw_value, choice.label) for choice in entry.choices] == [("new", "retired")]
@@ -287,7 +299,7 @@ def test_dependency_rules_do_not_retarget_retired_reference_ids_to_a_matching_la
         ),
     )
     mode = Setting(StringSettingSpec(), "Mode", "mode", [], default="auto", value="auto", power_level=Power_Level.user)
-    _attach_settings(app, _DummySettingsApp(Path(__file__), [selector, mode]))
+    _attach_settings(app, SettingsAppStub(Path(__file__), [selector, mode]))
     listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
     entry = next(item for item in listing.settings if item.key == "map")
     assert [rule.when_value for rule in entry.forced_states] == ["retired", "removed"]
@@ -304,7 +316,7 @@ def test_node_never_retargets_a_missing_id_to_a_matching_label() -> None:
         StringSettingSpec(choices, hints=SettingHints.for_reference("maps")),
         "Map", "map", [], default="current", value="current", power_level=Power_Level.user,
     )
-    settings = _DummySettingsApp(Path(__file__), [item])
+    settings = SettingsAppStub(Path(__file__), [item])
     _attach_settings(app, settings)
     manager = app.settings
     assert manager
@@ -325,7 +337,7 @@ def test_node_never_retargets_a_missing_id_to_a_matching_label() -> None:
 def test_reference_writes_preserve_exact_ids_across_drafts_and_batches() -> None:
     node, app = settings_fixture()
     item = _reference("item")
-    settings = _DummySettingsApp(Path(__file__), [item])
+    settings = SettingsAppStub(Path(__file__), [item])
     settings.register_reference_source("items", lambda: {"id": "Plain", " id": "Leading", "id ": "Trailing"})
     _attach_settings(app, settings)
     assert app.settings
@@ -423,7 +435,7 @@ def test_node_requires_an_editable_binding_and_sanitises_provider_errors() -> No
             SettingStateForceRule("b", ForcedSettingState("cost", "private")),
         ),
     )
-    settings = _DummySettingsApp(Path(__file__), [
+    settings = SettingsAppStub(Path(__file__), [
         _reference("cost"), _reference("admin", level=Power_Level.root), hidden, maps,
     ])
     _attach_settings(app, settings)

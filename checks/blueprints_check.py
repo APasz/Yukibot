@@ -29,7 +29,7 @@ from apps._blueprint_models import NodeBlueprintList, NodeBlueprintMutationResul
 from apps.satisfactory import SatisfactoryPlayers, SatisfactoryServerState
 from apps.satisfactory.blueprints import BlueprintChangedError, BlueprintStorage
 from checks.storage_helpers import blueprint_game, legacy_blueprint_owners, workspace
-from checks.workspace_shell_check import BASE, NODE, USER
+from checks.workspace_helpers import BASE, NODE, USER
 from node_api.request_auth import NodeRequestContext
 from node_auth import NodeApiScope
 from web_api.blueprint_routes import create_blueprint_router

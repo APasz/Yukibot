@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import os
 import threading
-import zipfile
-from collections.abc import Iterator
-from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,130 +12,24 @@ from typing import Literal
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.testclient import TestClient
+from fastapi import FastAPI, Request
+from starlette.types import Message, Scope
 
-from _security import Power_Level
+from checks.mirrors_helpers import PAYLOAD, REVISION, SOURCE, USER, MirrorsFixture, archive_bytes
+from checks.mirrors_helpers import mirrors as mirrors
 from mirror_models import (
     GitMirrorSource,
-    MirrorArchiveLimits,
     MirrorError,
     MirrorProject,
     MirrorSyncState,
 )
 from mirror_service import MirrorService
-from mod_web_auth import ModWebUser
 from web_api.browser import (
-    BrowserBodyLimitMiddleware,
-    BrowserIdentity,
     MAX_BROWSER_JSON_BYTES,
 )
 from web_api.mirrors_models import MirrorUploadFields
-from web_api.mirrors_routes import create_mirrors_router
-from web_api.transfer_routes import create_transfer_router
-from web_dash.service import ModWebService
-from starlette.types import Message, Scope
 
-REVISION = "a" * 40
-SOURCE = {
-    "host": "github",
-    "repository": "example/project",
-    "tracking_mode": "branch",
-    "ref": "main",
-}
-PAYLOAD = {
-    "project_id": "example",
-    "display_name": "Example",
-    "publish_root": "",
-    "source": SOURCE,
-}
-USER = {"x-test-level": "user"}
 ADMIN = {"x-test-level": "admin"}
-
-
-def archive_bytes(files: dict[str, str] | None = None) -> bytes:
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, "w") as archive:
-        for name, content in (
-            files if files is not None else {"startup.lua": "print('hello')"}
-        ).items():
-            archive.writestr(name, content)
-    return output.getvalue()
-
-
-type MirrorsFixture = tuple[TestClient, ModWebService, MirrorService]
-
-
-@pytest.fixture
-def mirrors(tmp_path: Path) -> Iterator[MirrorsFixture]:
-    service = ModWebService()
-    store = MirrorService(
-        tmp_path / "mirrors", archive_limits=MirrorArchiveLimits(archive_bytes=2048)
-    )
-    level = ContextVar("mirror_test_level", default=Power_Level.user)
-
-    def viewer(request: Request, *, required_level: Power_Level) -> ModWebUser:
-        raw = request.headers.get("x-test-level")
-        if raw is None:
-            raise HTTPException(401, "Sign in required.")
-        current = Power_Level[raw]
-        if current < required_level:
-            raise HTTPException(403, "Insufficient permissions.")
-        level.set(current)
-        return ModWebUser(
-            int(request.headers.get("x-test-user", "42")), "Finch", None, None
-        )
-
-    assets = tmp_path / "frontend"
-    assets.mkdir()
-    (assets / "index.html").write_text('<html><div id="app"></div></html>')
-    application = FastAPI()
-    application.add_middleware(BrowserBodyLimitMiddleware)
-    application.include_router(create_transfer_router(service._backend.transfers, service.authorize_utility))
-    application.include_router(create_mirrors_router(service, frontend_root=assets))
-    with (
-        patch.object(service, "_mirrors", store),
-        patch.object(service, "_require_http_user", side_effect=viewer),
-        patch.object(
-            service,
-            "_user_has_level",
-            side_effect=lambda user, required: level.get() >= required,
-        ),
-        patch.object(
-            service,
-            "browser_identity_for",
-            side_effect=lambda user: BrowserIdentity(
-                user_id=str(user.discord_id),
-                display_name=user.display_name,
-                is_admin=level.get() >= Power_Level.admin,
-            ),
-        ),
-        patch.object(
-            store._git_client,
-            "fetch_json",
-            side_effect=lambda url: (
-                {"name": "Example", "default_branch": "main"}
-                if url.endswith("/repos/example/project")
-                else {"sha": REVISION}
-            ),
-        ),
-        patch.object(
-            store._git_client,
-            "fetch_json_list",
-            side_effect=lambda url: (
-                ({"name": "develop"}, {"name": "main"})
-                if "/branches?" in url
-                else ({"sha": REVISION, "commit": {"message": "Initial"}},)
-            ),
-        ),
-        patch.object(
-            store._git_client,
-            "download_bytes",
-            return_value=archive_bytes({"project/startup.lua": "print('hello')"}),
-        ),
-        TestClient(application) as client,
-    ):
-        yield client, service, store
 
 
 def create(mirrors: MirrorsFixture) -> None:

@@ -5,87 +5,27 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from collections.abc import Awaitable, Callable, Iterator
-from contextvars import ContextVar
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.testclient import TestClient
+from fastapi import Request
 
 import config
-from checks.browser_layout import error_toast
-import identity
-from _security import Power_Level
 from _authority import NameMutationKind
+from _security import Power_Level
+from checks.aliases_helpers import AliasesFixture
+from checks.aliases_helpers import aliases as aliases
+from checks.browser_layout import chromium_session, error_toast
+from checks.browser_server import serve_frontend
+from checks.identity_helpers import make_name_cache
 from mod_web_auth import ModWebUser
-from user_preferences import ModWebUserSettings
 from web_api.aliases_models import AliasProfile, AliasSaveRequest
-from web_api.aliases_routes import create_aliases_router
-from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
-from web_dash.service import ModWebService
+from web_api.browser import MAX_BROWSER_JSON_BYTES
 
-
-type AliasesFixture = tuple[TestClient, identity.Name_Cache, ModWebService]
 _SCOPES_WITH_CUSTOM = tuple(scope.value for scope in config.AppScopes) + ("custom-app",)
-
-
-@pytest.fixture
-def aliases(tmp_path: Path) -> Iterator[AliasesFixture]:
-    cache = object.__new__(identity.Name_Cache)
-    cache.pointer = tmp_path / "names.json"
-    cache.by_id = {
-        42: identity.UserNames(account="Finch", nicknames={"Old name"}, games={"minecraft": ("Miner", None)}),
-        7: identity.UserNames(account="Other", nicknames={"Taken"}, platform_ids={"steam": "76561198000000007"}),
-    }
-    cache.by_alias = {}
-    cache.by_platform_id = {}
-    cache._rebuild_aliases()
-    cache._dump()
-    service = ModWebService()
-
-    def viewer(request: Request, *, required_level: Power_Level) -> ModWebUser:
-        raw = request.headers.get("x-test-level")
-        if raw is None:
-            raise HTTPException(401, "Sign in required.")
-        if Power_Level[raw] < required_level:
-            raise HTTPException(403, "Insufficient permissions.")
-        return ModWebUser(42, "Finch", None, None)
-
-    def has_level(_user: ModWebUser, required: Power_Level) -> bool:
-        return level.get() >= required
-
-    level = ContextVar("alias_test_level", default=Power_Level.visitor)
-    app = FastAPI()
-    app.add_middleware(BrowserBodyLimitMiddleware)
-
-    @app.middleware("http")
-    async def set_level(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        token = level.set(Power_Level[request.headers.get("x-test-level", "visitor")])
-        try:
-            return await call_next(request)
-        finally:
-            level.reset(token)
-
-    assets = tmp_path / "frontend"
-    assets.mkdir()
-    (assets / "index.html").write_text(
-        '<html><div id="app"></div><script type="module" src="/frontend.js"></script></html>'
-    )
-    app.include_router(create_aliases_router(service, frontend_root=assets))
-    with (
-        patch.object(identity, "Name_Cache", return_value=cache),
-        patch.object(service, "_require_http_user", side_effect=viewer),
-        patch.object(service, "_user_has_level", side_effect=has_level),
-        patch.object(service, "_alias_known_scopes", return_value=("factorio", "minecraft")),
-        patch.object(service, "_user_level", side_effect=lambda _user: level.get()),
-        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
-        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
-        TestClient(app) as client,
-    ):
-        yield client, cache, service
 
 
 def save_payload(aliases: AliasesFixture, user_id: int | None = 42, /, **changes: object) -> dict[str, object]:
@@ -168,11 +108,8 @@ def test_save_updates_all_sections_and_replays_existing_authority_mutations(alia
     assert profile["app_aliases"] == {"factorio": "Factory Finch", "minecraft": ""}
     assert cache.resolve_to_id("New name") == 42
     assert cache.resolve_platform_to_id("steam", "76561198000000042") == 42
-    replica = object.__new__(type(cache))
-    replica.pointer = cache.pointer.parent / "replica.json"
+    replica = make_name_cache(cache.pointer.with_name("replica.json"))
     replica.by_id = {42: before, 7: cache.by_id[7].model_copy(deep=True)}
-    replica.by_alias = {}
-    replica.by_platform_id = {}
     replica._rebuild_aliases()
     for kind, payload in events:
         replica.apply_mutation_event({"kind": kind.value, **payload})
@@ -465,39 +402,18 @@ def test_cancelled_save_finishes_before_releasing_the_cache_lock(aliases: Aliase
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
 @pytest.mark.parametrize("width", [320, 360, 481, 600, 768, 1440])
-def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: AliasesFixture, width: int) -> None:
-    import shutil
-    import socket
-    import time
-
-    import uvicorn
-    from fastapi.staticfiles import StaticFiles
-    from playwright.sync_api import expect, sync_playwright
+def test_browser_editor_preserves_drafts_and_saves_consistently(
+    aliases: AliasesFixture, width: int, tmp_path: Path,
+) -> None:
+    from playwright.sync_api import expect
 
     client, cache, service = aliases
-    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-    assets = cache.pointer.parent / "frontend"
-    shutil.copy2(dist / "index.html", assets / "index.html")
-    assert isinstance(client.app, FastAPI)
-    client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
-    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error"))
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started:
-        if time.monotonic() > deadline:
-            raise RuntimeError("Browser test server did not start.")
-        time.sleep(0.01)
-    try:
+    with serve_frontend(client, tmp_path / "frontend") as base_url:
         with (
             patch.object(service, "_alias_known_scopes", return_value=_SCOPES_WITH_CUSTOM),
             patch.object(config, "MOD_WEB_BUILD_SHA", "abcdef1"),
-            sync_playwright() as playwright,
+            chromium_session() as browser,
         ):
-            browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
             page = browser.new_page(
                 viewport={"width": width, "height": 1000}, extra_http_headers={"x-test-level": "sudo"}
             )
@@ -505,7 +421,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.on("pageerror", lambda error: errors.append(str(error)))
             writes: list[str] = []
             page.on("request", lambda request: writes.append(request.url) if request.method == "PUT" else None)
-            page.goto(f"http://127.0.0.1:{port}/mod-web/aliases")
+            page.goto(f"{base_url}/mod-web/aliases")
             expect(page.locator(".site-header").get_by_role("heading", name="Identity & Aliases", level=1, exact=True)).to_be_visible()
             account = page.locator(".account-identity")
             expect(account).to_have_accessible_description("Finch")
@@ -736,7 +652,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.reload()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
             page.set_extra_http_headers({"x-test-level": "visitor"})
-            page.goto(f"http://127.0.0.1:{port}/aliases?user=7")
+            page.goto(f"{base_url}/aliases?user=7")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
             expect(page.get_by_label("Editing user")).to_have_count(0)
             expect(page.get_by_text("Add user", exact=True)).to_have_count(0)
@@ -752,13 +668,13 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             assert parse_qs(urlsplit(page.url).query)['next_path'] == ['/aliases']
             assert cache.get_display_override(42) == 'Saved display'
             page.unroute('**/api/aliases/users/42')
-            page.goto(f'http://127.0.0.1:{port}/aliases')
+            page.goto(f'{base_url}/aliases')
             expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved across sign-in')
             expect(page.get_by_role('button', name='Remove Kept alias', exact=True)).to_be_visible()
             if width == 320:
                 page.get_by_role('button', name='Discard changes', exact=True).click()
                 page.set_extra_http_headers({'x-test-level': 'sudo'})
-                return_path = f'http://127.0.0.1:{port}/aliases?user=7'
+                return_path = f'{base_url}/aliases?user=7'
                 page.goto(return_path)
                 page.get_by_text('Add user', exact=True).click()
                 page.get_by_label('Discord user ID', exact=True).fill('777')
@@ -774,8 +690,3 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
                 expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved manual draft')
             assert not errors
             page.close()
-            browser.close()
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        sock.close()

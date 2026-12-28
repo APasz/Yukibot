@@ -25,12 +25,12 @@ from apps.minecraft import Minecraft, Mod_MC, recipes
 from apps.minecraft.item_icons import ItemIcons
 from apps.sevendays import SevenDays
 from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, minecraft_config, workspace
-from checks.workspace_shell_check import BASE, NODE, USER, _workspace_acl
+from checks.workspace_helpers import BASE, NODE, USER, _workspace_acl
 from mod_web_auth import ModWebAuthService
 from node_api.app_state import NodeAppEntry
 from node_api.service import NodeApiService
 from node_auth import NodeApiScope
-from web_api.browser import BrowserBodyLimitMiddleware, MAX_BROWSER_JSON_BYTES
+from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
 from web_api.recipe_routes import create_recipe_router
 from web_dash.service import ModWebService
 
