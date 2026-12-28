@@ -15,7 +15,6 @@ import pytest
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
-import config
 import identity
 from _security import Power_Level
 from apps._app import App
@@ -24,7 +23,7 @@ from apps._recipe_models import ItemRegistryState, RecipeBook, RecipeState
 from apps.minecraft import Minecraft, Mod_MC, recipes
 from apps.minecraft.item_icons import ItemIcons
 from apps.sevendays import SevenDays
-from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, minecraft_config, workspace
+from checks.storage_helpers import concurrent_edit, forward_workspace_json, game, minecraft_config, minecraft_with_mods, workspace
 from checks.workspace_helpers import BASE, NODE, USER, _workspace_acl
 from mod_web_auth import ModWebAuthService
 from node_api.app_state import NodeAppEntry
@@ -438,18 +437,12 @@ def test_icons_and_enabled_kubejs_gate(minecraft: Minecraft) -> None:
 
 
 def test_properties_advertise_only_enabled_kubejs(tmp_path: Path) -> None:
-    (tmp_path / "server.properties").write_text("level-name=world\n")
-    cfg = minecraft_config(tmp_path)
-    mods = tmp_path / "mods"
-    mods.mkdir()
-    cfg.mods_dir = mods
-    with patch.object(config, "DIR_LOG", tmp_path / "logs"):
-        app = Minecraft(Mock(), Mock(), cfg)
-    assert app.mods is not None
+    app = minecraft_with_mods(tmp_path)
+    assert app.mods is not None and app.cfg.mods_dir is not None
     node = NodeApiService()
     assert not node.build_property_entry(app).supports_minecraft_recipes
     for enabled in (True, False):
-        app.mods.index[_KUBEJS] = Mod_MC(Mod_Config(name=_KUBEJS, directory=mods, enabled=enabled))
+        app.mods.index[_KUBEJS] = Mod_MC(Mod_Config(name=_KUBEJS, directory=app.cfg.mods_dir, enabled=enabled))
         entry = NodeAppEntry.from_mapping(node.build_property_entry(app).to_mapping())
         assert entry.supports_minecraft_recipes is enabled
     with workspace(game(SevenDays, tmp_path)) as (client, *_):

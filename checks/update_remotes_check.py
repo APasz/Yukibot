@@ -327,12 +327,10 @@ class UpdateRemotesTests(unittest.TestCase):
         self.assertEqual(rupdater.REMOTE_CAT_PATH, "/bin/cat")
         self.assertEqual(rupdater.REMOTE_SH_PATH, "/bin/sh")
 
-    def test_build_remote_path_setup_command_adds_common_user_bin_dirs(self) -> None:
-        command = rupdater.build_remote_path_setup_command()
-
-        self.assertEqual(
-            command,
+    def test_remote_path_starts_with_common_user_bin_dirs(self) -> None:
+        self.assertIn(
             'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"; ',
+            rupdater.build_remote_environment_command(),
         )
 
     def test_build_remote_shell_command_quotes_script_for_ssh(self) -> None:
@@ -346,21 +344,16 @@ class UpdateRemotesTests(unittest.TestCase):
         )
 
     def test_build_remote_project_command_runs_from_target_root(self) -> None:
-        target = rupdater.RemoteTarget(
-            name="wakusei",
-            host="wakusei.apasz.com",
-            user="bot",
-            password="secret",
-            remote_root=PurePosixPath("/srv/yukibot"),
-        )
-
-        command = rupdater.build_remote_project_command(target, rupdater.REMOTE_UV_SYNC_COMMAND)
-
-        self.assertEqual(
-            command,
-            'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"; '
-            'cd /srv/yukibot && {\nuv sync --locked\n}',
-        )
+        with TemporaryDirectory(prefix="bot's project ") as directory:
+            target = rupdater.RemoteTarget("wakusei", "example.invalid", "bot", None, PurePosixPath(directory))
+            command = rupdater.build_remote_project_command(
+                target, 'printf "%s" "$PWD/$UV_PROJECT_ENVIRONMENT"; test -z "${UV_PROJECT-}${UV_WORKING_DIR-}${UV_PYTHON-}"',
+            )
+            result = subprocess.run(
+                [rupdater.REMOTE_SH_PATH, "-c", command], check=True, text=True, capture_output=True,
+                env={"UV_PROJECT": "/other", "UV_WORKING_DIR": "/other", "UV_PROJECT_ENVIRONMENT": "/other/venv", "UV_PYTHON": "3.13"},
+            )
+            self.assertEqual(result.stdout, f"{directory}/.venv")
 
     def test_build_pending_restart_kind_write_command_writes_update_restart_sentinel(self) -> None:
         command = rupdater.build_pending_restart_kind_write_command(RestartKind.UPDATE_BOT)
@@ -385,7 +378,7 @@ class UpdateRemotesTests(unittest.TestCase):
 
         self.assertEqual(
             command,
-            'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"; '
+            f"{rupdater.build_remote_environment_command()}"
             "cd /srv/yukibot && {\nuv run --no-sync python -c 'from rupdater import prepare_restart_auto_start_apps; "
             "prepare_restart_auto_start_apps(enabled=True)' && "
             """printf '%s\\n' '{"kind": "update_bot"}' > """
@@ -445,42 +438,75 @@ class UpdateRemotesTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(marker.exists())
 
-    def test_build_deployment_metadata_write_command_writes_ignored_project_file(self) -> None:
+    def _local_session(self) -> tuple[Path, rupdater.RemoteSession]:
+        """Exercise the deployment shell scripts in a disposable project without SSH."""
+        root = Path(self.enterContext(TemporaryDirectory(prefix="node's project ")))
+        target = rupdater.RemoteTarget("node", "example.invalid", "bot", None, PurePosixPath(root))
+
+        def local_shell(_session: rupdater.RemoteSession, command: str) -> list[str]:
+            return [rupdater.REMOTE_SH_PATH, "-c", command]
+
+        self.enterContext(patch.object(rupdater, "ssh_shell_command", side_effect=local_shell))
+        return root, rupdater.RemoteSession(target, root / "test.socket")
+
+    def test_metadata_read_distinguishes_missing_invalid_and_mismatched_manifests(self) -> None:
+        root, session = self._local_session()
+        self.assertIsNone(rupdater.read_deployment_metadata(session))
+        path = root / rupdater.DEPLOYMENT_METADATA_RELATIVE_PATH
+        path.parent.touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            rupdater.read_deployment_metadata(session)
+        path.parent.unlink()
+        path.parent.mkdir()
+        path.touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            rupdater.read_deployment_metadata(session)
+        for invalid in ("  ", "{invalid"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "valid JSON"):
+                path.write_text(invalid)
+                rupdater.read_deployment_metadata(session)
+        other = DeploymentMetadata(revision="abcdef123456", deployed_at=datetime.now(timezone.utc), target_name="other")
+        path.write_text(other.to_json())
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            rupdater.read_deployment_metadata(session)
+
+    def test_large_manifest_round_trip_and_failed_atomic_replacement(self) -> None:
+        root, session = self._local_session()
+        path = root / rupdater.DEPLOYMENT_METADATA_RELATIVE_PATH
         metadata = DeploymentMetadata(
-            revision="abcdef123456",
-            deployed_at=datetime(2026, 7, 31, 4, 30, tzinfo=timezone.utc),
-            target_name="portal",
-            version="v2026.07.31.1",
+            revision="abcdef123456", deployed_at=datetime.now(timezone.utc), target_name=session.target.name,
+            source_paths=tuple(PurePosixPath(f"frontend/dist/assets/chunk-{index:04d}.js") for index in range(4000)),
         )
+        rupdater.write_deployment_metadata(session, metadata)
+        self.assertEqual(rupdater.read_deployment_metadata(session), metadata)
+        previous = path.read_bytes()
+        for command in ("REMOTE_MV_PATH", "REMOTE_CAT_PATH"):
+            with self.subTest(command=command), patch.object(rupdater, command, "/bin/false"):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    rupdater.write_deployment_metadata(session, replace(metadata, revision="123456abcdef"))
+                self.assertEqual(path.read_bytes(), previous)
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
-        command = rupdater.build_deployment_metadata_write_command(metadata)
-
-        self.assertIn("/bin/mkdir -p -- .yukibot", command)
-        self.assertIn(
-            "deployment.json",
-            command,
+    def test_deletion_requires_the_complete_list_and_preserves_literal_paths(self) -> None:
+        root, session = self._local_session()
+        names = [Path("first"), Path("-option"), Path("two words"), Path("line\nbreak"), Path("引用'*.py")]
+        keep = root / "keep.py"
+        keep.touch()
+        for name in names:
+            (root / name).touch()
+        with patch.object(rupdater, "run_remote_shell") as send:
+            rupdater.delete_remote_files(session, names)
+        truncated = send.call_args.kwargs["stdin_bytes"][:-2]
+        result = subprocess.run(
+            [rupdater.REMOTE_SH_PATH, "-c", send.call_args.args[1]], input=truncated, capture_output=True,
         )
-        self.assertIn('"revision": "abcdef123456"', command)
-
-    def test_metadata_replacement_is_atomic_and_failed_replacements_preserve_the_previous_file(self) -> None:
-        metadata = DeploymentMetadata(
-            revision="abcdef123456", deployed_at=datetime(2026, 7, 31, 4, 30, tzinfo=timezone.utc), target_name="node",
-        )
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            path = root / rupdater.DEPLOYMENT_METADATA_RELATIVE_PATH
-            command = rupdater.build_deployment_metadata_write_command(metadata)
-            subprocess.run([rupdater.REMOTE_SH_PATH, "-c", command], cwd=root, check=True, capture_output=True)
-            self.assertEqual(DeploymentMetadata.from_json(path.read_text()), metadata)
-            previous_bytes = path.read_bytes()
-
-            with patch.object(rupdater, "REMOTE_MV_PATH", "/bin/false"):
-                command = rupdater.build_deployment_metadata_write_command(replace(metadata, revision="123456abcdef"))
-            result = subprocess.run([rupdater.REMOTE_SH_PATH, "-c", command], cwd=root, check=False, capture_output=True)
-
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(path.read_bytes(), previous_bytes)
-            self.assertEqual(list(path.parent.glob("*.tmp.*")), [])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Incomplete deployment payload", result.stderr)
+        self.assertTrue(all((root / name).exists() for name in names))
+        rupdater.delete_remote_files(session, names)
+        self.assertTrue(keep.exists())
+        self.assertFalse(any((root / name).exists() for name in names))
+        self.assertFalse(list((root / ".yukibot").iterdir()))
 
     def test_stale_deployment_files_only_returns_paths_from_the_previous_manifest(self) -> None:
         deployed_at = datetime(2026, 7, 31, 4, 30, tzinfo=timezone.utc)
@@ -519,18 +545,17 @@ class UpdateRemotesTests(unittest.TestCase):
                 session = rupdater.RemoteSession(target, Path("/tmp/nonexistent-yukibot-master.ssh"))
                 with (
                     patch.object(rupdater, "run_checked") as checked,
-                    patch.object(rupdater, "run_captured", return_value="") as captured,
+                    patch.object(rupdater, "run_captured", return_value="uv 0.10.4") as captured,
                 ):
                     rupdater.open_ssh_master(target, session.control_path)
                     rupdater.sync_files(session, b"archive")
                     rupdater.delete_remote_files(session, [Path("old.py")])
                     rupdater.run_remote_project_command(session, "true")
-                    rupdater.run_remote_project_command_captured(session, "true")
-                    rupdater.require_remote_program(session, "uv")
-                    rupdater.require_remote_command_path(session, rupdater.REMOTE_TAR_PATH)
+                    rupdater.run_remote_shell_captured(session, "true")
+                    self.assertEqual(rupdater.check_remote_tools(session), (0, 10, 4))
                     rupdater.restart_remote(session)
                 commands = [*checked.call_args_list, *captured.call_args_list]
-                self.assertEqual(len(commands), 8)
+                self.assertEqual(len(commands), 7)
                 for invocation in commands:
                     command = invocation.args[0]
                     self.assertEqual(invocation.kwargs["password"], password)
@@ -556,7 +581,7 @@ class UpdateRemotesTests(unittest.TestCase):
 
         self.assertEqual(
             command,
-            "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}\"; command -v uv >/dev/null 2>&1 || { echo 'Required program not found on remote PATH: uv' >&2; exit 1; }",
+            "command -v uv >/dev/null 2>&1 || { echo 'Required program not found on remote PATH: uv' >&2; exit 1; }",
         )
 
     def test_ssh_control_path_is_target_specific(self) -> None:

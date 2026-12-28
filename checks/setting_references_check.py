@@ -14,7 +14,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-import config
 from _security import Access_Control, Power_Level
 from apps._mod_catalog import ModReference
 from apps._setting_metadata import (
@@ -37,11 +36,12 @@ from apps._settings import (
 from apps._structured_settings import StructuredField, project_setting_schema
 from apps.beammp import BeamMP_Settings
 from apps.gmod import Gmod_Settings, ensure_gmod_managed_files, gmod_settings_path
-from apps.minecraft import Minecraft, Minecraft_Config, recipes
+from apps.minecraft import recipes
 from apps.sevendays import SevenDays_Settings
 from checks.app_settings_helpers import _submit_structured, settings_fixture
 from checks.node_api_helpers import SettingsAppStub, _attach_settings
 from checks.settings_helpers import _factorio_settings_with_instance_config, _write_sevendays_xml_files
+from checks.storage_helpers import minecraft_with_mods
 from checks.workspace_helpers import BASE, NODE, USER
 from node_api.settings import NodeSettingList
 from node_api.settings_routes import register_settings_routes
@@ -528,16 +528,9 @@ def test_beammp_map_lookup_tracks_added_replaced_and_removed_archives(tmp_path: 
 
 
 def test_minecraft_uses_live_players_managed_mod_ids_and_cached_registry(tmp_path: Path) -> None:
-    (tmp_path / "server.properties").write_text("level-name=world\n")
     (tmp_path / "world").mkdir()
     (tmp_path / "world/level.dat").touch()
-    mods = tmp_path / "mods"
-    mods.mkdir()
-    cfg = Minecraft_Config(
-        name="minecraft_test", instance_key="test", scope="minecraft", apps_dir=tmp_path, directory=tmp_path, mods_dir=mods,
-    )
-    with patch.object(config, "DIR_LOG", tmp_path / "logs"):
-        app = Minecraft(Mock(), Mock(), cfg)
+    app = minecraft_with_mods(tmp_path)
     assert app.settings and app.mod_catalog
     settings = app.settings.app
     assert settings.reference_options("worlds") == {"world": "world"}

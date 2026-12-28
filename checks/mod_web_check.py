@@ -113,6 +113,7 @@ from relay_notices import (
 from web_api.chat_models import ChatBadge, ChatGrouping
 from web_api.mod_models import ModWebModlistFormat
 from web_api.workspace_shell import ConsoleConnection
+from web_dash import avatars
 from web_dash.app_installer import (
     _preflight_install_request,
     _redact_install_error_detail,
@@ -1226,17 +1227,20 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(avatar_uri, "https://cdn.discordapp.com/avatars/42/abc123.png?size=128")
 
     def test_user_avatar_uri_falls_back_to_power_level_icon(self) -> None:
+        avatars._user_avatar_icon_data_uri.cache_clear()
+        self.addCleanup(avatars._user_avatar_icon_data_uri.cache_clear)
         with TemporaryDirectory[str]() as tmp:
             pointer = Path(tmp) / "users.json"
             pointer.write_text('{"sudo": [42]}')
             service = ModWebService()
             service.set_acl(Access_Control(pointer))
+            icon = Path(tmp) / "sudo.png"
+            icon.write_bytes(b"test icon")
+            user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
+            with patch.dict(avatars._USER_AVATAR_ICON_PATH_BY_LEVEL, {Power_Level.sudo: icon}):
+                avatar_uri = service._user_avatar_uri(user)
 
-        user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
-
-        avatar_uri = service._user_avatar_uri(user)
-
-        self.assertTrue(avatar_uri.startswith("data:image/png;base64,"))
+        self.assertEqual(avatar_uri, "data:image/png;base64," + base64.b64encode(b"test icon").decode("ascii"))
 
     def test_user_avatar_uri_falls_back_to_inline_svg_when_level_icon_is_missing(
         self,

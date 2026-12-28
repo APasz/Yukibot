@@ -760,9 +760,155 @@ def _commit_fixture(root: Path, files: dict[Path, bytes]) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
 
+class RupdaterEnvironmentTests(unittest.TestCase):
+    runtime = rupdater.DeploymentRuntime((0, 14, 0), "3.14.11")
+
+    def test_uv_updates_are_optional(self) -> None:
+        for options in ([], ["--no-uv-update"]):
+            with self.subTest(options=options), patch("sys.argv", ["rupdater.py", *options]):
+                self.assertEqual(rupdater.parse_args().no_uv_update, bool(options))
+
+    def test_incomplete_archives_fail_before_a_remote_change(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            _frontend_fixture(Path(directory))
+            archive = rupdater.build_sync_archive([Path("pyproject.toml")])
+            with self.assertRaisesRegex(ValueError, "uv.lock"):
+                rupdater._dependency_archive(archive)
+
+    def test_runtime_uses_the_project_interpreter_and_rejects_invalid_versions(self) -> None:
+        with patch.object(rupdater, "run_captured", side_effect=["uv 0.14.0 (build)", "3.14.11\n"]):
+            self.assertEqual(rupdater.DeploymentRuntime.local(), self.runtime)
+        with self.assertRaisesRegex(ValueError, "uv --version"):
+            rupdater._uv_version("uv 0.14.0-dev")
+        with self.assertRaisesRegex(ValueError, "Python version"):
+            rupdater.DeploymentRuntime((0, 14, 0), "3.14.11; exit 0")
+
+    def test_preflight_checks_the_snapshot_and_only_installs_changes_in_staging(self) -> None:
+        with TemporaryDirectory(prefix="deploy check ") as directory:
+            root = Path(directory)
+            _frontend_fixture(root)
+            (root / "uv.lock").write_text("snapshot")
+            target = rupdater.RemoteTarget("node", "example.invalid", "bot", None, PurePosixPath(root / "live"))
+            with patch.object(rupdater, "REPO_ROOT", root):
+                archive = rupdater.build_sync_archive([*rupdater.DEPENDENCY_FILES, Path("main.py")])
+            (root / "uv.lock").write_text("edited")
+            dependencies = rupdater._dependency_archive(archive)
+            uv = root / ".local/bin/uv"
+            uv.parent.mkdir(parents=True)
+            uv.write_text(dedent("""\
+                #!/bin/sh
+                set -eu
+                test -z "${UV_PROJECT-}${UV_WORKING_DIR-}${UV_PYTHON-}"
+                test "$1 $2 $3 $4 $5" = "sync --locked --python 3.14.11 --directory"
+                test "$(cat "$6/uv.lock")" = snapshot
+                test -f "$6/pyproject.toml"
+                test ! -e "$6/main.py"
+                if [ "${7:-}" = --check ]; then
+                    test "$UV_PROJECT_ENVIRONMENT" = "$PWD/live/.venv"
+                    echo "probe diagnostic" >&2
+                    exit "$check_status"
+                fi
+                test "$UV_PROJECT_ENVIRONMENT" = .venv
+                touch installed
+                exit "$install_status"
+                """))
+            uv.chmod(0o700)
+            command = rupdater.build_environment_check_command(target, self.runtime)
+            for check, install, expected in ((0, 1, 0), (1, 0, 0), (1, 7, 7), (2, 0, 2)):
+                with self.subTest(check=check, install=install):
+                    marker = root / "installed"
+                    marker.unlink(missing_ok=True)
+                    process = subprocess.run(
+                        [rupdater.REMOTE_SH_PATH, "-c", command], input=dependencies, capture_output=True,
+                        env={
+                            "HOME": directory, "UV_PROJECT": "/other", "UV_PROJECT_ENVIRONMENT": "/other/venv",
+                            "UV_WORKING_DIR": "/other", "UV_PYTHON": "3.13",
+                            "check_status": str(check), "install_status": str(install),
+                        },
+                    )
+                    self.assertEqual(process.returncode, expected, process.stderr)
+                    self.assertEqual(marker.exists(), check == 1)
+                    self.assertEqual(b"probe diagnostic" in process.stderr, check == 2)
+                    self.assertFalse((root / "live").exists())
+                    self.assertFalse(list(root.glob(".yukibot-preflight.*")))
+
+    def test_shared_accounts_update_uv_once_and_all_projects_are_checked(self) -> None:
+        sessions = [
+            rupdater.RemoteSession(
+                rupdater.RemoteTarget(name, host, "bot", None, PurePosixPath("/srv", name)), Path(name),
+            )
+            for name, host in (("yuki", "a"), ("erin", "b"), ("portal", "a"))
+        ]
+        for update in (True, False):
+            with (
+                self.subTest(update=update),
+                patch.object(rupdater.DeploymentRuntime, "local", return_value=self.runtime),
+                patch.object(rupdater, "_dependency_archive", return_value=b"snapshot"),
+                patch.object(rupdater, "check_remote_tools", side_effect=[(0, 10, 4), (0, 14, 1), (0, 14, 0)]) as probe,
+                patch.object(rupdater, "run_remote_shell") as run,
+            ):
+                rupdater.prepare_remote_environments(sessions, b"archive", update_uv=update)
+                self.assertEqual(probe.call_count, 3 if update else 2)
+                commands = run.call_args_list
+                if update:
+                    self.assertTrue(commands[0].args[1].endswith("uv self update 0.14.0"))
+                    commands = commands[1:]
+                self.assertEqual([item.args[0] for item in commands], sessions)
+                self.assertTrue(all(item.kwargs["stdin_bytes"] == b"snapshot" for item in commands))
+
+    def test_update_rechecks_the_uv_found_on_path(self) -> None:
+        target = rupdater.RemoteTarget("node", "example.invalid", "bot", None, PurePosixPath("/srv/app"))
+        session = rupdater.RemoteSession(target, Path("/tmp/example.ssh"))
+        with (
+            patch.object(rupdater, "run_remote_shell"),
+            patch.object(rupdater, "check_remote_tools", return_value=(0, 10, 4)),
+            self.assertRaisesRegex(RuntimeError, "still needs uv"),
+        ):
+            rupdater._update_remote_uv(session, self.runtime.uv_version)
+
+
 class RupdaterFrontendTests(unittest.TestCase):
-    def test_later_preflight_failures_prevent_all_remote_writes_and_restarts(self) -> None:
-        for failure_point in ("require_remote_command_path", "require_remote_program", "read_deployment_metadata"):
+    prepare: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+
+    def setUp(self) -> None:
+        self.prepare = self.enterContext(patch.object(rupdater, "prepare_remote_environments"))
+        self.enterContext(patch.object(rupdater, "run_remote_shell_captured", return_value=""))
+
+    def test_partial_updates_require_the_recorded_revision_on_every_target(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            root = Path(directory)
+            _frontend_fixture(root)
+            head = _commit_fixture(root, {})
+            (root / "main.py").write_text("changed")
+            targets = [
+                rupdater.RemoteTarget(name, "example.invalid", "bot", None, PurePosixPath(root / name))
+                for name in ("first", "second")
+            ]
+            sessions = [rupdater.RemoteSession(target, root / f"{target.name}.ssh") for target in targets]
+            previous = [
+                DeploymentMetadata(revision=revision, deployed_at=datetime.now(timezone.utc), target_name=target.name)
+                for target, revision in zip(targets, (head[:7], "0" * 40), strict=True)
+            ]
+            for all_tracked in (False, True):
+                with (
+                    self.subTest(all_tracked=all_tracked),
+                    patch.object(rupdater, "parse_args", return_value=_arguments(all_tracked=all_tracked, restart=True)),
+                    patch.object(rupdater, "configured_targets", return_value=targets),
+                    patch.object(rupdater, "build_frontend"),
+                    patch.object(rupdater, "open_remote_session", side_effect=sessions),
+                    patch.object(rupdater, "read_deployment_metadata", side_effect=previous),
+                    patch.object(rupdater, "run_remote_shell") as remote,
+                    patch.object(rupdater, "close_remote_session") as close,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, f"second.*{head}.*--release --restart"):
+                        rupdater.main()
+                    self.prepare.assert_not_called()
+                    remote.assert_not_called()
+                    self.assertEqual(close.call_args_list, [call(session) for session in reversed(sessions)])
+
+    def test_later_preflight_failures_prevent_all_project_writes_and_restarts(self) -> None:
+        for failure_point in ("read_deployment_metadata", "prepare_remote_environments"):
             with self.subTest(failure_point=failure_point), TemporaryDirectory() as directory:
                 root = Path(directory)
                 assets = _frontend_fixture(root)
@@ -786,14 +932,16 @@ class RupdaterFrontendTests(unittest.TestCase):
                         patch.object(rupdater, "build_deployment_metadata", return_value=metadata),
                         patch.object(rupdater, "build_sync_archive", return_value=b"archive"),
                         patch.object(rupdater, "open_remote_session", side_effect=sessions),
-                        patch.object(rupdater, "require_remote_command_path"),
-                        patch.object(rupdater, "require_remote_program"),
-                        patch.object(rupdater, "read_deployment_metadata", return_value=None),
-                        patch.object(rupdater, failure_point, side_effect=[None, RuntimeError("second target failed")]),
                     ):
                         stack.enter_context(context)
+                    read = stack.enter_context(patch.object(rupdater, "read_deployment_metadata", return_value=None))
+                    error = RuntimeError("second target failed")
+                    if failure_point == "read_deployment_metadata":
+                        read.side_effect = [None, error]
+                    else:
+                        self.prepare.side_effect = error
                     mutations = [stack.enter_context(patch.object(rupdater, name)) for name in (
-                        "sync_files", "delete_remote_files", "sync_remote_dependencies", "write_deployment_metadata",
+                        "sync_files", "delete_remote_files", "run_remote_project_command", "write_deployment_metadata",
                         "restart_remote", "wait_for_remote_authority",
                     )]
                     close = stack.enter_context(patch.object(rupdater, "close_remote_session"))
@@ -820,11 +968,9 @@ class RupdaterFrontendTests(unittest.TestCase):
             patch.object(rupdater, "planned_sync_files", return_value=[Path("main.py")]),
             patch.object(rupdater, "build_sync_archive", return_value=b"archive"),
             patch.object(rupdater, "open_remote_session", side_effect=sessions),
-            patch.object(rupdater, "require_remote_command_path"),
-            patch.object(rupdater, "require_remote_program"),
             patch.object(rupdater, "sync_files"),
             patch.object(rupdater, "delete_remote_files"),
-            patch.object(rupdater, "sync_remote_dependencies"),
+            patch.object(rupdater, "run_remote_project_command"),
             patch.object(rupdater, "close_remote_session", side_effect=[OSError("Close failed"), None, None]) as close,
             redirect_stdout(io.StringIO()),
         ):
@@ -905,6 +1051,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                 root = Path(directory)
                 _frontend_fixture(root)
                 (root / "main.py").write_bytes(b"original snapshot\n")
+                _commit_fixture(root, {})
                 phases = {"portal": "last", "erin": "normal", "reina": "normal", "yuki": "first"}
                 target_file = root / "targets.json"
                 target_file.write_text(json.dumps({"targets": {
@@ -941,11 +1088,9 @@ class RupdaterFrontendTests(unittest.TestCase):
                     )),
                     patch.object(rupdater, "build_sync_archive", wraps=rupdater.build_sync_archive) as build_archive,
                     patch.object(rupdater, "open_remote_session", side_effect=open_session),
-                    patch.object(rupdater, "require_remote_command_path"),
-                    patch.object(rupdater, "require_remote_program"),
                     patch.object(rupdater, "sync_files", side_effect=transfer),
                     patch.object(rupdater, "delete_remote_files") as delete,
-                    patch.object(rupdater, "sync_remote_dependencies"),
+                    patch.object(rupdater, "run_remote_project_command") as sync_dependencies,
                     patch.object(rupdater, "restart_remote") as restart,
                     patch.object(rupdater, "wait_for_remote_authority") as readiness,
                     patch.object(rupdater, "close_remote_session") as close,
@@ -964,6 +1109,9 @@ class RupdaterFrontendTests(unittest.TestCase):
                 build_archive.assert_called_once()
                 self.assertEqual(len(archives), len(phases))
                 self.assertTrue(all(archive is archives[0] for archive in archives))
+                self.assertEqual(sync_dependencies.call_args_list, [
+                    call(session, self.prepare.return_value.sync_command) for session in connections
+                ])
                 expected_names = ["yuki"] if readiness_fails else ["yuki", "erin", "reina", "portal"]
                 sessions = {session.target.name: session for session in connections}
                 self.assertEqual(calls.mock_calls, [
@@ -1004,6 +1152,7 @@ class RupdaterFrontendTests(unittest.TestCase):
             with self.subTest(transfer_fails=fails, restart=restart, no_auto_restart=no_auto_restart), TemporaryDirectory() as directory:
                 root = Path(directory)
                 _frontend_fixture(root)
+                _commit_fixture(root, {})
                 events: list[str] = []
 
                 def sync(_session: rupdater.RemoteSession, _archive: bytes) -> None:
@@ -1021,11 +1170,9 @@ class RupdaterFrontendTests(unittest.TestCase):
                         write_files=(Path("main.py"),), delete_files=(Path("frontend/dist/assets/old.js"),),
                     )),
                     patch.object(rupdater, "open_remote_session", return_value=session),
-                    patch.object(rupdater, "require_remote_command_path"),
-                    patch.object(rupdater, "require_remote_program"),
                     patch.object(rupdater, "sync_files", side_effect=sync),
                     patch.object(rupdater, "delete_remote_files", side_effect=lambda *_: events.append("delete")),
-                    patch.object(rupdater, "sync_remote_dependencies"),
+                    patch.object(rupdater, "run_remote_project_command"),
                     patch.object(rupdater, "restart_remote") as restart_remote,
                     patch.object(rupdater, "wait_for_remote_authority") as readiness,
                     patch.object(rupdater, "close_remote_session") as close,
@@ -1161,12 +1308,10 @@ class RupdaterFrontendTests(unittest.TestCase):
                 patch.object(rupdater, "working_tree_status", return_value=""),
                 patch.object(rupdater, "commit_release_changes") as commit,
                 patch.object(rupdater, "open_remote_session", return_value=session),
-                patch.object(rupdater, "require_remote_command_path"),
-                patch.object(rupdater, "require_remote_program"),
                 patch.object(rupdater, "read_deployment_metadata", return_value=previous),
                 patch.object(rupdater, "sync_files") as sync,
                 patch.object(rupdater, "delete_remote_files") as delete,
-                patch.object(rupdater, "sync_remote_dependencies"),
+                patch.object(rupdater, "run_remote_project_command"),
                 patch.object(rupdater, "write_deployment_metadata") as write_metadata,
                 patch.object(rupdater, "restart_remote"),
                 patch.object(rupdater, "wait_for_remote_authority"),
@@ -1211,6 +1356,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                         self.assertEqual(rupdater.main(), 0)
                     build.assert_not_called()
                     open_remote.assert_not_called()
+                    self.prepare.assert_not_called()
                     if dry:
                         report = (root / "update_remotes_dry.txt").read_text()
                         for path in expected:

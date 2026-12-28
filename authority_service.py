@@ -74,6 +74,10 @@ def upgrade_user_settings() -> None:
             if "timezone_name" not in current.model_fields_set:
                 seeded = ModWebTimestampSettings.model_validate({**current.model_dump(), "timezone_name": zone})
                 users[user_id] = settings.model_copy(update={"timestamp": seeded})
+        if payload:
+            # A rollback to the old authority cannot read the upgraded document.
+            backup = path.parent / ".yukibot" / f"{path.stem}.v{payload['version']}.json"
+            write_json_object(path=backup, payload=payload)
         write_json_object(path=path, payload=serialize_user_settings_payload(users))
 
 

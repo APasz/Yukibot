@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import selectors
 import shlex
 import shutil
@@ -18,7 +19,7 @@ import tempfile
 import time
 import traceback
 from argparse import ArgumentParser, Namespace
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
@@ -62,17 +63,20 @@ REMOTE_SYSTEM_PATH_PREFIXES: tuple[str, ...] = (
     "/usr/bin",
     "/bin",
 )
+DEPENDENCY_FILES: Final = (Path("pyproject.toml"), Path("uv.lock"))
 ALWAYS_SYNCED_FILES: tuple[Path, ...] = (
     Path("rupdater.py"),
     Path("deployment_metadata.py"),
     Path("config.py"),
-    Path("pyproject.toml"),
-    Path("uv.lock"),
+    *DEPENDENCY_FILES,
 )
 FRONTEND_DIRECTORY: Final[Path] = Path("frontend")
 FRONTEND_BUILD_DIRECTORY: Final[Path] = FRONTEND_DIRECTORY / "dist"
 EXCLUDED_SOURCE_DIRECTORIES: Final[tuple[Path, ...]] = (Path("checks"), Path("work"), FRONTEND_BUILD_DIRECTORY)
-REMOTE_UV_SYNC_COMMAND = "uv sync --locked"
+REMOTE_VENV: Final = ".venv"
+REMOTE_COMMAND_PATHS: Final = (REMOTE_TAR_PATH, REMOTE_MKDIR_PATH, REMOTE_CAT_PATH, REMOTE_MV_PATH, REMOTE_RM_PATH)
+REMOTE_PROGRAMS: Final = ("uv", "mktemp", "wc", "xargs")
+UV_ENVIRONMENT_OUTDATED: Final = 1
 NO_CHANGED_PYTHON_FILES_ERROR = "git status returned no changed Python files"
 UPDATER_LOG_RELATIVE_PATH: Final[Path] = Path("logs/rupdater.log")
 COMMAND_IO_CHUNK_BYTES: Final[int] = 64 * 1024
@@ -94,6 +98,7 @@ class UpdateStage(Enum):
     ARCHIVE = ("Creating archive", 30, "the source archive")
     CONNECT = ("Connecting", 15, "SSH")
     CHECK = ("Checking remote", 15, "remote checks")
+    ENVIRONMENT = ("Preparing Python environment", 90, "uv and locked dependencies")
     TRANSFER = ("Transferring files", 60, "the archive transfer")
     DELETE = ("Removing stale files", 15, "remote file cleanup")
     DEPENDENCIES = ("Installing Python dependencies", 60, "uv sync")
@@ -363,7 +368,7 @@ class RemoteTarget:
     name: str
     host: str
     user: str
-    password: str | None
+    password: str | None = field(repr=False)
     remote_root: PurePosixPath
     restart_command: str | None = None
     restart_phase: RestartPhase = RestartPhase.NORMAL
@@ -420,6 +425,7 @@ class UpdaterArguments(Namespace):
     check: bool = False
     restart: bool = False
     no_auto_restart: bool = False
+    no_uv_update: bool = False
     dry: bool = False
     all_tracked: bool = False
     release: bool = False
@@ -449,6 +455,11 @@ def parse_args() -> UpdaterArguments:
         "--no-auto-restart",
         action="store_true",
         help="Leave managed apps stopped after restarting the bot services.",
+    )
+    parser.add_argument(
+        "--no-uv-update",
+        action="store_true",
+        help="Keep the remote uv installation. The incoming Python environment must still pass preflight.",
     )
     parser.add_argument(
         "--dry",
@@ -1090,30 +1101,50 @@ def build_remote_extract_command(target: RemoteTarget) -> str:
     return f"{REMOTE_MKDIR_PATH} -p -- {remote_root} && {REMOTE_TAR_PATH} -xf - -C {remote_root}"
 
 
+def ssh_shell_command(session: RemoteSession, command: str) -> list[str]:
+    return [
+        *ssh_command_prefix(session.target, session.control_path),
+        session.target.ssh_destination,
+        build_remote_shell_command(command),
+    ]
+
+
+def run_remote_shell(session: RemoteSession, command: str, *, stdin_bytes: bytes | None = None) -> None:
+    run_checked(ssh_shell_command(session, command), password=session.target.password, stdin_bytes=stdin_bytes)
+
+
+def run_remote_shell_captured(session: RemoteSession, command: str) -> str:
+    return run_captured(ssh_shell_command(session, command), password=session.target.password)
+
+
 def sync_files(session: RemoteSession, archive_bytes: bytes) -> None:
-    run_checked(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(build_remote_extract_command(session.target)),
-        ],
-        password=session.target.password,
-        stdin_bytes=archive_bytes,
-    )
+    run_remote_shell(session, build_remote_extract_command(session.target), stdin_bytes=archive_bytes)
+
+
+def _run_with_remote_payload(session: RemoteSession, payload: bytes, command: str) -> None:
+    """Keep large manifests out of SSH arguments. Only consume a complete transfer."""
+    directory = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.parent.as_posix())
+    cleanup = shlex.quote(f'{REMOTE_RM_PATH} -f -- "$payload"')
+    script = f"""set -e
+{REMOTE_MKDIR_PATH} -p -- {directory}
+payload=$(mktemp {directory}/.rupdater.XXXXXXXX)
+trap {cleanup} 0
+{REMOTE_CAT_PATH} > "$payload"
+received=$(wc -c < "$payload")
+if ! [ "$received" -eq {len(payload)} ]; then
+    echo "Incomplete deployment payload" >&2
+    exit 1
+fi
+{command}"""
+    run_remote_shell(session, build_remote_project_command(session.target, script), stdin_bytes=payload)
 
 
 def delete_remote_files(session: RemoteSession, files: list[Path]) -> None:
     if not files:
         return
-    quoted_paths: str = " ".join(shlex.quote(remote_file_path(session.target, path).as_posix()) for path in files)
-    run_checked(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(f"{REMOTE_RM_PATH} -f -- {quoted_paths}"),
-        ],
-        password=session.target.password,
-    )
+    paths = (parse_deployment_source_path(path.as_posix()).as_posix() for path in files)
+    payload = ("\0".join(paths) + "\0").encode("utf-8", errors="surrogateescape")
+    _run_with_remote_payload(session, payload, f'xargs -0 {REMOTE_RM_PATH} -f -- < "$payload"')
 
 
 def build_remote_command_group(command: str) -> str:
@@ -1123,7 +1154,7 @@ def build_remote_command_group(command: str) -> str:
 
 def build_remote_project_command(target: RemoteTarget, command: str) -> str:
     return (
-        f"{build_remote_path_setup_command()}cd {shlex.quote(target.remote_root.as_posix())} && "
+        f"{build_remote_environment_command()}cd {shlex.quote(target.remote_root.as_posix())} && "
         f"{build_remote_command_group(command)}"
     )
 
@@ -1257,11 +1288,10 @@ def build_remote_restart_command(
 
 
 def build_remote_program_check_command(program_name: str) -> str:
-    quoted_program_name: str = shlex.quote(program_name)
+    quoted_program_name = shlex.quote(program_name)
     return (
-        f"{build_remote_path_setup_command()}"
         f"command -v {quoted_program_name} >/dev/null 2>&1 || "
-        f"{{ echo 'Required program not found on remote PATH: {quoted_program_name}' >&2; exit 1; }}"
+        f"{{ echo {shlex.quote('Required program not found on remote PATH: ' + program_name)} >&2; exit 1; }}"
     )
 
 
@@ -1269,13 +1299,18 @@ def build_remote_command_path_check_command(command_path: str) -> str:
     quoted_command_path: str = shlex.quote(command_path)
     return (
         f"[ -x {quoted_command_path} ] || "
-        f"{{ echo 'Required remote command is missing or not executable: {quoted_command_path}' >&2; exit 1; }}"
+        f"{{ echo {shlex.quote('Required remote command is missing or not executable: ' + command_path)} >&2; exit 1; }}"
     )
 
 
-def build_remote_path_setup_command() -> str:
-    prefix: str = ":".join((*REMOTE_USER_PATH_PREFIXES, *REMOTE_SYSTEM_PATH_PREFIXES))
-    return f'export PATH="{prefix}${{PATH:+:$PATH}}"; '
+def build_remote_environment_command() -> str:
+    """Keep SSH account defaults from redirecting uv outside the selected project."""
+    prefix = ":".join((*REMOTE_USER_PATH_PREFIXES, *REMOTE_SYSTEM_PATH_PREFIXES))
+    return (
+        f'export PATH="{prefix}${{PATH:+:$PATH}}"; '
+        "unset UV_PROJECT UV_WORKING_DIR UV_PYTHON; "
+        f"export UV_PROJECT_ENVIRONMENT={REMOTE_VENV}; "
+    )
 
 
 def build_remote_shell_command(command: str) -> str:
@@ -1283,78 +1318,152 @@ def build_remote_shell_command(command: str) -> str:
 
 
 def run_remote_project_command(session: RemoteSession, command: str) -> None:
-    run_checked(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(build_remote_project_command(session.target, command)),
-        ],
-        password=session.target.password,
+    run_remote_shell(session, build_remote_project_command(session.target, command))
+
+
+type UvVersion = tuple[int, int, int]
+
+
+def _uv_version(output: str) -> UvVersion:
+    match = re.fullmatch(r"uv ([0-9]+)\.([0-9]+)\.([0-9]+)(?: \([^\n]*\))?", output.strip())
+    if match is None:
+        raise ValueError(f"Unexpected uv --version output: {output!r}")
+    return int(match[1]), int(match[2]), int(match[3])
+
+
+@dataclass(frozen=True, slots=True)
+class DeploymentRuntime:
+    """One toolchain selection for preflight and the live sync across all targets."""
+
+    uv_version: UvVersion
+    python_version: str
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", self.python_version):
+            raise ValueError(f"Unexpected project Python version: {self.python_version!r}")
+
+    @classmethod
+    def local(cls) -> DeploymentRuntime:
+        uv = run_captured(["uv", "--version"], password=None)
+        python = run_captured(
+            ["uv", "run", "--locked", "python", "-c", "import platform; print(platform.python_version())"],
+            password=None,
+        )
+        return cls(_uv_version(uv), python.strip())
+
+    @property
+    def sync_command(self) -> str:
+        return f"uv sync --locked --python {self.python_version}"
+
+
+def check_remote_tools(session: RemoteSession) -> UvVersion:
+    """Check the deployment account's tools together, before updating any of them."""
+    checks = (
+        *(build_remote_command_path_check_command(path) for path in REMOTE_COMMAND_PATHS),
+        *(build_remote_program_check_command(program) for program in REMOTE_PROGRAMS),
+        "uv --version",
     )
+    command = build_remote_environment_command() + "\n".join(checks)
+    return _uv_version(run_remote_shell_captured(session, command))
 
 
-def run_remote_project_command_captured(session: RemoteSession, command: str) -> str:
-    return run_captured(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(build_remote_project_command(session.target, command)),
-        ],
-        password=session.target.password,
-    )
+def _update_remote_uv(session: RemoteSession, required: UvVersion) -> None:
+    version = ".".join(map(str, required))
+    print(f"Updating uv on {session.target.ssh_destination} to {version}")
+    run_remote_shell(session, f"{build_remote_environment_command()}uv self update {version}")
+    if check_remote_tools(session) < required:
+        raise RuntimeError(f"{session.target.name} still needs uv {version} or newer on PATH.")
 
 
-def require_remote_program(session: RemoteSession, program_name: str) -> None:
-    run_checked(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(build_remote_program_check_command(program_name)),
-        ],
-        password=session.target.password,
-    )
+def _dependency_archive(archive_bytes: bytes) -> bytes:
+    """Keep preflight tied to the exact source snapshot, even if the checkout changes."""
+    pending = {path.as_posix() for path in DEPENDENCY_FILES}
+    output = BytesIO()
+    with (
+        tarfile.TarFile(fileobj=BytesIO(archive_bytes), stream=True) as source,
+        tarfile.open(fileobj=output, mode="w") as dest,
+    ):
+        for member in source:
+            if member.name not in pending:
+                continue
+            if not member.isfile():
+                raise ValueError(f"Expected a regular dependency file: {member.name}")
+            dest.addfile(member, source.extractfile(member))
+            pending.remove(member.name)
+            if not pending:
+                break
+    if pending:
+        raise ValueError(f"Missing deployment dependencies: {', '.join(sorted(pending))}")
+    return output.getvalue()
 
 
-def require_remote_command_path(session: RemoteSession, command_path: str) -> None:
-    run_checked(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(build_remote_command_path_check_command(command_path)),
-        ],
-        password=session.target.password,
-    )
+def build_environment_check_command(target: RemoteTarget, runtime: DeploymentRuntime) -> str:
+    """Check the live environment read-only, staging a real sync only when it needs changes."""
+    # Staging beside the target preserves relative path dependencies such as ../hikari_editor.
+    parent = shlex.quote(target.remote_root.parent.as_posix())
+    live = shlex.quote((target.remote_root / REMOTE_VENV).as_posix())
+    cleanup = shlex.quote(f'{REMOTE_RM_PATH} -rf -- "$stage"')
+    sync = f'{runtime.sync_command} --directory "$stage"'
+    return f"""set -e
+{build_remote_environment_command()}cd {parent}
+stage=$(mktemp -d .yukibot-preflight.XXXXXXXX)
+trap {cleanup} 0
+{REMOTE_TAR_PATH} -xf - -C "$stage"
+if report=$(UV_PROJECT_ENVIRONMENT={live} {sync} --check --quiet 2>&1); then
+    echo "Python environment already matches the incoming lock."
+else
+    status=$?
+    if [ "$status" -ne {UV_ENVIRONMENT_OUTDATED} ]; then
+        printf '%s\\n' "$report" >&2
+        exit "$status"
+    fi
+    {sync}
+fi"""
 
 
-def sync_remote_dependencies(session: RemoteSession) -> None:
-    run_remote_project_command(session, REMOTE_UV_SYNC_COMMAND)
-
-
-def build_deployment_metadata_write_command(metadata: DeploymentMetadata) -> str:
-    metadata_path: str = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.as_posix())
-    metadata_directory: str = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.parent.as_posix())
-    cleanup = shlex.quote(f'{REMOTE_RM_PATH} -f -- "$metadata_tmp"')
-    script = (
-        f"metadata_tmp={metadata_path}.tmp.$$ && "
-        f"trap {cleanup} 0 && "
-        f"(set -C; printf '%s\\n' {shlex.quote(metadata.to_json())} > \"$metadata_tmp\") && "
-        f'{REMOTE_MV_PATH} -f -- "$metadata_tmp" {metadata_path}'
-    )
-    return f"{REMOTE_MKDIR_PATH} -p -- {metadata_directory} && {build_remote_command_group(script)}"
+def prepare_remote_environments(
+    sessions: Collection[RemoteSession], archive_bytes: bytes, *, update_uv: bool,
+) -> DeploymentRuntime:
+    runtime = DeploymentRuntime.local()
+    dependencies = _dependency_archive(archive_bytes)
+    # Multiple targets can share one account and its uv installation.
+    accounts = {session.target.ssh_destination: session for session in sessions}
+    outdated: list[RemoteSession] = []
+    for account, session in accounts.items():
+        _set_stage(UpdateStage.CHECK, account)
+        installed = check_remote_tools(session)
+        if update_uv and installed < runtime.uv_version:
+            outdated.append(session)
+    for session in outdated:
+        _set_stage(UpdateStage.ENVIRONMENT, session.target.ssh_destination)
+        _update_remote_uv(session, runtime.uv_version)
+    for session in sessions:
+        _set_stage(UpdateStage.ENVIRONMENT, session.target.name)
+        command = build_environment_check_command(session.target, runtime)
+        run_remote_shell(session, command, stdin_bytes=dependencies)
+    return runtime
 
 
 def write_deployment_metadata(session: RemoteSession, metadata: DeploymentMetadata) -> None:
-    run_remote_project_command(session, build_deployment_metadata_write_command(metadata))
-
-
-def build_deployment_metadata_read_command() -> str:
-    metadata_path: str = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.as_posix())
-    return f"if [ -f {metadata_path} ]; then {REMOTE_CAT_PATH} -- {metadata_path}; fi"
+    path = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.as_posix())
+    payload = (metadata.to_json() + "\n").encode("utf-8")
+    _run_with_remote_payload(session, payload, f'{REMOTE_MV_PATH} -f -- "$payload" {path}')
 
 
 def read_deployment_metadata(session: RemoteSession) -> DeploymentMetadata | None:
-    raw_metadata: str = run_remote_project_command_captured(session, build_deployment_metadata_read_command())
-    if not raw_metadata.strip():
+    """Allow a new installation without a manifest, but reject an unreadable or empty one."""
+    path = remote_file_path(session.target, DEPLOYMENT_METADATA_RELATIVE_PATH)
+    command = f"""for directory in {shlex.quote(session.target.remote_root.as_posix())} {shlex.quote(path.parent.as_posix())}; do
+    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then exit 0; fi
+    [ -d "$directory" ] && [ -x "$directory" ] || {{ echo "Cannot access deployment directory: $directory" >&2; exit 1; }}
+done
+manifest={shlex.quote(path.as_posix())}
+if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+    [ -f "$manifest" ] && [ -s "$manifest" ] || {{ echo "Invalid deployment manifest: $manifest" >&2; exit 1; }}
+    {REMOTE_CAT_PATH} -- "$manifest"
+fi"""
+    raw_metadata = run_remote_shell_captured(session, command)
+    if not raw_metadata:
         return None
     metadata = DeploymentMetadata.from_json(raw_metadata)
     if metadata.target_name != session.target.name:
@@ -1389,18 +1498,8 @@ def print_synced_files(target: RemoteTarget, files: list[Path], delete_files: li
 
 
 def restart_remote(session: RemoteSession, *, auto_restart_apps: bool = True) -> None:
-    run_checked(
-        [
-            *ssh_command_prefix(session.target, session.control_path),
-            session.target.ssh_destination,
-            build_remote_shell_command(
-                build_remote_project_command(
-                    session.target,
-                    build_remote_restart_command(session.target, auto_restart_apps=auto_restart_apps),
-                )
-            ),
-        ],
-        password=session.target.password,
+    run_remote_project_command(
+        session, build_remote_restart_command(session.target, auto_restart_apps=auto_restart_apps),
     )
 
 
@@ -1489,6 +1588,7 @@ def main() -> int:
         return 0
 
     _set_stage(UpdateStage.ARCHIVE)
+    local_revision = archive_revision or release_revision()
     archive_bytes = build_sync_archive(files, revision=archive_revision)
     sessions_by_name: dict[str, RemoteSession] = {}
     delete_files_by_name: dict[str, list[Path]] = {}
@@ -1504,20 +1604,26 @@ def main() -> int:
             sessions.callback(close_remote_session, session)
             sessions_by_name[target.name] = session
             _set_stage(UpdateStage.CHECK, detail)
-            require_remote_command_path(session, REMOTE_TAR_PATH)
-            require_remote_program(session, "uv")
             delete_files: list[Path] = list[Path](sync_plan.delete_files)
-            if release_metadata_by_target is not None:
-                previous_metadata: DeploymentMetadata | None = read_deployment_metadata(session)
-                if previous_metadata is not None:
+            previous_metadata = read_deployment_metadata(session)
+            if previous_metadata is not None:
+                if release_metadata_by_target is not None:
                     delete_files.extend(
                         stale_deployment_files(
                             previous=previous_metadata,
                             current=release_metadata_by_target[target.name],
                         )
                     )
+                elif not local_revision.startswith(previous_metadata.revision):
+                    raise RuntimeError(
+                        f"{target.name} is on {previous_metadata.revision}, local HEAD is {local_revision}. "
+                        "Partial updates require matching revisions. Run rupdater.py --release --restart."
+                    )
             delete_files_by_name[target.name] = [path for path in dict.fromkeys(delete_files) if path not in write_paths]
 
+        runtime = prepare_remote_environments(
+            sessions_by_name.values(), archive_bytes, update_uv=not args.no_uv_update,
+        )
         for index, target in enumerate(targets, start=1):
             detail = f"{target.name} ({index}/{len(targets)})"
             print(f"==> Updating {target.name} ({target.host})")
@@ -1528,7 +1634,7 @@ def main() -> int:
             _set_stage(UpdateStage.DELETE, detail)
             delete_remote_files(session, delete_files)
             _set_stage(UpdateStage.DEPENDENCIES, detail)
-            sync_remote_dependencies(session)
+            run_remote_project_command(session, runtime.sync_command)
             if release_metadata_by_target is not None:
                 _set_stage(UpdateStage.METADATA, detail)
                 write_deployment_metadata(session, release_metadata_by_target[target.name])

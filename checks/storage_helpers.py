@@ -20,7 +20,7 @@ from apps._config import App_Config
 from apps._names import NameGroup
 from apps._save_models import SaveCatalogue
 from apps.factorio import Factorio
-from apps.minecraft import Minecraft_Config
+from apps.minecraft import Minecraft, Minecraft_Config
 from apps.satisfactory import Satisfactory
 from apps.satisfactory.blueprints import BlueprintStorage
 from apps.sevendays import SevenDays
@@ -193,6 +193,15 @@ def ets_config(path: Path) -> App_Config:
 
 def minecraft_config(path: Path) -> Minecraft_Config:
     return Minecraft_Config(name="minecraft_alpha", instance_key="alpha", directory=path, apps_dir=path, scope="minecraft")
+
+
+def minecraft_with_mods(path: Path) -> Minecraft:
+    (path / "server.properties").write_text("level-name=world\n")
+    cfg = minecraft_config(path)
+    cfg.mods_dir = path / "mods"
+    cfg.mods_dir.mkdir()
+    with patch.object(config, "DIR_LOG", path / "logs"), patch("apps._rcon.rcon_password", return_value="test"):
+        return Minecraft(Mock(), Mock(), cfg)
 
 
 SAVES = "/api/node/apps/example/saves"

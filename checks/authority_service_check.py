@@ -275,6 +275,7 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         "13":{"web_chat":{"use_24_hour_time":false}},
         "14":{"timestamp":{"format_template":"<t:{}:S>"}}
     }}""")
+    original = json.loads(path.read_text())
     legacy = {10: "Australia/Melbourne", 11: "Europe/London", 12: "Europe/Zurich", 13: "Europe/Helsinki", 15: "Europe/London"}
     with (
         patch.object(config, "USER_SETTINGS", path),
@@ -282,6 +283,7 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         patch.object(authority_service, "_LEGACY_TIMEZONES", legacy),
     ):
         authority_service.upgrade_user_settings()
+        assert json.loads((tmp_path / ".yukibot/settings.v1.json").read_text()) == original
         saved = json.loads(path.read_text())
         assert saved["version"] == 2
         users = saved["users"]
@@ -301,6 +303,20 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         with patch.object(authority_service, "write_json_object") as write:
             authority_service.upgrade_user_settings()
             write.assert_not_called()
+
+
+def test_settings_upgrade_requires_a_successful_backup(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    original = '{"version":1,"users":{"42":{}}}'
+    path.write_text(original)
+    (tmp_path / ".yukibot").touch()
+    with (
+        patch.object(config, "USER_SETTINGS", path),
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
+        pytest.raises(OSError),
+    ):
+        authority_service.upgrade_user_settings()
+    assert path.read_text() == original
 
 
 def test_timestamp_upgrade_rejects_invalid_records_and_never_writes_on_remote_profiles(tmp_path: Path) -> None:
