@@ -16,10 +16,12 @@ import hikari
 import authority_service
 import config
 import main
+import restart_state
+import rupdater
 from _manager import AppStartBlocker, AppStartBlockerKind, App_Manager
 from apps._app import App
 from apps._config import AppResourcePointProfile, App_Config
-from apps._platform import AppPlatform
+from checks.app_manage_helpers import ManagedAppStub, managed_app
 from maintenance import MaintenanceService
 from mirror_models import MirrorProject
 from relay_notices import BotLifecycleStage, RelayNoticeSeverity, render_system_notice_text
@@ -27,40 +29,28 @@ from restart_state import RestartKind
 from restart_targets import RestartTarget
 
 
-class _FakeApp(App[App_Config]):
-    supported_platforms = frozenset({AppPlatform.current()})
+class _FakeApp(ManagedAppStub):
     _is_running: bool = False
 
     def check_running(self) -> bool:
         return self._is_running
 
-    async def start(self) -> bool:
-        return True
 
-    async def stop(self) -> bool:
-        return True
-
-
-def _build_fake_app(*, friendly: str) -> _FakeApp:
-    app = object.__new__(_FakeApp)
-    app.name = friendly.casefold().replace(" ", "_")
-    app.friendly = friendly
-    app.scope = app.name.partition("_")[0] or app.name
-    app.cfg = App_Config(
-        name=app.name,
-        instance_key=app.name,
-        friendly_name=app.friendly,
+def _build_fake_app(*, friendly: str, scope: str | None = None) -> _FakeApp:
+    name = friendly.casefold().replace(" ", "_")
+    cfg = App_Config(
+        name=name,
+        instance_key=name,
+        friendly_name=friendly,
         directory=Path("."),
         apps_dir=Path("."),
-        scope=app.scope,
+        scope=scope or name.partition("_")[0],
     )
-    app.cfg.resource_points = AppResourcePointProfile(
+    cfg.resource_points = AppResourcePointProfile(
         running=config.ResourcePointSet(),
         startup=None,
     )
-    app.directory = app.cfg.directory
-    app._is_running = False
-    return app
+    return managed_app(_FakeApp, cfg)
 
 
 def _build_resource_app(
@@ -72,16 +62,7 @@ def _build_resource_app(
     running_ram_points: int = 0,
     startup_ram_points: int | None = None,
 ) -> _FakeApp:
-    app = _build_fake_app(friendly=friendly)
-    app.scope = scope
-    app.cfg = App_Config(
-        name=app.name,
-        instance_key=app.name,
-        friendly_name=app.friendly,
-        directory=Path("."),
-        apps_dir=Path("."),
-        scope=scope,
-    )
+    app = _build_fake_app(friendly=friendly, scope=scope)
     app.cfg.resource_points = AppResourcePointProfile(
         running=config.ResourcePointSet(cpu_points=running_cpu_points, ram_points=running_ram_points),
         startup=config.ResourcePointSet(
@@ -259,6 +240,101 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selection.apps, ())
         self.assertEqual(selection.error_lines, ("unknown app",))
         self.assertEqual(selection.started_notice_lines, ())
+
+    async def _start_services(self, server: main.AuthorityServer, manager: App_Manager) -> main.RestartAutoLaunchSelection:
+        async with main._start_node_services(
+            authority_server=server, node_api_server=Mock(spec=main.NodeApiHttpService), app_manager=manager,
+            bot=Mock(spec=hikari.GatewayBot), activity_manager=Mock(spec=main.Activity_Manager), acl=Mock(spec=main.Access_Control),
+        ) as selection:
+            return selection
+
+    async def test_authority_passes_readiness_while_game_restoration_is_waiting(self) -> None:
+        game = _build_fake_app(friendly="Minecraft Alpha")
+        manager = _SelectionManager(auto_start_app_names=(game.name,), app=game)
+        server = main.AuthorityServer(Mock(spec=main.Name_Cache))
+        initializing, initialized = asyncio.Event(), asyncio.Event()
+        launching, ready = asyncio.Event(), asyncio.Event()
+
+        async def post_init(*_: object) -> None:
+            initializing.set()
+            await initialized.wait()
+
+        async def launch(app: main.ManagedApp) -> None:
+            self.assertIs(app, game)
+            launching.set()
+            await ready.wait()
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(restart_state, "PROCESS_RESTART_STATE_PATH", Path(directory) / "started"),
+            patch.object(restart_state, "PENDING_PROCESS_RESTART_KIND_PATH", Path(directory) / "restart"),
+            patch.object(rupdater, "PENDING_PROCESS_RESTART_KIND_PATH", restart_state.PENDING_PROCESS_RESTART_KIND_PATH),
+            patch.object(rupdater, "AUTHORITY_READY_TIMEOUT_SECONDS", 2),
+            patch.dict(vars(config), {
+                "DATA_AUTHORITY_SERVER_ENABLED": True,
+                "DATA_AUTHORITY_MODE": config.DataAuthorityMode.LOCAL,
+                "DATA_AUTHORITY_ENDPOINT": config.AuthorityEndpoint(scheme="http", host="127.0.0.1", port=80),
+                "DATA_AUTHORITY_SERVER_BINDING": config.AuthorityServerBinding(host="127.0.0.1", port=0),
+                "DATA_AUTHORITY_TOKEN": "test-token",
+            }),
+            patch.object(manager, "post_init", side_effect=post_init),
+            patch.object(manager, "launch", side_effect=launch) as restore,
+        ):
+            restart_state.mark_pending_process_restart(RestartKind.UPDATE_BOT)
+            try:
+                async with asyncio.TaskGroup() as tasks:
+                    startup = tasks.create_task(self._start_services(server, manager))
+                    await asyncio.wait_for(initializing.wait(), timeout=2)
+                    assert server._runner is not None
+                    address = cast(tuple[str, int], server._runner.addresses[0])
+                    config.DATA_AUTHORITY_ENDPOINT = config.AuthorityEndpoint(scheme="http", host="127.0.0.1", port=address[1])
+                    await asyncio.to_thread(rupdater.wait_for_authority_ready)
+                    initialized.set()
+                    await asyncio.wait_for(launching.wait(), timeout=2)
+                    await asyncio.to_thread(rupdater.wait_for_authority_ready)
+                    self.assertFalse(startup.done())
+                    ready.set()
+                self.assertEqual(startup.result(), main.RestartAutoLaunchSelection(apps=(game,)))
+                restore.assert_awaited_once_with(game)
+            finally:
+                await server.stop()
+
+    async def test_aborted_startup_closes_authority_and_keeps_restore_selection(self) -> None:
+        game = _build_fake_app(friendly="Minecraft Alpha")
+        manager = _SelectionManager(auto_start_app_names=(game.name,), app=game)
+        for error in (OSError("bind failed"), RuntimeError("setup failed"), asyncio.CancelledError()):
+            server = Mock(spec=main.AuthorityServer)
+            with (
+                self.subTest(error=error),
+                patch.object(main, "record_process_start") as started,
+                patch.object(manager, "consume_restart_auto_start_apps") as consume,
+                patch.object(manager, "post_init") as post_init,
+            ):
+                if isinstance(error, OSError):
+                    server.start.side_effect = error
+                else:
+                    post_init.side_effect = error
+                with self.assertRaises(type(error)) as raised:
+                    await self._start_services(server, manager)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(started.called, post_init.called)
+                server.stop.assert_awaited_once_with()
+                consume.assert_not_called()
+
+    async def test_game_failure_reaches_the_notice_without_aborting_startup(self) -> None:
+        game = _build_fake_app(friendly="Minecraft Alpha")
+        manager = _SelectionManager(auto_start_app_names=(game.name,), app=game)
+        server = Mock(spec=main.AuthorityServer)
+        server.start.return_value = False
+        with (
+            patch.object(main, "record_process_start"),
+            patch.object(manager, "post_init"),
+            patch.object(manager, "launch", side_effect=RuntimeError("launch failed")),
+            self.assertLogs(main.log, "ERROR"),
+        ):
+            selection = await self._start_services(server, manager)
+        self.assertEqual(selection, main.RestartAutoLaunchSelection(apps=(game,), error_lines=("launch failed",)))
+        server.stop.assert_not_awaited()
 
     def test_build_startup_notice_renders_existing_lines(self) -> None:
         auto_app = _build_fake_app(friendly="Minecraft Alpha")

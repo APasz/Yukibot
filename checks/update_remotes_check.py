@@ -82,6 +82,18 @@ class UpdateRemotesTests(unittest.TestCase):
 
         self.assertEqual(selected, list(targets.values()))
 
+    def test_selected_targets_must_have_distinct_installations(self) -> None:
+        settings = _target_settings("first", "second")
+        settings["second"] = dict(settings["first"])
+        targets = rupdater.remote_targets_from_json(raw={"targets": settings})
+        with patch.object(rupdater, "load_remote_targets", return_value=targets):
+            with self.assertRaisesRegex(ValueError, "same installation"):
+                rupdater.configured_targets(target_names=[], target_file=Path("targets.json"))
+            self.assertEqual(
+                rupdater.configured_targets(target_names=["second"], target_file=Path("targets.json")),
+                [targets["second"]],
+            )
+
     def test_configured_targets_rejects_unknown_names_with_available_names(self) -> None:
         targets = rupdater.remote_targets_from_json(raw={"targets": _target_settings("reina")})
         with patch.object(rupdater, "load_remote_targets", return_value=targets):

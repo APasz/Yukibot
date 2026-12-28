@@ -34,9 +34,11 @@ from typing import Final, TextIO, cast
 
 from deployment_metadata import (
     DEPLOYMENT_METADATA_RELATIVE_PATH,
+    PENDING_DEPLOYMENT_RELATIVE_PATH,
     DeploymentMetadata,
     parse_deployment_source_path,
     parse_deployment_target_name,
+    unique_json_object,
 )
 from restart_state import PENDING_PROCESS_RESTART_KIND_PATH, RestartKind, is_process_restart_kind
 
@@ -75,7 +77,7 @@ FRONTEND_BUILD_DIRECTORY: Final[Path] = FRONTEND_DIRECTORY / "dist"
 EXCLUDED_SOURCE_DIRECTORIES: Final[tuple[Path, ...]] = (Path("checks"), Path("work"), FRONTEND_BUILD_DIRECTORY)
 REMOTE_VENV: Final = ".venv"
 REMOTE_COMMAND_PATHS: Final = (REMOTE_TAR_PATH, REMOTE_MKDIR_PATH, REMOTE_CAT_PATH, REMOTE_MV_PATH, REMOTE_RM_PATH)
-REMOTE_PROGRAMS: Final = ("uv", "mktemp", "wc", "xargs")
+REMOTE_PROGRAMS: Final = ("uv", "mktemp", "wc", "xargs", "sha256sum")
 UV_ENVIRONMENT_OUTDATED: Final = 1
 NO_CHANGED_PYTHON_FILES_ERROR = "git status returned no changed Python files"
 UPDATER_LOG_RELATIVE_PATH: Final[Path] = Path("logs/rupdater.log")
@@ -99,10 +101,11 @@ class UpdateStage(Enum):
     CONNECT = ("Connecting", 15, "SSH")
     CHECK = ("Checking remote", 15, "remote checks")
     ENVIRONMENT = ("Preparing Python environment", 90, "uv and locked dependencies")
+    PENDING = ("Recording pending update", 15, "deployment metadata")
     TRANSFER = ("Transferring files", 60, "the archive transfer")
     DELETE = ("Removing stale files", 15, "remote file cleanup")
     DEPENDENCIES = ("Installing Python dependencies", 60, "uv sync")
-    METADATA = ("Recording deployment", 15, "deployment metadata")
+    METADATA = ("Finalising update", 15, "deployment metadata")
     RESTART_WAIT = ("Waiting before next restart", None, "")
     RESTART = ("Restarting service", 20, "the restart command (the service may still be stopping apps)")
     READINESS = ("Checking authority readiness", 20, "the updated authority API")
@@ -409,6 +412,14 @@ class RemoteSession:
 
 
 @dataclass(frozen=True, slots=True)
+class TargetUpdate:
+    session: RemoteSession
+    pending: DeploymentMetadata
+    release: DeploymentMetadata | None
+    delete_files: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SyncPlan:
     write_files: tuple[Path, ...]
     delete_files: tuple[Path, ...]
@@ -562,15 +573,6 @@ def remote_targets_from_json(*, raw: object) -> dict[str, RemoteTarget]:
     return targets
 
 
-def _unique_json_object(items: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError(f"Target configuration contains duplicate JSON key: {key!r}.")
-        result[key] = value
-    return result
-
-
 def load_remote_targets(*, target_file: Path) -> dict[str, RemoteTarget]:
     resolved_path: Path = _target_file_path(target_file)
     if not resolved_path.exists():
@@ -578,7 +580,7 @@ def load_remote_targets(*, target_file: Path) -> dict[str, RemoteTarget]:
     if os.name != "nt" and resolved_path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         raise PermissionError(f"Updater target configuration must be owner-only (chmod 600): {resolved_path}")
     try:
-        raw = cast(object, json.loads(resolved_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object))
+        raw = cast(object, json.loads(resolved_path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object))
     except json.JSONDecodeError as xcp:
         raise ValueError(f"Updater target configuration must contain valid JSON: {resolved_path}") from xcp
     return remote_targets_from_json(raw=raw)
@@ -939,9 +941,9 @@ def release_revision() -> str:
     return result.stdout.strip()
 
 
-def release_version() -> str | None:
+def release_version(revision: str) -> str | None:
     result: CompletedProcess[str] = subprocess.run(
-        ["git", "tag", "--points-at", "HEAD", "--sort=-version:refname"],
+        ["git", "tag", "--points-at", revision, "--sort=-version:refname"],
         cwd=REPO_ROOT,
         check=True,
         capture_output=True,
@@ -955,14 +957,16 @@ def build_deployment_metadata(
     *,
     target_name: str,
     source_files: tuple[Path, ...],
+    release: bool = True,
     now: datetime | None = None,
 ) -> DeploymentMetadata:
+    revision = release_revision()
     return DeploymentMetadata(
-        revision=release_revision(),
+        revision=revision,
         deployed_at=now or datetime.now(timezone.utc),
         target_name=target_name,
-        version=release_version(),
-        source_paths=tuple(PurePosixPath(path.as_posix()) for path in source_files),
+        version=release_version(revision) if release else None,
+        source_paths=tuple(PurePosixPath(path) for path in source_files),
     )
 
 
@@ -1096,11 +1100,6 @@ def build_sync_archive(files: list[Path], *, revision: str | None = None) -> byt
     return archive_buffer.getvalue()
 
 
-def build_remote_extract_command(target: RemoteTarget) -> str:
-    remote_root: str = shlex.quote(target.remote_root.as_posix())
-    return f"{REMOTE_MKDIR_PATH} -p -- {remote_root} && {REMOTE_TAR_PATH} -xf - -C {remote_root}"
-
-
 def ssh_shell_command(session: RemoteSession, command: str) -> list[str]:
     return [
         *ssh_command_prefix(session.target, session.control_path),
@@ -1118,10 +1117,13 @@ def run_remote_shell_captured(session: RemoteSession, command: str) -> str:
 
 
 def sync_files(session: RemoteSession, archive_bytes: bytes) -> None:
-    run_remote_shell(session, build_remote_extract_command(session.target), stdin_bytes=archive_bytes)
+    # tar accepts EOF between members even when the rest of the archive was lost.
+    _run_with_remote_payload(session, archive_bytes, f'{REMOTE_TAR_PATH} -xf "$payload"')
 
 
-def _run_with_remote_payload(session: RemoteSession, payload: bytes, command: str) -> None:
+def _run_with_remote_payload(
+    session: RemoteSession, payload: bytes, command: str, *, create_root: bool = False,
+) -> None:
     """Keep large manifests out of SSH arguments. Only consume a complete transfer."""
     directory = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.parent.as_posix())
     cleanup = shlex.quote(f'{REMOTE_RM_PATH} -f -- "$payload"')
@@ -1136,7 +1138,8 @@ if ! [ "$received" -eq {len(payload)} ]; then
     exit 1
 fi
 {command}"""
-    run_remote_shell(session, build_remote_project_command(session.target, script), stdin_bytes=payload)
+    project_command = build_remote_project_command(session.target, script, create_root=create_root)
+    run_remote_shell(session, project_command, stdin_bytes=payload)
 
 
 def delete_remote_files(session: RemoteSession, files: list[Path]) -> None:
@@ -1152,9 +1155,11 @@ def build_remote_command_group(command: str) -> str:
     return f"{{\n{command}\n}}"
 
 
-def build_remote_project_command(target: RemoteTarget, command: str) -> str:
+def build_remote_project_command(target: RemoteTarget, command: str, *, create_root: bool = False) -> str:
+    root = shlex.quote(target.remote_root.as_posix())
+    prepare = f"{REMOTE_MKDIR_PATH} -p -- {root} && " if create_root else ""
     return (
-        f"{build_remote_environment_command()}cd {shlex.quote(target.remote_root.as_posix())} && "
+        f"{build_remote_environment_command()}{prepare}cd {root} && "
         f"{build_remote_command_group(command)}"
     )
 
@@ -1444,15 +1449,40 @@ def prepare_remote_environments(
     return runtime
 
 
-def write_deployment_metadata(session: RemoteSession, metadata: DeploymentMetadata) -> None:
-    path = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.as_posix())
-    payload = (metadata.to_json() + "\n").encode("utf-8")
-    _run_with_remote_payload(session, payload, f'{REMOTE_MV_PATH} -f -- "$payload" {path}')
+def _manifest_payload(metadata: DeploymentMetadata) -> bytes:
+    return (metadata.to_json() + "\n").encode("utf-8")
 
 
-def read_deployment_metadata(session: RemoteSession) -> DeploymentMetadata | None:
+def _require_pending_manifest(expected: DeploymentMetadata) -> str:
+    """A delayed finalisation must not consume another attempt's recovery inventory."""
+    path = shlex.quote(PENDING_DEPLOYMENT_RELATIVE_PATH.as_posix())
+    digest = hashlib.sha256(_manifest_payload(expected)).hexdigest()
+    return f"""if ! actual=$(sha256sum < {path}) || [ "${{actual%% *}}" != {digest} ]; then
+    echo "Pending deployment changed on {expected.target_name}. Stopping update." >&2
+    exit 1
+fi
+"""
+
+
+def write_deployment_metadata(
+    session: RemoteSession, metadata: DeploymentMetadata, *, pending: bool = False,
+    expected_pending: DeploymentMetadata | None = None,
+) -> None:
+    """Atomically stage an inventory, or promote the final manifest in a single rename."""
+    if metadata.target_name != session.target.name:
+        raise ValueError(f"Cannot write {metadata.target_name!r} deployment metadata on {session.target.name!r}.")
+    staged = shlex.quote(PENDING_DEPLOYMENT_RELATIVE_PATH.as_posix())
+    command = _require_pending_manifest(expected_pending) if expected_pending is not None else ""
+    command += f'{REMOTE_MV_PATH} -fT -- "$payload" {staged}'
+    if not pending:
+        active = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.as_posix())
+        command += f" && {REMOTE_MV_PATH} -fT -- {staged} {active}"
+    _run_with_remote_payload(session, _manifest_payload(metadata), command, create_root=pending)
+
+
+def read_deployment_metadata(session: RemoteSession, *, pending: bool = False) -> DeploymentMetadata | None:
     """Allow a new installation without a manifest, but reject an unreadable or empty one."""
-    path = remote_file_path(session.target, DEPLOYMENT_METADATA_RELATIVE_PATH)
+    path = session.target.remote_root / (PENDING_DEPLOYMENT_RELATIVE_PATH if pending else DEPLOYMENT_METADATA_RELATIVE_PATH)
     command = f"""for directory in {shlex.quote(session.target.remote_root.as_posix())} {shlex.quote(path.parent.as_posix())}; do
     if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then exit 0; fi
     [ -d "$directory" ] && [ -x "$directory" ] || {{ echo "Cannot access deployment directory: $directory" >&2; exit 1; }}
@@ -1470,12 +1500,63 @@ fi"""
         raise ValueError(
             f"Remote deployment metadata target {metadata.target_name!r} does not match {session.target.name!r}."
         )
+    if pending and not metadata.source_paths:
+        raise ValueError(f"{session.target.name} pending deployment has no source inventory.")
     return metadata
 
 
 def stale_deployment_files(*, previous: DeploymentMetadata, current: DeploymentMetadata) -> list[Path]:
     current_paths: set[PurePosixPath] = set(current.source_paths)
     return [Path(path.as_posix()) for path in previous.source_paths if path not in current_paths]
+
+
+def plan_target_update(
+    session: RemoteSession, incoming: DeploymentMetadata, plan: SyncPlan, *, release: bool,
+) -> TargetUpdate:
+    """Keep every possibly installed path recoverable across repeated interruptions."""
+    active = read_deployment_metadata(session)
+    pending = read_deployment_metadata(session, pending=True)
+    name = session.target.name
+    delete_files = list(plan.delete_files)
+    candidate = replace(incoming, target_name=name)
+    inventory = candidate
+    if release:
+        if active is not None:
+            delete_files.extend(stale_deployment_files(previous=active, current=incoming))
+        if pending is not None:
+            stale = stale_deployment_files(previous=pending, current=incoming)
+            delete_files.extend(stale)
+            # Until cleanup succeeds the new pending file must still cover earlier attempts.
+            if stale:
+                inventory = replace(candidate, source_paths=(*candidate.source_paths, *(PurePosixPath(path) for path in stale)))
+    elif pending is not None:
+        raise RuntimeError(
+            f"{name} has a pending update to {pending.revision}. "
+            "Partial updates are unsafe. Run rupdater.py --release --restart."
+        )
+    elif active is not None and not incoming.revision.startswith(active.revision):
+        raise RuntimeError(
+            f"{name} is on {active.revision}, local HEAD is {incoming.revision}. "
+            "Partial updates require matching revisions. Run rupdater.py --release --restart."
+        )
+    written = {Path(path) for path in incoming.source_paths}
+    return TargetUpdate(
+        session=session,
+        pending=inventory,
+        release=candidate if release else None,
+        delete_files=tuple(path for path in dict.fromkeys(delete_files) if path not in written),
+    )
+
+
+def finish_target_update(update: TargetUpdate) -> None:
+    if update.release is None:
+        path = shlex.quote(PENDING_DEPLOYMENT_RELATIVE_PATH.as_posix())
+        command = _require_pending_manifest(update.pending) + f"{REMOTE_RM_PATH} -- {path}"
+        run_remote_project_command(update.session, command)
+    else:
+        activated = replace(update.release, deployed_at=datetime.now(timezone.utc))
+        write_deployment_metadata(update.session, activated, expected_pending=update.pending)
+        print(f"Activated release {activated.revision[:7]} on {activated.target_name}.")
 
 
 def print_check_plan(target: RemoteTarget, files: list[Path], delete_files: list[Path]) -> None:
@@ -1490,7 +1571,7 @@ def print_check_plan(target: RemoteTarget, files: list[Path], delete_files: list
 
 
 def print_synced_files(target: RemoteTarget, files: list[Path], delete_files: list[Path]) -> None:
-    print(f"Updated {target.name}: {len(files)} files written, {len(delete_files)} removed.")
+    print(f"Synced {target.name}: {len(files)} files written, {len(delete_files)} removed.")
     for path in files:
         log.info("Wrote %s -> %s", path.as_posix(), remote_file_path(target, path).as_posix())
     for path in delete_files:
@@ -1526,7 +1607,15 @@ def configured_targets(*, target_names: list[str], target_file: Path) -> list[Re
             f"Unknown targets: {', '.join(sorted(unknown_names))}. "
             f"Configured targets: {', '.join(targets_by_name)}."
         )
-    return [target for name, target in targets_by_name.items() if name in selected_names]
+    selected: dict[tuple[str, PurePosixPath], RemoteTarget] = {}
+    for name, target in targets_by_name.items():
+        if name not in selected_names:
+            continue
+        installation = (target.ssh_destination, target.remote_root)
+        if previous := selected.get(installation):
+            raise ValueError(f"Targets {previous.name!r} and {name!r} refer to the same installation.")
+        selected[installation] = target
+    return list(selected.values())
 
 
 def main() -> int:
@@ -1535,8 +1624,6 @@ def main() -> int:
     require_program("git")
 
     targets: list[RemoteTarget] = configured_targets(target_names=args.targets, target_file=args.targets_file)
-    release_metadata_by_target: dict[str, DeploymentMetadata] | None = None
-    archive_revision: str | None = None
     if args.release:
         if args.check or args.dry:
             raise ValueError("--release cannot be combined with --check or --dry.")
@@ -1566,14 +1653,6 @@ def main() -> int:
     else:
         sync_plan = select_sync_plan(sync_all_tracked=args.all_tracked)
     files: list[Path] = planned_sync_files([*sync_plan.write_files, *frontend_files])
-    if args.release:
-        metadata = build_deployment_metadata(target_name=targets[0].name, source_files=tuple(files))
-        archive_revision = metadata.revision
-        release_metadata_by_target = {
-            target.name: replace(metadata, target_name=target.name)
-            for target in targets
-        }
-        print(f"Preparing release {metadata.revision[:7]} to sync {len(files)} files")
     if not args.release:
         print(f"Preparing to sync {len(files)} files")
 
@@ -1588,11 +1667,11 @@ def main() -> int:
         return 0
 
     _set_stage(UpdateStage.ARCHIVE)
-    local_revision = archive_revision or release_revision()
-    archive_bytes = build_sync_archive(files, revision=archive_revision)
-    sessions_by_name: dict[str, RemoteSession] = {}
-    delete_files_by_name: dict[str, list[Path]] = {}
-    write_paths = set(files)
+    incoming = build_deployment_metadata(target_name=targets[0].name, source_files=tuple(files), release=args.release)
+    if args.release:
+        print(f"Preparing release {incoming.revision[:7]} to sync {len(files)} files")
+    archive_bytes = build_sync_archive(files, revision=incoming.revision if args.release else None)
+    updates: dict[str, TargetUpdate] = {}
 
     with tempfile.TemporaryDirectory(prefix="yukibot-ssh-") as directory, ExitStack() as sessions:
         control_directory = Path(directory)
@@ -1602,42 +1681,29 @@ def main() -> int:
             print(f"==> Checking {target.name} ({target.host})")
             session = open_remote_session(target, control_directory)
             sessions.callback(close_remote_session, session)
-            sessions_by_name[target.name] = session
             _set_stage(UpdateStage.CHECK, detail)
-            delete_files: list[Path] = list[Path](sync_plan.delete_files)
-            previous_metadata = read_deployment_metadata(session)
-            if previous_metadata is not None:
-                if release_metadata_by_target is not None:
-                    delete_files.extend(
-                        stale_deployment_files(
-                            previous=previous_metadata,
-                            current=release_metadata_by_target[target.name],
-                        )
-                    )
-                elif not local_revision.startswith(previous_metadata.revision):
-                    raise RuntimeError(
-                        f"{target.name} is on {previous_metadata.revision}, local HEAD is {local_revision}. "
-                        "Partial updates require matching revisions. Run rupdater.py --release --restart."
-                    )
-            delete_files_by_name[target.name] = [path for path in dict.fromkeys(delete_files) if path not in write_paths]
+            updates[target.name] = plan_target_update(session, incoming, sync_plan, release=args.release)
 
         runtime = prepare_remote_environments(
-            sessions_by_name.values(), archive_bytes, update_uv=not args.no_uv_update,
+            tuple(update.session for update in updates.values()), archive_bytes, update_uv=not args.no_uv_update,
         )
         for index, target in enumerate(targets, start=1):
             detail = f"{target.name} ({index}/{len(targets)})"
             print(f"==> Updating {target.name} ({target.host})")
-            session = sessions_by_name[target.name]
-            delete_files = delete_files_by_name[target.name]
+            update = updates[target.name]
+            session = update.session
+            delete_files = list(update.delete_files)
+            _set_stage(UpdateStage.PENDING, detail)
+            write_deployment_metadata(session, update.pending, pending=True)
             _set_stage(UpdateStage.TRANSFER, detail)
             sync_files(session, archive_bytes)
             _set_stage(UpdateStage.DELETE, detail)
             delete_remote_files(session, delete_files)
             _set_stage(UpdateStage.DEPENDENCIES, detail)
             run_remote_project_command(session, runtime.sync_command)
-            if release_metadata_by_target is not None:
+            if not args.restart:
                 _set_stage(UpdateStage.METADATA, detail)
-                write_deployment_metadata(session, release_metadata_by_target[target.name])
+                finish_target_update(update)
             print_synced_files(target, files, delete_files)
 
         if args.restart:
@@ -1648,9 +1714,13 @@ def main() -> int:
                     print(f"Waiting {RESTART_INTERVAL_SECONDS}s before restarting {target.name}")
                     time.sleep(RESTART_INTERVAL_SECONDS)
                 _set_stage(UpdateStage.RESTART, detail)
-                restart_remote(sessions_by_name[target.name], auto_restart_apps=not args.no_auto_restart)
+                update = updates[target.name]
+                session = update.session
+                restart_remote(session, auto_restart_apps=not args.no_auto_restart)
                 _set_stage(UpdateStage.READINESS, detail)
-                wait_for_remote_authority(sessions_by_name[target.name])
+                wait_for_remote_authority(session)
+                _set_stage(UpdateStage.METADATA, detail)
+                finish_target_update(update)
 
     return 0
 

@@ -4,9 +4,9 @@ import logging
 import os
 import signal
 import traceback
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from concurrent.futures import Future as ConcurrentFuture
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from logging import Logger
@@ -240,6 +240,44 @@ async def _launch_restart_auto_apps(
 
     if error_lines:
         raise RuntimeError("\n".join(error_lines))
+
+
+@asynccontextmanager
+async def _start_node_services(
+    *,
+    authority_server: AuthorityServer,
+    node_api_server: NodeApiHttpService,
+    app_manager: App_Manager,
+    bot: hikari.GatewayBot,
+    activity_manager: Activity_Manager,
+    acl: Access_Control,
+) -> AsyncGenerator[RestartAutoLaunchSelection]:
+    """Serve migrated settings during startup, closing the listener if startup aborts."""
+    try:
+        await authority_server.start()
+        record_process_start(start_time)
+        await app_manager.post_init(bot, activity_manager)
+        node_api_server.set_discord_service_state(DiscordServiceState.STARTING)
+        await node_api_server.start(app_manager, acl=acl)
+        yield await _restore_restart_apps(app_manager)
+    except BaseException:
+        # Hikari reports listener exceptions without necessarily stopping the gateway.
+        try:
+            await authority_server.stop()
+        except Exception:
+            log.exception("Failed to close authority after startup aborted")
+        raise
+
+
+async def _restore_restart_apps(app_manager: App_Manager) -> RestartAutoLaunchSelection:
+    selection = _consume_restart_auto_launch_selection(app_manager)
+    if selection.apps:
+        try:
+            await _launch_restart_auto_apps(app_manager, selection.apps)
+        except Exception as xcp:
+            log.exception("AUTO_LAUNCH: %s", ", ".join(app.name for app in selection.apps))
+            return RestartAutoLaunchSelection(selection.apps, (str(xcp), *selection.error_lines))
+    return selection
 
 
 def _build_startup_notice(
@@ -723,53 +761,48 @@ def _run() -> None:
 
     @bot.listen(hikari.StartingEvent)
     async def on_starting(event: hikari.StartingEvent):
-        nonlocal bot_runtime_loop, maintenance_restart_task, restart_auto_launch
+        nonlocal bot_runtime_loop, restart_auto_launch
         bot_runtime_loop = asyncio.get_running_loop()
         log.info("Starting")
         try:
             _clear_managed_files_once(file_cleaner, stats, profile=profile)
-            am = await di_inject_providers()
-            await app_manager.post_init(bot, am)
-            record_process_start(start_time)
-            node_api_server.set_discord_service_state(DiscordServiceState.STARTING)
-            await node_api_server.start(app_manager, acl=acl)
-            restart_auto_launch = _consume_restart_auto_launch_selection(app_manager)
-            if restart_auto_launch.apps:
-                try:
-                    await _launch_restart_auto_apps(app_manager, restart_auto_launch.apps)
-                except Exception as xcp:
-                    log.exception("AUTO_LAUNCH: %s", ", ".join(app.name for app in restart_auto_launch.apps))
-                    starting_xcp.append(str(xcp))
-            font_assets.schedule_startup_refresh(google_font_urls=app_manager.node_font_sources().google_font_urls)
-
-            if profile.has_service(config.BotService.GAME_RELAY):
-                log.info("Starting Discord relay service")
-                await dc_relay.setup()
-                bot.subscribe(hikari.MessageCreateEvent, dc_relay.on_dc_message)
-                log.info("Discord relay service ready")
-            if music:
-                log.info("Starting music service")
-                await music.setup(client)
-                bot.subscribe(hikari.VoiceStateUpdateEvent, music.on_voice_state_update)  # type: ignore
-                bot.subscribe(hikariwave.AudioBeginEvent, music.on_audio_begin)  # type: ignore
-                bot.subscribe(hikariwave.AudioEndEvent, music.on_audio_end)  # type: ignore
-                log.info("Music service ready")
-            if voice_tts:
-                log.info("Starting voice TTS service")
-                await voice_tts.setup()
-                bot.subscribe(hikari.GuildMessageCreateEvent, voice_tts.on_message)  # type: ignore
-                bot.subscribe(hikari.VoiceStateUpdateEvent, voice_tts.on_voice_state_update)  # type: ignore
-                log.info("Voice TTS service ready")
-            await authority_server.start()
-            await discord_startup_supervisor.start()
-            maintenance_restart_task = asyncio.create_task(
-                _maintenance_restart_loop(),
-                name="maintenance-restarts",
-            )
-            await discord_startup_supervisor.wait_for_gateway()
+            async with _start_node_services(
+                authority_server=authority_server, node_api_server=node_api_server, app_manager=app_manager,
+                bot=bot, activity_manager=await di_inject_providers(), acl=acl,
+            ) as restart_auto_launch:
+                await _start_discord_services()
         except Exception as xcp:
             starting_xcp.append(str(xcp))
             raise
+
+    async def _start_discord_services() -> None:
+        nonlocal maintenance_restart_task
+        font_assets.schedule_startup_refresh(google_font_urls=app_manager.node_font_sources().google_font_urls)
+
+        if profile.has_service(config.BotService.GAME_RELAY):
+            log.info("Starting Discord relay service")
+            await dc_relay.setup()
+            bot.subscribe(hikari.MessageCreateEvent, dc_relay.on_dc_message)
+            log.info("Discord relay service ready")
+        if music:
+            log.info("Starting music service")
+            await music.setup(client)
+            bot.subscribe(hikari.VoiceStateUpdateEvent, music.on_voice_state_update)  # type: ignore
+            bot.subscribe(hikariwave.AudioBeginEvent, music.on_audio_begin)  # type: ignore
+            bot.subscribe(hikariwave.AudioEndEvent, music.on_audio_end)  # type: ignore
+            log.info("Music service ready")
+        if voice_tts:
+            log.info("Starting voice TTS service")
+            await voice_tts.setup()
+            bot.subscribe(hikari.GuildMessageCreateEvent, voice_tts.on_message)  # type: ignore
+            bot.subscribe(hikari.VoiceStateUpdateEvent, voice_tts.on_voice_state_update)  # type: ignore
+            log.info("Voice TTS service ready")
+        await discord_startup_supervisor.start()
+        maintenance_restart_task = asyncio.create_task(
+            _maintenance_restart_loop(),
+            name="maintenance-restarts",
+        )
+        await discord_startup_supervisor.wait_for_gateway()
 
     async def di_inject_providers() -> Activity_Manager:
         async with client.di.enter_context(lightbulb.di.Contexts.DEFAULT) as ctx:
@@ -1053,24 +1086,23 @@ def _run() -> None:
         log.info("Ending")
         print("Ending")
         config.IS_SHUTTINGDOWN = True
-        await discord_startup_supervisor.close()
-        maintenance_task = maintenance_restart_task
-        if maintenance_task is not None:
-            maintenance_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await maintenance_task
-        if voice_tts:
-            await voice_tts.close()
-        if music:
-            await music.close()
-        if voice_client:
-            await voice_client.close()
         async with AsyncExitStack() as cleanup:
             if profile.has_service(config.BotService.GAME_RELAY):
                 cleanup.push_async_callback(dc_relay.close)
             cleanup.push_async_callback(app_manager.end)
             cleanup.push_async_callback(authority_server.stop)
-            await node_api_server.stop()
+            cleanup.push_async_callback(node_api_server.stop)
+            if voice_client:
+                cleanup.push_async_callback(voice_client.close)
+            if music:
+                cleanup.push_async_callback(music.close)
+            if voice_tts:
+                cleanup.push_async_callback(voice_tts.close)
+            await discord_startup_supervisor.close()
+            if maintenance_restart_task is not None:
+                maintenance_restart_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await maintenance_restart_task
         is_silent_restart = config.IS_RESTARTING and Path("silent_restart").exists()
         if not config.STARTED_CHANNEL or is_silent_restart:
             return

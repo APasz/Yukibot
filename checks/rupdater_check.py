@@ -760,6 +760,230 @@ def _commit_fixture(root: Path, files: dict[Path, bytes]) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
 
+class RupdaterLifecycleTests(unittest.TestCase):
+    """Run the real archive and manifest commands in disposable installations."""
+
+    root: Path  # pyright: ignore[reportUninitializedInstanceVariable]
+    source: Path  # pyright: ignore[reportUninitializedInstanceVariable]
+    revision: str  # pyright: ignore[reportUninitializedInstanceVariable]
+    prepare: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+    restart: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+    readiness: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(TemporaryDirectory(prefix="updater's test ")))
+        self.source = self.root / "source"
+        _frontend_fixture(self.source)
+        self.revision = _commit_fixture(self.source, {Path(".gitignore"): b"frontend/dist/\n"})
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(rupdater, "REPO_ROOT", self.source))
+        self.enterContext(patch.object(rupdater, "require_program"))
+        self.enterContext(patch.object(rupdater, "build_frontend"))
+        self.enterContext(patch.object(rupdater, "open_remote_session", side_effect=rupdater.RemoteSession))
+        self.enterContext(patch.object(rupdater, "close_remote_session"))
+        self.enterContext(patch.object(rupdater, "ssh_shell_command", side_effect=lambda _, script: [rupdater.REMOTE_SH_PATH, "-c", script]))
+        self.enterContext(patch.object(rupdater.time, "sleep"))
+        self.prepare = self.enterContext(patch.object(rupdater, "prepare_remote_environments"))
+        self.prepare.return_value.sync_command = "true"
+        self.restart = self.enterContext(patch.object(rupdater, "restart_remote"))
+        self.readiness = self.enterContext(patch.object(rupdater, "wait_for_remote_authority"))
+
+    def _update(self, *names: str, release: bool = True, restart: bool = False, all_tracked: bool = False) -> None:
+        phases = {"portal": rupdater.RestartPhase.LAST, "yuki": rupdater.RestartPhase.FIRST}
+        targets = [
+            rupdater.RemoteTarget(
+                name, "example.invalid", "bot", None, PurePosixPath(self.root / name),
+                restart_phase=phases.get(name, rupdater.RestartPhase.NORMAL),
+            )
+            for name in names
+        ]
+        args = _arguments(release=release, restart=restart, all_tracked=all_tracked)
+        with (
+            patch.object(rupdater, "parse_args", return_value=args),
+            patch.object(rupdater, "configured_targets", return_value=targets),
+        ):
+            self.assertEqual(rupdater.main(), 0)
+
+    def _active(self, name: str) -> Path:
+        return self.root / name / rupdater.DEPLOYMENT_METADATA_RELATIVE_PATH
+
+    def _pending(self, name: str) -> Path:
+        return self.root / name / rupdater.PENDING_DEPLOYMENT_RELATIVE_PATH
+
+    def _assert_partial_blocked(self, *names: str) -> None:
+        self.prepare.reset_mock()
+        for all_tracked in (False, True):
+            with self.assertRaisesRegex(RuntimeError, "pending.*--release --restart"):
+                self._update(*names, release=False, all_tracked=all_tracked)
+        self.prepare.assert_not_called()
+
+    def test_pending_write_failure_prevents_live_transfer_in_both_modes(self) -> None:
+        with patch.object(rupdater, "REMOTE_MV_PATH", "/bin/false"):
+            for release in (False, True):
+                with self.subTest(release=release), self.assertRaises(CalledProcessError):
+                    self._update("node", release=release)
+                self.assertFalse((self.root / "node" / "main.py").exists())
+                self.assertFalse(self._pending("node").exists())
+        self.restart.assert_not_called()
+
+    def test_invalid_pending_manifests_block_recovery_before_preflight(self) -> None:
+        pending = self._pending("node")
+        pending.parent.mkdir(parents=True)
+        other = DeploymentMetadata(revision=self.revision, target_name="other", deployed_at=datetime.now(timezone.utc))
+        empty_inventory = DeploymentMetadata(revision=self.revision, target_name="node", deployed_at=other.deployed_at)
+        for raw in ("", "{invalid", other.to_json(), empty_inventory.to_json()):
+            pending.write_text(raw)
+            with self.subTest(raw=raw), self.assertRaises((CalledProcessError, ValueError)):
+                self._update("node")
+            self.assertEqual(pending.read_text(), raw)
+        self.prepare.assert_not_called()
+
+    def test_archive_cut_between_members_cannot_be_activated(self) -> None:
+        send = rupdater.run_remote_shell
+
+        def truncate(session: rupdater.RemoteSession, command: str, *, stdin_bytes: bytes | None = None) -> None:
+            if stdin_bytes and not stdin_bytes.startswith(b"{"):
+                with tarfile.open(fileobj=io.BytesIO(stdin_bytes)) as archive:
+                    files = (member for member in archive if member.isfile())
+                    next(files)
+                    stdin_bytes = stdin_bytes[:next(files).offset]
+            send(session, command, stdin_bytes=stdin_bytes)
+
+        with patch.object(rupdater, "run_remote_shell", side_effect=truncate), self.assertRaises(CalledProcessError):
+            self._update("node")
+        self.assertEqual(list((self.root / "node").iterdir()), [self._pending("node").parent])
+        self.assertTrue(self._pending("node").is_file())
+        self.restart.assert_not_called()
+        self._assert_partial_blocked("node")
+
+    def test_failed_promotion_keeps_pending_and_stops_later_restarts(self) -> None:
+        active = self._active("yuki")
+        self.readiness.side_effect = lambda _: active.mkdir()
+        with self.assertRaises(CalledProcessError):
+            self._update("portal", "yuki")
+        self.restart.assert_called_once()
+        self.assertEqual(list(active.iterdir()), [])
+        active.rmdir()
+        for name in ("yuki", "portal"):
+            self._assert_partial_blocked(name)
+        self.readiness.side_effect = None
+        self._update("yuki", "portal")
+        self.assertFalse(self._pending("yuki").exists())
+        self.assertTrue(active.is_file())
+
+    def test_superseded_update_cannot_consume_a_newer_pending_manifest(self) -> None:
+        for release in (True, False):
+            name = "release" if release else "partial"
+            pending = self._pending(name)
+            newer = DeploymentMetadata(
+                revision="abcdef1", target_name=name, deployed_at=datetime.now(timezone.utc),
+                source_paths=(PurePosixPath("another.py"),),
+            )
+            self.readiness.side_effect = lambda _: pending.write_text(newer.to_json())
+            with self.subTest(release=release), self.assertRaises(CalledProcessError):
+                self._update(name, release=release, restart=True)
+            self.assertEqual(pending.read_text(), newer.to_json())
+            self.assertFalse(self._active(name).exists())
+            self._assert_partial_blocked(name)
+
+    def test_interrupted_first_install_and_retry_remember_every_attempted_file(self) -> None:
+        root = self.root / "node"
+        asset = Path("frontend/dist/assets/app-new.js")
+        transfer = rupdater.sync_files
+
+        def interrupt(session: rupdater.RemoteSession, archive: bytes) -> None:
+            self.assertTrue(self._pending("node").is_file())
+            self.assertFalse((root / "main.py").exists())
+            transfer(session, archive)
+            raise KeyboardInterrupt
+
+        with patch.object(rupdater, "sync_files", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self._update("node")
+        self.assertFalse(self._active("node").exists())
+        self._assert_partial_blocked("node")
+        (root / "local.py").touch()
+        second = asset.with_name("second.js")
+        (self.source / asset).rename(self.source / second)
+        with patch.object(rupdater, "delete_remote_files", side_effect=OSError("cleanup")), self.assertRaises(OSError):
+            self._update("node")
+        self.assertTrue(all((root / path).is_file() for path in (asset, second)))
+        self.restart.assert_not_called()
+        (self.source / second).unlink()
+        self._update("node")
+        self.assertFalse(self._pending("node").exists())
+        self.assertTrue((root / "local.py").exists())
+        active = DeploymentMetadata.from_json(self._active("node").read_text())
+        for path in (asset, second):
+            self.assertFalse((root / path).exists())
+            self.assertNotIn(path, active.source_paths)
+
+    def test_failed_restart_preserves_production_manifest_until_successful_retry(self) -> None:
+        revision = "89c25490acd2f7a033c5cd2a9f4688b6af9f9b7a"
+        previous = json.dumps({
+            "schema_version": 1, "target_name": "yuki", "revision": revision, "version": None,
+            "deployed_at": "2026-12-01T00:00:00Z", "source_paths": ["main.py", "old.py"],
+        })
+        active = self._active("yuki")
+        active.parent.mkdir(parents=True)
+        active.write_text(previous)
+        old = self.root / "yuki" / "old.py"
+        old.touch()
+        self.restart.side_effect = CalledProcessError(1, ["restart"])
+        with self.assertRaises(CalledProcessError):
+            self._update("yuki")
+        self.readiness.assert_not_called()
+        self.assertEqual(active.read_text(), previous)
+        self.assertFalse(old.exists())
+        self._assert_partial_blocked("yuki")
+        self.restart.side_effect = None
+        with patch.object(config, "_PROJECT_SOURCE_DIRECTORY", self.root / "yuki"):
+            self.assertEqual(config.MOD_WEB_BUILD_SHA, revision)
+            self._update("yuki")
+            self.assertEqual(config.MOD_WEB_BUILD_SHA, self.revision)
+            self.assertEqual(config.MOD_WEB_DEPLOYMENT_METADATA, DeploymentMetadata.from_json(active.read_text()))
+        self.assertFalse(self._pending("yuki").exists())
+
+    def test_failed_readiness_promotes_only_preceding_targets_and_all_can_retry(self) -> None:
+        names = ("portal", "node", "yuki")
+        self.readiness.side_effect = [None, TimeoutError("not ready")]
+        with self.assertRaisesRegex(TimeoutError, "not ready"):
+            self._update(*names)
+        self.assertEqual([item.args[0].target.name for item in self.restart.call_args_list], ["yuki", "node"])
+        self.assertFalse(self._pending("yuki").exists())
+        self.assertTrue(self._active("yuki").exists())
+        for name in ("node", "portal"):
+            self.assertFalse(self._active(name).exists())
+            self.assertTrue(self._pending(name).is_file())
+            self._assert_partial_blocked("yuki", name)
+        self.readiness.side_effect = None
+        self._update(*names)
+        for name in names:
+            self.assertFalse(self._pending(name).exists())
+            active = DeploymentMetadata.from_json(self._active(name).read_text())
+            self.assertEqual((active.target_name, active.revision), (name, self.revision))
+        self._update(*names, release=False)
+
+    def test_partial_syncs_never_promote_and_dependency_failure_requires_full_recovery(self) -> None:
+        self._update("node")
+        active = self._active("node").read_bytes()
+        extra = Path("uncommitted.py")
+        (self.source / extra).touch()
+        for restart in (False, True):
+            self._update("node", release=False, restart=restart)
+            self.assertEqual(self._active("node").read_bytes(), active)
+            self.assertFalse(self._pending("node").exists())
+        self.prepare.return_value.sync_command = "false"
+        with self.assertRaises(CalledProcessError):
+            self._update("node", release=False)
+        self.assertEqual(self._active("node").read_bytes(), active)
+        self._assert_partial_blocked("node")
+        (self.source / extra).unlink()
+        self.prepare.return_value.sync_command = "true"
+        self._update("node")
+        self.assertFalse((self.root / "node" / extra).exists())
+        self._update("node", release=False, all_tracked=True)
+
+
 class RupdaterEnvironmentTests(unittest.TestCase):
     runtime = rupdater.DeploymentRuntime((0, 14, 0), "3.14.11")
 
@@ -873,6 +1097,7 @@ class RupdaterFrontendTests(unittest.TestCase):
     def setUp(self) -> None:
         self.prepare = self.enterContext(patch.object(rupdater, "prepare_remote_environments"))
         self.enterContext(patch.object(rupdater, "run_remote_shell_captured", return_value=""))
+        self.enterContext(patch.object(rupdater, "run_remote_shell"))
 
     def test_partial_updates_require_the_recorded_revision_on_every_target(self) -> None:
         with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
@@ -896,7 +1121,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                     patch.object(rupdater, "configured_targets", return_value=targets),
                     patch.object(rupdater, "build_frontend"),
                     patch.object(rupdater, "open_remote_session", side_effect=sessions),
-                    patch.object(rupdater, "read_deployment_metadata", side_effect=previous),
+                    patch.object(rupdater, "read_deployment_metadata", side_effect=[previous[0], None, previous[1], None]),
                     patch.object(rupdater, "run_remote_shell") as remote,
                     patch.object(rupdater, "close_remote_session") as close,
                     redirect_stdout(io.StringIO()),
@@ -937,7 +1162,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                     read = stack.enter_context(patch.object(rupdater, "read_deployment_metadata", return_value=None))
                     error = RuntimeError("second target failed")
                     if failure_point == "read_deployment_metadata":
-                        read.side_effect = [None, error]
+                        read.side_effect = [None, None, None, error]
                     else:
                         self.prepare.side_effect = error
                     mutations = [stack.enter_context(patch.object(rupdater, name)) for name in (
@@ -1091,6 +1316,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                     patch.object(rupdater, "sync_files", side_effect=transfer),
                     patch.object(rupdater, "delete_remote_files") as delete,
                     patch.object(rupdater, "run_remote_project_command") as sync_dependencies,
+                    patch.object(rupdater, "finish_target_update") as finish,
                     patch.object(rupdater, "restart_remote") as restart,
                     patch.object(rupdater, "wait_for_remote_authority") as readiness,
                     patch.object(rupdater, "close_remote_session") as close,
@@ -1114,6 +1340,11 @@ class RupdaterFrontendTests(unittest.TestCase):
                 ])
                 expected_names = ["yuki"] if readiness_fails else ["yuki", "erin", "reina", "portal"]
                 sessions = {session.target.name: session for session in connections}
+                completed = [item.args[0] for item in finish.call_args_list]
+                self.assertEqual([update.session for update in completed], [] if readiness_fails else [
+                    sessions[name] for name in expected_names
+                ])
+                self.assertTrue(all(update.release is None for update in completed))
                 self.assertEqual(calls.mock_calls, [
                     event for name in expected_names for event in (
                         call.restart(sessions[name], auto_restart_apps=True), call.readiness(sessions[name]),
@@ -1308,7 +1539,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                 patch.object(rupdater, "working_tree_status", return_value=""),
                 patch.object(rupdater, "commit_release_changes") as commit,
                 patch.object(rupdater, "open_remote_session", return_value=session),
-                patch.object(rupdater, "read_deployment_metadata", return_value=previous),
+                patch.object(rupdater, "read_deployment_metadata", side_effect=[previous, None]),
                 patch.object(rupdater, "sync_files") as sync,
                 patch.object(rupdater, "delete_remote_files") as delete,
                 patch.object(rupdater, "run_remote_project_command"),

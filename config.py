@@ -1953,6 +1953,11 @@ def parse_mod_web_build_sha(raw: str | None) -> str | None:
         raise ValueError("MOD_WEB_BUILD_SHA must be a 7-40 character hexadecimal Git commit SHA.") from xcp
 
 
+def _deployment_build_sha() -> str | None:
+    metadata = load_deployment_metadata(project_root=_PROJECT_SOURCE_DIRECTORY)
+    return metadata.revision if metadata is not None else parse_mod_web_build_sha(_env_settings.mod_web_build_sha)
+
+
 def resolve_public_addr(raw: str | None, *, public_ip: str) -> str:
     if raw is None:
         return public_ip
@@ -2060,8 +2065,6 @@ class _RuntimeConfig(TypedDict):
     MOD_WEB_SERVER: ModWebServerConfig
     NODE_API_SERVER: NodeApiServerConfig | None
     MOD_WEB_AUTH: ModWebAuthConfig
-    MOD_WEB_DEPLOYMENT_METADATA: DeploymentMetadata | None
-    MOD_WEB_BUILD_SHA: str | None
     DATA_AUTHORITY_ENDPOINT: AuthorityEndpoint | None
     DATA_AUTHORITY_SERVER_BINDING: AuthorityServerBinding | None
     DATA_AUTHORITY_SERVER_ENABLED: bool
@@ -2116,7 +2119,7 @@ def _resolve_runtime_config() -> _RuntimeConfig:
         and _binding_hosts_overlap(node_api_server.host, mod_web_bind_host)
     ):
         raise ValueError("NODE_API_PORT must differ from MOD_WEB_PORT when using a dedicated node API server.")
-    mod_web_deployment_metadata = load_deployment_metadata(project_root=_PROJECT_SOURCE_DIRECTORY)
+    _deployment_build_sha()  # Validate at startup, but activation can follow readiness.
     data_authority_endpoint = resolve_data_authority_endpoint(
         DATA_AUTHORITY_HOST,
         DATA_AUTHORITY_PORT,
@@ -2191,12 +2194,6 @@ def _resolve_runtime_config() -> _RuntimeConfig:
             bypass_enabled=BYPASS_WEB_AUTH,
             session_cache_directory=Path(_env_settings.mod_web_session_cache_dir or ".cache/mod_web_sessions"),
         ),
-        MOD_WEB_DEPLOYMENT_METADATA=mod_web_deployment_metadata,
-        MOD_WEB_BUILD_SHA=(
-            mod_web_deployment_metadata.revision
-            if mod_web_deployment_metadata is not None
-            else parse_mod_web_build_sha(_env_settings.mod_web_build_sha)
-        ),
         DATA_AUTHORITY_ENDPOINT=data_authority_endpoint,
         DATA_AUTHORITY_SERVER_BINDING=resolve_data_authority_server_binding(
             DATA_AUTHORITY_BIND_HOST,
@@ -2236,8 +2233,8 @@ if TYPE_CHECKING:
     MOD_WEB_SERVER = _runtime["MOD_WEB_SERVER"]
     NODE_API_SERVER = _runtime["NODE_API_SERVER"]
     MOD_WEB_AUTH = _runtime["MOD_WEB_AUTH"]
-    MOD_WEB_DEPLOYMENT_METADATA = _runtime["MOD_WEB_DEPLOYMENT_METADATA"]
-    MOD_WEB_BUILD_SHA = _runtime["MOD_WEB_BUILD_SHA"]
+    MOD_WEB_DEPLOYMENT_METADATA: DeploymentMetadata | None
+    MOD_WEB_BUILD_SHA: str | None
     DATA_AUTHORITY_ENDPOINT = _runtime["DATA_AUTHORITY_ENDPOINT"]
     DATA_AUTHORITY_SERVER_BINDING = _runtime["DATA_AUTHORITY_SERVER_BINDING"]
     DATA_AUTHORITY_SERVER_ENABLED = _runtime["DATA_AUTHORITY_SERVER_ENABLED"]
@@ -2253,6 +2250,10 @@ def initialise_runtime_config() -> None:
 
 
 def __getattr__(name: str) -> object:
+    if name == "MOD_WEB_DEPLOYMENT_METADATA":
+        return load_deployment_metadata(project_root=_PROJECT_SOURCE_DIRECTORY)
+    if name == "MOD_WEB_BUILD_SHA":
+        return _deployment_build_sha()
     if name in _RUNTIME_CONFIG_NAMES:
         initialise_runtime_config()
         return cast(object, globals()[name])
