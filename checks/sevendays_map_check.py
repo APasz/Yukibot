@@ -28,6 +28,7 @@ from apps._map_models import (
 )
 from apps._telnet import TelnetClient
 from apps.sevendays import Players, SevenDays
+from apps.sevendays import map as rendered_map
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UndeadLegacyInstallation
 from apps.sevendays.map import MapTileIndex, SevenDaysMap, SevenDaysMapProvider
 from mod_web_auth import ModWebUser
@@ -460,13 +461,16 @@ def test_tile_index_is_bounded_shared_and_reuses_validated_pngs(tmp_path: Path) 
         assert scan.call_count == 1
         assert all(index is indexes[0] for index in indexes)
         content, etag = indexes[0].viewport_response(MapTileRange(zoom=4, min_x=-2, max_x=-2, min_y=-4, max_y=-4))
-        assert len(json.loads(content)["tiles"]) == 1
+        _, tile_etag = rendered.read_tile_result(zoom=4, tile_name="-2_-4.png")
+        assert json.loads(content)["tiles"] == [{"x": -2, "y": -4, "revision": tile_etag.strip('"')}]
         empty, _ = indexes[0].viewport_response(MapTileRange(zoom=4, min_x=0, max_x=0, min_y=0, max_y=0))
         assert json.loads(empty)["tiles"] == []
         (root / "4" / "-2" / "5.png").write_bytes(_png())
         assert len(app.map_provider.tile_index(rendered).tiles) == 1
         clock.return_value = 116.0
-        updated = app.map_provider.tile_index(rendered)
+        with patch.object(rendered_map, "_validated_tile_stamp", wraps=rendered_map._validated_tile_stamp) as validate:
+            updated = app.map_provider.tile_index(rendered)
+            validate.assert_called_once_with(str(root / "4" / "-2" / "5.png"), rendered.tile_size)
         assert len(updated.tiles) == 2
         assert updated.viewport_response(MapTileRange(zoom=4, min_x=-2, max_x=-2, min_y=-4, max_y=-4))[1] != etag
     with pytest.raises(ValueError, match="4096"):
@@ -493,6 +497,39 @@ def test_incomplete_tile_updates_retain_the_previous_index_revision(tmp_path: Pa
     assert rendered.tile_index(old).tiles != old.tiles
     tile.unlink()
     assert not rendered.tile_index(old).tiles
+
+
+def test_tile_index_does_not_publish_a_revision_changed_during_validation(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    tile = _tiles(app) / "4" / "-2" / "3.png"
+    rendered = app.map_provider.state()[1]
+    assert rendered is not None
+    previous = rendered.tile_index()
+    tile.write_bytes(_png((10, 20, 30, 255)))
+    validate = rendered_map._complete_tile
+
+    def truncate_during_scan(header: bytes, tail: bytes, tile_size: int) -> bool:
+        tile.write_bytes(header)
+        return validate(header, tail, tile_size)
+
+    with patch.object(rendered_map, "_complete_tile", side_effect=truncate_during_scan):
+        assert rendered.tile_index(previous).tiles == previous.tiles
+    assert not rendered.tile_index().tiles
+
+
+def test_explored_bounds_use_the_finest_populated_zoom(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    root = _tiles(app)
+    column = root / "3" / "2"
+    column.mkdir(parents=True)
+    (column / "-1.png").write_bytes(_png())
+    rendered = app.map_provider.state()[1]
+    assert rendered is not None
+    index = rendered.tile_index()
+    assert len(index.tiles) == 2
+    assert index.bounds == (MapCoordinate(x=-256, z=384), MapCoordinate(x=-128, z=512))
+    (root / "4" / "-2" / "3.png").unlink()
+    assert rendered.tile_index(index).bounds == (MapCoordinate(x=512, z=-256), MapCoordinate(x=768, z=0))
 
 
 def test_tile_index_scan_does_not_block_tile_reads(tmp_path: Path) -> None:

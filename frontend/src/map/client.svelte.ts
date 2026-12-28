@@ -1,9 +1,10 @@
+import { tick } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { ApiError, errorMessage, sessionExpired } from '../lib/api';
 import { redirectToSignIn } from '../lib/signin';
 import { workspaceUrl, type InstancePath } from '../lib/workspace/api';
 import { MapPreferences } from './preferences.svelte';
-import { annotationLayer, defaultColor, DraftLayer, label } from './overlays';
+import { annotationLayer, defaultColor, DraftLayer, MapLabel } from './overlays';
 
 import type * as Leaflet from 'leaflet';
 import limits from '../generated/map-limits.json';
@@ -25,7 +26,7 @@ import {
   toPoint,
   writeView,
 } from './coordinates';
-import { MapTileLayer } from './tiles';
+import { MapTileLayer, type TileRefresh } from './tiles';
 import type {
   Annotation,
   AnnotationDraft,
@@ -38,6 +39,7 @@ import type {
 } from './types';
 
 const refreshMs = 15_000;
+const panDelayMs = 120;
 const readinessMessages: Record<Manifest['readiness'], string> = {
   ready: '',
   disabled: 'Map Rendering is disabled. Enable it in Settings, then restart the game server.',
@@ -50,6 +52,7 @@ const readinessMessages: Record<Manifest['readiness'], string> = {
 interface PlayerMarker {
   player: Player;
   marker: Leaflet.CircleMarker;
+  label: MapLabel;
 }
 type Poll = 'metadata' | 'players' | 'annotations';
 type FailureContext = Poll | 'terrain' | 'save-annotation' | 'delete-annotation' | 'navigation';
@@ -63,6 +66,7 @@ interface MapFailure {
 interface AnnotationMarker {
   annotation: Annotation;
   layer: Leaflet.Marker | Leaflet.Polyline;
+  label: MapLabel;
 }
 
 type AnnotationChange =
@@ -213,7 +217,25 @@ export class MapController {
   private resizeMap() {
     if (!this.active) return;
     this.map.invalidateSize({ animate: false });
-    if (this.pendingFit) this.fitExplored();
+    const world = this.world;
+    if (!this.pendingFit || !world) return;
+    const size = this.map.getSize();
+    if (size.x <= 0 || size.y <= 0) return;
+    this.pendingFit = false;
+    if (world.bounds)
+      this.map.fitBounds(
+        world.bounds.map((point) => toLatLng(world, point)) as Leaflet.LatLngBoundsLiteral,
+        { padding: [24, 24], maxZoom: world.zoom.max, animate: false },
+      );
+    else this.map.setView(toLatLng(world, world.center), world.zoom.initial);
+  }
+
+  async fitExplored() {
+    if (!this.world) return;
+    this.pendingFit = true;
+    // Closing the index can change the available width before ResizeObserver runs.
+    await tick();
+    this.resizeMap();
   }
 
   setActive(active: boolean) {
@@ -324,7 +346,7 @@ export class MapController {
 
   private tick(force = false, refreshMetadata = true) {
     if (!this.active) return;
-    if (this.pendingFit) this.fitExplored();
+    if (this.pendingFit) this.resizeMap();
     const now = performance.now();
     if (refreshMetadata && (force || now - this.lastMetadata >= refreshMs)) {
       this.lastMetadata = now;
@@ -344,7 +366,7 @@ export class MapController {
     }
     if (force || now - this.lastTiles >= this.world.tiles_update_interval * 1000) {
       this.lastTiles = now;
-      this.scheduleTiles();
+      void this.refreshTiles();
     }
   }
 
@@ -400,12 +422,17 @@ export class MapController {
       if (this.world) this.clearWorld();
       this.world = world;
       const revision = this.revision;
+      // The pinned index and loading message change the space available for the first view.
+      await tick();
+      if (!this.isCurrent(revision)) return;
       this.map.setMaxZoom(world.zoom.max + world.zoom.extra);
       this.map.setMinZoom(0);
       const saved = readView(this.viewKey(), world);
+      this.pendingFit = !saved && !!world.bounds;
+      this.resizeMap();
       if (saved) this.map.setView(toLatLng(world, saved), saved.zoom, { animate: false });
-      else if (world.bounds) this.fitExplored();
-      else this.map.setView(toLatLng(world, world.center), world.zoom.initial, { animate: false });
+      else if (!world.bounds)
+        this.map.setView(toLatLng(world, world.center), world.zoom.initial, { animate: false });
       this.tileLayer = new MapTileLayer(
         this.mapApiUrl,
         world,
@@ -505,7 +532,7 @@ export class MapController {
             bubblingMouseEvents: false,
             pane: MAP_PANES.players.name,
           }).addTo(this.playersLayer);
-          entry = { player, marker };
+          entry = { player, marker, label: new MapLabel(marker, 'player') };
           this.playerMarkers.set(key, entry);
           this.labelPlayer(entry);
           marker.on('click', () => this.focusPlayer(key));
@@ -602,7 +629,11 @@ export class MapController {
         if (!this.draft) this.select(id);
       });
       layer.addTo(this.annotationsLayer);
-      const entry = { annotation, layer };
+      const entry = {
+        annotation,
+        layer,
+        label: new MapLabel(layer, annotation.shape, annotation.color_hex),
+      };
       this.annotationMarkers.set(id, entry);
       this.labelAnnotation(entry);
     }
@@ -631,21 +662,14 @@ export class MapController {
       this.conflict = true;
   }
 
-  private labelPlayer({ marker, player }: PlayerMarker) {
-    label(marker, player.name, true, this.prefs.data.labels !== 'Selected', 9);
+  private labelPlayer({ label, player }: PlayerMarker) {
+    label.show(player.name, this.prefs.data.labels !== 'Selected');
   }
 
-  private labelAnnotation({ layer, annotation }: AnnotationMarker) {
+  private labelAnnotation({ layer, label, annotation }: AnnotationMarker) {
     const selected = this.selectedId === annotation.annotation_id;
-    label(
-      layer,
-      annotation.label,
-      false,
-      selected || this.prefs.data.labels === 'All',
-      annotation.shape === 'marker' ? 28 : 1,
-      annotation.color_hex,
-    );
-    for (const element of [layer.getElement(), layer.getTooltip()?.getElement()])
+    label.show(annotation.label, selected || this.prefs.data.labels === 'All');
+    for (const element of [layer.getElement(), label.getElement()])
       element?.classList.toggle('map-selected', selected);
   }
 
@@ -677,23 +701,26 @@ export class MapController {
     }
   }
 
-  private refreshTiles() {
+  private refreshTiles(reason: TileRefresh = 'revalidate') {
+    if (this.tileTimer !== null) window.clearTimeout(this.tileTimer);
+    this.tileTimer = null;
     const revision = this.revision;
-    return this.tileLayer?.refresh(this.map).catch((error) => {
+    const refresh = this.failures.has('terrain') ? 'revalidate' : reason;
+    return this.tileLayer?.refresh(this.map, refresh).catch((error) => {
       if (!this.isCurrent(revision)) return;
       this.terrainFailed = true;
       this.failure(error, 'terrain', revision);
     });
   }
 
-  private scheduleTiles(): void {
+  private schedulePan(): void {
     if (this.tileTimer !== null) window.clearTimeout(this.tileTimer);
     const revision = this.revision;
     this.tileTimer = window.setTimeout(() => {
       this.tileTimer = null;
       if (!this.active || !this.world || !this.isCurrent(revision)) return;
-      void this.refreshTiles();
-    }, 120);
+      void this.refreshTiles('move');
+    }, panDelayMs);
   }
 
   private viewKey(): string {
@@ -709,21 +736,7 @@ export class MapController {
         zoom: this.map.getZoom(),
       });
   }
-  fitExplored(): void {
-    const world = this.world;
-    if (!world) return;
-    const size = this.map.getSize();
-    this.pendingFit = !this.active || size.x <= 0 || size.y <= 0;
-    if (this.pendingFit) return;
-    if (world.bounds)
-      this.map.fitBounds(
-        world.bounds.map((point) => toLatLng(world, point)) as Leaflet.LatLngBoundsLiteral,
-        { padding: [24, 24], maxZoom: world.zoom.max, animate: false },
-      );
-    else this.map.setView(toLatLng(world, world.center), world.zoom.initial);
-  }
   private coordinatesAt(latlng?: Leaflet.LatLng) {
-    if (!latlng) this.zoom = this.map.getZoom();
     if (this.world)
       this.coordinates = formatCoordinates(
         this.world,
@@ -954,9 +967,15 @@ export class MapController {
       if (key) this.focusPlayer(key);
     });
     this.map.on('moveend', () => {
+      const zoom = this.map.getZoom();
+      const zoomed = this.zoom !== zoom;
+      this.zoom = zoom;
       if (!this.active || !this.world) return;
       this.coordinatesAt();
-      this.scheduleTiles();
+      if (this.tileLayer) {
+        if (zoomed) void this.refreshTiles('move');
+        else this.schedulePan();
+      }
       if (this.viewTimer !== null) window.clearTimeout(this.viewTimer);
       this.viewTimer = window.setTimeout(() => this.flushView(), 250);
     });

@@ -78,6 +78,68 @@ it('requests only a bounded viewport index and skips every unexplored image', as
   expect(new URL(requests[0]!.url).searchParams.get('zoom')).toBe('4');
 });
 
+it('uses the padded index on small pans and revalidates on a poll or larger move', async () => {
+  const { layer: tiles } = layer();
+  index.tiles = [{ x: 4, y: 0, revision: 'edge' }];
+  await tiles.refresh(map);
+  expect(images).toHaveLength(0);
+
+  map.panBy([world.tile_size, 0], { animate: false });
+  await tiles.refresh(map, 'move');
+  expect(requests).toHaveLength(1);
+  expect(images[0]!.src).toContain('/tiles/4/4_0.png?revision=edge');
+  images[0]!.dispatchEvent(new Event('load'));
+  expect(tiles.isLoading()).toBe(false);
+
+  unchanged = true;
+  await tiles.refresh(map);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]!.url).toBe(requests[0]!.url);
+  expect(new Headers(requests[1]!.options.headers).get('If-None-Match')).toBe('"index-one"');
+  expect(images).toHaveLength(1);
+  unchanged = false;
+  map.panBy([world.tile_size * 3, 0], { animate: false });
+  await tiles.refresh(map, 'move');
+  expect(requests).toHaveLength(3);
+  expect(tiles.isLoading()).toBe(false);
+});
+
+it('shares a pending index on a small pan and cancels a trip outside the loaded area', async () => {
+  const { layer: tiles } = layer();
+  index.tiles = [];
+  const first = tiles.refresh(map);
+  map.panBy([world.tile_size, 0], { animate: false });
+  await Promise.all([first, tiles.refresh(map, 'move')]);
+  expect(requests).toHaveLength(1);
+  expect(tiles.isLoading()).toBe(false);
+
+  map.panBy([1400, 0], { animate: false });
+  const away = tiles.refresh(map, 'move');
+  map.panBy([-1400, 0], { animate: false });
+  await Promise.all([away, tiles.refresh(map, 'move')]);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]!.options.signal?.aborted).toBe(true);
+  expect(tiles.refreshing).toBe(false);
+  expect(tiles.isLoading()).toBe(false);
+});
+
+it('reports health for the index and when the first or last image failure changes it', async () => {
+  const { layer: tiles, health } = layer();
+  index.tiles.push({ x: 1, y: 0, revision: 'one' }, { x: 2, y: 0, revision: 'one' });
+  await tiles.refresh(map);
+  images[0]!.dispatchEvent(new Event('load'));
+  images[1]!.dispatchEvent(new Event('error'));
+  images[2]!.dispatchEvent(new Event('error'));
+  expect(health.mock.calls).toEqual([[false], [true]]);
+  unchanged = true;
+  await tiles.refresh(map, 'move');
+  health.mockClear();
+  images[3]!.dispatchEvent(new Event('load'));
+  expect(health).not.toHaveBeenCalled();
+  images[4]!.dispatchEvent(new Event('load'));
+  expect(health.mock.calls).toEqual([[false]]);
+});
+
 it('releases unfinished tiles when the viewport changes before the first index', async () => {
   const { layer: tiles } = layer();
   map.panBy([1400, 0], { animate: false });
@@ -133,7 +195,10 @@ it('keeps the padded viewport within the supported tile range', async () => {
   const scale = world.scale * world.tile_size;
   map.setView([-limits.maxTileIndex * scale, limits.minTileIndex * scale], 4, { animate: false });
   index.tiles = [];
-  await tiles.refresh(map);
+  await Promise.all([tiles.refresh(map), tiles.refresh(map, 'move')]);
+  await tiles.refresh(map, 'move');
+  expect(requests).toHaveLength(1);
+  expect(tiles.isLoading()).toBe(false);
   const params = new URL(requests.at(-1)!.url).searchParams;
   expect(Number(params.get('min_x'))).toBe(limits.minTileIndex);
   expect(Number(params.get('max_y'))).toBe(limits.maxTileIndex);
@@ -185,6 +250,15 @@ it('splits a large viewport into disjoint bounded pages and revalidates each one
   expect(requests).toHaveLength(count * 2);
   for (const { options } of requests.slice(count))
     expect(new Headers(options.headers).get('If-None-Match')).toBe('"index-one"');
+
+  vi.mocked(map.getSize).mockReturnValue(L.point(320, 480));
+  await tiles.refresh(map, 'move');
+  expect(requests).toHaveLength(count * 2);
+  unchanged = false;
+  requests.length = 0;
+  await tiles.refresh(map);
+  expect(requests).toHaveLength(1);
+  expect(new Headers(requests[0]!.options.headers).has('If-None-Match')).toBe(false);
 });
 
 it.each(['pending', 'failed'])(

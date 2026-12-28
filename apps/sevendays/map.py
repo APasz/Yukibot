@@ -31,6 +31,7 @@ SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS: Final = 3 * SEVENDAYS_PLAYER_POLL_INT
 _VIEWPORT = TypeAdapter(MapTileIndexResponse)
 _TILE_NAME = re.compile(TILE_NAME_PATTERN)
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+_PNG_HEADER_SIZE = 33
 _PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 _MAP_DISCOVERY_INTERVAL_SECONDS = 2.0
 MAP_TILE_UPDATE_INTERVAL_SECONDS = 15.0
@@ -104,7 +105,7 @@ class SevenDaysMap:
         for zoom in zoom_levels:
             scale = tile_size * (1 << (max_zoom - zoom))
             for column, row, tile in _tiles_at_zoom(root, zoom):
-                if not _has_tile_data(tile, tile_size):
+                if _validated_tile_stamp(tile, tile_size) is None:
                     continue
                 return cls(
                     save=save,
@@ -115,7 +116,7 @@ class SevenDaysMap:
                     max_zoom=max_zoom,
                     initial_zoom=zoom,
                     center=MapCoordinate(x=(column + 0.5) * scale, z=(row + 0.5) * scale),
-                    sample_tile=tile,
+                    sample_tile=Path(tile),
                     root_identity=(info.st_dev, info.st_ino),
                 )
         return None
@@ -159,40 +160,40 @@ class SevenDaysMap:
             content = stream.read(signature.size)
             if len(content) != signature.size or signature != FileStamp.from_stat(os.fstat(stream.fileno())):
                 raise OSError("7D2D map tile changed while being read; retry shortly.")
-        if not _complete_tile(content[:33], content[-12:], self.tile_size):
+        if not _complete_tile(content[:_PNG_HEADER_SIZE], content[-len(_PNG_END):], self.tile_size):
             raise OSError("7D2D map tile is incomplete or invalid; waiting for it to be rendered again.")
         return content, etag
 
     def tile_index(self, previous: MapTileIndex | None = None) -> MapTileIndex:
         tiles: dict[tuple[int, int, int], FileStamp] = {}
-        min_x = min_z = float("inf")
-        max_x = max_z = float("-inf")
-        bounds_zoom = -1
-        for zoom in range(self.max_zoom + 1):
-            scale = self.tile_size * (1 << (self.max_zoom - zoom))
+        bounds = None
+        # Only the most detailed populated level determines the explored bounds.
+        for zoom in range(self.max_zoom, -1, -1):
+            min_x = min_z = float("inf")
+            max_x = max_z = float("-inf")
             for x, row, path in _tiles_at_zoom(self.root, zoom):
-                signature = optional_file_stamp(path)
                 key = (zoom, x, -row - 1)
-                if signature is None:
-                    continue
-                if previous is None or previous.tiles.get(key) != signature:
-                    if not _has_tile_data(path, self.tile_size):
-                        signature = previous.tiles.get(key) if previous is not None else None
-                        if signature is None:
-                            continue
+                signature = previous.tiles.get(key) if previous is not None else None
+                if signature is None or optional_file_stamp(path) != signature:
+                    # Keep the last good revision while the game is rewriting a PNG.
+                    signature = _validated_tile_stamp(path, self.tile_size) or signature
+                    if signature is None:
+                        continue
                 tiles[key] = signature
-                if bounds_zoom != zoom:
-                    min_x = min_z = float("inf")
-                    max_x = max_z = float("-inf")
-                    bounds_zoom = zoom
-                min_x, min_z = min(min_x, x * scale), min(min_z, row * scale)
-                max_x, max_z = max(max_x, (x + 1) * scale), max(max_z, (row + 1) * scale)
-        bounds = (MapCoordinate(x=min_x, z=min_z), MapCoordinate(x=max_x, z=max_z)) if tiles else None
+                if bounds is None:
+                    min_x, min_z = min(min_x, x), min(min_z, row)
+                    max_x, max_z = max(max_x, x), max(max_z, row)
+            if bounds is None and tiles:
+                scale = self.tile_size * (1 << (self.max_zoom - zoom))
+                bounds = (
+                    MapCoordinate(x=min_x * scale, z=min_z * scale),
+                    MapCoordinate(x=(max_x + 1) * scale, z=(max_z + 1) * scale),
+                )
         return MapTileIndex(tiles=tiles, bounds=bounds)
 
 
-def _tiles_at_zoom(root: Path, zoom: int) -> Iterator[tuple[int, int, Path]]:
-    """Enumerate rendered files, resolving directories once and checking file symlinks."""
+def _tiles_at_zoom(root: Path, zoom: int) -> Iterator[tuple[int, int, str]]:
+    """Reuse scandir paths for regular files, resolving directories and symlinks inside the map."""
     level = _contained_path(root, root / str(zoom))
     try:
         columns = os.scandir(level)
@@ -215,9 +216,9 @@ def _tiles_at_zoom(root: Path, zoom: int) -> Iterator[tuple[int, int, Path]]:
                     row = _parse_index(entry.name[:-4])
                     if row is None or not entry.is_file():
                         continue
-                    path = Path(entry.path)
+                    path = entry.path
                     if entry.is_symlink():
-                        path = _contained_path(root, path)
+                        path = str(_contained_path(root, Path(path)))
                     yield x, row, path
 
 
@@ -242,24 +243,28 @@ def _valid_tile_size(size: int, tile_size: int) -> bool:
 
 def _complete_tile(header: bytes, tail: bytes, tile_size: int) -> bool:
     return (
-        len(header) == 33
+        len(header) == _PNG_HEADER_SIZE
         and header.startswith(_PNG_HEADER)
         and struct.unpack(">II", header[16:24]) == (tile_size, tile_size)
-        and zlib.crc32(header[12:29]) == struct.unpack(">I", header[29:33])[0]
+        and zlib.crc32(header[12:29]) == struct.unpack(">I", header[29:])[0]
         and tail == _PNG_END
     )
 
 
-def _has_tile_data(path: Path, tile_size: int) -> bool:
+def _validated_tile_stamp(path: str, tile_size: int) -> FileStamp | None:
     try:
-        with path.open("rb") as stream:
-            header = stream.read(33)
-            if not _valid_tile_size(stream.seek(0, os.SEEK_END), tile_size):
-                return False
-            stream.seek(-12, os.SEEK_END)
-            return _complete_tile(header, stream.read(12), tile_size)
+        # Only the PNG header and trailer are needed, even on a cold index scan.
+        with open(path, "rb", buffering=0) as stream:
+            stamp = FileStamp.from_stat(os.fstat(stream.fileno()))
+            if not _valid_tile_size(stamp.size, tile_size):
+                return None
+            header = stream.read(_PNG_HEADER_SIZE)
+            stream.seek(stamp.size - len(_PNG_END))
+            if not _complete_tile(header, stream.read(len(_PNG_END)), tile_size):
+                return None
+            return stamp if stamp == FileStamp.from_stat(os.fstat(stream.fileno())) else None
     except FileNotFoundError:
-        return False
+        return None
 
 
 @dataclass(frozen=True, slots=True)

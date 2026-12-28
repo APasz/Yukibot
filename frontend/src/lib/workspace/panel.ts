@@ -31,6 +31,8 @@ export function sizePanel(element: HTMLElement, expanded: () => boolean) {
       element.style.setProperty('--panel-top', Math.ceil(offset) + 'px');
     }
   }
+  // A fast map response can arrive before the first ResizeObserver delivery.
+  measure();
   const observer = new ResizeObserver(measure);
   const workspace = element.closest('.app-workspace');
   if (workspace)

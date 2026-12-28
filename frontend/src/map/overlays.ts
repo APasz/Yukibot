@@ -7,34 +7,58 @@ export const defaultColor = '#FFCB61';
 const preview = { pane: MAP_PANES.preview.name, interactive: false };
 const stroke = { weight: 4, dashArray: '9 6', className: 'map-line' };
 
-export function label(
-  layer: Leaflet.Layer,
-  text: string,
-  player: boolean,
-  permanent: boolean,
-  offset: number,
-  color?: string,
-) {
-  const tooltip = layer.getTooltip();
-  if (tooltip?.options.permanent === permanent) {
-    const existing = tooltip.getContent();
-    if (existing instanceof HTMLElement && existing.textContent === text) return;
+const labelOffsets = { player: 9, marker: 28, polyline: 1 } satisfies Record<
+  'player' | Annotation['shape'],
+  number
+>;
+
+/** Keep Leaflet's hover and focus handlers bound once for the lifetime of the layer. */
+export class MapLabel extends L.Tooltip {
+  private readonly content = document.createElement('span');
+  private readonly labelClass: string;
+
+  constructor(
+    private readonly layer: Leaflet.Layer,
+    kind: keyof typeof labelOffsets,
+    color?: string,
+  ) {
+    super({
+      permanent: false,
+      direction: 'top',
+      className: 'leaflet-tooltip-top map-hint',
+      offset: [0, -labelOffsets[kind]],
+    });
+    this.labelClass = kind === 'player' ? 'mod-map-player-label' : 'mod-map-annotation-label';
+    L.DomEvent.disableClickPropagation(this.content);
+    this.content.onclick = () => layer.fire('click');
+    if (color) this.content.style.borderColor = color;
+    layer.bindTooltip(this.setContent(this.content));
   }
-  const content = document.createElement('span');
-  content.textContent = text;
-  L.DomEvent.disableClickPropagation(content);
-  content.onclick = () => layer.fire('click');
-  if (color) content.style.borderColor = color;
-  layer.unbindTooltip().bindTooltip(content, {
-    permanent,
-    direction: 'top',
-    className: permanent
-      ? player
-        ? 'mod-map-player-label'
-        : 'mod-map-annotation-label'
-      : 'map-hint',
-    offset: [0, -offset],
-  });
+
+  show(text: string, permanent: boolean) {
+    if (this.content.textContent !== text) this.content.textContent = text;
+    if (this.options.permanent === permanent) return;
+    this.options.permanent = permanent;
+    if (permanent) {
+      this.layer.openTooltip();
+      this.getElement()?.classList.replace('map-hint', this.labelClass);
+    } else {
+      this.layer.closeTooltip();
+      this.getElement()?.classList.replace(this.labelClass, 'map-hint');
+    }
+  }
+
+  override close(): this {
+    // Ignore mouseout and blur on permanent labels, but always close on layer removal.
+    if (this.options.permanent && this._map?.hasLayer(this.layer)) return this;
+    return super.close();
+  }
+
+  // CSS centres the label above its anchor without a layout read on every zoom frame.
+  protected _setPosition(point: Leaflet.Point): void {
+    const element = this.getElement();
+    if (element) L.DomUtil.setPosition(element, point.add(this.options.offset ?? [0, 0]));
+  }
 }
 
 export function annotationLayer(world: World, annotation: Annotation) {
@@ -75,6 +99,10 @@ export class DraftLayer {
     const pane = map.getPane(preview.pane);
     if (!pane) throw new Error('Missing map preview pane.');
     this.pane = pane;
+    // Releasing one handle over another sends their shared pane a synthetic click.
+    pane.addEventListener('click', (event) => {
+      if (event.target === pane) event.stopPropagation();
+    });
     this.layers.addTo(map);
   }
 

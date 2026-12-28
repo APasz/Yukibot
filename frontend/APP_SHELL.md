@@ -72,7 +72,9 @@ The stream sends a full `snapshot` on connection and when a new result is availa
 
 The [Map panel](src/map/MapPanel.svelte) loads on first use at `?tab=map`. **Pop out** opens the same panel at `?popout=map`. Shift-click the Home shortcut to open it directly. Only apps with an internal map provider advertise this tab. Public Squaremap links remain external.
 
-The configured 7D2D save supplies the title, explored terrain and shared annotations. Rendering status explains when to enable Map Rendering, restart or explore. The map checks for changes every 15 seconds. It pauses polling while hidden or disconnected. Changing saves clears the old overlays and draft. Switching tabs keeps the draft intact.
+The configured 7D2D save supplies the title, explored terrain and shared annotations. Rendering status explains when to enable Map Rendering, restart or explore. Changing saves clears the old overlays and draft. Switching tabs keeps the draft intact.
+
+The map requests terrain as soon as the view is ready. Small pans and resizes reuse the tile index while it covers the visible area. The map rechecks for changes every 15 seconds and pauses polling while hidden or disconnected.
 
 Open **Index** to centre a player, point or line. Pin it beside the terrain on desktop. On mobile the list opens from the bottom. **Map options** controls labels and 45° snapping. These preferences and pinning stay in browser storage per user, node and app. Camera position and zoom are also scoped to the save. Annotation drafts stay in memory.
 

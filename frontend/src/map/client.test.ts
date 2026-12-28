@@ -125,6 +125,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function tileIndexes(): URL[] {
+  return fetcher.mock.calls
+    .map(([url]) => new URL(String(url), location.origin))
+    .filter(({ pathname }) => pathname.endsWith('/tiles/index'));
+}
+
 async function mount(): Promise<void> {
   controller = new MapController(canvas, path, '1');
   controller.setActive(true);
@@ -151,6 +157,27 @@ async function expectAnnotationReadRecovery(): Promise<void> {
   await advance(16000);
   expect(controller.status).toBe('');
 }
+
+it('requests terrain immediately on activation and coalesces covered moves until the next poll', async () => {
+  controller = new MapController(canvas, path, '1');
+  controller.setActive(true);
+  await settle();
+  expect(tileIndexes()).toHaveLength(1);
+  controller.map.panBy([45, 0], { animate: false });
+  await advance(200);
+  expect(tileIndexes()).toHaveLength(1);
+  await advance(15000);
+  expect(tileIndexes()).toHaveLength(2);
+  controller.setActive(false);
+  controller.setActive(true);
+  await settle();
+  expect(tileIndexes()).toHaveLength(3);
+  controller.map.once('zoom', () => controller.map.fire('mouseout'));
+  controller.map.zoomIn(1, { animate: false });
+  expect(tileIndexes()).toHaveLength(4);
+  await advance(200);
+  expect(tileIndexes()).toHaveLength(4);
+});
 
 it('pauses polling and clears live positions until the panel is active again', async () => {
   await mount();
@@ -382,7 +409,7 @@ it('updates players and terrain while annotations are stalled, and reuses player
   });
   await mount();
   expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/tiles/index'))).toBe(true);
+  expect(tileIndexes()).toHaveLength(1);
   const label = document.querySelector('.mod-map-player-label');
   expect(label?.textContent).toBe('Zoë <3');
   players.players[0]!.x = 200;
@@ -398,9 +425,7 @@ it('annotation failures preserve terrain and do not clear fresh players', async 
   await refresh();
   expect(controller.players.map((player) => player.name)).toContain('Zoë <3');
   expect(controller.status).toContain('Annotations offline');
-  expect(
-    fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length,
-  ).toBeGreaterThan(1);
+  expect(tileIndexes().length).toBeGreaterThan(1);
 });
 
 it('expires disconnected player positions and removes them on an empty successful poll', async () => {
@@ -463,11 +488,9 @@ it('keeps the active provider when refreshed world settings fail to load', async
   );
   await refresh();
   expect(controller.status).toContain('Settings unavailable');
-  const indexes = fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length;
+  const indexes = tileIndexes().length;
   await advance(15000);
-  expect(
-    fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length,
-  ).toBeGreaterThan(indexes);
+  expect(tileIndexes().length).toBeGreaterThan(indexes);
 });
 
 it('clears an obsolete save even when the replacement settings fail to load', async () => {
@@ -566,6 +589,62 @@ it('keeps a draft without submitting it when write access is withdrawn', async (
   expect(controller.draft!.label).toBe('My draft');
 });
 
+it('places player, pin and line labels without measuring their layout on load or zoom', async () => {
+  annotations = [
+    point,
+    {
+      ...point,
+      annotation_id: 'b'.repeat(32),
+      shape: 'polyline',
+      points: [
+        { x: 0, z: 0 },
+        { x: 20, z: 30 },
+      ],
+    },
+  ];
+  const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get');
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get');
+  await mount();
+  controller.map.zoomIn(1, { animate: false });
+  expect(canvas.querySelectorAll('.leaflet-tooltip-top')).toHaveLength(3);
+  for (const read of [width, height])
+    expect(
+      read.mock.contexts.some(
+        (element) =>
+          element instanceof HTMLElement && element.classList.contains('leaflet-tooltip'),
+      ),
+    ).toBe(false);
+});
+
+it('keeps one label through focus, selection and repeated mode changes', async () => {
+  annotations = [point];
+  await mount();
+  const pin = canvas.querySelector<HTMLElement>('.map-pin')!;
+  const label = canvas.querySelector('.mod-map-annotation-label');
+  expect(label?.textContent).toBe(point.label);
+  for (let i = 0; i < 3; i++) {
+    controller.prefs.update({ labels: 'Selected' });
+    controller.updateLabels();
+    expect(label?.isConnected).toBe(false);
+    pin.focus();
+    expect(canvas.querySelector('.map-hint')).toBe(label);
+    controller.select(point.annotation_id);
+    pin.blur();
+    expect(canvas.querySelector('.mod-map-annotation-label.map-selected')).toBe(label);
+    controller.select();
+    expect(label?.isConnected).toBe(false);
+
+    controller.prefs.update({ labels: 'All' });
+    controller.updateLabels();
+    pin.focus();
+    pin.blur();
+    expect(canvas.querySelector('.mod-map-annotation-label')).toBe(label);
+  }
+  annotations = [];
+  await refresh();
+  expect(label?.isConnected).toBe(false);
+});
+
 it('does not redraw unchanged annotations and treats their labels as text', async () => {
   annotations = [
     {
@@ -622,7 +701,7 @@ it('keeps unchanged player snapshots and labels stable across polls and selectio
   players.players[0]!.name = 'New name';
   await refresh();
   expect(controller.players[0]?.name).toBe('New name');
-  expect(document.querySelector('.mod-map-player-label')?.textContent).toBe('New name');
+  expect(player?.textContent).toBe('New name');
 });
 
 it('refreshes a removed annotation immediately and preserves the unsaved edit', async () => {
@@ -820,15 +899,35 @@ it('reports store contention during creation without offering a second copy', as
   expect(controller.draft?.label).toBe(point.label);
 });
 
+it('fits the first view to the space left by a pinned index before requesting tiles', async () => {
+  settings.bounds = [
+    { x: -350, z: -64 },
+    { x: 350, z: 64 },
+  ];
+  controller = new MapController(canvas, path, '1');
+  controller.setActive(true);
+  canvasSize.width = 500;
+  await settle();
+  expect(controller.map.getZoom()).toBe(3);
+  expect(tileIndexes().map(({ searchParams }) => searchParams.get('zoom'))).toEqual(['3']);
+
+  // Fit closes an unpinned index in the same update.
+  const fit = controller.fitExplored();
+  canvasSize.width = 800;
+  await fit;
+  expect(controller.map.getZoom()).toBe(4);
+});
+
 it('fits explored terrain once the initially hidden map has a usable size', async () => {
   canvasSize = { width: 0, height: 0 };
   await mount();
+  expect(tileIndexes()).toHaveLength(0);
   canvasSize = { width: 800, height: 600 };
   resized();
   await advance(150);
   expect(controller.map.getZoom()).toBe(2);
   expect(controller.map.getCenter().equals(L.latLng(0, 0))).toBe(true);
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/tiles/index'))).toBe(true);
+  expect(tileIndexes()).toHaveLength(1);
 });
 
 it('uses the latest player position after a click during zoom, and discards expired focus', async () => {

@@ -128,6 +128,11 @@
     text-align: left;
     min-height: 49px;
   }
+  @media screen {
+    .row {
+      content-visibility: auto;
+    }
+  }
   .row span {
     flex: 1;
     min-width: 0;

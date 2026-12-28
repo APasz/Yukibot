@@ -53,11 +53,11 @@ class FileStamp(NamedTuple):
         return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def file_stamp(path: Path) -> FileStamp:
-    return FileStamp.from_stat(path.stat())
+def file_stamp(path: Path | str) -> FileStamp:
+    return FileStamp.from_stat(os.stat(path))
 
 
-def optional_file_stamp(path: Path) -> FileStamp | None:
+def optional_file_stamp(path: Path | str) -> FileStamp | None:
     try:
         return file_stamp(path)
     except FileNotFoundError:

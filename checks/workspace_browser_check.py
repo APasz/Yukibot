@@ -8015,12 +8015,24 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         expect(pin).to_be_visible()
         if width > 720:
             tooltip = canvas.get_by_text("Hilltop base", exact=True)
+            scale = panel.locator(".scale")
+            before_zoom = scale.inner_text()
+            button("Zoom in").click()
+            expect(scale).not_to_have_text(before_zoom)
+            pin_box, label_box = pin.bounding_box(), tooltip.bounding_box()
+            assert pin_box and label_box
+            assert label_box["x"] + label_box["width"] / 2 == pytest.approx(
+                pin_box["x"] + pin_box["width"] / 2, abs=1,
+            )
+            assert label_box["y"] + label_box["height"] <= pin_box["y"]
             tooltip.evaluate("element => element.dataset.preserved = 'yes'")
             button("Pin index").click()
             expect(button("Pin index")).to_have_attribute("aria-pressed", "false")
             button("Pin index").click()
             expect(tooltip).to_have_attribute("data-preserved", "yes")
-        pin.click()
+            tooltip.click()
+        else:
+            pin.click()
         button("Edit").click()
         label.fill("Coal mine")
         button("Move").click()

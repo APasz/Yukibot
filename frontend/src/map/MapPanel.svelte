@@ -173,7 +173,7 @@
           aria-label="Fit terrain"
           onclick={() => {
             drawer = undefined;
-            client?.fitExplored();
+            void client?.fitExplored();
           }}
         >
           <Icon name="fit" /><span>Fit terrain</span>
@@ -651,6 +651,9 @@
   .canvas :global(.leaflet-tile img) {
     display: block;
     image-rendering: pixelated;
+  }
+  .canvas :global(.leaflet-tooltip-top) {
+    translate: -50% -100%;
   }
   .canvas :global(.leaflet-tooltip:not(.map-hint)) {
     font:
