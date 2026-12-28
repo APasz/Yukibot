@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field
 from pydantic.config import ConfigDict
 
 from apps._node_api import (
@@ -14,6 +14,7 @@ from apps._node_api import (
     required_int,
     required_string,
 )
+from chat_contracts import WEB_CHAT_MESSAGE_MAX_LENGTH
 from chat_hub import ChatEvent
 from .app_state import NodeAppRuntimeSummary
 
@@ -145,27 +146,9 @@ class NodeChatStreamEvent:
 
 
 class NodeWebChatRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, str_min_length=1)
+
     session_id: str
     author_display_name: str
-    content: str
+    content: str = Field(max_length=WEB_CHAT_MESSAGE_MAX_LENGTH)
     reply_to_event_id: str | None = None
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    @field_validator("session_id", "author_display_name", "content")
-    @classmethod
-    def _validate_required_text(cls, value: str) -> str:
-        text = str(value).strip()
-        if not text:
-            raise ValueError("web chat fields must not be empty.")
-        return text
-
-    @field_validator("reply_to_event_id")
-    @classmethod
-    def _validate_optional_reply_to_event_id(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        text = str(value).strip()
-        if not text:
-            raise ValueError("reply_to_event_id must not be empty.")
-        return text

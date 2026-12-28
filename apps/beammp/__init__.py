@@ -622,7 +622,8 @@ class Receiver(AM_Receiver):
         if not config.SILENT_DEBUG:
             log.debug(f"Saying from {payload.alias}: {content}")
         if self.app.process and self.app.process.stdin:
-            self.app.process.stdin.write(f"say {payload.alias}: {content}\n")
+            line = " ".join(f"{payload.alias}: {content}".splitlines())
+            self.app.process.stdin.write(f"say {line}\n")
             self.app.process.stdin.flush()
         else:
             log.error("Unable to say")

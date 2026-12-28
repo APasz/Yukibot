@@ -743,11 +743,9 @@ def _run() -> None:
             font_assets.schedule_startup_refresh(google_font_urls=app_manager.node_font_sources().google_font_urls)
 
             if profile.has_service(config.BotService.GAME_RELAY):
-                dc_relay.set_event_loop()
                 log.info("Starting Discord relay service")
                 await dc_relay.setup()
-                bot.subscribe(hikari.MessageCreateEvent, dc_relay.on_dcdm_message)  # type: ignore
-                bot.subscribe(hikari.GuildMessageCreateEvent, dc_relay.on_gddm_message)  # type: ignore
+                bot.subscribe(hikari.MessageCreateEvent, dc_relay.on_dc_message)
                 log.info("Discord relay service ready")
             if music:
                 log.info("Starting music service")

@@ -174,8 +174,8 @@ def test_chat_send_requires_same_origin_and_valid_content(chat: ChatFixture) -> 
     assert (
         chat.client.post(url, headers={**AUTH, "origin": "https://other.example"}, json=payload).status_code == 403
     )
-    for content in ["   ", "x" * (WEB_CHAT_MESSAGE_MAX_LENGTH + 1)]:
-        assert chat.client.post(url, headers=AUTH, json={**payload, "content": content}).status_code == 422
+    for invalid in ({"content": "   "}, {"content": "x" * (WEB_CHAT_MESSAGE_MAX_LENGTH + 1)}, {"reply_to_event_id": " "}):
+        assert chat.client.post(url, headers=AUTH, json={**payload, **invalid}).status_code == 422
     with (
         patch.object(
             chat.service,
@@ -187,6 +187,7 @@ def test_chat_send_requires_same_origin_and_valid_content(chat: ChatFixture) -> 
         assert chat.client.post(url, headers=AUTH, json=payload).status_code == 404
         publish.assert_not_awaited()
     with (
+        patch.object(chat.service, "_remote_app_entry_async", new=AsyncMock(return_value=ENTRY)) as entry,
         patch.object(
             chat.service, "_remote_json_async", new=AsyncMock(return_value=event("sent").to_mapping())
         ) as publish,
@@ -194,6 +195,8 @@ def test_chat_send_requires_same_origin_and_valid_content(chat: ChatFixture) -> 
     ):
         result = chat.client.post(url, headers=AUTH, json=payload)
     assert result.status_code == 200
+    entry.assert_awaited_once_with(NODE, ENTRY.name, USER, properties_only=True)
+    assert publish.call_args.kwargs["passthrough_errors"] is True
     assert display.call_args.kwargs["scope"] == ENTRY.scope
     assert publish.call_args.kwargs["json_payload"] == {
         "session_id": "42-tab-123",
@@ -251,6 +254,22 @@ def test_stream_coalesces_deltas_and_skips_unchanged_runtime(chat: ChatFixture) 
         chat.read_history.assert_awaited_once()
         await stream.aclose()
         assert not chat.callbacks
+
+    asyncio.run(exercise())
+
+
+def test_resume_refreshes_endpoints_if_the_game_changed_without_new_chat(chat: ChatFixture) -> None:
+    async def exercise() -> None:
+        chat.read_stats.return_value = stats = runtime_summary()
+        stream = chat.stream()
+        initial = await next_snapshot(stream)
+        chat.read_history.return_value = replace(chat.read_history.return_value, endpoint_count=2)
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=replace(stats, running=True)))
+        resumed = await next_snapshot(stream)
+        assert resumed.revision == initial.revision
+        assert resumed.endpoint_count == 2
+        assert resumed.status == "Running"
+        await stream.aclose()
 
     asyncio.run(exercise())
 

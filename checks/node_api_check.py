@@ -3669,7 +3669,7 @@ class NodeApiTests(unittest.TestCase):
         service.chat.build_room_snapshot = Mock(
             return_value=NodeChatRoomSnapshot(room_id="minecraft_alpha", endpoint_count=0, events=())
         )  # type: ignore[method-assign]
-        service.chat._build_live_runtime_summary = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        service.chat._build_live_runtime_summary = AsyncMock(return_value=Mock(running=False, to_mapping=dict))
         service._app_state_subscriptions.subscribe_app_runtime = Mock(return_value=Mock())  # type: ignore[method-assign]
         app = _build_app(Mock())
 

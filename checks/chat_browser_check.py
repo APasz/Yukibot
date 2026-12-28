@@ -52,6 +52,10 @@ def test_chat_live_page_and_reply(chat: ChatFixture, tmp_path: Path) -> None:
                     page.set_default_timeout(5000)
                     errors: list[str] = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
+                    page.route("https://example.com/**", lambda route: route.fulfill(
+                        content_type="image/svg+xml",
+                        body='<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>',
+                    ))
                     with (
                         patch.object(
                             service,
@@ -99,6 +103,20 @@ def test_chat_live_page_and_reply(chat: ChatFixture, tmp_path: Path) -> None:
                         expect(composer).to_have_value("")
                         publish.assert_awaited_once()
                         assert publish.call_args.kwargs["request"].reply_to_event_id == "event-1"
+                        page.set_viewport_size({"width": 360, "height": 740})
+                        incoming = event("x" * 1000, id="long")
+                        callbacks[0](_ModWebChatPanelSignal.chat(events=(incoming,)))
+                        expect(page.locator(".chat-message").last).to_contain_text(incoming.content)
+                        page.get_by_label("Message actions").last.click()
+                        page.get_by_role("button", name="Reply", exact=True).click()
+                        cancel = page.get_by_role("button", name="Cancel", exact=True)
+                        expect(cancel).to_be_visible()
+                        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                            page.screenshot(path=Path(directory) / "chat-mobile.png", full_page=True)
+                        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                        expect(cancel).to_be_in_viewport(ratio=1)
+                        expect(composer).to_be_in_viewport(ratio=1)
+                        cancel.click()
                         page.goto(f"{base_url}/mod-web/nodes/erin/chat/game?embedded=1")
                         expect(page.get_by_role("heading", name="Game Chat")).to_be_visible()
                         assert page.locator(".site-header").count() == 0

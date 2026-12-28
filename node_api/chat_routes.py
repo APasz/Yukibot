@@ -8,6 +8,7 @@ from collections.abc import Callable
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 
 from apps._app import App
+from chat_contracts import ChatReplyUnavailable
 from .chat import NodeWebChatRequest
 from .chat_service import NodeChatService
 from .route_contracts import NodeAuthenticatedRouteService
@@ -41,7 +42,7 @@ def register_chat_routes(
     @api.post(f"{api_prefix}/apps/{{app_name}}/chat")
     async def _publish_chat(
         app_name: str,
-        payload: dict[str, object],
+        payload: NodeWebChatRequest,
         request: Request,
         access_token: str | None = None,
     ) -> dict[str, object]:
@@ -53,15 +54,16 @@ def register_chat_routes(
             scopes=(NodeApiScope.CHAT_WRITE,),
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        chat_request = NodeWebChatRequest.model_validate(payload)
         app = resolve_app(app_name)
-        return (
-            await chat.publish_web_chat(
+        try:
+            event = await chat.publish_web_chat(
                 app=app,
                 actor_user_id=actor_user_id,
-                chat_request=chat_request,
+                chat_request=payload,
             )
-        ).to_mapping()
+        except ChatReplyUnavailable as error:
+            raise HTTPException(409, str(error)) from error
+        return event.to_mapping()
 
     @api.websocket(f"{api_prefix}/apps/{{app_name}}/chat/stream")
     async def _chat_stream(

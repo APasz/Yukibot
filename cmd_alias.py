@@ -46,7 +46,6 @@ _MINECRAFT_PROFILE_UUID_FIELD_ID = "profile_uuid"
 _ALIAS_PAGE_SIZE = 25
 _MINECRAFT_SCOPE = "minecraft"
 _DISCORD_EMBED_FIELD_VALUE_LIMIT = 1024
-_DISCORD_MESSAGE_CONTENT_LIMIT = 2000
 _DISCORD_SNOWFLAKE_MAX = int(hikari.Snowflake.max())
 _DISCORD_TEXT_INPUT_LIMIT = 100
 _SELECTION_TOKEN_HEX_LENGTH = 16
@@ -164,7 +163,7 @@ def _display_value(values: Sequence[str]) -> str:
 
 
 def _message_text(value: str) -> str:
-    return _component_text(value, limit=_DISCORD_MESSAGE_CONTENT_LIMIT)
+    return _component_text(value, limit=config.DISCORD_MESSAGE_CONTENT_LIMIT)
 
 
 def _selection_token(value: str) -> str:

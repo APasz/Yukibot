@@ -44,6 +44,13 @@
     if (!onselect && active && visible && stick && scroll) scroll.scrollTop = scroll.scrollHeight;
   }
 
+  $effect(() => {
+    if (!scroll || !active || onselect) return;
+    const observer = new ResizeObserver(followLatest);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  });
+
   function selectMessage(event: MouseEvent, id: string) {
     if (!(event.target instanceof Element) || event.target.closest('button, a, video, audio'))
       return;

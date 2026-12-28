@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import islice
 
 from chat_contracts import (
     ChatAuthorKind as ChatAuthorKind,
@@ -633,9 +634,9 @@ class ChatHub(metaclass=Singleton):
                 self._room_endpoints.setdefault(room_id, {}).update(bindings)
                 for endpoint in bindings.values():
                     self._endpoint_rooms.setdefault(endpoint.id, set()).add(room_id)
-            self._increment_room_revision(room_id)
+            revision = self._increment_room_revision(room_id)
         log.debug("Chat endpoints bound: room=%s endpoints=%s", room_id, len(bindings))
-        self._notify_room_subscribers(room_id)
+        self._notify_room_subscribers(room_id, revision)
 
     def _unbind_room(self, room_id: str) -> None:
         for endpoint in self._room_endpoints.pop(room_id, {}).values():
@@ -649,9 +650,9 @@ class ChatHub(metaclass=Singleton):
             self._unbind_room(room_id)
             history = self._history.pop(room_id, ())
             self._discord_source_events.pop(room_id, None)
-            self._increment_room_revision(room_id)
+            revision = self._increment_room_revision(room_id)
         log.debug("Chat room cleared: room=%s history=%s", room_id, len(history))
-        self._notify_room_subscribers(room_id)
+        self._notify_room_subscribers(room_id, revision)
 
     def bound_room_ids(self) -> tuple[str, ...]:
         with self._lock:
@@ -677,13 +678,15 @@ class ChatHub(metaclass=Singleton):
 
     def publish(self, event: ChatEvent) -> tuple[ChatEndpoint, ...]:
         with self._lock:
-            history = self._history.setdefault(event.room_id, deque(maxlen=self._history_limit))
+            history = self._history.get(event.room_id)
+            if history is None:
+                self._history[event.room_id] = history = deque(maxlen=self._history_limit)
             evicted_event = history[0] if len(history) == self._history_limit else None
             history.append(event)
             if evicted_event is not None:
                 self._discard_discord_source_event(evicted_event)
             self._index_discord_source_event(event)
-            self._increment_room_revision(event.room_id)
+            revision = self._increment_room_revision(event.room_id)
             targets = self.endpoints_for_room(event.room_id, exclude=event.source)
         log.debug(
             "Chat event published: room=%s source=%s targets=%s content_len=%s",
@@ -692,7 +695,7 @@ class ChatHub(metaclass=Singleton):
             len(targets),
             len(event.content),
         )
-        self._notify_room_subscribers(event.room_id, event=event)
+        self._notify_room_subscribers(event.room_id, revision, event=event)
         return targets
 
     def subscribe(self, room_id: str, callback: Callable[[ChatRoomUpdate], None]) -> str:
@@ -714,10 +717,9 @@ class ChatHub(metaclass=Singleton):
             if not subscribers:
                 self._room_subscribers.pop(room_id, None)
 
-    def _notify_room_subscribers(self, room_id: str, *, event: ChatEvent | None = None) -> None:
+    def _notify_room_subscribers(self, room_id: str, revision: int, *, event: ChatEvent | None = None) -> None:
         with self._lock:
             callbacks = tuple(self._room_subscribers.get(room_id, {}).values())
-            revision = self._room_revisions.get(room_id, 0)
         if not callbacks:
             return
         update = ChatRoomUpdate(room_id=room_id, event=event, revision=revision)
@@ -726,6 +728,13 @@ class ChatHub(metaclass=Singleton):
                 callback(update)
             except Exception:
                 log.exception("Chat room subscriber callback failed: room=%s", room_id)
+
+    def room_state(
+        self, room_id: str, *, limit: int,
+    ) -> tuple[tuple[ChatEndpoint, ...], tuple[ChatEvent, ...], int]:
+        """Read history and bindings at the same revision used to resume a stream."""
+        with self._lock:
+            return self.endpoints_for_room(room_id), self.history(room_id, limit=limit), self.room_revision(room_id)
 
     def room_revision(self, room_id: str) -> int:
         with self._lock:
@@ -763,13 +772,15 @@ class ChatHub(metaclass=Singleton):
             self._discord_source_events.pop(event.room_id, None)
 
     def history(self, room_id: str, *, limit: int | None = None) -> tuple[ChatEvent, ...]:
-        with self._lock:
-            events: Sequence[ChatEvent] = tuple(self._history.get(room_id, ()))
-        if limit is None:
-            return tuple(events)
-        if limit <= 0:
+        if limit is not None and limit <= 0:
             return ()
-        return tuple(events[-limit:])
+        with self._lock:
+            events = self._history.get(room_id)
+            if not events:
+                return ()
+            if limit is None or limit >= len(events):
+                return tuple(events)
+            return tuple(islice(events, len(events) - limit, None))
 
     def event(self, room_id: str, event_id: str) -> ChatEvent | None:
         with self._lock:

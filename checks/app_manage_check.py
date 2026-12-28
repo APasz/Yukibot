@@ -2061,9 +2061,8 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(json.loads(app.file_instances.read_text()), {"alpha": {"chat_channel": "303"}})
                 self.assertEqual(hub.history(app.name), (event,))
                 self.assertNotIn(app.name, hub.rooms_for_endpoint(ChatEndpointId.discord_channel(404)))
-                self.assertTrue(await relay._is_active_app_chat_channel(app, 101))
-                self.assertTrue(await relay._is_active_app_chat_channel(app, 303))
-                self.assertFalse(await relay._is_active_app_chat_channel(app, 202))
+                routes = await relay._active_app_chat_routes(app)
+                self.assertEqual([route.channel_id for route in routes], [303, 101])
                 self.assertTrue(relay._app_uses_default_relay_channel(app, hikari.Snowflake(101)))
                 self.assertFalse(relay._app_uses_default_relay_channel(app, hikari.Snowflake(303)))
                 with patch.object(relay, "_send_chat_event_to_discord") as send:
@@ -3943,7 +3942,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
                 json.dumps({"alpha": {"friendly_name": "Dummy", "directory": "{APPS}/dummy"}}),
                 encoding="utf-8",
             )
-            app = _build_dummy_app()
+            app = _build_dummy_app(has_receiver=True)
             app.file_instances = instances_path
             app.cfg.apps_dir = temp_path
             manager._lookup = {}
@@ -3969,6 +3968,27 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             endpoints = hub.endpoints_for_room(app.name)
             self.assertEqual(len(endpoints), 1)
             self.assertEqual(endpoints[0].label, "Demo Alpha")
+            hub.clear_room(app.name)
+
+    def test_renaming_an_outbound_only_app_does_not_create_a_game_chat_target(self) -> None:
+        manager = object.__new__(App_Manager)
+        app = _build_dummy_app(chat_relay_outbound=True)
+        manager._lookup = {}
+        manager._register_lookup_aliases(app.name, app)
+        with TemporaryDirectory() as directory:
+            app.cfg.apps_dir = Path(directory)
+            app.file_instances = app.cfg.apps_dir / "instances.json"
+            app.file_instances.write_text('{"alpha": {}}')
+            app.chat_channels = (hikari.Snowflake(101),)
+            DC_Relay.bind_app_channel(app)
+            try:
+                manager.set_app_friendly_name(app, "Truck sim")
+                self.assertEqual(
+                    [target.id for target in ChatHub().endpoints_for_room(app.name)],
+                    [ChatEndpointId.discord_channel(101)],
+                )
+            finally:
+                DC_Relay.unregister_app(app)
 
     def test_set_app_friendly_name_rejects_lookup_collision(self) -> None:
         manager = object.__new__(App_Manager)

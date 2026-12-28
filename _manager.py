@@ -939,7 +939,8 @@ class App_Manager(metaclass=config.Singleton):
             next_steam_update=next_steam_update,
         )
         self._replace_friendly_lookup_aliases(app=app, previous_friendly_name=previous_friendly_name)
-        ChatHub().bind(app.name, ChatEndpoint(ChatEndpointId.app(app.name), next_friendly_name))
+        if app.supports_inbound_chat_relay:
+            ChatHub().bind(app.name, ChatEndpoint(ChatEndpointId.app(app.name), next_friendly_name))
         log.info(
             "Updated app details: app=%s friendly_name=%s title_font_preset=%s",
             app.name,

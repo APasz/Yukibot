@@ -1,6 +1,6 @@
 <script lang="ts">
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
   import { randomId } from './lib/id';
@@ -144,14 +144,15 @@
     }
   }
 
-  function selectReply(message: Message): void {
+  async function selectReply(message: Message): Promise<void> {
     reply = message;
-    input?.focus();
+    await tick();
+    if (active) input?.focus();
   }
 </script>
 
 {#snippet content()}
-  <section class:embedded class="chat-page panel flush-panel">
+  <section class:standalone={!inline} class="chat-page panel flush-panel">
     {#if config && snapshot}
       <header class="chat-heading panel-heading">
         <div>
@@ -162,10 +163,17 @@
           <span class="muted">{config.node}</span>
         </div>
         <div class="chat-badges">
-          <span data-tooltip={snapshot.endpoints.join('\n')}
-            >{snapshot.endpoint_count} endpoints</span
-          >
-          <span>{connection === 'live' ? 'Live' : 'Reconnecting'}</span>
+          <span data-tooltip={snapshot.endpoints.join('\n')}>
+            {snapshot.endpoint_count}
+            {snapshot.endpoint_count === 1 ? 'endpoint' : 'endpoints'}
+          </span>
+          <span>
+            {connection === 'live'
+              ? 'Live'
+              : connection === 'connecting'
+                ? 'Connecting'
+                : 'Reconnecting'}
+          </span>
           <span>{snapshot.status}</span>
           {#if snapshot.players}
             <span>{snapshot.players}</span>
@@ -202,8 +210,10 @@
         {#if sendError}<ErrorToast title="Chat" message={sendError} />{/if}
         {#if reply}
           <div class="reply">
-            Replying to <strong>{reply.author}</strong>
-            {#if reply.copy_text}: {reply.copy_text}{/if}
+            <div>
+              <div>Replying to <strong>{reply.author}</strong></div>
+              {#if reply.copy_text}<div class="muted">{reply.copy_text}</div>{/if}
+            </div>
             <button type="button" onclick={() => (reply = null)}>Cancel</button>
           </div>
         {/if}
@@ -251,8 +261,19 @@
     display: flex;
     flex-direction: column;
   }
+  :global(main):has(> .standalone) {
+    flex: 1 0 0;
+    padding-block: 0;
+  }
+  .standalone {
+    --chat-min-height: 9rem;
+  }
+  .standalone :global(.chat-scroll) {
+    flex: 1 0 0;
+  }
   .chat-heading {
     border-bottom: 0;
+    overflow-wrap: anywhere;
   }
   .chat-badges {
     align-self: center;
@@ -270,18 +291,25 @@
     border: 0;
   }
   .composer p,
-  .reply {
+  .reply > div {
     padding: 8px 12px;
     font-size: 0.8rem;
   }
   .reply {
     display: flex;
-    gap: 6px;
-    align-items: center;
     border-bottom: 1px solid var(--mod-border);
   }
+  .reply > div {
+    flex: 1;
+    min-width: 0;
+  }
+  .reply > div > div {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .reply button {
-    margin-left: auto;
+    border-width: 0 0 0 1px;
   }
   .chat-error,
   .chat-empty {

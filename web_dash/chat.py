@@ -243,10 +243,12 @@ class ModWebChatMixin(ModWebServiceSupport):
         request: Request,
         node_name: str,
         app_name: str,
+        *,
+        properties_only: bool = True,
     ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
         user = await run_blocking(self.browser_chat_authorize, request)
         node = self._remote_node_link(node_name)
-        entry = await self._remote_app_entry_async(node, app_name, user)
+        entry = await self._remote_app_entry_async(node, app_name, user, properties_only=properties_only)
         if not entry.supports_chat:
             raise HTTPException(404, f"{entry.friendly} does not expose a chat relay.")
         return user, node, entry
@@ -266,7 +268,8 @@ class ModWebChatMixin(ModWebServiceSupport):
     async def browser_chat_configuration(
         self, request: Request, node_name: str, app_name: str
     ) -> ChatConfiguration:
-        user, node, entry = await self.browser_chat_access(request, node_name, app_name)
+        # Only the initial configuration needs the full entry's map URL.
+        user, node, entry = await self.browser_chat_access(request, node_name, app_name, properties_only=False)
         settings, (snapshot, stats) = await asyncio.gather(
             run_blocking(self._backend.user_settings_for, user_id=user.discord_id),
             self._chat_state(node, entry.name, user),
@@ -346,6 +349,10 @@ class ModWebChatMixin(ModWebServiceSupport):
                     continue
                 batch, pending = pending, _ChatUpdates()
                 changed.clear()
+                # A resumed stream can have the same chat revision but a different game state.
+                if batch.snapshot is None and stats is not None and batch.stats is not None:
+                    if stats.running != batch.stats.running:
+                        batch.refresh_chat = True
                 if batch.refresh_chat and batch.runtime_changed and batch.stats is None:
                     snapshot, stats = await self._chat_state(node, app_name, user)
                 else:
@@ -435,6 +442,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             path=f"/apps/{quote(app_name, safe='')}/chat?{urlencode({'limit': CHAT_HISTORY_LIMIT})}",
             scopes=(NodeApiScope.CHAT_READ,),
             user=user,
+            passthrough_errors=True,
         )
         return NodeChatRoomSnapshot.from_mapping(payload)
 
@@ -478,12 +486,13 @@ class ModWebChatMixin(ModWebServiceSupport):
                                 context="Remote chat stream message",
                             )
                             event = NodeChatStreamEvent.from_mapping(payload)
-                            resume_revision = max(resume_revision or 0, event.revision)
                             if event.room_id != app_name:
                                 raise RuntimeError(
                                     "Remote chat stream room id mismatch: "
                                     f"expected={app_name!r} got={event.room_id!r}"
                                 )
+                            if event.kind is NodeChatStreamEventKind.INITIAL or event.revision:
+                                resume_revision = event.revision
                             on_update(self._remote_chat_stream_signal(event))
                             continue
                         if message.type in {
@@ -585,6 +594,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             scopes=(NodeApiScope.CHAT_WRITE,),
             user=user,
             method="POST",
+            passthrough_errors=True,
             json_payload={
                 "session_id": f"{user.discord_id}-{request.session_id}",
                 "author_display_name": author_display_name,

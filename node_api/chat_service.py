@@ -11,9 +11,9 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from _manager import App_Manager
 from apps._app import App
+from chat_contracts import DiscordChannelSelection
 from chat_hub import (
     ChatEndpoint,
-    ChatEndpointId,
     ChatEndpointKind,
     ChatEvent,
     ChatHub,
@@ -21,6 +21,7 @@ from chat_hub import (
 )
 from .app_state import (
     NodeAppRuntimeSummary,
+    NodeAppStateStreamEvent,
     NodeAppStateSubscriptionService,
 )
 from .chat import (
@@ -95,17 +96,14 @@ class NodeChatService:
     ) -> NodeChatRoomSnapshot:
         self.require_relay_app(app)
         bounded_limit = max(0, min(limit, self._history_limit))
-        hub = ChatHub()
-        endpoint_summaries = self._endpoint_summaries(
-            app,
-            endpoints=hub.endpoints_for_room(app.name),
-        )
+        endpoints, events, revision = ChatHub().room_state(app.name, limit=bounded_limit)
+        endpoint_summaries = self._endpoint_summaries(app, endpoints=endpoints)
         return NodeChatRoomSnapshot(
             room_id=app.name,
             endpoint_count=len(endpoint_summaries),
-            events=hub.history(app.name, limit=bounded_limit),
+            events=events,
             endpoint_summaries=endpoint_summaries,
-            revision=hub.room_revision(app.name),
+            revision=revision,
         )
 
     async def publish_web_chat(
@@ -139,146 +137,110 @@ class NodeChatService:
         after_revision: int | None = None,
     ) -> None:
         await websocket.accept()
-        update_queue: asyncio.Queue[NodeChatStreamEvent] = asyncio.Queue()
+        hub = ChatHub()
         loop = asyncio.get_running_loop()
+        changed = asyncio.Event()
+        revision = 0
+        refresh = False
+        pending: list[ChatEvent] = []
+        runtime: NodeAppStateStreamEvent | None = None
 
-        def _enqueue_update(event: NodeChatStreamEvent) -> None:
-            def _queue_put() -> None:
-                update_queue.put_nowait(event)
-
-            try:
-                loop.call_soon_threadsafe(_queue_put)
-            except RuntimeError:
+        def add_chat(update: ChatRoomUpdate) -> None:
+            nonlocal revision, refresh
+            if update.revision <= revision:
                 return
+            # A slow client or reordered cross-thread notifications can skip revisions.
+            # Replace the timeline once instead of accumulating unbounded deltas.
+            if update.event is None or update.revision != revision + 1 or len(pending) >= self._history_limit:
+                refresh = True
+                pending.clear()
+            elif not refresh:
+                pending.append(update.event)
+            revision = update.revision
+            changed.set()
 
-        def _enqueue_chat_update(update: ChatRoomUpdate) -> None:
-            _enqueue_update(
-                NodeChatStreamEvent(
-                    kind=NodeChatStreamEventKind.CHAT_CHANGED,
-                    room_id=app.name,
-                    snapshot=(
-                        self.build_room_snapshot(app, limit=self._history_limit)
-                        if update.event is None
-                        else None
-                    ),
-                    events=() if update.event is None else (update.event,),
-                    revision=update.revision,
-                )
-            )
+        def enqueue_chat(update: ChatRoomUpdate) -> None:
+            try:
+                loop.call_soon_threadsafe(add_chat, update)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
 
-        room_subscription_id = ChatHub().subscribe(app.name, _enqueue_chat_update)
-        unsubscribe_runtime = self._app_runtime_subscriptions.subscribe_app_runtime(
-            app.name,
-            lambda update: _enqueue_update(
-                NodeChatStreamEvent(
-                    kind=NodeChatStreamEventKind.RUNTIME_CHANGED,
-                    room_id=app.name,
-                    app_stats=update.app_stats,
-                )
-            ),
-        )
+        def add_runtime(update: NodeAppStateStreamEvent) -> None:
+            nonlocal runtime
+            runtime = update
+            changed.set()
 
-        async def _wait_for_disconnect() -> None:
-            while True:
-                message = await websocket.receive()
-                if message.get("type") == "websocket.disconnect":
-                    return
+        async def wait_for_disconnect() -> None:
+            while (await websocket.receive()).get("type") != "websocket.disconnect":
+                pass
 
-        async def _send_stream_event(event: NodeChatStreamEvent) -> None:
-            app_stats = event.app_stats
-            if (
-                event.kind
-                in {
-                    NodeChatStreamEventKind.INITIAL,
-                    NodeChatStreamEventKind.RUNTIME_CHANGED,
-                }
-                and app_stats is None
-            ):
-                app_stats = await self._build_live_runtime_summary(app)
-            await websocket.send_json(
-                NodeChatStreamEvent(
-                    kind=event.kind,
-                    room_id=event.room_id,
-                    snapshot=event.snapshot,
-                    app_stats=app_stats,
-                    events=event.events,
-                    revision=event.revision,
-                ).to_mapping()
-            )
-
-        def _merge_stream_events(
-            first: NodeChatStreamEvent,
-            second: NodeChatStreamEvent,
-        ) -> NodeChatStreamEvent:
-            merged_events = (
-                second.events
-                if second.snapshot is not None
-                else first.events + second.events
-            )
-            return NodeChatStreamEvent(
-                kind=(
-                    NodeChatStreamEventKind.RUNTIME_CHANGED
-                    if NodeChatStreamEventKind.RUNTIME_CHANGED
-                    in {first.kind, second.kind}
-                    else NodeChatStreamEventKind.CHAT_CHANGED
-                ),
-                room_id=app.name,
-                snapshot=(
-                    second.snapshot if second.snapshot is not None else first.snapshot
-                ),
-                app_stats=(
-                    second.app_stats
-                    if second.app_stats is not None
-                    else first.app_stats
-                ),
-                events=merged_events,
-                revision=max(first.revision, second.revision),
-            )
-
-        disconnect_task = asyncio.create_task(_wait_for_disconnect())
+        subscription = hub.subscribe(app.name, enqueue_chat)
+        disconnect = asyncio.create_task(wait_for_disconnect())
+        disconnect.add_done_callback(lambda _: changed.set())
+        unsubscribe_runtime: Callable[[], None] | None = None
         try:
-            initial_snapshot = self.build_room_snapshot(
-                app,
-                limit=self._history_limit,
+            unsubscribe_runtime = self._app_runtime_subscriptions.subscribe_app_runtime(app.name, add_runtime)
+            snapshot = None
+            if after_revision is not None and after_revision == hub.room_revision(app.name):
+                revision = after_revision
+            else:
+                snapshot = self.build_room_snapshot(app, limit=self._history_limit)
+                revision = snapshot.revision
+            initial_revision = revision
+            stats = await self._build_live_runtime_summary(app)
+            running = stats.running
+            initial = NodeChatStreamEvent(
+                kind=NodeChatStreamEventKind.INITIAL,
+                room_id=app.name,
+                snapshot=snapshot,
+                app_stats=stats,
+                revision=initial_revision,
             )
-            await _send_stream_event(
-                NodeChatStreamEvent(
-                    kind=NodeChatStreamEventKind.INITIAL,
-                    room_id=app.name,
-                    snapshot=(
-                        initial_snapshot
-                        if after_revision != initial_snapshot.revision
-                        else None
-                    ),
-                    revision=initial_snapshot.revision,
-                )
-            )
+            await websocket.send_json(initial.to_mapping())
             while True:
-                queue_task = asyncio.create_task(update_queue.get())
-                done, _pending = await asyncio.wait(
-                    {queue_task, disconnect_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if disconnect_task in done:
-                    queue_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await queue_task
+                await changed.wait()
+                if disconnect.done():
                     return
-                merged_event = queue_task.result()
-                while not update_queue.empty():
-                    merged_event = _merge_stream_events(
-                        merged_event,
-                        update_queue.get_nowait(),
-                    )
-                await _send_stream_event(merged_event)
+                changed.clear()
+                update, runtime = runtime, None
+                app_stats = None
+                if update is not None:
+                    app_stats = update.app_stats or await self._build_live_runtime_summary(app)
+                    if app_stats.running != running:
+                        running = app_stats.running
+                        refresh = True
+
+                replacement = None
+                if refresh:
+                    replacement = self.build_room_snapshot(app, limit=self._history_limit)
+                    revision = replacement.revision
+                    pending.clear()
+                    refresh = False
+                if not pending and replacement is None and app_stats is None:
+                    continue
+                outgoing = NodeChatStreamEvent(
+                    kind=(
+                        NodeChatStreamEventKind.RUNTIME_CHANGED if update is not None
+                        else NodeChatStreamEventKind.CHAT_CHANGED
+                    ),
+                    room_id=app.name,
+                    snapshot=replacement,
+                    app_stats=app_stats,
+                    events=tuple(pending),
+                    revision=revision,
+                )
+                pending.clear()
+                await websocket.send_json(outgoing.to_mapping())
         except WebSocketDisconnect:
             return
         finally:
-            disconnect_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await disconnect_task
-            ChatHub().unsubscribe(app.name, room_subscription_id)
-            unsubscribe_runtime()
+            hub.unsubscribe(app.name, subscription)
+            if unsubscribe_runtime is not None:
+                unsubscribe_runtime()
+            disconnect.cancel()
+            with suppress(asyncio.CancelledError, WebSocketDisconnect):
+                await disconnect
             await self._close_websocket_quietly(websocket)
 
     @staticmethod
@@ -292,91 +254,45 @@ class NodeChatService:
         *,
         endpoints: tuple[ChatEndpoint, ...],
     ) -> tuple[NodeChatEndpointSummary, ...]:
-        app_running = app.check_running()
+        discord = DiscordChannelSelection()
         summaries: list[NodeChatEndpointSummary] = []
-        seen_keys: set[str] = set()
         for endpoint in endpoints:
-            summary = self._endpoint_summary(app, endpoint, app_running=app_running)
-            if summary is None:
-                continue
-            summary_key, summary_label = summary
-            if summary_key in seen_keys:
-                continue
-            seen_keys.add(summary_key)
-            summaries.append(NodeChatEndpointSummary(label=summary_label))
+            identifier = endpoint.id
+            match identifier.kind:
+                case ChatEndpointKind.APP:
+                    if not app.check_running():
+                        continue
+                    label = f"Game: {endpoint.label or app.friendly}"
+                case ChatEndpointKind.DISCORD_CHANNEL:
+                    if discord.full:
+                        continue
+                    label = self._discord_endpoint_label(endpoint, discord)
+                    if label is None:
+                        continue
+                case ChatEndpointKind.DISCORD_TTS:
+                    label = f"Discord TTS: {endpoint.label or identifier.value}"
+                case ChatEndpointKind.WEB_SESSION:
+                    label = f"Web: {endpoint.label or 'Dashboard'}"
+                case ChatEndpointKind.SYSTEM:
+                    label = f"System: {endpoint.label or 'System'}"
+                case _:
+                    raise ValueError(f"Unsupported chat endpoint kind: {identifier.kind}")
+            summaries.append(NodeChatEndpointSummary(label=label))
         return tuple(summaries)
 
-    def _endpoint_summary(
-        self,
-        app: App,
-        endpoint: ChatEndpoint,
-        *,
-        app_running: bool,
-    ) -> tuple[str, str] | None:
-        endpoint_id = endpoint.id
-        if endpoint_id.kind is ChatEndpointKind.APP:
-            if not app_running:
-                return None
-            label = endpoint.label or app.friendly
-            return endpoint_id.stable_key, f"Game: {label}"
-        if endpoint_id.kind is ChatEndpointKind.DISCORD_CHANNEL:
-            return self._discord_endpoint_summary(endpoint)
-        if endpoint_id.kind is ChatEndpointKind.DISCORD_TTS:
-            label = endpoint.label or endpoint_id.value
-            return endpoint_id.stable_key, f"Discord TTS: {label}"
-        if endpoint_id.kind is ChatEndpointKind.WEB_SESSION:
-            label = endpoint.label or "Dashboard"
-            return endpoint_id.stable_key, f"Web: {label}"
-        if endpoint_id.kind is ChatEndpointKind.SYSTEM:
-            label = endpoint.label or "System"
-            return endpoint_id.stable_key, f"System: {label}"
-        raise ValueError(f"Unsupported chat endpoint kind: {endpoint_id.kind}")
-
-    def _discord_endpoint_summary(self, endpoint: ChatEndpoint) -> tuple[str, str]:
-        endpoint_id = endpoint.id
-        channel_id = self._discord_endpoint_channel_id(endpoint_id)
-        channel = self._discord_channel_cache_entry(channel_id)
-        guild_id = getattr(channel, "guild_id", None)
-        if isinstance(guild_id, int | str):
-            guild_id_int = int(guild_id)
-            guild_name = self._discord_guild_name(guild_id_int)
-            guild_label = guild_name or str(guild_id_int)
-            return f"discord_guild:{guild_id_int}", f"Discord: {guild_label}"
-
-        channel_name = getattr(channel, "name", None)
-        if isinstance(channel_name, str) and channel_name.strip():
-            return endpoint_id.stable_key, f"Discord: {channel_name}"
-        if endpoint.label is not None and endpoint.label.strip():
-            return endpoint_id.stable_key, f"Discord: {endpoint.label}"
-        return endpoint_id.stable_key, f"Discord: {endpoint_id.value}"
-
-    @staticmethod
-    def _discord_endpoint_channel_id(endpoint_id: ChatEndpointId) -> int | None:
-        try:
-            return int(endpoint_id.value)
-        except TypeError, ValueError:
+    def _discord_endpoint_label(
+        self, endpoint: ChatEndpoint, selection: DiscordChannelSelection,
+    ) -> str | None:
+        channel_id = int(endpoint.id.value)
+        bot = self._manager.bot if self._manager is not None else None
+        cache = bot.cache if bot is not None else None
+        channel = None
+        if cache is not None:
+            channel = cache.get_guild_channel(channel_id) or cache.get_thread(channel_id)
+        guild_id = channel.guild_id if channel is not None else None
+        if not selection.add(channel_id, guild_id):
             return None
-
-    def _discord_channel_cache_entry(self, channel_id: int | None) -> object | None:
-        if channel_id is None:
-            return None
-        manager = self._manager
-        bot = getattr(manager, "bot", None) if manager is not None else None
-        cache = getattr(bot, "cache", None) if bot is not None else None
-        get_guild_channel = (
-            getattr(cache, "get_guild_channel", None) if cache is not None else None
-        )
-        if callable(get_guild_channel):
-            return get_guild_channel(channel_id)
-        return None
-
-    def _discord_guild_name(self, guild_id: int) -> str | None:
-        manager = self._manager
-        bot = getattr(manager, "bot", None) if manager is not None else None
-        cache = getattr(bot, "cache", None) if bot is not None else None
-        get_guild = getattr(cache, "get_guild", None) if cache is not None else None
-        guild = get_guild(guild_id) if callable(get_guild) else None
-        guild_name = getattr(guild, "name", None)
-        if isinstance(guild_name, str) and guild_name.strip():
-            return guild_name
-        return None
+        if guild_id is not None and cache is not None:
+            guild = cache.get_guild(guild_id)
+            return f"Discord: {guild.name if guild is not None else guild_id}"
+        return endpoint.label or f"Discord: {channel_id}"

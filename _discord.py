@@ -10,7 +10,7 @@ import mimetypes
 import re
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
@@ -34,7 +34,7 @@ from TenorGrabber import tenorgrabber
 
 import authority_service
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, run_on_loop
 from _audit import tenor_log
 from _authority import AuthorityResource, read_json_object
 from _file import File_Utils
@@ -43,7 +43,8 @@ from _minecraft_heads import minecraft_avatar_uri, minecraft_dev_bypass_head_dat
 from _resolator import Resolutator
 from _security import Access_Control
 from _utils import Utilities
-from safe_http import PublicAddressResolver, validate_public_http_url
+from apps._config import RelayChannelSource
+from chat_contracts import ChatReplyUnavailable, DiscordChannelSelection
 from chat_hub import (
     ChatAttachment,
     ChatAuthor,
@@ -70,6 +71,7 @@ from relay_notices import (
     render_notice_body,
     render_notice_text,
 )
+from safe_http import PublicAddressResolver, validate_public_http_url
 
 
 class AM_Receiver(Protocol):
@@ -84,6 +86,9 @@ if TYPE_CHECKING:
         friendly: str
         scope: str
         chat_channel: hikari.Snowflake | None
+        chat_channels: tuple[hikari.Snowflake, ...]
+        chat_channel_overrides: tuple[hikari.Snowflake, ...]
+        chat_channel_source: RelayChannelSource
         manage_embed_color: int
         _running: bool
 
@@ -539,6 +544,13 @@ class DiscordTextRoute:
 
 
 @dataclass(frozen=True, slots=True)
+class _DiscordChatRecipient:
+    app: App
+    channels: tuple[hikari.Snowflake, ...]
+    destinations: tuple[DiscordTextRoute, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class DiscordTTSRoute:
     guild_id: hikari.Snowflake
     channel_id: hikari.Snowflake
@@ -928,6 +940,8 @@ class Message:
 
     async def _enrich_links(self, links: dict[str, str | None]) -> set[URLish]:
         enriched: set[URLish] = set()
+        if not links:
+            return enriched
 
         connector = aiohttp.TCPConnector(
             resolver=PublicAddressResolver(),
@@ -1355,7 +1369,6 @@ class DC_Relay(metaclass=Singleton):
     _CHAT_AUTHOR_COLOR_CACHE_SECONDS: float = 15 * 60
     _CHANNEL_RESOLUTION_MISS_CACHE_SECONDS: float = 5 * 60
     _RELAY_OWNER_BOT_CACHE_SECONDS: float = 5 * 60
-    _MAX_ACTIVE_CHAT_TEXT_CHANNELS: int = 2
     _MAX_TRACKED_DISCORD_CHAT_MESSAGES: int = 5_000
     _QUEUE_WORKER_RESTART_DELAY_SECONDS: float = 1.0
     "channel: Apps"
@@ -1364,10 +1377,13 @@ class DC_Relay(metaclass=Singleton):
     def names(self) -> Name_Cache:
         return Name_Cache()
 
+    @cached_property
+    def chat_hub(self) -> ChatHub:
+        return ChatHub()
+
     def __init__(self, bot: hikari.GatewayBot) -> None:
         self.bot = bot
         self.reso = Resolutator()
-        self.chat_hub = ChatHub()
         self._voice_tts: RelayTTSService | None = None
         self._relay_loop: asyncio.AbstractEventLoop | None = None
         self._read_task: asyncio.Task[None] | None = None
@@ -1543,30 +1559,17 @@ class DC_Relay(metaclass=Singleton):
                 cls.register_app_channel(channel_id, app)
         ChatHub().bind_many(app.name, endpoints, replace=True)
 
-    @classmethod
-    def _registered_app_chat_channels(cls, app: "App") -> tuple[hikari.Snowflake, ...]:
-        return tuple(hikari.Snowflake(channel_id) for channel_id, apps in cls._chat_channels.items() if app in apps)
-
-    @classmethod
-    def _app_chat_channels(cls, app: "App") -> tuple[hikari.Snowflake, ...]:
-        channels = cast(tuple[hikari.Snowflakeish, ...], getattr(app, "chat_channels", ()))
-        if channels:
-            return tuple(hikari.Snowflake(channel_id) for channel_id in channels)
-        channel = cast(hikari.Snowflakeish | None, getattr(app, "chat_channel", None))
-        if channel is not None:
-            return (hikari.Snowflake(channel),)
-        return cls._registered_app_chat_channels(app)
+    @staticmethod
+    def _app_chat_channels(app: App) -> tuple[hikari.Snowflake, ...]:
+        if app.chat_channels:
+            return app.chat_channels
+        return (app.chat_channel,) if app.chat_channel is not None else ()
 
     async def _discord_text_route(
         self,
         channel_id: hikari.Snowflakeish,
-        *,
-        known_guild_id: hikari.Snowflakeish | None = None,
     ) -> DiscordTextRoute | None:
         channel_snowflake = hikari.Snowflake(channel_id)
-        if known_guild_id is not None:
-            return DiscordTextRoute(channel_id=channel_snowflake, guild_id=hikari.Snowflake(known_guild_id))
-
         channel = self._channel_objects.get(channel_snowflake) or await self.resolve_channel(channel_snowflake)
         if channel is None:
             return None
@@ -1582,29 +1585,14 @@ class DC_Relay(metaclass=Singleton):
         *,
         source_guild_id: hikari.Snowflakeish | None = None,
     ) -> tuple[DiscordTextRoute, ...]:
-        source_guild = int(hikari.Snowflake(source_guild_id)) if source_guild_id is not None else None
         selected: list[DiscordTextRoute] = []
-        seen_channels: set[int] = set()
-        seen_guilds: set[int] = set()
-
+        selection = DiscordChannelSelection(hikari.Snowflake(source_guild_id) if source_guild_id is not None else None)
         for channel_id in channel_ids:
-            route = await self._discord_text_route(channel_id)
-            if route is None:
-                continue
-            channel_key = int(route.channel_id)
-            if channel_key in seen_channels:
-                continue
-            if route.guild_id is not None:
-                guild_key = int(route.guild_id)
-                if guild_key == source_guild:
-                    continue
-                if guild_key in seen_guilds:
-                    continue
-                seen_guilds.add(guild_key)
-            selected.append(route)
-            seen_channels.add(channel_key)
-            if len(selected) >= self._MAX_ACTIVE_CHAT_TEXT_CHANNELS:
+            if selection.full:
                 break
+            route = await self._discord_text_route(channel_id)
+            if route is not None and selection.add(route.channel_id, route.guild_id):
+                selected.append(route)
 
         return tuple(selected)
 
@@ -1621,17 +1609,33 @@ class DC_Relay(metaclass=Singleton):
         guild = cache.get_guild(hikari.Snowflake(guild_id))
         return guild.name if guild is not None and guild.name.strip() else None
 
-    async def _is_active_app_chat_channel(self, app: "App", channel_id: hikari.Snowflakeish) -> bool:
-        channel_snowflake = hikari.Snowflake(channel_id)
-        return any(route.channel_id == channel_snowflake for route in await self._active_app_chat_routes(app))
+    async def _discord_message_routes(self, channel_id: hikari.Snowflake) -> list[_DiscordChatRecipient]:
+        """Select each room's active pair before excluding the source channel."""
+        owns_default = self._owns_shared_relay_channel(channel_id)
+        recipients: list[_DiscordChatRecipient] = []
+        resolved: dict[tuple[hikari.Snowflake, ...], tuple[DiscordTextRoute, ...]] = {}
+        for app in sorted(self._chat_channels.get(channel_id, ()), key=self._app_relay_name):
+            channels = self._app_chat_channels(app)
+            if channels not in resolved:
+                resolved[channels] = await self._active_discord_text_routes(channels)
+            routes = resolved[channels]
+            if not any(route.channel_id == channel_id for route in routes):
+                continue
+            # Only default-to-default bridges are shared across bot nodes.
+            skip_defaults = not owns_default and self._app_uses_default_relay_channel(app, channel_id)
+            destinations = tuple(
+                route for route in routes
+                if route.channel_id != channel_id
+                and not (skip_defaults and self._app_uses_default_relay_channel(app, route.channel_id))
+            )
+            recipients.append(_DiscordChatRecipient(app, channels, destinations))
+        return recipients
 
     @staticmethod
     def _app_uses_default_relay_channel(app: "App", channel_id: hikari.Snowflake) -> bool:
-        source: object = getattr(app, "chat_channel_source", None)
-        source_value: object = getattr(source, "value", source)
-        if source_value == "instance" and (overrides := getattr(app, "chat_channel_overrides", ())):
-            return channel_id not in overrides
-        return source_value == "default"
+        return app.chat_channel_source is RelayChannelSource.DEFAULT or (
+            app.chat_channel_source is RelayChannelSource.INSTANCE and channel_id not in app.chat_channel_overrides
+        )
 
     @staticmethod
     def _app_relay_name(app: "App") -> str:
@@ -1642,15 +1646,7 @@ class DC_Relay(metaclass=Singleton):
 
     @staticmethod
     def _app_can_receive_chat(app: "App") -> bool:
-        is_running = getattr(app, "_running", False)
-        if not isinstance(is_running, bool) or not is_running:
-            return False
-        return getattr(app, "am_receiver", None) is not None
-
-    @classmethod
-    def _default_relay_pickup_app(cls, apps: Sequence["App"], channel_id: hikari.Snowflake) -> "App | None":
-        """Choose the first default recipient in stable app-name order."""
-        return next((app for app in apps if cls._app_uses_default_relay_channel(app, channel_id)), None)
+        return app._running and app.am_receiver is not None
 
     @staticmethod
     def _message_author_is_bot(ctx: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent) -> bool:
@@ -1778,16 +1774,16 @@ class DC_Relay(metaclass=Singleton):
         for channel_id, apps in sorted(self._chat_channels.items(), key=lambda item: int(hikari.Snowflake(item[0]))):
             channel_snowflake = hikari.Snowflake(channel_id)
             relay_apps = tuple(sorted(apps, key=self._app_relay_name))
-            default_pickup_app = self._default_relay_pickup_app(relay_apps, channel_snowflake)
+            default_apps = (app for app in relay_apps if self._app_uses_default_relay_channel(app, channel_snowflake))
             owner_id = self._relay_channel_owner_bot_id(channel_snowflake, bot_ids)
             owner_label = bot_labels.get(owner_id, str(owner_id)) if owner_id is not None else "unassigned"
             owned_by_this_bot = owner_id is None or current_bot_id is None or owner_id == current_bot_id
             log.info(
-                "Relay channel summary: channel=%s owner=%s owned_by_this_bot=%s default_pickup=%s apps=%s",
+                "Relay channel summary: channel=%s owner=%s owned_by_this_bot=%s default_apps=%s apps=%s",
                 int(channel_snowflake),
                 owner_label,
                 owned_by_this_bot,
-                getattr(default_pickup_app, "name", None),
+                ",".join(self._app_relay_name(app) for app in default_apps),
                 ",".join(self._app_relay_name(app) for app in relay_apps),
             )
 
@@ -1905,16 +1901,13 @@ class DC_Relay(metaclass=Singleton):
             miss_cache.pop(channel_snowflake, None)
 
         chan = self._channel_objects.get(channel_snowflake)
-        cache = bool(chan)
-        log.debug(f"{cache=} | {self._channel_objects=}")
-        if not cache and not (chan := await self.reso.channel(channel_snowflake)):
+        if chan is not None:
+            return chan
+        chan = await self.reso.channel(channel_snowflake)
+        if not isinstance(chan, hikari.TextableChannel):
             miss_cache[channel_snowflake] = now
             return None
-        miss_cache.pop(channel_snowflake, None)
-        if not cache and isinstance(chan, hikari.TextableChannel):
-            self._channel_objects[channel_snowflake] = chan
-        if not isinstance(chan, hikari.TextableChannel):
-            return None
+        self._channel_objects[channel_snowflake] = chan
         return chan
 
     async def _queue_task(self):
@@ -2081,10 +2074,6 @@ class DC_Relay(metaclass=Singleton):
             spoken,
         )
 
-    @classmethod
-    def _chat_hub(cls, relay: "DC_Relay") -> ChatHub:
-        return getattr(relay, "chat_hub", ChatHub())
-
     @staticmethod
     def _merge_chat_targets(*groups: Sequence[ChatEndpoint]) -> tuple[ChatEndpoint, ...]:
         merged: list[ChatEndpoint] = []
@@ -2136,6 +2125,8 @@ class DC_Relay(metaclass=Singleton):
     def _event_from_app_bound(
         self, message: App_Bound, app: "App", *, author_color_hex: str | None = None
     ) -> ChatEvent:
+        if message.source_message_id is None:
+            raise ValueError("Discord chat requires a source message ID.")
         author_id = (
             int(hikari.Snowflake(message.player)) if isinstance(message.player, (int, hikari.Snowflake)) else None
         )
@@ -2164,6 +2155,8 @@ class DC_Relay(metaclass=Singleton):
         source_label = message.chan.name if getattr(message.chan, "name", None) else None
         source_guild_name = self._discord_guild_name(message.source_guild_id)
         return ChatEvent(
+            # A single mirrored Discord post can be replied to from any linked room.
+            id=f"discord-{message.source_message_id}",
             room_id=app.name,
             source=ChatEndpointId.discord_channel(source_channel_id or 0),
             author=ChatAuthor(
@@ -2267,7 +2260,8 @@ class DC_Relay(metaclass=Singleton):
             reference=self._chat_reference_from_event(event),
         )
         reference_map[(channel_id_int, message_id_int)] = record.reference
-        event_map[(event.id, channel_id_int)] = message_id_int
+        # Replies target the first part, which carries the author and any attachments.
+        event_map.setdefault((event.id, channel_id_int), message_id_int)
         record_order.append(record)
         while len(record_order) > self._MAX_TRACKED_DISCORD_CHAT_MESSAGES:
             stale = record_order.popleft()
@@ -2296,7 +2290,7 @@ class DC_Relay(metaclass=Singleton):
         reference = event.reference
         if event.reference_kind is not ChatReferenceKind.REPLY or reference is None or reference.event_id is None:
             return None
-        referenced_event = self._chat_hub(self).event(event.room_id, reference.event_id)
+        referenced_event = self.chat_hub.event(event.room_id, reference.event_id)
         channel_id_int = int(hikari.Snowflake(channel_id))
         if (
             referenced_event is not None
@@ -2477,7 +2471,7 @@ class DC_Relay(metaclass=Singleton):
     ) -> ChatEvent | None:
         channel_id_int = int(hikari.Snowflake(channel_id))
         message_id_int = int(hikari.Snowflake(message_id))
-        return self._chat_hub(self).discord_source_event(
+        return self.chat_hub.discord_source_event(
             room_id,
             channel_id=channel_id_int,
             message_id=message_id_int,
@@ -2558,31 +2552,17 @@ class DC_Relay(metaclass=Singleton):
         reply_to_event_id: str | None = None,
     ) -> ChatEvent:
         relay_loop = cast(asyncio.AbstractEventLoop | None, getattr(self, "_relay_loop", None))
-        current_loop = asyncio.get_running_loop()
-        if relay_loop is not None and relay_loop is not current_loop:
-            if relay_loop.is_closed():
-                raise RuntimeError("Discord relay event loop is closed.")
-            future = asyncio.run_coroutine_threadsafe(
-                self._publish_web_chat_on_loop(
-                    room_id=room_id,
-                    session_id=session_id,
-                    author_display_name=author_display_name,
-                    author_id=author_id,
-                    discord_user_id=discord_user_id,
-                    content=content,
-                    reply_to_event_id=reply_to_event_id,
-                ),
-                relay_loop,
-            )
-            return await asyncio.wrap_future(future)
-        return await self._publish_web_chat_on_loop(
-            room_id=room_id,
-            session_id=session_id,
-            author_display_name=author_display_name,
-            author_id=author_id,
-            discord_user_id=discord_user_id,
-            content=content,
-            reply_to_event_id=reply_to_event_id,
+        return await run_on_loop(
+            relay_loop,
+            lambda: self._publish_web_chat_on_loop(
+                room_id=room_id,
+                session_id=session_id,
+                author_display_name=author_display_name,
+                author_id=author_id,
+                discord_user_id=discord_user_id,
+                content=content,
+                reply_to_event_id=reply_to_event_id,
+            ),
         )
 
     async def _publish_web_chat_on_loop(
@@ -2616,9 +2596,9 @@ class DC_Relay(metaclass=Singleton):
         reference_kind = ChatReferenceKind.NONE
         reference: ChatMessageReference | None = None
         if reply_to_event_id is not None:
-            target_event = self._chat_hub(self).event(room, reply_to_event_id)
+            target_event = self.chat_hub.event(room, reply_to_event_id)
             if target_event is None:
-                raise ValueError("Web chat reply target is unavailable.")
+                raise ChatReplyUnavailable("That message is no longer available. Cancel the reply or choose another message.")
             reference_kind = ChatReferenceKind.REPLY
             reference = self._chat_reference_from_event(target_event)
         event = ChatEvent(
@@ -2908,6 +2888,18 @@ class DC_Relay(metaclass=Singleton):
             )
         return embeds
 
+    @staticmethod
+    def _discord_text_parts(text: str) -> Iterator[str]:
+        """Allow room for the speaker and reply prefix even on full-length posts."""
+        limit = config.DISCORD_MESSAGE_CONTENT_LIMIT
+        while len(text) > limit:
+            boundary = max(text.rfind(" ", 0, limit), text.rfind("\n", 0, limit)) + 1
+            if boundary < limit // 2:
+                boundary = limit
+            yield text[:boundary]
+            text = text[boundary:]
+        yield text
+
     async def _send_chat_event_to_discord(
         self,
         event: ChatEvent,
@@ -2930,37 +2922,30 @@ class DC_Relay(metaclass=Singleton):
         reply_message_id = self._discord_reply_message_id_for_event(event, channel_id=channel_snowflake)
         app = source_app or self._chat_apps.get(event.room_id)
         guild_id = cast(hikari.Snowflakeish | None, getattr(channel, "guild_id", None))
-        if app is None:
-            text, mentions = await self._discord_text_for_event(
-                event,
-                guild_id=guild_id,
-                include_reference_prefix=reply_message_id is None,
-            )
-        else:
-            text, mentions = await self._discord_text_for_event(
-                event,
-                guild_id=guild_id,
-                include_reference_prefix=reply_message_id is None,
-                app=app,
-            )
+        text, mentions = await self._discord_text_for_event(
+            event,
+            guild_id=guild_id,
+            include_reference_prefix=reply_message_id is None,
+            app=app,
+        )
         embeds = self._embedify_event(event, app=app)
         try:
-            sent_message = await channel.send(
-                content=text if text else hikari.UNDEFINED,
-                embeds=embeds if embeds else hikari.UNDEFINED,
-                reply=reply_message_id if reply_message_id is not None else hikari.UNDEFINED,
-                reply_must_exist=False if reply_message_id is not None else hikari.UNDEFINED,
-                mentions_reply=False if reply_message_id is not None else hikari.UNDEFINED,
-                user_mentions=list(mentions),
-                attachments=[_discord_attachment_resource(attachment) for attachment in event.attachments],
-            )
-            self._record_discord_relay_message(channel_id=channel_snowflake, message_id=sent_message.id, event=event)
-            log.debug(
-                "Chat event sent to Discord: room=%s channel=%s message=%s",
-                event.room_id,
-                int(channel.id),
-                sent_message,
-            )
+            attachments = [_discord_attachment_resource(attachment) for attachment in event.attachments]
+            for index, part in enumerate(self._discord_text_parts(text)):
+                reply = reply_message_id if index == 0 and reply_message_id is not None else hikari.UNDEFINED
+                sent_message = await channel.send(
+                    content=part or hikari.UNDEFINED,
+                    embeds=embeds if index == 0 and embeds else hikari.UNDEFINED,
+                    reply=reply,
+                    reply_must_exist=False if reply is not hikari.UNDEFINED else hikari.UNDEFINED,
+                    mentions_reply=False if reply is not hikari.UNDEFINED else hikari.UNDEFINED,
+                    user_mentions=list(mentions),
+                    mentions_everyone=False,
+                    role_mentions=False,
+                    attachments=attachments if index == 0 else hikari.UNDEFINED,
+                )
+                self._record_discord_relay_message(channel_id=channel_snowflake, message_id=sent_message.id, event=event)
+                log.debug("Chat sent to Discord: room=%s channel=%s message=%s", event.room_id, channel.id, sent_message.id)
         except hikari.HTTPResponseError as xcp:
             if (
                 self._is_discord_attachment_too_large_error(xcp)
@@ -3032,9 +3017,11 @@ class DC_Relay(metaclass=Singleton):
             files=[_fileish(attachment) for attachment in event.attachments],
             enrich=not event.links,
             reference_kind=_relay_reference_kind(event.reference_kind),
+            reference=event.reference,
             relay_embed=_relay_embed(event.embed),
             notice=notice,
             source_guild_id=event.source_guild_id,
+            source_message_id=event.source_message_id,
         )
         if event.links:
             payload.urls = {_urlish(link) for link in event.links}
@@ -3088,9 +3075,9 @@ class DC_Relay(metaclass=Singleton):
         event: ChatEvent,
         *,
         source_message: DC_Bound | None = None,
-        fallback_app: "App | None" = None,
+        discord_routes: tuple[DiscordTextRoute, ...] | None = None,
     ) -> None:
-        targets = self._chat_hub(self).publish(event)
+        targets = self.chat_hub.publish(event)
         source_app = source_message.app if source_message is not None else None
         app = self._chat_apps.get(event.room_id) or source_app
         if not targets and event.source.kind is ChatEndpointKind.APP:
@@ -3101,21 +3088,16 @@ class DC_Relay(metaclass=Singleton):
                 )
         if event.source.kind is ChatEndpointKind.APP and app is not None:
             targets = self._merge_chat_targets(targets, await self._discord_tts_targets_for_app(app))
-        if not targets and fallback_app is not None:
-            await self._send_chat_event_to_app(event, fallback_app)
-            return
-
-        discord_text_channel_ids = tuple(
-            hikari.Snowflake(target.id.value)
-            for target in targets
-            if target.id.kind is ChatEndpointKind.DISCORD_CHANNEL
-        )
-        source_guild_id = event.source_guild_id if event.source.kind is ChatEndpointKind.DISCORD_CHANNEL else None
-        active_text_routes = await self._active_discord_text_routes(
-            discord_text_channel_ids,
-            source_guild_id=source_guild_id,
-        )
-        active_text_channel_ids = {route.channel_id for route in active_text_routes}
+        if discord_routes is None:
+            discord_routes = await self._active_discord_text_routes(
+                tuple(
+                    hikari.Snowflake(target.id.value)
+                    for target in targets
+                    if target.id.kind is ChatEndpointKind.DISCORD_CHANNEL
+                ),
+                source_guild_id=event.source_guild_id if event.source.kind is ChatEndpointKind.DISCORD_CHANNEL else None,
+            )
+        active_text_channel_ids = {route.channel_id for route in discord_routes}
         deliveries: list[Awaitable[None]] = []
         for target in targets:
             if target.id.kind is ChatEndpointKind.DISCORD_CHANNEL:
@@ -3152,9 +3134,6 @@ class DC_Relay(metaclass=Singleton):
                     )
         if deliveries:
             await asyncio.gather(*deliveries)
-
-    def _record_chat_event(self, event: ChatEvent) -> None:
-        self._chat_hub(self).publish(event)
 
     def _attachment_download_failure_notice(self, failed_count: int) -> str:
         if failed_count <= 0:
@@ -3235,13 +3214,7 @@ class DC_Relay(metaclass=Singleton):
             self.seen_messages_id.discard(stale_id)
         return True
 
-    async def on_dcdm_message(self, ctx: hikari.MessageCreateEvent):
-        await self.on_dc_message(ctx)
-
-    async def on_gddm_message(self, ctx: hikari.GuildMessageCreateEvent):
-        await self.on_dc_message(ctx)
-
-    async def on_dc_message(self, ctx: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent):
+    async def on_dc_message(self, ctx: hikari.MessageCreateEvent) -> None:
         if not ctx.is_human:
             return
 
@@ -3262,13 +3235,12 @@ class DC_Relay(metaclass=Singleton):
         if ctx.message.type is hikari.MessageType.CHANNEL_PINNED_MESSAGE:
             return
 
-        if content := ctx.content:
-            content = content.strip()
-            if content.startswith(config.CHAT_IGNORE):
-                return
+        content = (ctx.content or "").strip()
+        if content.startswith(config.CHAT_IGNORE):
+            return
 
         if not self._remember_message_id(ctx.message_id):
-            log.warning(f"Dupe Message: {ctx.message_id}")
+            log.debug("Ignoring duplicate Discord message: %s", ctx.message_id)
             return
 
         chan = None
@@ -3278,6 +3250,11 @@ class DC_Relay(metaclass=Singleton):
             chan = await self.resolve_channel(ctx.channel_id)
         if chan is not None:
             self._channel_objects[hikari.Snowflake(ctx.channel_id)] = cast(hikari.TextableChannel, chan)
+
+        recipients = await self._discord_message_routes(ctx.channel_id)
+        special_channels = self._special_channels.get(ctx.channel_id, ())
+        if not recipients and not special_channels:
+            return
 
         source_member = ctx.member if isinstance(ctx, hikari.GuildMessageCreateEvent) else None
         if source_member is not None:
@@ -3303,10 +3280,8 @@ class DC_Relay(metaclass=Singleton):
             if user_id not in member_mentions:
                 self.names.set_names(user)
 
-        content = str(ctx.content or "").strip()
-        if content.startswith(config.CHAT_IGNORE):
-            return
-        if not content and relay_reference_kind_for_message(ctx.message) is RelayMessageReferenceKind.FORWARD:
+        reference_kind = relay_reference_kind_for_message(ctx.message)
+        if not content and reference_kind is RelayMessageReferenceKind.FORWARD:
             content = self._forwarded_snapshot_content(ctx.message)
         if not content and ctx.message.stickers:
             content = self._compose_relay_message_body(
@@ -3323,123 +3298,61 @@ class DC_Relay(metaclass=Singleton):
             member=source_member,
         )
 
-        remote_attachment_files = [_discord_attachment_fileish(attachment) for attachment in ctx.message.attachments]
+        attachments = ctx.message.attachments
         sticker_files = self._sticker_files(ctx.message.stickers)
-        remote_files = [*remote_attachment_files, *sticker_files]
-        downloaded_attachments: DiscordAttachmentDownloadBatch | None = None
-        resolved_reference_message: hikari.PartialMessage | None = None
-        reference_was_resolved = False
-
-        def delivery_files() -> set[Fileish]:
-            if downloaded_attachments is None:
-                return set(remote_files)
-            return set((*downloaded_attachments.files, *downloaded_attachments.failed_files, *sticker_files))
-
-        async def referenced_discord_message() -> hikari.PartialMessage | None:
-            nonlocal resolved_reference_message, reference_was_resolved
-            if not reference_was_resolved:
-                resolved_reference_message = await self._resolve_referenced_discord_message(ctx.message)
-                reference_was_resolved = True
-            return resolved_reference_message
-
-        def chat_reference_from_resolved_message(*, room_id: str | None = None) -> ChatMessageReference | None:
-            if resolved_reference_message is None:
-                return None
-            return self._chat_reference_from_resolved_discord_message(
-                ctx.message,
-                resolved_reference_message,
-                room_id=room_id,
-                guild_id=source_guild_id,
-            )
-
+        remote_files = {_discord_attachment_fileish(attachment) for attachment in attachments}
+        remote_files.update(sticker_files)
+        if not content and not remote_files:
+            return
         message = App_Bound(
-            chan or hikari.TextableChannel(app=self.bot, id=hikari.Snowflake(0), name="UNKNOWN", type=1),
-            content or "<NO.MSG>",
+            chan or hikari.TextableChannel(app=self.bot, id=ctx.channel_id, name="UNKNOWN", type=1),
+            content,
             ctx.author_id,
-            files=remote_files,
-            reference_kind=relay_reference_kind_for_message(ctx.message),
-            reference=None,
+            reference_kind=reference_kind,
             source_guild_id=source_guild_id,
             source_message_id=ctx.message_id,
         )
-
-        if message.content == "<NO.MSG>":
-            if remote_files:
-                message._string = ""
-            if message.urls:
-                message._string = "<URL>"
-
         await message.ensure_enriched()
-        owns_shared_relay_channel = self._owns_shared_relay_channel(ctx.channel_id)
-        relay_apps = [
-            app for app in sorted(self._chat_channels.get(ctx.channel_id, ()), key=self._app_relay_name)
-            if await self._is_active_app_chat_channel(app, ctx.channel_id)
-        ]
-        default_pickup_app = self._default_relay_pickup_app(relay_apps, ctx.channel_id)
-        for app in relay_apps:
-            app_uses_default_channel = self._app_uses_default_relay_channel(app, ctx.channel_id)
-            log.debug(f"{app} | {app._running} | {bool(app.am_receiver)}")
+        referenced = (
+            await self._resolve_referenced_discord_message(ctx.message)
+            if reference_kind is not RelayMessageReferenceKind.NONE else None
+        )
+
+        def reference_for(room_id: str | None = None) -> ChatMessageReference | None:
+            if referenced is None:
+                return None
+            return self._chat_reference_from_resolved_discord_message(
+                ctx.message, referenced, room_id=room_id, guild_id=source_guild_id,
+            )
+
+        delivery_files = remote_files
+        if attachments and (
+            special_channels or any(room.destinations or self._app_can_receive_chat(room.app) for room in recipients)
+        ):
+            downloaded = await self._download_discord_message_attachments(attachments)
+            self._apply_attachment_download_failure_notice(message, downloaded.failed_count)
+            delivery_files = {*downloaded.files, *downloaded.failed_files, *sticker_files}
+
+        deliveries: list[Awaitable[None]] = []
+        claimed: set[hikari.Snowflake] = set()
+        for room in recipients:
+            app = room.app
+            # An override can change during enrichment while leaving the old default registered.
+            if app not in self._chat_channels.get(ctx.channel_id, ()) or room.channels != self._app_chat_channels(app):
+                continue
+            routes = tuple(route for route in room.destinations if route.channel_id not in claimed)
+            claimed.update(route.channel_id for route in routes)
             message.app = app
-            await referenced_discord_message()
-            message.reference = chat_reference_from_resolved_message(room_id=app.name)
-            if app_uses_default_channel and app is not default_pickup_app:
-                can_receive_chat = self._app_can_receive_chat(app)
-                log.debug(
-                    "Shared default relay channel mirrored to non-selected app room: app=%s selected=%s channel=%s deliver_to_app=%s",
-                    app.name,
-                    getattr(default_pickup_app, "name", None),
-                    int(ctx.channel_id),
-                    can_receive_chat,
-                )
-                if ctx.message.attachments and can_receive_chat and downloaded_attachments is None:
-                    downloaded_attachments = await self._download_discord_message_attachments(ctx.message.attachments)
-                    self._apply_attachment_download_failure_notice(message, downloaded_attachments.failed_count)
-                if can_receive_chat and downloaded_attachments is not None:
-                    message.files = delivery_files()
-                else:
-                    message.files = set(remote_files)
-                event = self._event_from_app_bound(message, app, author_color_hex=author_color_hex)
-                self._record_chat_event(event)
-                if can_receive_chat:
-                    await self._send_chat_event_to_app(event, app)
-                continue
-            if app_uses_default_channel and not owns_shared_relay_channel:
-                log.info(
-                    "Shared default relay channel recorded with local app pickup only by non-owner: app=%s channel=%s",
-                    app.name,
-                    int(ctx.channel_id),
-                )
-                if ctx.message.attachments and downloaded_attachments is None:
-                    downloaded_attachments = await self._download_discord_message_attachments(ctx.message.attachments)
-                    self._apply_attachment_download_failure_notice(message, downloaded_attachments.failed_count)
-                if downloaded_attachments is not None:
-                    message.files = delivery_files()
-                event = self._event_from_app_bound(message, app, author_color_hex=author_color_hex)
-                self._record_chat_event(event)
-                await self._send_chat_event_to_app(event, app)
-                continue
-            if ctx.message.attachments and downloaded_attachments is None:
-                downloaded_attachments = await self._download_discord_message_attachments(ctx.message.attachments)
-                self._apply_attachment_download_failure_notice(message, downloaded_attachments.failed_count)
-            if downloaded_attachments is not None:
-                message.files = delivery_files()
-            else:
-                message.files = set(remote_files)
+            message.reference = reference_for(app.name)
+            message.files = delivery_files if routes or self._app_can_receive_chat(app) else remote_files
             event = self._event_from_app_bound(message, app, author_color_hex=author_color_hex)
-            fallback_app = app if app._running and app.am_receiver is not None else None
-            await self._deliver_chat_event(event, fallback_app=fallback_app)
-            message.files = set(remote_files)
-        for app_name, send_func in self._special_channels.get(ctx.channel_id, ()):
-            log.debug(f"{app_name} | {send_func} | {bool(send_func)}")
-            await referenced_discord_message()
-            message.reference = chat_reference_from_resolved_message()
-            if ctx.message.attachments and downloaded_attachments is None:
-                downloaded_attachments = await self._download_discord_message_attachments(ctx.message.attachments)
-                self._apply_attachment_download_failure_notice(message, downloaded_attachments.failed_count)
-            if downloaded_attachments is not None:
-                message.files = delivery_files()
-            else:
-                message.files = set(remote_files)
+            deliveries.append(self._deliver_chat_event(event, discord_routes=routes))
+        if deliveries:
+            await asyncio.gather(*deliveries)
+
+        for _, send_func in special_channels:
+            message.reference = reference_for()
+            message.files = delivery_files
             await send_func(message)
 
 

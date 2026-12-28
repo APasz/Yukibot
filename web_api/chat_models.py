@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from chat_contracts import (
     CHAT_HEARTBEAT_SECONDS,
@@ -103,14 +103,8 @@ class ChatConfiguration(ChatModel):
 
 
 class ChatSend(ChatModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     content: str = Field(min_length=1, max_length=WEB_CHAT_MESSAGE_MAX_LENGTH)
     reply_to_event_id: str | None = Field(default=None, min_length=1, max_length=256)
     session_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9-]+$")
-
-    @field_validator("content")
-    @classmethod
-    def nonblank_content(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Enter a chat message first.")
-        return value

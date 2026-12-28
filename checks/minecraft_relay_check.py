@@ -102,6 +102,14 @@ class _NamesStub:
         return default
 
 
+def _linked_player_names() -> Mock:
+    cache = Mock(spec=identity.Name_Cache)
+    cache.resolve_name.return_value = identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42)
+    cache.resolve_game_alias_to_id.return_value = 42
+    cache.get_game_uuid.return_value = None
+    return cache
+
+
 def _minecraft_player_notice_app() -> Minecraft:
     app = cast(Any, object.__new__(Minecraft))
     app.name = "minecraft_demo"
@@ -116,6 +124,7 @@ class _DummyReceiver(AM_Receiver):
 
 
 class _StoppedRelayApp:
+    chat_channels = (hikari.Snowflake(1), hikari.Snowflake(2))
     name = "minecraft_demo"
     friendly = "Minecraft Demo"
     _running = False
@@ -432,9 +441,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_note_join_resolves_player_to_discord_mention_when_available(self) -> None:
         app = _minecraft_player_notice_app()
-        app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42))
-        )
+        app.name_cache = _linked_player_names()
         players = Players(app)
         app._players = players
 
@@ -458,9 +465,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
             client_pack_content_dirty=True,
             relay_notice_player_session=True,
         )
-        app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42))
-        )
+        app.name_cache = _linked_player_names()
         players = Players(app)
         app._players = players
 
@@ -477,9 +482,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_note_leave_resolves_player_to_discord_mention_when_available(self) -> None:
         app = _minecraft_player_notice_app()
-        app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42))
-        )
+        app.name_cache = _linked_player_names()
         players = Players(app)
         app._players = players
         players._players = {"Alice"}

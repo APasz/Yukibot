@@ -55,6 +55,7 @@ from standard_drink_definitions import (
 
 NAME: str = "Yukibot"
 UPLOAD_CLEAR_HOURS: int = 36
+DISCORD_MESSAGE_CONTENT_LIMIT: int = 2_000
 DISCORD_UPLOAD_LIMIT_MIB: int = 10
 DISCORD_UPLOAD_LIMIT: int = DISCORD_UPLOAD_LIMIT_MIB * 1024 * 1024
 log: Logger = logging.getLogger(__name__)

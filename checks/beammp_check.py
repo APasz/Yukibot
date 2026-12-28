@@ -1,11 +1,25 @@
 import json
 import unittest
 import zipfile
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
+import hikari
+
+from _discord import App_Bound
 from apps._config import Mod_Config
-from apps.beammp import Mod_BeamMP
+from apps.beammp import BeamMP, Mod_BeamMP, Receiver
+
+
+class BeamMpChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multiline_chat_is_one_console_line(self) -> None:
+        app = Mock(spec=BeamMP)
+        app.process = Mock(stdin=StringIO())
+        payload = App_Bound(Mock(spec=hikari.TextableChannel), "hello\r\nworld", "Finch\nA")
+        await Receiver(app).send(payload)
+        self.assertEqual(app.process.stdin.getvalue(), "say Finch A: hello world\n")
 
 
 class BeamMpModMetadataTests(unittest.TestCase):

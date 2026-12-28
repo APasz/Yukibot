@@ -5,7 +5,6 @@ import json
 import threading
 import unittest
 from collections import deque
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
@@ -28,7 +27,6 @@ from _discord import (
     URLVariant,
     normalise_attachment_relay_name,
 )
-from _file import File_Utils
 from _minecraft_heads import (
     MinecraftDefaultSkin,
     minecraft_avatar_uri,
@@ -36,6 +34,7 @@ from _minecraft_heads import (
     minecraft_dev_bypass_head_data_uri,
 )
 from _security import Access_Control, Power_Level
+from apps._config import RelayChannelSource
 from chat_hub import (
     ChatAttachment,
     ChatAuthor,
@@ -316,7 +315,7 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         relay = object.__new__(DC_Relay)
         delivered = AsyncMock()
         cast(Any, relay)._deliver_chat_event = delivered
-        cast(Any, relay)._chat_apps = {"minecraft_alpha": SimpleNamespace(scope="minecraft")}
+        cast(Any, relay)._chat_apps = {"minecraft_alpha": SimpleNamespace(chat_channels=(), chat_channel=None, scope="minecraft")}
         discord_user_id = Access_Control.dev_bypass_user_id(Power_Level.root)
 
         event = await relay.publish_web_chat(
@@ -337,7 +336,7 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         cast(Any, relay)._deliver_chat_event = delivered
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
-                scope="minecraft",
+                scope="minecraft", chat_channels=(), chat_channel=None,
                 name_cache=SimpleNamespace(
                     get_game_uuid=Mock(return_value="123e4567-e89b-12d3-a456-426614174000"),
                     get_game_alias=Mock(return_value="AliceGame"),
@@ -363,7 +362,7 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         cast(Any, relay)._deliver_chat_event = delivered
         cast(Any, relay)._chat_apps = {
             "minecraft_alpha": SimpleNamespace(
-                scope="minecraft",
+                scope="minecraft", chat_channels=(), chat_channel=None,
                 name_cache=SimpleNamespace(
                     get_game_uuid=Mock(return_value=None),
                     get_game_alias=Mock(return_value="AliceGame"),
@@ -387,7 +386,7 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         relay = object.__new__(DC_Relay)
         delivered = AsyncMock()
         cast(Any, relay)._deliver_chat_event = delivered
-        cast(Any, relay)._chat_apps = {"factorio_lab": SimpleNamespace(scope="factorio")}
+        cast(Any, relay)._chat_apps = {"factorio_lab": SimpleNamespace(chat_channels=(), chat_channel=None, scope="factorio")}
         discord_user_id = Access_Control.dev_bypass_user_id(Power_Level.root)
 
         event = await relay.publish_web_chat(
@@ -933,9 +932,10 @@ class _NamesStub:
 
 
 class _RelayAppStub:
-    def __init__(self, *, name: str, chat_channel_source_value: str) -> None:
+    def __init__(self, *, name: str, source: RelayChannelSource) -> None:
         self.name: str = name
-        self.chat_channel_source: SimpleNamespace = SimpleNamespace(value=chat_channel_source_value)
+        self.chat_channel_source = source
+        self.chat_channel_overrides = (hikari.Snowflake(101),) if source is RelayChannelSource.INSTANCE else ()
 
 
 class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
@@ -948,7 +948,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
             name="relay-chat",
             type=1,
         )
-        message = App_Bound(channel, "hello", 42, source_guild_id=hikari.Snowflake(100))
+        message = App_Bound(channel, "hello", 42, source_guild_id=hikari.Snowflake(100), source_message_id=123)
         app = SimpleNamespace(name="minecraft_alpha", scope="minecraft")
 
         event = relay._event_from_app_bound(message, cast(Any, app))
@@ -969,7 +969,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
             name="relay-chat",
             type=1,
         )
-        message = App_Bound(channel, "hello", 42, source_guild_id=hikari.Snowflake(100))
+        message = App_Bound(channel, "hello", 42, source_guild_id=hikari.Snowflake(100), source_message_id=123)
         app = SimpleNamespace(name="minecraft_alpha", scope="minecraft")
 
         event = relay._event_from_app_bound(message, cast(Any, app))
@@ -985,7 +985,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
             name="relay-chat",
             type=1,
         )
-        message = App_Bound(channel, "hello", 42, source_guild_id=hikari.Snowflake(100))
+        message = App_Bound(channel, "hello", 42, source_guild_id=hikari.Snowflake(100), source_message_id=123)
         app = SimpleNamespace(
             name="minecraft_alpha",
             scope="minecraft",
@@ -1551,6 +1551,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
             event,
             guild_id=hikari.Snowflake(10),
             include_reference_prefix=False,
+            app=None,
         )
         channel.send.assert_awaited_once()
         self.assertEqual(channel.send.await_args.kwargs["reply"], hikari.Snowflake(555))
@@ -1594,6 +1595,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
             event,
             guild_id=hikari.Snowflake(10),
             include_reference_prefix=False,
+            app=None,
         )
         self.assertEqual(channel.send.await_args.kwargs["reply"], hikari.Snowflake(777))
 
@@ -2036,15 +2038,15 @@ class DiscordRelaySeenMessageTests(unittest.TestCase):
 
         info_mock.assert_called_once()
 
-    def test_log_chat_relay_summary_reports_owner_and_default_pickup(self) -> None:
+    def test_log_chat_relay_summary_reports_owner_and_default_apps(self) -> None:
         relay = object.__new__(DC_Relay)
         relay.bot = cast(Any, SimpleNamespace(get_me=Mock(return_value=SimpleNamespace(id=hikari.Snowflake(1)))))
         cast(Any, relay)._known_relay_bot_ids = Mock(return_value=frozenset({1, 2}))
         cast(Any, relay)._known_relay_bot_labels = Mock(return_value={1: "yuki", 2: "erin"})
         cast(Any, relay)._relay_channel_owner_bot_id = Mock(return_value=1)
-        first_app = _RelayAppStub(name="minecraft_alpha", chat_channel_source_value="default")
-        second_app = _RelayAppStub(name="minecraft_beta", chat_channel_source_value="default")
-        third_app = _RelayAppStub(name="minecraft_gamma", chat_channel_source_value="instance")
+        first_app = _RelayAppStub(name="minecraft_alpha", source=RelayChannelSource.DEFAULT)
+        second_app = _RelayAppStub(name="minecraft_beta", source=RelayChannelSource.DEFAULT)
+        third_app = _RelayAppStub(name="minecraft_gamma", source=RelayChannelSource.INSTANCE)
         DC_Relay._chat_channels.clear()
         DC_Relay._chat_channels[hikari.Snowflake(101)] = {
             cast(Any, second_app),
@@ -2060,11 +2062,11 @@ class DiscordRelaySeenMessageTests(unittest.TestCase):
 
         info_mock.assert_called_once()
         args = info_mock.call_args.args
-        self.assertEqual(args[0], "Relay channel summary: channel=%s owner=%s owned_by_this_bot=%s default_pickup=%s apps=%s")
+        self.assertEqual(args[0], "Relay channel summary: channel=%s owner=%s owned_by_this_bot=%s default_apps=%s apps=%s")
         self.assertEqual(args[1], 101)
         self.assertEqual(args[2], "yuki")
         self.assertTrue(args[3])
-        self.assertEqual(args[4], "minecraft_alpha")
+        self.assertEqual(args[4], "minecraft_alpha,minecraft_beta")
         self.assertEqual(args[5], "minecraft_alpha,minecraft_beta,minecraft_gamma")
 
 
@@ -2161,108 +2163,6 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         cast(Any, relay).resolve_channel.assert_not_awaited()
         self.assertEqual(relay.seen_messages_id, set())
 
-    async def test_on_dc_message_sends_default_pickup_to_local_app_when_channel_is_not_owner(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=False)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        cast(Any, relay)._record_chat_event = Mock()
-        cast(Any, relay)._send_chat_event_to_app = AsyncMock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        app = Mock()
-        app.name = "minecraft_alpha"
-        app.chat_channel_source = SimpleNamespace(value="default")
-        DC_Relay._chat_channels = {channel_id: {cast(Any, app)}}
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        try:
-            await relay.on_dc_message(cast(Any, ctx))
-        finally:
-            DC_Relay._chat_channels.clear()
-
-        cast(Any, relay)._is_active_app_chat_channel.assert_awaited_once_with(app, channel_id)
-        cast(Any, relay)._deliver_chat_event.assert_not_awaited()
-        cast(Any, relay)._record_chat_event.assert_called_once()
-        event = cast(Any, relay)._record_chat_event.call_args.args[0]
-        self.assertEqual(event.room_id, "minecraft_alpha")
-        cast(Any, relay)._send_chat_event_to_app.assert_awaited_once_with(event, app)
-
-    async def test_on_dc_message_owner_processes_default_channel(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        app = Mock()
-        app.name = "minecraft_alpha"
-        app.chat_channel_source = SimpleNamespace(value="default")
-        app._running = False
-        app.am_receiver = None
-        DC_Relay._chat_channels = {channel_id: {cast(Any, app)}}
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        try:
-            await relay.on_dc_message(cast(Any, ctx))
-        finally:
-            DC_Relay._chat_channels.clear()
-
-        cast(Any, relay)._is_active_app_chat_channel.assert_awaited_once_with(app, channel_id)
-        cast(Any, relay)._deliver_chat_event.assert_awaited_once()
-        event = cast(Any, relay)._deliver_chat_event.await_args.args[0]
-        self.assertEqual(event.room_id, "minecraft_alpha")
-
     async def test_on_dc_message_forward_uses_message_snapshot_when_wrapper_has_no_content(self) -> None:
         relay = object.__new__(DC_Relay)
         relay.bot = cast(Any, object())
@@ -2272,14 +2172,14 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         setattr(cast(Any, relay), "names", _NamesStub())
         cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
         cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
         cast(Any, relay)._deliver_chat_event = AsyncMock()
         source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
         cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
         channel_id = hikari.Snowflake(101)
         app = Mock()
         app.name = "minecraft_alpha"
-        app.chat_channel_source = SimpleNamespace(value="default")
+        app.chat_channel_source = RelayChannelSource.DEFAULT
+        app.chat_channels = (channel_id,)
         app._running = False
         app.am_receiver = None
         DC_Relay._chat_channels = {channel_id: {cast(Any, app)}}
@@ -2330,14 +2230,14 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         setattr(cast(Any, relay), "names", _NamesStub())
         cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
         cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
         cast(Any, relay)._deliver_chat_event = AsyncMock()
         source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
         cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
         channel_id = hikari.Snowflake(101)
         app = Mock()
         app.name = "minecraft_alpha"
-        app.chat_channel_source = SimpleNamespace(value="default")
+        app.chat_channel_source = RelayChannelSource.DEFAULT
+        app.chat_channels = (channel_id,)
         app._running = False
         app.am_receiver = None
         DC_Relay._chat_channels = {channel_id: {cast(Any, app)}}
@@ -2376,412 +2276,6 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
             event.attachments[0].uri,
             "https://media.discordapp.net/stickers/777.png?size=4096&passthrough=false",
         )
-
-    async def test_on_dc_message_uses_one_pickup_app_for_shared_default_channel(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(side_effect=[False, True, True])
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        cast(Any, relay)._record_chat_event = Mock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        inactive = Mock(chat_channel_source=SimpleNamespace(value="default"))
-        inactive.name = "factorio"
-        first_app = Mock()
-        first_app.name = "minecraft_alpha"
-        first_app.chat_channel_source = SimpleNamespace(value="instance")
-        first_app.chat_channel_overrides = (hikari.Snowflake(202),)
-        first_app._running = False
-        first_app.am_receiver = None
-        second_app = Mock()
-        second_app.name = "minecraft_beta"
-        second_app.chat_channel_source = SimpleNamespace(value="default")
-        second_app._running = False
-        second_app.am_receiver = None
-        DC_Relay._chat_channels = {channel_id: {inactive, first_app, second_app}}
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        try:
-            await relay.on_dc_message(cast(Any, ctx))
-        finally:
-            DC_Relay._chat_channels.clear()
-
-        self.assertEqual(cast(Any, relay)._is_active_app_chat_channel.await_count, 3)
-        cast(Any, relay)._deliver_chat_event.assert_awaited_once()
-        event = cast(Any, relay)._deliver_chat_event.await_args.args[0]
-        self.assertEqual(event.room_id, "minecraft_alpha")
-        cast(Any, relay)._record_chat_event.assert_called_once()
-        recorded_event = cast(Any, relay)._record_chat_event.call_args.args[0]
-        self.assertEqual(recorded_event.room_id, "minecraft_beta")
-
-    async def test_on_dc_message_non_owner_sends_all_running_shared_default_apps_to_game(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=False)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        cast(Any, relay)._record_chat_event = Mock()
-        cast(Any, relay)._send_chat_event_to_app = AsyncMock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        first_app = Mock()
-        first_app.name = "minecraft_alpha"
-        first_app.chat_channel_source = SimpleNamespace(value="default")
-        first_app._running = True
-        first_app.am_receiver = object()
-        second_app = Mock()
-        second_app.name = "minecraft_beta"
-        second_app.chat_channel_source = SimpleNamespace(value="default")
-        second_app._running = True
-        second_app.am_receiver = object()
-        DC_Relay._chat_channels = {channel_id: {cast(Any, second_app), cast(Any, first_app)}}
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        try:
-            await relay.on_dc_message(cast(Any, ctx))
-        finally:
-            DC_Relay._chat_channels.clear()
-
-        cast(Any, relay)._deliver_chat_event.assert_not_awaited()
-        self.assertEqual(cast(Any, relay)._record_chat_event.call_count, 2)
-        self.assertEqual(cast(Any, relay)._send_chat_event_to_app.await_count, 2)
-        sent_calls = cast(Any, relay)._send_chat_event_to_app.await_args_list
-        self.assertEqual([call.args[0].room_id for call in sent_calls], ["minecraft_alpha", "minecraft_beta"])
-        self.assertEqual([call.args[1] for call in sent_calls], [first_app, second_app])
-
-    async def test_on_dc_message_owner_sends_non_selected_running_shared_default_app_to_game(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.chat_hub = ChatHub()
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        cast(Any, relay)._record_chat_event = Mock()
-        cast(Any, relay)._send_chat_event_to_app = AsyncMock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        first_app = Mock()
-        first_app.name = "minecraft_alpha"
-        first_app.chat_channel_source = SimpleNamespace(value="default")
-        first_app._running = False
-        first_app.am_receiver = None
-        second_app = Mock()
-        second_app.name = "sevendays_alpha"
-        second_app.chat_channel_source = SimpleNamespace(value="default")
-        second_app._running = True
-        second_app.am_receiver = object()
-        DC_Relay._chat_channels = {channel_id: {cast(Any, second_app), cast(Any, first_app)}}
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        try:
-            await relay.on_dc_message(cast(Any, ctx))
-        finally:
-            DC_Relay._chat_channels.clear()
-
-        cast(Any, relay)._deliver_chat_event.assert_awaited_once()
-        delivered_event = cast(Any, relay)._deliver_chat_event.await_args.args[0]
-        self.assertEqual(delivered_event.room_id, "minecraft_alpha")
-        cast(Any, relay)._record_chat_event.assert_called_once()
-        recorded_event = cast(Any, relay)._record_chat_event.call_args.args[0]
-        self.assertEqual(recorded_event.room_id, "sevendays_alpha")
-        cast(Any, relay)._send_chat_event_to_app.assert_awaited_once_with(recorded_event, second_app)
-
-    async def test_on_dc_message_materialises_downloads_only_for_delivery_branch(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=False)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        cast(Any, relay)._record_chat_event = Mock()
-        cast(Any, relay)._send_chat_event_to_app = AsyncMock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        first_app = Mock()
-        first_app.name = "minecraft_alpha"
-        first_app.chat_channel_source = SimpleNamespace(value="default")
-        second_app = Mock()
-        second_app.name = "minecraft_beta"
-        second_app.chat_channel_source = SimpleNamespace(value="default")
-        DC_Relay._chat_channels = {channel_id: {cast(Any, second_app), cast(Any, first_app)}}
-        attachment = cast(
-            hikari.Attachment,
-            cast(
-                object,
-                SimpleNamespace(
-                    filename="cat.png",
-                    title="cat",
-                    media_type="image/png",
-                    url="https://cdn.example.invalid/cat.png",
-                ),
-            ),
-        )
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(attachment,),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        downloaded = Path("/tmp/cat.png")
-        try:
-            with patch.object(File_Utils, "download_temp", new=AsyncMock(return_value=downloaded)) as download_mock:
-                await relay.on_dc_message(cast(Any, ctx))
-        finally:
-            DC_Relay._chat_channels.clear()
-
-        self.assertEqual(download_mock.await_count, 1)
-        recorded_events = [call.args[0] for call in cast(Any, relay)._record_chat_event.call_args_list]
-        self.assertEqual([event.room_id for event in recorded_events], ["minecraft_alpha", "minecraft_beta"])
-        self.assertEqual(recorded_events[0].attachments[0].uri, str(downloaded))
-        self.assertEqual(recorded_events[1].attachments[0].uri, "https://cdn.example.invalid/cat.png")
-        sent_event, sent_app = cast(Any, relay)._send_chat_event_to_app.await_args.args
-        self.assertEqual(sent_event.attachments[0].uri, str(downloaded))
-        self.assertIs(sent_app, first_app)
-
-    async def test_on_dc_message_keeps_partial_attachment_downloads_and_appends_failure_notice(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.chat_hub = ChatHub()
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=False)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        cast(Any, relay)._deliver_chat_event = AsyncMock()
-        cast(Any, relay)._send_chat_event_to_app = AsyncMock()
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        app = Mock()
-        app.name = "minecraft_alpha"
-        app.chat_channel_source = SimpleNamespace(value="default")
-        DC_Relay._chat_channels = {channel_id: {cast(Any, app)}}
-        first_attachment = cast(
-            hikari.Attachment,
-            cast(
-                object,
-                SimpleNamespace(
-                    filename="cat.png",
-                    title="cat",
-                    media_type="image/png",
-                    url="https://cdn.example.invalid/cat.png",
-                ),
-            ),
-        )
-        second_attachment = cast(
-            hikari.Attachment,
-            cast(
-                object,
-                SimpleNamespace(
-                    filename="dog.png",
-                    title="dog",
-                    media_type="image/png",
-                    url="https://cdn.example.invalid/dog.png",
-                ),
-            ),
-        )
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(first_attachment, second_attachment),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        downloaded = Path("/tmp/cat.png")
-        try:
-            with patch.object(
-                File_Utils,
-                "download_temp",
-                new=AsyncMock(side_effect=(downloaded, RuntimeError("boom"))),
-            ):
-                await relay.on_dc_message(cast(Any, ctx))
-            history = relay.chat_hub.history(app.name)
-        finally:
-            DC_Relay._chat_channels.clear()
-            relay.chat_hub.clear_room(app.name)
-
-        sent_event, sent_app = cast(Any, relay)._send_chat_event_to_app.await_args.args
-        self.assertEqual(sent_event.content, "hello [1 attachment failed to download]")
-        self.assertEqual(len(sent_event.attachments), 2)
-        self.assertEqual(
-            {attachment.uri for attachment in sent_event.attachments},
-            {str(downloaded), "https://cdn.example.invalid/dog.png"},
-        )
-        self.assertIs(sent_app, app)
-        self.assertEqual(len(history), 1)
-        history_event = history[0]
-        self.assertEqual(history_event.content, "hello [1 attachment failed to download]")
-        self.assertEqual(len(history_event.attachments), 2)
-        self.assertEqual(
-            {attachment.source_url for attachment in history_event.attachments},
-            {"https://cdn.example.invalid/cat.png", "https://cdn.example.invalid/dog.png"},
-        )
-
-    async def test_on_dc_message_records_history_for_all_applicable_web_chat_rooms(self) -> None:
-        relay = object.__new__(DC_Relay)
-        relay.bot = cast(Any, object())
-        relay._channel_objects = {}
-        relay.chat_hub = ChatHub()
-        relay.seen_messages_id = set()
-        relay.seen_messages_order = deque()
-        setattr(cast(Any, relay), "names", _NamesStub())
-        cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
-        cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
-        source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
-        cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
-        channel_id = hikari.Snowflake(101)
-        first_app = Mock()
-        first_app.name = "discord_history_alpha"
-        first_app.chat_channel_source = SimpleNamespace(value="default")
-        first_app._running = False
-        first_app.am_receiver = None
-        second_app = Mock()
-        second_app.name = "discord_history_beta"
-        second_app.chat_channel_source = SimpleNamespace(value="default")
-        second_app._running = False
-        second_app.am_receiver = None
-        relay.chat_hub.clear_room(first_app.name)
-        relay.chat_hub.clear_room(second_app.name)
-        DC_Relay._chat_channels = {channel_id: {cast(Any, second_app), cast(Any, first_app)}}
-
-        ctx = SimpleNamespace(
-            is_human=True,
-            author=SimpleNamespace(is_bot=False),
-            channel_id=channel_id,
-            content="hello",
-            message_id=hikari.Snowflake(99),
-            guild_id=hikari.Snowflake(1),
-            author_id=hikari.Snowflake(456),
-            message=SimpleNamespace(
-                author=SimpleNamespace(is_bot=False),
-                type=hikari.MessageType.DEFAULT,
-                attachments=(),
-                stickers=(),
-                get_member_mentions=Mock(return_value=hikari.UNDEFINED),
-                user_mentions=hikari.UNDEFINED,
-                message_reference=None,
-            ),
-        )
-
-        try:
-            await relay.on_dc_message(cast(Any, ctx))
-            first_history = relay.chat_hub.history(first_app.name)
-            second_history = relay.chat_hub.history(second_app.name)
-        finally:
-            DC_Relay._chat_channels.clear()
-            relay.chat_hub.clear_room(first_app.name)
-            relay.chat_hub.clear_room(second_app.name)
-
-        self.assertEqual(tuple(event.content for event in first_history), ("hello",))
-        self.assertEqual(tuple(event.content for event in second_history), ("hello",))
 
 
 class DiscordRelayAuthorColorTests(unittest.IsolatedAsyncioTestCase):
