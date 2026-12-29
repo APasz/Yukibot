@@ -10365,6 +10365,15 @@
             "title": "Tooltip Above On Touch Device",
             "default": true
           },
+          "power_buttons": {
+            "$ref": "#/components/schemas/PowerButtonSettings-Output",
+            "default": {
+              "home_start_stop": "classic",
+              "app_start_stop": "classic",
+              "app_kill": "classic",
+              "home_stop_error": false
+            }
+          },
           "css_variables": {
             "additionalProperties": {
               "type": "string"
@@ -18686,6 +18695,15 @@
             "$ref": "#/components/schemas/AppSettingsPageSize",
             "default": 32
           },
+          "power_buttons": {
+            "$ref": "#/components/schemas/PowerButtonSettings-Input",
+            "default": {
+              "home_start_stop": "classic",
+              "app_start_stop": "classic",
+              "app_kill": "classic",
+              "home_stop_error": false
+            }
+          },
           "color_scheme": {
             "$ref": "#/components/schemas/ModWebColorScheme",
             "default": "current"
@@ -18766,6 +18784,15 @@
             "$ref": "#/components/schemas/AppSettingsPageSize",
             "default": 32
           },
+          "power_buttons": {
+            "$ref": "#/components/schemas/PowerButtonSettings-Output",
+            "default": {
+              "home_start_stop": "classic",
+              "app_start_stop": "classic",
+              "app_kill": "classic",
+              "home_stop_error": false
+            }
+          },
           "color_scheme": {
             "$ref": "#/components/schemas/ModWebColorScheme",
             "default": "current"
@@ -18836,6 +18863,7 @@
         "required": [
           "workspace_mode",
           "app_settings_page_size",
+          "power_buttons",
           "color_scheme",
           "tooltip_above_on_touch_device",
           "primary_color_hex",
@@ -19049,6 +19077,12 @@
             "default": {
               "workspace_mode": "auto",
               "app_settings_page_size": 32,
+              "power_buttons": {
+                "app_kill": "classic",
+                "app_start_stop": "classic",
+                "home_start_stop": "classic",
+                "home_stop_error": false
+              },
               "color_scheme": "current",
               "tooltip_above_on_touch_device": true
             }
@@ -19134,6 +19168,12 @@
             "default": {
               "workspace_mode": "auto",
               "app_settings_page_size": 32,
+              "power_buttons": {
+                "app_kill": "classic",
+                "app_start_stop": "classic",
+                "home_start_stop": "classic",
+                "home_stop_error": false
+              },
               "color_scheme": "current",
               "tooltip_above_on_touch_device": true
             }
@@ -23446,6 +23486,74 @@
           "start",
           "stop"
         ]
+      },
+      "PowerButtonSettings-Input": {
+        "properties": {
+          "home_start_stop": {
+            "$ref": "#/components/schemas/PowerButtonStyle",
+            "default": "classic"
+          },
+          "app_start_stop": {
+            "$ref": "#/components/schemas/PowerButtonStyle",
+            "default": "classic"
+          },
+          "app_kill": {
+            "$ref": "#/components/schemas/PowerButtonStyle",
+            "default": "classic"
+          },
+          "home_stop_error": {
+            "type": "boolean",
+            "title": "Home Stop Error",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PowerButtonSettings"
+      },
+      "PowerButtonSettings-Output": {
+        "properties": {
+          "home_start_stop": {
+            "$ref": "#/components/schemas/PowerButtonStyle",
+            "default": "classic"
+          },
+          "app_start_stop": {
+            "$ref": "#/components/schemas/PowerButtonStyle",
+            "default": "classic"
+          },
+          "app_kill": {
+            "$ref": "#/components/schemas/PowerButtonStyle",
+            "default": "classic"
+          },
+          "home_stop_error": {
+            "type": "boolean",
+            "title": "Home Stop Error",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "home_start_stop",
+          "app_start_stop",
+          "app_kill",
+          "home_stop_error"
+        ],
+        "title": "PowerButtonSettings"
+      },
+      "PowerButtonStyle": {
+        "type": "string",
+        "enum": [
+          "classic",
+          "muted_fill",
+          "solid",
+          "playback",
+          "bare_icon",
+          "underline",
+          "neon",
+          "light_bar"
+        ],
+        "title": "PowerButtonStyle"
       },
       "PowerControl": {
         "properties": {

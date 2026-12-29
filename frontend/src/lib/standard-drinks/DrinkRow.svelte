@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { expressionInput } from '../CalculatorDialog.svelte';
-  import EdgeLatch from '../EdgeLatch.svelte';
+  import ChoiceLatch from '../ChoiceLatch.svelte';
   import FieldError from '../FieldError.svelte';
   import Icon from '../Icon.svelte';
   import type { ValidationIssue } from '../api';
@@ -52,14 +52,9 @@
 <div class="field-grid validated-fields" role="group" aria-label={name}>
   <span class="index" style:border-color={rowColour(index)}>{index + 1}</span>
   <div class="kind">
-    <EdgeLatch
-      name={id + '-method'}
-      label="Standard drinks"
-      icon="hash"
-      checkedLabel="Volume & ABV"
-      checkedIcon="percent"
-      ariaLabel={'Use volume and ABV for drink ' + (index + 1)}
-      hint={draft.kind === 'beverage' ? 'Use standard drinks' : 'Use volume and ABV'}
+    <ChoiceLatch
+      label="Entry method"
+      options={['Standard drinks', 'Volume & ABV']}
       bind:checked={
         () => draft.kind === 'beverage',
         (enabled) => {
@@ -129,6 +124,7 @@
     background: var(--mod-card);
   }
   .kind {
+    --latch-font-size: 0.75rem;
     display: grid;
     min-width: 0;
   }

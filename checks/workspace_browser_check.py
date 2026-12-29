@@ -3899,6 +3899,12 @@ def _preview_curseforge_ids(dialog: Locator) -> None:
 
     dialog.get_by_role("region", name="CurseForge").get_by_role("button", name="Set file").click()
     expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    reference = dialog.get_by_role("radiogroup", name="File reference")
+    ids = reference.get_by_role("radio", name="Project and file IDs")
+    expect(ids).to_be_checked()
+    reference.get_by_role("radio", name="URL").check()
+    expect(dialog.get_by_label("CurseForge file URL")).to_be_visible()
+    ids.check()
     dialog.get_by_label("Project ID", exact=True).fill("123")
     dialog.get_by_label("File ID", exact=True).fill("456")
     dialog.get_by_role("button", name="Preview file").click()
@@ -4907,6 +4913,42 @@ def test_power_stop_requires_confirmation(
     expect(power).to_have_text("Stopping…")
     pending.fulfill(json={"message": "Stop requested."})
     expect(page.locator(".notification-stack")).to_contain_text("Stop requested.")
+
+
+def test_app_power_styles_are_independent_of_home(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from user_preferences import PowerButtonSettings, PowerButtonStyle
+    from web_api.workspace_shell import WorkspaceShell
+
+    def style_controls(route: Route) -> None:
+        response = route.fetch()
+        config = WorkspaceShell.model_validate_json(response.body())
+        buttons = PowerButtonSettings(
+            app_start_stop=PowerButtonStyle.PLAYBACK, app_kill=PowerButtonStyle.NEON, home_stop_error=True,
+        )
+        identity = config.identity.model_copy(update={"power_buttons": buttons})
+        route.fulfill(response=response, body=config.model_copy(update={"identity": identity}).model_dump_json())
+
+    page.route("**/api/workspace/*/*/config", style_controls)
+    page.goto(workspace_preview)
+    power = page.locator(".controls .power")
+    kill = page.locator(".controls .kill")
+    expect(power).to_have_text("Start")
+    expect(power).to_have_attribute("data-power-style", "playback")
+    expect(kill).to_be_disabled()
+    expect(kill).not_to_have_attribute("data-power-style", "neon")
+    assert page.request.post(f"{workspace_preview}/running?players=true").ok
+    expect(power).to_have_text("Stop")
+    expect(power).to_have_css("background-color", "rgb(245, 158, 11)")
+    power.click()
+    expect(power).to_have_accessible_name("Confirm stop")
+    expect(power.locator(".icon")).to_have_css("fill", "none")
+    page.keyboard.press("Escape")
+    expect(kill).to_have_attribute("data-power-style", "neon")
+    expect(kill).to_have_attribute("data-power-tone", "negative")
+    kill.click()
+    expect(page.get_by_role("button", name="Kill server", exact=True)).to_be_visible()
 
 
 def test_pending_power_action_handles_either_order_of_response_and_runtime(workspace_preview: str, page: Page) -> None:

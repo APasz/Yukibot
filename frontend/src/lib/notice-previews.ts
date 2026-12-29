@@ -1,3 +1,4 @@
+import { defaultPowerButtons } from '../generated/power-buttons';
 import type { components } from '../generated/api';
 import { aliasDraft, type AliasConfiguration, type AliasDraft, type AliasNotice } from './aliases';
 import type {
@@ -136,6 +137,7 @@ const identity: Identity = {
   pinned_utilities: [],
   pinned_utilities_icon_only: false,
   tooltip_above_on_touch_device: true,
+  power_buttons: { ...defaultPowerButtons },
   css_variables: {},
   level_label: 'Sudo',
   level_tone: 'purple',

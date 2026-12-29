@@ -111,6 +111,16 @@ def background_colour(control: Locator) -> str:
     return cast(str, control.evaluate("el => getComputedStyle(el).backgroundColor"))
 
 
+def foreground_rgba(control: Locator) -> list[int]:
+    """Read sRGB bytes regardless of how the browser serialises the CSS colour."""
+    return cast(list[int], control.evaluate("""element => {
+        const context = new OffscreenCanvas(1, 1).getContext('2d');
+        context.fillStyle = getComputedStyle(element).color;
+        context.fillRect(0, 0, 1, 1);
+        return [...context.getImageData(0, 0, 1, 1).data];
+    }"""))
+
+
 def assert_flush_toggle(control: Locator, *, checked: bool) -> None:
     """Check the visible state of a binary switch against its expected value."""
     from playwright.sync_api import expect

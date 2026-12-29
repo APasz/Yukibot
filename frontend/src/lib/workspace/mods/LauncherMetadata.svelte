@@ -1,5 +1,5 @@
 <script lang="ts">
-  import EdgeLatch from '../../EdgeLatch.svelte';
+  import ChoiceLatch from '../../ChoiceLatch.svelte';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onDestroy, untrack } from 'svelte';
   import { api, ApiError, errorMessage, readSignal } from '../../api';
@@ -311,7 +311,11 @@
         {#if draft.manual === provider}
           <div class="manual">
             {#if provider === 'CURSEFORGE'}
-              <EdgeLatch label="Use project and file IDs" bind:checked={useIds} />
+              <ChoiceLatch
+                label="File reference"
+                options={['URL', 'Project and file IDs']}
+                bind:checked={useIds}
+              />
             {/if}
             {#if useIds}
               <div class="ids">

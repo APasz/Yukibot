@@ -1,0 +1,179 @@
+[data-power-tone='positive'] {
+  --signal: var(--mod-positive);
+  --surface: var(--mod-positive-surface);
+  --hover: var(--mod-positive-dark);
+  --border: var(--mod-positive-border);
+  --label: var(--mod-positive-text);
+}
+[data-power-tone='warning'] {
+  --signal: var(--mod-warning);
+  --surface: var(--mod-warning-surface);
+  --hover: var(--mod-warning-dark);
+  --border: var(--mod-warning-border);
+  --label: var(--mod-warning-text);
+}
+[data-power-tone='negative'] {
+  --signal: var(--mod-negative);
+  --surface: var(--mod-negative-surface);
+  --hover: var(--mod-negative-dark);
+  --border: var(--mod-negative-border);
+  --label: var(--mod-negative-text);
+}
+
+/* Settings samples and actionable controls share the same colour roles and states. */
+[data-power-style] {
+  --power-fill: var(--mod-card-2);
+  --power-wash: color-mix(in srgb, var(--signal) 17%, var(--mod-card));
+  --power-muted: color-mix(in srgb, var(--signal) 52%, var(--mod-card));
+  --power-hover: var(--power-wash);
+  --power-icon: var(--signal);
+  --power-text: var(--label);
+  --power-line: transparent;
+}
+/* Keep dark account colours visible on icon-only controls without changing the fill. */
+@supports (color: lch(from red l c h)) {
+  [data-power-style] {
+    --power-icon: lch(from var(--signal) max(l, 60) c h);
+  }
+}
+
+[data-power-style='classic'] {
+  --power-fill: var(--surface);
+  --power-hover: var(--hover);
+  --power-line: var(--border);
+}
+[data-power-style='muted_fill'] {
+  --power-fill: var(--power-muted);
+  --power-hover: var(--signal);
+}
+[data-power-style='solid'],
+[data-power-style='playback'] {
+  --power-fill: var(--signal);
+  --power-hover: color-mix(in srgb, var(--signal) 75%, white);
+  --power-text: var(--mod-card);
+}
+[data-power-style='muted_fill'],
+[data-power-style='solid'],
+[data-power-style='playback'] {
+  --power-icon: var(--power-text);
+  /* The foreground can switch between black and white on hover. Change both colours together. */
+  --power-transition: border-color, box-shadow;
+  @supports (color: lch(from red round(100 - l, 100) 0 0)) {
+    --power-text: lch(from var(--power-fill) round(100 - l, 100) 0 0);
+  }
+  @supports (color: contrast-color(red)) {
+    --power-text: contrast-color(var(--power-fill));
+  }
+}
+[data-power-style='playback']:not([data-action='kill'], .confirming) .icon {
+  fill: currentColor;
+  stroke-width: 1;
+}
+[data-power-style='playback'][data-action='kill'] .icon {
+  stroke-width: 3;
+}
+[data-power-style='bare_icon'] .icon {
+  stroke-width: 2.3;
+}
+[data-power-style='underline'] {
+  --power-fill: linear-gradient(0deg, var(--power-wash), var(--mod-card-2));
+  --power-stripe: linear-gradient(var(--power-icon), var(--power-icon)) bottom / 100%
+    var(--power-underline, 3px) no-repeat;
+}
+[data-power-style='neon'] {
+  --power-fill: radial-gradient(ellipse, var(--surface), var(--mod-card-2) 85%);
+  --power-hover: radial-gradient(ellipse, var(--hover), var(--mod-card-2) 85%);
+  --power-icon: var(--label);
+}
+[data-power-style='neon'] .icon {
+  filter: drop-shadow(0 0 2px var(--signal)) drop-shadow(0 0 6px var(--signal));
+}
+[data-power-style='light_bar'] {
+  --power-fill: linear-gradient(90deg, var(--surface), var(--mod-card-2) 50%);
+  --power-hover: linear-gradient(90deg, var(--power-muted), var(--mod-card-2) 50%);
+  --power-stripe:
+    linear-gradient(var(--label), var(--label)) 3px center / 3px calc(100% - 10px) no-repeat,
+    radial-gradient(ellipse 9px 70% at 4px center, var(--signal), transparent);
+}
+[data-power-style='light_bar'] .icon {
+  translate: 2px;
+}
+
+/* Keep the hit area and label layout unchanged for borderless styles. */
+button[data-power-style][data-power-tone] {
+  background: var(--power-stripe, none), var(--power-fill);
+  background-origin: border-box;
+  border: 1px solid var(--power-line);
+  color: var(--power-text);
+  opacity: 1;
+}
+/* A replayable preview should look like the busy control even under the pointer. */
+button[data-power-style]:not(:disabled, [data-previewing]):is(:hover, :focus-visible) {
+  --power-fill: var(--power-hover);
+
+  &[data-power-style='classic'] {
+    --power-line: var(--power-icon);
+  }
+  &[data-power-style='bare_icon'] .icon {
+    scale: 1.17;
+  }
+  &[data-power-style='underline'] {
+    --power-underline: 5px;
+  }
+}
+button[data-power-style]:enabled:active {
+  box-shadow: inset 0 0 0 1px var(--power-icon);
+}
+[data-power-style] .icon {
+  color: var(--power-icon);
+}
+@media (forced-colors: active) {
+  [data-power-style] .icon {
+    color: inherit;
+    filter: none;
+  }
+}
+button:is(.power, [data-previewing]) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-power-style='bare_icon'] .icon {
+    transition: scale var(--mod-motion-fast) var(--mod-motion-ease);
+  }
+  button[data-power-style]:is([data-action='stop'], [data-action='kill']) {
+    --power-sweep-direction: reverse;
+  }
+  button[data-previewing] {
+    --power-sweep-count: 1;
+  }
+  button:is(.power[aria-busy='true'], [data-previewing])::before,
+  button:is(.power[aria-busy='true'], [data-previewing])::after {
+    content: '';
+    position: absolute;
+    inset: 0 25%;
+    z-index: -1;
+    background: linear-gradient(90deg, transparent, var(--power-icon), transparent);
+    /* Keep the last frame available for replay until the finish event runs. */
+    animation: power-sweep var(--power-sweep-duration, 2.4s) ease-in-out
+      var(--power-sweep-count, infinite) var(--power-sweep-direction, normal) forwards;
+  }
+  button:is(.power, [data-previewing])::before {
+    scale: -1 1;
+  }
+}
+@keyframes power-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+  25%,
+  65% {
+    opacity: var(--power-sweep-opacity, 0.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(150%);
+  }
+}

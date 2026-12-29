@@ -1,6 +1,43 @@
+<script lang="ts" module>
+  import { powerButtonStyles } from './generated/power-buttons';
+  import { powerIcon, powerTone, type PowerButtonTarget } from './lib/power-buttons';
+  import type { Action } from './lib/workspace/model';
+  import './lib/power-button.css';
+
+  const startStop = ['start', 'stop'] as const;
+  const powerFields = [
+    { target: 'home_start_stop', location: 'Home', actions: startStop },
+    { target: 'app_start_stop', location: 'App', actions: startStop },
+    { target: 'app_kill', location: 'App', actions: ['kill'] },
+  ] satisfies { target: PowerButtonTarget; location: string; actions: readonly Action[] }[];
+  const actionLabels: Record<Action, string> = { start: 'Start', stop: 'Stop', kill: 'Kill' };
+  const powerOptions = powerButtonStyles.map((value) => ({
+    value,
+    label: value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' '),
+  }));
+
+  function previewPower(button: HTMLButtonElement): void {
+    button.dataset.previewing = '';
+    const sweeps = button
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation instanceof CSSAnimation && animation.animationName === 'power-sweep',
+      );
+    const [first] = sweeps;
+    const reset = () => {
+      // A finish event can arrive after a click has restarted the same sweep.
+      if (first?.playState !== 'running') delete button.dataset.previewing;
+    };
+    if (!first) return reset();
+    for (const sweep of sweeps) sweep.currentTime = 0;
+    first.onfinish = first.oncancel = reset;
+  }
+</script>
+
 <script lang="ts">
   import ToggleRail from './lib/ToggleRail.svelte';
-  import EdgeLatch from './lib/EdgeLatch.svelte';
+  import ChoiceLatch from './lib/ChoiceLatch.svelte';
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
@@ -17,6 +54,7 @@
     pageSizeOptions,
     resetSettingsSection,
     settingsEqual,
+    timeFormatChoice,
     USER_SETTINGS_PATH,
     type SettingsSection,
     type UserSettings,
@@ -163,6 +201,7 @@
     {#if !configuration}
       <p role="status">{loading ? 'Loading…' : 'Settings unavailable.'}</p>
     {:else if draft}
+      {@const buttons = draft.appearance.power_buttons}
       <form onsubmit={save} aria-busy={saving || loading}>
         <div class="settings-content">
           <section
@@ -229,8 +268,48 @@
                   {/each}
                 </select>
               </label>
-              <EdgeLatch
-                label="Touch tooltips above controls"
+              <div
+                data-power-preview
+                style:--mod-positive={draft.appearance.positive_color_hex}
+                style:--mod-warning={draft.appearance.warning_color_hex}
+                style:--mod-negative={draft.appearance.negative_color_hex}
+              >
+                {#each powerFields as { target, location, actions }}
+                  {@const design = buttons[target]}
+                  <div class="colour-field workspace-preference power-preference">
+                    <label for={`settings-${target}`}
+                      >{location}
+                      {actions.map((action) => actionLabels[action]).join('/')} style</label
+                    >
+                    <span class="power-samples">
+                      {#each actions as action}
+                        <button
+                          type="button"
+                          aria-label={`Preview ${location} ${actionLabels[action]} animation`}
+                          data-action={action}
+                          data-power-style={design}
+                          data-power-tone={powerTone(action, target, buttons)}
+                          onclick={(event) => previewPower(event.currentTarget)}
+                          ><Icon name={powerIcon(action, design)} /></button
+                        >
+                      {/each}
+                    </span>
+                    <select id={`settings-${target}`} bind:value={buttons[target]}>
+                      {#each powerOptions as option}
+                        <option value={option.value}>{option.label}</option>
+                      {/each}
+                    </select>
+                  </div>
+                {/each}
+              </div>
+              <ChoiceLatch
+                label="Home Stop colour"
+                options={['Warning', 'Error']}
+                bind:checked={buttons.home_stop_error}
+              />
+              <ChoiceLatch
+                label="Touch tooltip position"
+                options={['Below', 'Above']}
                 bind:checked={draft.appearance.tooltip_above_on_touch_device}
               />
             </fieldset>
@@ -325,17 +404,7 @@
                     disabled={saving || loading}
                   />
                 </div>
-                <label class="field-cell">
-                  <span class="field-label" id="settings-time-format-label">Time format</span>
-                  <select
-                    aria-labelledby="settings-time-format-label"
-                    bind:value={draft.web_chat.use_24_hour_time}
-                  >
-                    <option value={true}>24-hour · 14:30</option><option value={false}
-                      >12-hour · 2:30 PM</option
-                    >
-                  </select>
-                </label>
+                <ChoiceLatch {...timeFormatChoice} bind:checked={draft.web_chat.use_24_hour_time} />
               </div>
             </fieldset>
           </section>
@@ -445,6 +514,23 @@
   .workspace-preference select {
     align-self: stretch;
   }
+  [data-power-preview] {
+    display: contents;
+  }
+  .power-preference {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 190px);
+    padding-left: 0;
+  }
+  .power-samples {
+    display: flex;
+    gap: 2px;
+  }
+  .power-samples > button {
+    min-height: 0;
+    padding: 0;
+    width: 48px;
+    height: 36px;
+  }
   .colour-field label {
     display: flex;
     align-items: center;
@@ -463,8 +549,11 @@
   .regional-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr);
   }
+  .regional-grid > :global(.latch),
   .regional-grid .field-cell {
     grid-row: span 2;
+  }
+  .regional-grid .field-cell {
     grid-template-rows: subgrid;
   }
   .save-status {
@@ -495,6 +584,12 @@
     }
   }
   @media (max-width: 480px) {
+    .power-preference {
+      grid-template-columns: 1fr auto;
+    }
+    .power-preference select {
+      grid-column: 1 / -1;
+    }
     .action-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

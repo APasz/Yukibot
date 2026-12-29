@@ -9,6 +9,15 @@ await writeFile(
   `// Generated from the AppSettingsPageSize schema.\nexport const appSettingsPageSizes = ${JSON.stringify(components.schemas.AppSettingsPageSize.enum)} as const;\n`,
 );
 
+const { PowerButtonStyle, BrowserIdentity } = components.schemas;
+await writeFile(
+  new URL('power-buttons.ts', generated),
+  `// Generated from the account power button preferences.
+export const powerButtonStyles = ${JSON.stringify(PowerButtonStyle.enum)} as const;
+export const defaultPowerButtons = ${JSON.stringify(BrowserIdentity.properties.power_buttons.default)} as const;
+`,
+);
+
 const chatHistoryLimit = components.schemas.ChatPreviewConversation.properties.events.maxItems;
 if (!Number.isInteger(chatHistoryLimit) || chatHistoryLimit < 1)
   throw new Error('Invalid chat history limit.');

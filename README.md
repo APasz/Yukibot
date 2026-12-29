@@ -184,7 +184,7 @@ Modal dialogs that contain or can load expandable sections stay at the top of th
 
 Open **Standard drinks** from Utilities, a pinned action or `/mod-web?utility=standard_drinks`. The direct link opens the dialog over Settings. Guests can use it after sign-in.
 
-- Enter the count from the drink label. To enter volume and alcohol by volume (ABV), click or drag the **Standard drinks** switch. Each row keeps both entries. Only the visible entry counts.
+- Under **Entry method**, select **Standard drinks** to enter the count on the label. Select **Volume & ABV** to enter the volume and alcohol by volume. Each row keeps both entries. Only the selected entry counts.
 - New rows use the input method you last edited. The initial method is **Standard drinks**. The default country is your saved country, or Australia if your country has no definition.
 - Select **Total** to change the display country. Select a country name to see its source. Pin a country to keep it in view. To change the order, drag the grip or focus the pin button and press **Alt + ↑/↓**. Pins sync with your account.
 - Include mixers in **Final volume (mL)**. For example, enter `330 + 170` for 330 mL of beer and 170 mL of lemonade. Clear this field to use the sum of the volumes. The calculator can add the volumes only if every row uses **Volume & ABV**.

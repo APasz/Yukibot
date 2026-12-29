@@ -113,7 +113,7 @@
 
   async function focusRow(index: number) {
     await tick();
-    rows?.children[index]?.querySelector<HTMLInputElement>('input:not([type="checkbox"])')?.focus();
+    rows?.children[index]?.querySelector<HTMLInputElement>('input[inputmode="decimal"]')?.focus();
   }
 
   function addDrink() {

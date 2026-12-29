@@ -3171,6 +3171,15 @@ export interface components {
              */
             tooltip_above_on_touch_device: boolean;
             /**
+             * @default {
+             *       "home_start_stop": "classic",
+             *       "app_start_stop": "classic",
+             *       "app_kill": "classic",
+             *       "home_stop_error": false
+             *     }
+             */
+            power_buttons: components["schemas"]["PowerButtonSettings-Output"];
+            /**
              * Css Variables
              * @default {}
              */
@@ -5887,6 +5896,15 @@ export interface components {
             workspace_mode: components["schemas"]["WorkspaceMode"];
             /** @default 32 */
             app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
+            /**
+             * @default {
+             *       "home_start_stop": "classic",
+             *       "app_start_stop": "classic",
+             *       "app_kill": "classic",
+             *       "home_stop_error": false
+             *     }
+             */
+            power_buttons: components["schemas"]["PowerButtonSettings-Input"];
             /** @default current */
             color_scheme: components["schemas"]["ModWebColorScheme"];
             /**
@@ -5914,6 +5932,15 @@ export interface components {
             workspace_mode: components["schemas"]["WorkspaceMode"];
             /** @default 32 */
             app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
+            /**
+             * @default {
+             *       "home_start_stop": "classic",
+             *       "app_start_stop": "classic",
+             *       "app_kill": "classic",
+             *       "home_stop_error": false
+             *     }
+             */
+            power_buttons: components["schemas"]["PowerButtonSettings-Output"];
             /** @default current */
             color_scheme: components["schemas"]["ModWebColorScheme"];
             /**
@@ -6057,6 +6084,12 @@ export interface components {
              * @default {
              *       "workspace_mode": "auto",
              *       "app_settings_page_size": 32,
+             *       "power_buttons": {
+             *         "app_kill": "classic",
+             *         "app_start_stop": "classic",
+             *         "home_start_stop": "classic",
+             *         "home_stop_error": false
+             *       },
              *       "color_scheme": "current",
              *       "tooltip_above_on_touch_device": true
              *     }
@@ -6121,6 +6154,12 @@ export interface components {
              * @default {
              *       "workspace_mode": "auto",
              *       "app_settings_page_size": 32,
+             *       "power_buttons": {
+             *         "app_kill": "classic",
+             *         "app_start_stop": "classic",
+             *         "home_start_stop": "classic",
+             *         "home_stop_error": false
+             *       },
              *       "color_scheme": "current",
              *       "tooltip_above_on_touch_device": true
              *     }
@@ -7530,6 +7569,39 @@ export interface components {
         PlayerSessionAction: "joined" | "left";
         /** @enum {string} */
         PowerAction: "start" | "stop";
+        /** PowerButtonSettings */
+        "PowerButtonSettings-Input": {
+            /** @default classic */
+            home_start_stop: components["schemas"]["PowerButtonStyle"];
+            /** @default classic */
+            app_start_stop: components["schemas"]["PowerButtonStyle"];
+            /** @default classic */
+            app_kill: components["schemas"]["PowerButtonStyle"];
+            /**
+             * Home Stop Error
+             * @default false
+             */
+            home_stop_error: boolean;
+        };
+        /** PowerButtonSettings */
+        "PowerButtonSettings-Output": {
+            /** @default classic */
+            home_start_stop: components["schemas"]["PowerButtonStyle"];
+            /** @default classic */
+            app_start_stop: components["schemas"]["PowerButtonStyle"];
+            /** @default classic */
+            app_kill: components["schemas"]["PowerButtonStyle"];
+            /**
+             * Home Stop Error
+             * @default false
+             */
+            home_stop_error: boolean;
+        };
+        /**
+         * PowerButtonStyle
+         * @enum {string}
+         */
+        PowerButtonStyle: "classic" | "muted_fill" | "solid" | "playback" | "bare_icon" | "underline" | "neon" | "light_bar";
         /** PowerControl */
         PowerControl: {
             /** Label */

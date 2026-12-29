@@ -7,8 +7,6 @@
     name,
     label,
     icon,
-    checkedLabel,
-    checkedIcon,
     ariaLabel,
     invalid,
     errorId,
@@ -19,8 +17,6 @@
     name?: string;
     label: string;
     icon?: IconName;
-    checkedLabel?: string;
-    checkedIcon?: IconName;
     ariaLabel?: string;
     invalid?: boolean;
     errorId?: string;
@@ -30,7 +26,6 @@
   } = $props();
 
   const id = $props.id();
-  const symbol = $derived(checked && checkedIcon ? checkedIcon : icon);
 </script>
 
 <label class="latch">
@@ -44,18 +39,11 @@
     data-tooltip-id={hint ? id : undefined}
     aria-invalid={invalid}
     aria-describedby={errorId ?? (hint ? id : undefined)}
-    onkeydown={(event) => {
-      preventImplicitSubmit(event);
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (checkedLabel && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-        event.preventDefault();
-        checked = event.key === 'ArrowRight';
-      }
-    }}
+    onkeydown={preventImplicitSubmit}
   />
-  {#if symbol}<Icon name={symbol} />{/if}
-  {checked && checkedLabel ? checkedLabel : label}
-  <ToggleRail choice={!!checkedLabel} />
+  {#if icon}<Icon name={icon} />{/if}
+  {label}
+  <ToggleRail />
 </label>
 {#if hint}
   <span class="tooltip" {id} role="tooltip" popover="hint">{hint}</span>

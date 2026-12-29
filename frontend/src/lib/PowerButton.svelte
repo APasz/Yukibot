@@ -1,14 +1,14 @@
 <script lang="ts" module>
-  import type { IconName } from './Icon.svelte';
   import type { Action } from './workspace/model';
 
-  const actionIcons: Record<Action, IconName> = { start: 'power', stop: 'stop', kill: 'disabled' };
   const confirmMs = 5_000;
   const doubleClickMs = 350;
 </script>
 
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { powerIcon, powerTone, usePowerButtons } from './power-buttons';
+  import './power-button.css';
   import { connectedPlayerCount, type PlayerStatus } from './workspace/model';
 
   type Surface =
@@ -36,6 +36,12 @@
 
   const warningId = $props.id();
   const home = $derived(surface === 'home');
+  const preferences = usePowerButtons();
+  const target = $derived(
+    home ? 'home_start_stop' : action === 'kill' ? 'app_kill' : 'app_start_stop',
+  );
+  const design = $derived(surface === 'update' ? 'classic' : preferences()[target]);
+  const tone = $derived(action && powerTone(action, target, preferences()));
   const count = $derived(connectedPlayerCount(runtime));
   let armedAt = $state<number>();
   const confirming = $derived(armedAt !== undefined && !disabled && action === 'stop');
@@ -103,6 +109,8 @@
   class:kill={action === 'kill'}
   class:confirming
   data-action={action}
+  data-power-style={action && (!disabled || busy) ? design : undefined}
+  data-power-tone={tone}
   aria-label={home ? `${caption} ${title}` : confirming ? caption : undefined}
   aria-describedby={warning ? warningId : undefined}
   aria-busy={busy}
@@ -118,7 +126,7 @@
   onclick={activate}
 >
   {#if surface !== 'update'}
-    <Icon name={confirming ? 'check' : actionIcons[action ?? 'start']} />
+    <Icon name={confirming ? 'check' : powerIcon(action, design)} />
   {/if}
   {#if !home}
     {caption}
@@ -126,7 +134,7 @@
   {/if}
 </button>
 {#if warning && surface !== 'workspace'}
-  <span class="stop-warning" role="status">
+  <span class="stop-warning" data-power-tone={tone} role="status">
     {home ? `${caption} · ` : ''}<span id={warningId}>{warning}</span>
   </span>
 {/if}
@@ -134,9 +142,6 @@
 <style>
   .power {
     flex: 1;
-    position: relative;
-    isolation: isolate;
-    overflow: hidden;
   }
   .power.confirming {
     flex-wrap: wrap;
@@ -146,44 +151,8 @@
     font-weight: 400;
     font-size: 0.8rem;
   }
-  [data-action='start'] {
-    --signal: var(--mod-positive);
-    --surface: var(--mod-positive-surface);
-    --hover: var(--mod-positive-dark);
-    --border: var(--mod-positive-border);
-    --label: var(--mod-positive-text);
-  }
-  [data-action='stop'] {
-    --signal: var(--mod-warning);
-    --surface: var(--mod-warning-surface);
-    --hover: var(--mod-warning-dark);
-    --border: var(--mod-warning-border);
-    --label: var(--mod-warning-text);
-    --sweep-direction: reverse;
-  }
-  [data-action='kill'] {
-    --signal: var(--mod-negative);
-    --surface: var(--mod-negative-surface);
-    --hover: var(--mod-negative-dark);
-    --border: var(--mod-negative-border);
-    --label: var(--mod-negative-text);
-  }
-  button[data-action]:is(:enabled, [aria-busy='true']) {
-    background-color: var(--surface);
-    border-color: var(--border);
-    color: var(--label);
-    opacity: 1;
-  }
-  button[data-action]:is(:enabled, [aria-busy='true']) :global(.icon) {
-    color: var(--signal);
-  }
-  button[data-action]:enabled:is(:hover, :focus-visible) {
-    background-color: var(--hover);
-    border-color: var(--signal);
-  }
-  button[data-action]:enabled:active,
   button.confirming {
-    box-shadow: inset 0 0 0 1px var(--signal);
+    box-shadow: inset 0 0 0 1px var(--power-icon);
   }
   button[aria-busy='false']:disabled {
     color: var(--mod-muted);
@@ -192,36 +161,15 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     button[aria-busy] {
-      transition-property: background-color, color, border-color, box-shadow;
+      transition-property: var(
+        --power-transition,
+        background-color,
+        color,
+        border-color,
+        box-shadow
+      );
       transition-duration: var(--mod-motion-fast);
       transition-timing-function: var(--mod-motion-ease);
-    }
-    .power[aria-busy='true']::before,
-    .power[aria-busy='true']::after {
-      content: '';
-      position: absolute;
-      inset: 0 25%;
-      z-index: -1;
-      background: linear-gradient(90deg, transparent, var(--signal), transparent);
-      animation: power-sweep var(--power-sweep-duration, 2.4s) ease-in-out infinite
-        var(--sweep-direction, normal);
-    }
-    .power::before {
-      scale: -1 1;
-    }
-  }
-  @keyframes power-sweep {
-    0% {
-      opacity: 0;
-      transform: translateX(0);
-    }
-    25%,
-    65% {
-      opacity: var(--power-sweep-opacity, 0.12);
-    }
-    100% {
-      opacity: 0;
-      transform: translateX(150%);
     }
   }
 </style>

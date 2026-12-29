@@ -506,7 +506,7 @@ def test_chat_preview_conversation_editor(chat_page: Page, width: int, tmp_path:
     group.uncheck()
     expect(messages.nth(3).locator(".message-head")).to_be_visible()
     group.check()
-    page.get_by_label("24-hour time").uncheck()
+    page.get_by_role("radiogroup", name="Time format").get_by_role("radio", name="12-hour").check()
     expect(messages.nth(3).locator("time")).to_contain_text("PM", ignore_case=True)
     page.screenshot(path=directory / f"chat-conversation-{width}.png", full_page=True)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

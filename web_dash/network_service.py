@@ -121,6 +121,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             ),
             pinned_utilities_icon_only=settings.user_plate.icon_only,
             tooltip_above_on_touch_device=settings.appearance.tooltip_above_on_touch_device,
+            power_buttons=settings.appearance.power_buttons,
             css_variables=appearance_css_variables(settings.appearance),
         )
 

@@ -1,7 +1,9 @@
 import type { components } from '../generated/api';
 import { appSettingsPageSizes } from '../generated/app-settings-page-sizes';
+import { sameValue } from './json';
 
 export const USER_SETTINGS_PATH = '/mod-web/settings';
+export const timeFormatChoice = { label: 'Time format', options: ['12-hour', '24-hour'] } as const;
 type Schemas = components['schemas'];
 export type UserSettings = Schemas['ModWebUserSettings-Output'];
 export type UserSettingsConfiguration = Schemas['UserSettingsConfiguration'];
@@ -64,9 +66,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     left.timestamp.style === right.timestamp.style &&
     samePins(left.timestamp.starred, right.timestamp.starred) &&
     left.timestamp.rounding_unit === right.timestamp.rounding_unit &&
-    Object.entries(left.appearance).every(
-      ([key, value]) => value === right.appearance[key as keyof UserSettings['appearance']],
-    ) &&
+    sameValue(left.appearance, right.appearance) &&
     left.user_plate.icon_only === right.user_plate.icon_only &&
     left.user_plate.visible_actions.length === right.user_plate.visible_actions.length &&
     left.user_plate.visible_actions.every((value) =>
@@ -81,11 +81,11 @@ export function resetSettingsSection(
   section: SettingsSection,
 ): UserSettings {
   switch (section) {
-    case 'appearance':
-      return {
-        ...values,
-        appearance: { ...defaults.appearance, color_scheme: values.appearance.color_scheme },
-      };
+    case 'appearance': {
+      const appearance = structuredClone(defaults.appearance);
+      appearance.color_scheme = values.appearance.color_scheme;
+      return { ...values, appearance };
+    }
     case 'user-plate':
       return { ...values, user_plate: structuredClone(defaults.user_plate) };
     case 'regional':

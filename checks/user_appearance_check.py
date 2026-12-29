@@ -2,11 +2,10 @@
 
 import os
 from pathlib import Path
-from typing import cast
 
 import pytest
 
-from checks.browser_layout import PREVIEW_LAUNCH_TIMEOUT_MS, chromium_session
+from checks.browser_layout import PREVIEW_LAUNCH_TIMEOUT_MS, chromium_session, foreground_rgba
 from user_appearance import appearance_css_variables
 from user_preferences import ModWebAppearanceSettings
 
@@ -60,20 +59,11 @@ def test_derived_colours_follow_base_overrides() -> None:
                 }
             }""", appearance_css_variables(appearance))
 
-            def text_colour() -> list[int]:
-                return cast(list[int], page.locator("#probe").evaluate("""element => {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = canvas.height = 1;
-                    const context = canvas.getContext('2d');
-                    context.fillStyle = getComputedStyle(element).color;
-                    context.fillRect(0, 0, 1, 1);
-                    return [...context.getImageData(0, 0, 1, 1).data];
-                }"""))
-
-            assert text_colour() == [202, 235, 250, 255]
+            text = page.locator("#probe")
+            assert foreground_rgba(text) == [202, 235, 250, 255]
             page.evaluate("""() => {
                 for (const target of [document.documentElement, document.body]) {
                     target.style.setProperty('--mod-info', '#000000');
                 }
             }""")
-            assert text_colour() == [199, 199, 199, 255]
+            assert foreground_rgba(text) == [199, 199, 199, 255]

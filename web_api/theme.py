@@ -62,6 +62,8 @@ class ModWebPalette:
                     --mod-info-border: color-mix(in srgb, var(--mod-info) 58%, transparent);
                     --mod-info-border-strong: color-mix(in srgb, var(--mod-info) 74%, transparent);
                     --mod-info-glow: color-mix(in srgb, var(--mod-info) 24%, transparent);
+                }}
+                :root, [data-power-preview] {{
                     --mod-positive: {self.positive};
                     --mod-positive-dark: color-mix(in srgb, var(--mod-positive) 38%, #050507);
                     --mod-positive-surface: color-mix(in srgb, var(--mod-positive) 22%, #050507);
@@ -85,6 +87,8 @@ class ModWebPalette:
                     --mod-warning-border: color-mix(in srgb, var(--mod-warning) 58%, transparent);
                     --mod-warning-border-strong: color-mix(in srgb, var(--mod-warning) 74%, transparent);
                     --mod-warning-glow: color-mix(in srgb, var(--mod-warning) 24%, transparent);
+                }}
+                :root {{
                     --mod-panel: {self.panel};
                     --mod-control-foreground: #ffffff;
                     --mod-scrollbar-thumb: rgba(161, 161, 170, 0.34);

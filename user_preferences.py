@@ -53,11 +53,30 @@ class WorkspaceMode(StrEnum):
     COMPACT = "compact"
 
 
+class PowerButtonStyle(StrEnum):
+    CLASSIC = "classic"
+    MUTED_FILL = "muted_fill"
+    SOLID = "solid"
+    PLAYBACK = "playback"
+    BARE_ICON = "bare_icon"
+    UNDERLINE = "underline"
+    NEON = "neon"
+    LIGHT_BAR = "light_bar"
+
+
+class PowerButtonSettings(_UserSettingsModel):
+    home_start_stop: PowerButtonStyle = PowerButtonStyle.CLASSIC
+    app_start_stop: PowerButtonStyle = PowerButtonStyle.CLASSIC
+    app_kill: PowerButtonStyle = PowerButtonStyle.CLASSIC
+    home_stop_error: bool = Field(default=False, strict=True)
+
+
 class ModWebAppearanceSettings(_UserSettingsModel):
     """Stored appearance choices for the mod-web UI."""
 
     workspace_mode: WorkspaceMode = WorkspaceMode.AUTO
     app_settings_page_size: AppSettingsPageSize = 32
+    power_buttons: PowerButtonSettings = PowerButtonSettings()
     color_scheme: ModWebColorScheme = ModWebColorScheme.CURRENT
     tooltip_above_on_touch_device: bool = True
     primary_color_hex: str | None = None

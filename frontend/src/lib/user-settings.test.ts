@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultPowerButtons } from '../generated/power-buttons';
 import {
   effectiveColor,
   resetSettingsSection,
@@ -13,6 +14,7 @@ const defaults: UserSettings = {
     app_settings_page_size: 32,
     color_scheme: 'current',
     tooltip_above_on_touch_device: true,
+    power_buttons: { ...defaultPowerButtons },
     primary_color_hex: null,
     positive_color_hex: null,
     warning_color_hex: null,
@@ -58,6 +60,23 @@ function editedSettings(): UserSettings {
 }
 
 describe('settings drafts', () => {
+  it('tracks each power control and resets the draft without sharing defaults', () => {
+    const changes = {
+      home_start_stop: 'solid',
+      app_start_stop: 'muted_fill',
+      app_kill: 'neon',
+      home_stop_error: true,
+    } satisfies UserSettings['appearance']['power_buttons'];
+    for (const [key, value] of Object.entries(changes)) {
+      const draft = structuredClone(defaults);
+      Object.assign(draft.appearance.power_buttons, { [key]: value });
+      expect(settingsEqual(draft, defaults)).toBe(false);
+      const reset = resetSettingsSection(draft, defaults, 'appearance');
+      expect(settingsEqual(reset, defaults)).toBe(true);
+      expect(reset.appearance.power_buttons).not.toBe(defaults.appearance.power_buttons);
+    }
+  });
+
   it('resets only the selected section and preserves preferences outside the editor', () => {
     const original = editedSettings();
     const appearance = resetSettingsSection(original, defaults, 'appearance');

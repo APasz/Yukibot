@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
 import pytest
@@ -12,7 +12,14 @@ from fastapi import Request
 
 import config
 import identity
-from checks.browser_layout import assert_connected, assert_flush_toggle, chromium_session, error_toast
+from checks.browser_layout import (
+    assert_connected,
+    assert_flush_toggle,
+    background_colour,
+    chromium_session,
+    error_toast,
+    foreground_rgba,
+)
 from checks.user_settings_helpers import SettingsFixture, settings_server
 from checks.user_settings_helpers import settings as settings
 from discord_time import RoundingUnit, TimestampStyle
@@ -20,6 +27,8 @@ from user_preferences import (
     ModWebTimestampSettings,
     ModWebUserPlateAction,
     ModWebUserSettings,
+    PowerButtonSettings,
+    PowerButtonStyle,
     UserSettingsAuthorityUpgradeRequiredError,
 )
 from web_api.browser import MAX_BROWSER_JSON_BYTES
@@ -135,6 +144,33 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert profile.values == saved
     noop = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
     assert noop.status_code == 200 and not noop.json()["changed"]
+
+
+def test_power_button_preferences_are_optional_and_account_specific(settings: SettingsFixture) -> None:
+    client, store, _, _ = settings
+    config_data = configuration(settings)
+    assert config_data.identity.power_buttons == config_data.defaults.appearance.power_buttons == PowerButtonSettings()
+    payload = config_data.profile.model_dump(mode="json")
+    appearance = cast(dict[str, object], payload["values"]["appearance"])
+    del appearance["power_buttons"]
+    assert UserSettingsProfile.model_validate(payload) == config_data.profile
+    for key, value in (("app_kill", "unknown"), ("home_stop_error", "yes"), ("home_stop_error", 1)):
+        appearance["power_buttons"] = {key: value}
+        assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+        assert store.get(user_id=42) == config_data.profile.values
+
+    buttons = PowerButtonSettings(
+        home_start_stop=PowerButtonStyle.PLAYBACK,
+        app_start_stop=PowerButtonStyle.NEON,
+        app_kill=PowerButtonStyle.LIGHT_BAR,
+        home_stop_error=True,
+    )
+    appearance["power_buttons"] = buttons.model_dump(mode="json")
+    response = client.put("/api/user-settings", headers=AUTH, json=payload)
+    assert response.status_code == 200
+    assert response.json()["identity"]["power_buttons"] == appearance["power_buttons"]
+    assert store.get(user_id=42).appearance.power_buttons == configuration(settings).identity.power_buttons == buttons
+    assert store.get(user_id=7).appearance.power_buttons == PowerButtonSettings()
 
 
 def test_recipe_grid_is_optional_per_account_and_rejects_invalid_dimensions(settings: SettingsFixture) -> None:
@@ -319,21 +355,14 @@ def check_regional_controls(page: Page, width: int) -> None:
     from playwright.sync_api import Route, expect
 
     grid = page.locator(".regional-grid")
+    assert_connected(*grid.locator(":scope > *").all(), stacked=width <= 600, divider=1)
     if width > 600:
-        assert_connected(
-            grid.get_by_label("Country", exact=True),
-            grid.locator(".timezone-control"),
-            grid.get_by_label("Time format", exact=True),
-            divider=1,
-        )
-    else:
-        assert_connected(*grid.locator(".field-cell").all(), stacked=True, divider=1)
+        assert_connected(grid.get_by_label("Country", exact=True), grid.locator(".timezone-control"), divider=1)
 
-    for label in ("Country", "Time format"):
-        assert page.get_by_label(label, exact=True).locator("option").first.evaluate("""element => {
-            const style = getComputedStyle(element);
-            return style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.color !== style.backgroundColor;
-        }""")
+    assert grid.get_by_label("Country", exact=True).locator("option").first.evaluate("""element => {
+        const style = getComputedStyle(element);
+        return style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.color !== style.backgroundColor;
+    }""")
 
     timezone = page.get_by_role("combobox", name="Timezone", exact=True)
     popup = page.get_by_role("listbox", name="Timezone suggestions", exact=True)
@@ -802,6 +831,139 @@ def check_colour_picker(page: Page, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 1000})
 
 
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_power_button_previews_play_independently_without_sending_commands(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH, has_touch=True)
+        page.goto("/mod-web/settings")
+        save = page.get_by_role("button", name="Save changes")
+        expect(save).to_be_disabled()
+        writes: list[str] = []
+        page.on("request", lambda request: writes.append(request.url) if request.method != "GET" else None)
+
+        samples = page.locator(".power-samples button")
+        playing = page.locator(".power-samples button[data-previewing]")
+        start = page.get_by_role("button", name="Preview Home Start animation")
+        fill = background_colour(start)
+        start.click()
+        expect(playing).to_have_count(1)
+        expect(start).to_have_css("background-color", fill)
+        assert start.evaluate("""async button => {
+            const sweeps = button.getAnimations({subtree: true}).filter(a => a instanceof CSSAnimation);
+            if (sweeps.length !== 2) return false;
+            for (const phase of [0.5, 1]) {
+                for (const sweep of sweeps) {
+                    if (phase === 1) sweep.finish();
+                    else sweep.currentTime = sweep.effect.getTiming().duration * phase;
+                }
+                button.click();
+                if (sweeps.some(sweep => sweep.currentTime !== 0)) return false;
+            }
+            // Give the previous finish event a chance to cancel the replay.
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return sweeps.every(sweep => sweep.playState === 'running');
+        }""")
+        page.get_by_role("button", name="Preview Home Stop animation").press("Enter")
+        page.get_by_role("button", name="Preview App Start animation").press("Space")
+        page.get_by_role("button", name="Preview App Stop animation").click()
+        page.get_by_role("button", name="Preview App Kill animation").tap()
+        assert samples.evaluate_all("""buttons => buttons.map(button => button.getAnimations({subtree: true})
+            .filter(a => a instanceof CSSAnimation && a.effect.getTiming().iterations === 1)
+            .map(a => a.effect.getTiming().direction))""") == [
+            [direction, direction] for direction in ("normal", "reverse", "normal", "reverse", "reverse")
+        ]
+        expect(playing).to_have_count(0)
+        start.click()
+        expect(playing).to_have_count(1)
+        page.emulate_media(reduced_motion="reduce")
+        expect(playing).to_have_count(0)
+        start.click()
+        expect(playing).to_have_count(0)
+        expect(save).to_be_disabled()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        assert not writes
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_power_button_style_previews_follow_the_draft(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
+        page.goto("/mod-web/settings")
+        home = page.get_by_label("Home Start/Stop style", exact=True)
+        app = page.get_by_label("App Start/Stop style", exact=True)
+        kill = page.get_by_label("App Kill style", exact=True)
+        stop_colour = page.get_by_role("radiogroup", name="Home Stop colour")
+        warning = stop_colour.get_by_role("radio", name="Warning")
+        error = stop_colour.get_by_role("radio", name="Error")
+        stops = page.locator(".power-samples [data-action=stop]")
+        for control in (home, app, kill):
+            expect(control).to_have_value("classic")
+            styles = cast(list[str], control.evaluate("select => Array.from(select.options, option => option.value)"))
+            assert styles == list(PowerButtonStyle)
+        expect(warning).to_be_checked()
+        warning.click()
+        expect(page.get_by_role("button", name="Save changes")).to_be_disabled()
+        home.select_option(label="Solid")
+        expect(stops.first).to_have_css("background-color", "rgb(245, 158, 11)")
+        warning.press("ArrowRight")
+        expect(error).to_be_focused()
+        expect(error).to_be_checked()
+        error.press("Enter")
+        expect(page.get_by_role("button", name="Save changes")).to_be_enabled()
+        expect(stops.first).to_have_css("background-color", "rgb(248, 113, 113)")
+        expect(stops.last).to_have_attribute("data-power-tone", "warning")
+        colour = page.get_by_label("Error colour", exact=True)
+        colour.fill("#AA3399")
+        expect(stops.first).to_have_css("background-color", "rgb(170, 51, 153)")
+        colour.fill("#050505")
+        icon = stops.first.locator(".icon")
+        assert foreground_rgba(icon) == [255, 255, 255, 255]
+        home.select_option(label="Bare icon")
+        assert min(foreground_rgba(icon)[:3]) > 120
+        home.select_option(label="Muted fill")
+        colour.fill("#FFFFFF")
+        assert foreground_rgba(icon) == [0, 0, 0, 255]
+        app.select_option(label="Neon")
+        page.emulate_media(forced_colors="active")
+        assert stops.evaluate_all("""buttons => buttons.every(button => {
+            const icon = getComputedStyle(button.querySelector('.icon'));
+            return icon.color === getComputedStyle(button).color && icon.filter === 'none';
+        })""")
+        page.emulate_media(forced_colors="none")
+        page.get_by_role("button", name="Discard changes").click()
+        expect(home).to_have_value("classic")
+        expect(error).not_to_be_checked()
+        home.select_option(label="Muted fill")
+        app.select_option(label="Playback")
+        kill.select_option(label="Light bar")
+        error.check()
+        stops.first.hover()
+        expect(page.get_by_role("tooltip")).to_have_text("Preview Home Stop animation")
+        expect(stops.first).to_have_css("background-color", "rgb(248, 113, 113)")
+        page.get_by_role("heading", name="Appearance").hover()
+        expect(page.get_by_role("tooltip")).not_to_be_visible()
+        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            page.locator("#appearance").screenshot(path=str(Path(directory) / "power-appearance.png"))
+        save = page.get_by_role("button", name="Save changes")
+        save.click()
+        expect(save).to_be_disabled()
+        page.reload()
+        expect(home).to_have_value("muted_fill")
+        expect(app).to_have_value("playback")
+        expect(kill).to_have_value("light_bar")
+        expect(error).to_be_checked()
+        page.get_by_role("button", name="Reset appearance").click()
+        for control in (home, app, kill):
+            expect(control).to_have_value("classic")
+        expect(error).not_to_be_checked()
+        expect(save).to_be_enabled()
+
+
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_SETTINGS_BROWSER"),
     reason="Opt-in Chromium integration check",
@@ -891,7 +1053,9 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             pin_display.click()
             page.get_by_role("button", name="Discard changes", exact=True).click()
             expect(pin_display).to_have_attribute("aria-pressed", "false")
-            tooltip_preference = page.get_by_role("checkbox", name="Touch tooltips above controls", exact=True)
+            position = page.get_by_role("radiogroup", name="Touch tooltip position")
+            below = position.get_by_role("radio", name="Below")
+            above = position.get_by_role("radio", name="Above")
             header_mode = page.get_by_label("App header", exact=True)
             expect(header_mode).to_have_value("auto")
             page_size = page.get_by_label("App settings page size", exact=True)
@@ -901,11 +1065,12 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_role("button", name="Reset appearance", exact=True).click()
             expect(page_size).to_have_value("32")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
-            page.get_by_text("Touch tooltips above controls", exact=True).click()
-            expect(tooltip_preference).not_to_be_checked()
-            tooltip_preference.press("Space")
-            expect(tooltip_preference).to_be_checked()
-            expect(tooltip_preference).to_be_focused()
+            expect(above).to_be_checked()
+            below.click()
+            expect(below).to_be_checked()
+            below.press("ArrowRight")
+            expect(above).to_be_checked()
+            expect(above).to_be_focused()
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 Path(directory).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(directory) / f"settings-initial-{width}.png"), full_page=True)
@@ -925,9 +1090,9 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             set_accent("#22c55e")
             header_mode.select_option("compact")
             page_size.select_option("16")
-            page.get_by_text("Touch tooltips above controls", exact=True).click()
+            below.check()
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
-            page.get_by_label("Time format", exact=True).select_option(label="12-hour · 2:30 PM")
+            page.get_by_role("radiogroup", name="Time format").get_by_role("radio", name="12-hour").check()
             page.get_by_label("Country", exact=True).select_option("AU")
             pinned_actions.get_by_text("Settings", exact=True).click()
             pinned_actions.get_by_text("About", exact=True).click()
@@ -940,6 +1105,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert store.get(user_id=42).appearance.workspace_mode == "compact"
             assert store.get(user_id=42).appearance.app_settings_page_size == 16
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
+            assert not store.get(user_id=42).web_chat.use_24_hour_time
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-info')") == "#60A5FA"
             assert store.get(user_id=42).timestamp.style == "F"

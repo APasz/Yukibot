@@ -6,6 +6,7 @@
   --layout-gap: 16px;
   --panel-padding: 16px;
   --control-height: 40px;
+  --selection-checked-weight: 700;
   --transparency-grid: repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
   --ui-font:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -734,7 +735,7 @@ main {
   }
 }
 /* Flush switches share the same rail on native form controls and toolbar buttons. */
-label.latch,
+.latch,
 button:is([aria-pressed], [aria-checked]):has(> .toggle-rail) {
   --rail-height: var(--toggle-rail-height, 14px);
   --rail-surface: color-mix(in srgb, var(--mod-muted) 5%, var(--mod-card-2));
@@ -749,11 +750,16 @@ button:is([aria-pressed], [aria-checked]):has(> .toggle-rail) {
   user-select: none;
   touch-action: pan-y;
 }
-label.latch:has(> input:enabled):hover,
+.latch:has(input:enabled):hover,
 button:enabled:has(> .toggle-rail):hover {
   --rail-surface: color-mix(in srgb, var(--mod-muted) 11%, var(--mod-card-2));
   background: var(--rail-surface);
   box-shadow: none;
+}
+.latch {
+  border: solid var(--mod-border);
+  border-width: var(--latch-divider, 0);
+  font-size: var(--latch-font-size, 0.8rem);
 }
 label.latch {
   display: flex;
@@ -761,15 +767,13 @@ label.latch {
   justify-content: center;
   min-height: 44px;
   padding-inline: 6px;
-  border: solid var(--mod-border);
-  border-width: var(--latch-divider, 0);
-  font-size: var(--latch-font-size, 0.8rem);
 }
-label.latch > input[type='checkbox'] {
+.latch input {
   position: absolute;
-  inset: 0;
+  inset: 0 auto 0 0;
   width: 100%;
   height: 100%;
+  margin: 0;
   padding: 0;
   border: 0;
   opacity: 0;
@@ -783,13 +787,13 @@ label.latch > .icon {
   stroke-width: 2.25;
   color: var(--mod-accent-text);
 }
-label.latch:has(> input:disabled) {
+.latch:has(input:disabled) {
   opacity: 0.65;
 }
-label.latch > input:disabled {
+.latch input:disabled {
   cursor: default;
 }
-label.latch:has(> input:focus-visible) {
+.latch:has(input:focus-visible) {
   outline: 2px solid var(--mod-accent-text);
   outline-offset: -2px;
   z-index: 1;
@@ -799,7 +803,6 @@ label.latch:has(> input[aria-invalid='true']) {
   outline-offset: -2px;
 }
 .selection-row {
-  --selection-checked-weight: 700;
   position: relative;
   display: flex;
   align-items: center;

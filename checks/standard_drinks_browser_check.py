@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import Locator, Page, expect
 
-from checks.browser_layout import background_colour, swipe
+from checks.browser_layout import swipe
 from checks.user_settings_helpers import SettingsFixture
 from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
@@ -89,7 +89,7 @@ def test_mixed_rows_drafts_ranges_and_sources(calculator_page: Page, width: int)
     expect(dialog.get_by_role("group")).to_have_count(1)
     expect(first.get_by_role("textbox", name="Count", exact=True)).to_have_value("0")
     expect(first.get_by_label("Country")).to_have_value("CH")
-    first.get_by_role("checkbox").press("Space")
+    first.get_by_role("radio", name="Volume & ABV").press("Space")
     expect(first.get_by_label("Volume (mL)", exact=True)).to_have_value("0")
     expect(first.get_by_label("ABV (%)")).to_have_value("0")
     expect(display).to_have_value("CH")
@@ -99,9 +99,10 @@ def test_mixed_rows_drafts_ranges_and_sources(calculator_page: Page, width: int)
     expect(total).to_contain_text("7.89 g")
     dialog.get_by_role("button", name="Add drink").click()
     second = dialog.get_by_role("group", name="Drink 2", exact=True)
-    kind = second.get_by_role("checkbox")
+    standard = second.get_by_role("radio", name="Standard drinks")
+    beverage = second.get_by_role("radio", name="Volume & ABV")
     expect(second.get_by_label("Volume (mL)", exact=True)).to_be_focused()
-    kind.uncheck()
+    standard.check()
     definition = second.get_by_label("Country")
     expect(definition).to_have_value("CH")
     assert definition.evaluate("""select => {
@@ -125,7 +126,7 @@ def test_mixed_rows_drafts_ranges_and_sources(calculator_page: Page, width: int)
         Path(directory).mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(Path(directory) / f"standard-drinks-{width}.png"))
 
-    kind.check()
+    beverage.check()
     second.get_by_label("Volume (mL)", exact=True).fill("150")
     row_height = cast(int, second.evaluate("row => row.offsetHeight"))
     second.get_by_label("ABV (%)").fill("101")
@@ -133,11 +134,11 @@ def test_mixed_rows_drafts_ranges_and_sources(calculator_page: Page, width: int)
     expect(second.get_by_label("ABV (%)")).to_have_attribute("aria-invalid", "true")
     assert second.evaluate("row => row.offsetHeight") == row_height
     expect(total).not_to_contain_text("27.89")
-    kind.uncheck()
+    standard.check()
     expect(amount).to_have_value("1 + 1")
     display.select_option("AU")
     expect(total).to_contain_text("2.79–3.19 AU drinks")
-    kind.check()
+    beverage.check()
     expect(second.get_by_label("Volume (mL)", exact=True)).to_have_value("150")
     expect(second.get_by_label("ABV (%)")).to_have_value("101")
     second.get_by_label("ABV (%)").fill("12")
@@ -223,7 +224,7 @@ def test_final_volume_and_local_memory(calculator_page: Page) -> None:
     volume = dialog.get_by_label("Final volume (mL)")
     display = dialog.get_by_label("Display total in")
     remember = dialog.get_by_role("checkbox", name="Remember drinks")
-    method = dialog.get_by_role("checkbox", name="Use volume and ABV for drink 1")
+    method = dialog.get_by_role("radio", name="Volume & ABV")
     pinned = page.locator(".account-shortcuts").get_by_role("link", name="Standard drinks")
 
     expect(remember).not_to_be_checked()
@@ -264,7 +265,7 @@ def test_final_volume_and_local_memory(calculator_page: Page) -> None:
     expect(method).to_be_checked()
     expect(display).to_have_value("AU")
     expect(dialog.get_by_label("Volume (mL)", exact=True)).to_have_value("0")
-    method.uncheck()
+    dialog.get_by_role("radio", name="Standard drinks").check()
     expect(count).to_have_value("0")
 
 
@@ -317,7 +318,7 @@ def test_new_rows_use_the_last_edited_method(calculator_page: Page) -> None:
     dialog = page.get_by_role("dialog")
     add = dialog.get_by_role("button", name="Add drink")
     add.click()
-    dialog.get_by_role("checkbox", name="Use volume and ABV for drink 2").check()
+    dialog.get_by_role("group", name="Drink 2").get_by_role("radio", name="Volume & ABV").check()
     dialog.get_by_role("textbox", name="Count", exact=True).fill("1")
     add.click()
     third = dialog.get_by_role("group", name="Drink 3")
@@ -325,36 +326,36 @@ def test_new_rows_use_the_last_edited_method(calculator_page: Page) -> None:
 
 
 @pytest.mark.parametrize(("width", "mobile"), [(760, False)])
-def test_method_hint_updates_under_stationary_pointer(calculator_page: Page) -> None:
+def test_entry_methods_can_be_selected_directly(calculator_page: Page) -> None:
     page = calculator_page
     page.goto("/mod-web/settings?utility=standard_drinks")
     row = page.get_by_role("group", name="Drink 1", exact=True)
-    method = row.get_by_role("checkbox")
-    hint = row.get_by_role("tooltip")
-    latch = row.locator(".latch")
+    latch = row.get_by_role("radiogroup", name="Entry method")
+    standard = latch.get_by_role("radio", name="Standard drinks")
+    beverage = latch.get_by_role("radio", name="Volume & ABV")
     expect(latch.locator(".toggle-rail.choice")).to_be_visible()
     expect(latch.locator(".mark")).to_have_count(0)
-    method.hover()
-    surface = background_colour(latch)
-    expect(hint).to_have_text("Use volume and ABV")
-    for action in ("Use standard drinks", "Use volume and ABV"):
-        page.mouse.down()
-        page.mouse.up()
-        expect(hint).to_have_text(action)
-        expect(latch).to_have_css("background-color", surface)
-    page.mouse.move(0, 0)
-    expect(hint).to_be_hidden()
+    expect(standard).to_be_checked()
+    for method in (beverage, standard):
+        # A small movement within an option must still select it.
+        method.drag_to(method, source_position={"x": 12, "y": 20}, target_position={"x": 22, "y": 20})
+        expect(method).to_be_checked()
+        method.click()
+        expect(method).to_be_checked()
+        expect(latch.get_by_text("Standard drinks", exact=True)).to_be_visible()
+        expect(latch.get_by_text("Volume & ABV", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize(("width", "mobile"), [(320, True), (760, False)])
-def test_shandy_and_active_label_drag(calculator_page: Page, width: int, mobile: bool) -> None:
+def test_shandy_and_entry_method_drag(calculator_page: Page, width: int, mobile: bool) -> None:
     page = calculator_page
     page.goto("/mod-web/settings?utility=standard_drinks")
     dialog = page.get_by_role("dialog", name="Standard drinks")
     row = dialog.get_by_role("group", name="Drink 1", exact=True)
-    method = row.get_by_role("checkbox")
-    label = row.locator(".latch")
-    expect(label).to_have_text("Standard drinks")
+    method = row.get_by_role("radiogroup", name="Entry method")
+    standard = method.get_by_role("radio", name="Standard drinks")
+    beverage = method.get_by_role("radio", name="Volume & ABV")
+    expect(standard).to_be_checked()
     row.get_by_label("Country").select_option("UK")
     count = row.get_by_role("textbox", name="Count")
     count.fill("2")
@@ -365,19 +366,27 @@ def test_shandy_and_active_label_drag(calculator_page: Page, width: int, mobile:
         dialog.screenshot(path=str(Path(directory) / f"standard-drinks-shandy-{width}.png"))
     box = method.bounding_box()
     assert box
-    if mobile:
-        swipe(
-            page.context.new_cdp_session(page),
-            x=box["x"] + 12, y=box["y"] + box["height"] / 2, dx=box["width"] - 24, dy=0,
-        )
-    else:
-        method.drag_to(
-            method, source_position={"x": 12, "y": 20}, target_position={"x": box["width"] - 12, "y": 20},
-        )
-    expect(method).to_be_checked()
-    expect(label).to_have_text("Volume & ABV")
+    session = page.context.new_cdp_session(page) if mobile else None
+    midpoint = box["width"] / 2
+    y = box["height"] / 2
+
+    def drag(start: float, end: float) -> None:
+        if session:
+            swipe(session, x=box["x"] + start, y=box["y"] + y, dx=end - start, dy=0)
+        else:
+            method.drag_to(method, source_position={"x": start, "y": y}, target_position={"x": end, "y": y})
+
+    # A long drag within the current option stays put. Crossing the divider selects the other option.
+    drag(8, midpoint - 8)
+    expect(standard).to_be_checked()
+    drag(midpoint - 12, midpoint + 12)
+    expect(beverage).to_be_checked()
+    assert method.bounding_box() == pytest.approx(box, abs=0.5)
+    expect(method.locator(".toggle-rail")).to_have_css("--rail-position", "1")
     expect(row.get_by_label("ABV (%)")).to_be_visible()
-    method.press("Space")
+    beverage.press("ArrowLeft")
+    expect(standard).to_be_focused()
+    expect(method.locator(".toggle-rail")).to_have_css("--rail-position", "0")
     expect(count).to_have_value("2")
     expect(row.get_by_label("Country")).to_have_value("UK")
 

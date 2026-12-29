@@ -2,14 +2,20 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let { text, children }: { text: string; children?: Snippet } = $props();
+  let {
+    text,
+    checkmark = true,
+    children,
+  }: { text: string; checkmark?: boolean; children?: Snippet } = $props();
 </script>
 
 <span class="selection-text" data-text={text}>
   <span>{text}</span>
   {@render children?.()}
 </span>
-<span class="selection-check" aria-hidden="true"><Icon name="check" /></span>
+{#if checkmark}
+  <span class="selection-check" aria-hidden="true"><Icon name="check" /></span>
+{/if}
 
 <style>
   .selection-text {

@@ -43,6 +43,7 @@ from node_api.route_contracts import (
     PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
 )
 from node_api.service import PortalNodeLatencyProbe
+from user_preferences import PowerButtonSettings, PowerButtonStyle
 from web_api.browser import BrowserIdentity
 from web_api.home_models import HOME_HEARTBEAT_SECONDS
 from web_api.home_models import HomeAvailability as RemoteNodeAvailability
@@ -587,6 +588,29 @@ def test_home_konami_video_playback(
         page.keyboard.press("Escape")
         expect(panel).to_have_count(0)
         assert video.evaluate("v => v.paused && !v.hasAttribute('src')")
+
+
+def test_home_power_uses_account_style_and_error_colour(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    identity = BrowserIdentity(
+        user_id="42", display_name="Finch", is_admin=True,
+        power_buttons=PowerButtonSettings(home_start_stop=PowerButtonStyle.SOLID, home_stop_error=True),
+        css_variables={"--mod-negative": "#DD3377"},
+    )
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    with (
+        patch.object(service, "browser_identity_for", return_value=identity),
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        page.goto(base_url)
+        power = page.get_by_role("button", name="Stop Survival")
+        expect(power).to_have_css("background-color", "rgb(221, 51, 119)")
+        power.click()
+        expect(page.get_by_role("button", name="Confirm stop Survival")).to_be_enabled()
+        expect(page.locator(".home-app .stop-warning")).to_have_attribute("data-power-tone", "negative")
 
 
 def test_home_power_uses_workspace_actions_and_live_player_confirmation(

@@ -26,7 +26,11 @@ If the browser disconnects, the node goes offline or app updates stop, the strip
 
 Click or tap **Node**, **Version**, **Resources**, **Relay** or the live readings for details. Hover or focus shows a short hint. Version takes the remaining width after sizing the node, resource and relay cells within their limits. Long values truncate in the strip and remain available in the popovers. The strip uses a 32 px minimum height on desktop and 44 px for touch or small screens. Its left edge mixes 7% of the node colour into the surface, using the same role colour and cached fallback as Home. Without a node colour it stays neutral. CPU and RAM show startup costs in parentheses when they differ from running costs. Unknown data, unsupported capabilities and measured zeroes have distinct displays.
 
-Home and the workspace share [power controls](src/lib/PowerControls.svelte). Home places an icon-only button directly below the game icon, even on cards without shortcuts. The workspace button fills the space beside Properties and Kill. Start uses green, Stop uses amber and Kill uses red. Unavailable actions are grey. The server controls permissions. Old `?tab=properties` links open the drawer over the default tab.
+Home and the workspace share [power controls](src/lib/PowerControls.svelte). Home places an icon-only button directly below the game icon, even on cards without shortcuts. The workspace button fills the space beside Properties and Kill. Unavailable actions are grey. The server controls permissions. Old `?tab=properties` links open the drawer over the default tab.
+
+In **Settings → Appearance**, choose a style for **Home Start/Stop**, **App Start/Stop** and **App Kill**. Each defaults to **Classic**. Select a sample to play the animation once. This does not send a command or save your changes.
+
+Start uses the positive colour. Kill uses the error colour. Stop uses the warning colour by default. On Home, you can switch Stop and its confirmation message to the error colour. The App header and Game Update still use the warning colour for Stop.
 
 On Home, select **Stop**. Check the player count. If the count is unavailable, the button shows a warning. Hover or press and hold to see available player names. Select the checkmark within five seconds to confirm. A rapid double-click counts as one click. Press **Esc** or click elsewhere to cancel.
 
@@ -387,7 +391,13 @@ For individual and bulk checks, send `POST /batch` with `action: "check_update"`
 
 ## Switches and selection rows
 
-Use [EdgeLatch](src/lib/EdgeLatch.svelte) for an on/off preference, including boolean settings rows. Bind `checked` to the value and pass a stable `label`. The native checkbox handles forms and keyboard activation. For two named modes, supply `checkedLabel` and a stable `ariaLabel`. This replaces the centred check with a diagonal cut and enables the left and right arrow keys.
+Choose the control by what the user decides. A stored boolean can represent either an on/off setting or two modes.
+
+- **On or off** — Use [EdgeLatch](src/lib/EdgeLatch.svelte). Give the checkbox a stable, affirmative label, such as **Remember me**. The centre checkmark means on. Press **Space** to toggle it.
+- **Two named modes** — Use [ChoiceLatch](src/lib/ChoiceLatch.svelte). Name the setting and show both options. For example, **Home Stop colour** offers **Warning** and **Error**. The highlighted half of the diagonal rail shows the selection. Select either side, drag the rail or use the arrow keys. Selecting the active option keeps it selected.
+- **Three or more options** — Use a dropdown. Also use a dropdown if two labels cannot fit side by side at the smallest supported width.
+
+Both components bind `checked`. For a choice, pass exactly two labels in `options`. The left option maps to `false` and the right option maps to `true`. Keep the order fixed. The native radio buttons share one tab stop.
 
 For a toolbar toggle, put [ToggleRail](src/lib/ToggleRail.svelte) directly inside the existing button. Set `aria-pressed` or use `role="switch"` with `aria-checked`. Keep the action in the button’s click handler. A drag that changes the value uses the same handler once. Custom checkbox layouts can put the rail after the input inside `<label class="latch">`.
 

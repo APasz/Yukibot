@@ -1,5 +1,7 @@
 <script lang="ts">
+  import ChoiceLatch from './lib/ChoiceLatch.svelte';
   import EdgeLatch from './lib/EdgeLatch.svelte';
+  import { timeFormatChoice } from './lib/user-settings';
   import { getAbortSignal } from 'svelte';
   import { chatHistoryLimit } from './generated/chat-history-limit';
   import AppShell from './lib/AppShell.svelte';
@@ -280,7 +282,7 @@
             </select>
           </label>
           <EdgeLatch label="Group messages" bind:checked={groupMessages} />
-          <EdgeLatch label="24-hour time" bind:checked={use24Hour} />
+          <ChoiceLatch {...timeFormatChoice} bind:checked={use24Hour} />
         </div>
         <ChatViewport>
           <ChatTimeline
@@ -339,6 +341,10 @@
     white-space: nowrap;
   }
   .panel-heading :global(.latch) {
+    flex-grow: 1;
+    align-self: stretch;
+  }
+  .panel-heading :global(label.latch) {
     padding-inline: 0.85rem;
   }
   .selection {

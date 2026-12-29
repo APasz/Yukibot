@@ -140,6 +140,15 @@
           "title": "Tooltip Above On Touch Device",
           "type": "boolean"
         },
+        "power_buttons": {
+          "$ref": "#/$defs/PowerButtonSettings",
+          "default": {
+            "home_start_stop": "classic",
+            "app_start_stop": "classic",
+            "app_kill": "classic",
+            "home_stop_error": false
+          }
+        },
         "css_variables": {
           "additionalProperties": {
             "type": "string"
@@ -227,6 +236,44 @@
       ],
       "title": "BrowserUtilityLink",
       "type": "object"
+    },
+    "PowerButtonSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "home_start_stop": {
+          "$ref": "#/$defs/PowerButtonStyle",
+          "default": "classic"
+        },
+        "app_start_stop": {
+          "$ref": "#/$defs/PowerButtonStyle",
+          "default": "classic"
+        },
+        "app_kill": {
+          "$ref": "#/$defs/PowerButtonStyle",
+          "default": "classic"
+        },
+        "home_stop_error": {
+          "default": false,
+          "title": "Home Stop Error",
+          "type": "boolean"
+        }
+      },
+      "title": "PowerButtonSettings",
+      "type": "object"
+    },
+    "PowerButtonStyle": {
+      "enum": [
+        "classic",
+        "muted_fill",
+        "solid",
+        "playback",
+        "bare_icon",
+        "underline",
+        "neon",
+        "light_bar"
+      ],
+      "title": "PowerButtonStyle",
+      "type": "string"
     },
     "StatusPageConfiguration": {
       "properties": {

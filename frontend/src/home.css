@@ -412,9 +412,9 @@ a.home-summary,
   grid-area: 2 / 2 / auto / -1;
   align-content: center;
   padding-inline: 10px;
-  background: var(--mod-warning-surface);
-  color: var(--mod-warning-text);
-  border-block: 1px solid var(--mod-warning-border);
+  background: var(--surface);
+  color: var(--label);
+  border-block: 1px solid var(--border);
   font-weight: 600;
 }
 .home-capabilities {
