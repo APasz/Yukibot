@@ -9,11 +9,11 @@ from enum import StrEnum
 import logging
 from pathlib import Path
 import re
-from threading import Event
+import stat
 from typing import Final
 
-from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
-from _file import atomic_write_files
+from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
+from _file import atomic_write_bytes
 from apps._profile_models import NativePlatform as NativePlatform
 from apps._config import AppVersion, SteamUpdateBranch
 from apps._config_models import MAX_CONFIG_FILE_BYTES
@@ -42,6 +42,7 @@ EOS_RETIREMENT_URL = (
 _RELEASE_VERSION_RE = re.compile(r"[vV]?\s*(?P<major>\d+)\.\d+(?:\.\d+)*(?:\s*\([bB]\d+\))?")
 _ALPHA_VERSION_RE = re.compile(r"(?:alpha|[aA])\s*\d+(?:\.\d+)*(?:[ _-].*)?", re.IGNORECASE)
 _PROPERTY_KEY_RE = re.compile(r"[a-z][a-z0-9_]*")
+_MOVING_STEAM_BRANCHES = frozenset({"public", "latest_experimental"})
 
 
 class UnknownSevenDaysVersion(ValueError):
@@ -84,10 +85,8 @@ class SevenDaysPlatformConfig:
             if key in {"crossplatform", "serverplatforms"}:
                 start = line_offset + len(key) + 1 + len(value) - len(value.lstrip())
                 spans[key] = start, start + len(values[key])
-        native_platform = next(
-            (platform for platform in NativePlatform if platform.value.casefold() == values.get("platform", "").casefold()),
-            None,
-        )
+        native_name = values.get("platform", "").casefold()
+        native_platform = next((platform for platform in NativePlatform if platform.value.casefold() == native_name), None)
         if native_platform is None:
             raise ValueError("platform.cfg requires a valid platform setting (Steam, EOS, LAN, XBL or PSN).")
         try:
@@ -107,7 +106,10 @@ class SevenDaysPlatformConfig:
         if self.server_platforms_span is None:
             return None
         start, end = self.server_platforms_span
-        entries = self.content[start:end].split(",")
+        platforms = self.content[start:end]
+        if NativePlatform.PSN not in platforms.upper():
+            return None
+        entries = platforms.split(",")
         remaining = [entry for entry in entries if entry.strip().upper() != NativePlatform.PSN]
         if len(remaining) == len(entries):
             return None
@@ -121,10 +123,17 @@ class SevenDaysPlatformConfig:
             edits.append((*self.crossplatform_span, crossplatform.value))
         if crossplatform is CrossPlatform.NONE and (edit := self._psn_removal()) is not None:
             edits.append(edit)
+        if not edits:
+            return self.content
         content = self.content
         for start, end, value in sorted(edits, reverse=True):
             content = content[:start] + value + content[end:]
         return content
+
+    def normalised(self, *, crossplatform: CrossPlatform | None = None) -> SevenDaysPlatformConfig:
+        """Preview server platform repairs, preserving the identity provider unless explicitly changed."""
+        content = self.with_crossplatform(crossplatform or self.crossplatform)
+        return self if content == self.content else self.parse(content)
 
     def validate_compatibility(
         self, *, version: AppVersion | None, branch_id: str | None = None, directory: Path | None = None,
@@ -143,16 +152,15 @@ class SevenDaysPlatformConfig:
 def requires_disabled_crossplatform(
     version: AppVersion | None, *, branch_id: str | None = None, directory: Path | None = None,
 ) -> bool:
-    """Prefer the installed branch to stale logs or a selected, uninstalled branch."""
+    """For installed servers prefer a pinned mount, then the game version, then the selected branch."""
     if directory is not None:
+        known_version = version is not None and version.main is not None
         manifest = find_steam_app_manifest(directory, app_id=STEAM_APP_ID)
         if manifest is not None:
-            installed_branch = read_steam_app_manifest(manifest, app_id=STEAM_APP_ID).branch_id
-            # A moving channel can also describe an old installation never updated.
-            branch_id = (
-                None if installed_branch in {"public", "latest_experimental"} and version is not None and version.main is not None
-                else installed_branch
-            )
+            # UserConfig can be a pending request. Only a mounted branch can override a detected version.
+            branch_id = read_steam_app_manifest(manifest, app_id=STEAM_APP_ID, mounted_only=known_version).branch_id
+        if known_version and (manifest is None or branch_id in _MOVING_STEAM_BRANCHES):
+            branch_id = None
     candidate = branch_id
     if candidate is None and version is not None:
         candidate = version.main
@@ -163,16 +171,17 @@ def requires_disabled_crossplatform(
         if match := _RELEASE_VERSION_RE.fullmatch(candidate):
             return int(match.group("major")) < 3
         # Both moving channels have passed the EOS retirement's 3.0 boundary.
-        if branch_id is not None and candidate in {"public", "latest_experimental"}:
+        if branch_id is not None and candidate in _MOVING_STEAM_BRANCHES:
             return False
     raise UnknownSevenDaysVersion("Cannot determine 7D2D EOS compatibility without a recognised game version or Steam branch.")
 
 
 def load_platform_config(directory: Path) -> SevenDaysPlatformConfig:
     pointer = directory / PLATFORM_CONFIG_NAME
-    if pointer.is_symlink():
+    mode = pointer.lstat().st_mode
+    if stat.S_ISLNK(mode):
         raise ValueError("platform.cfg must not be a symbolic link.")
-    if pointer.exists() and not pointer.is_file():
+    if not stat.S_ISREG(mode):
         raise ValueError("platform.cfg must be a regular file.")
     with pointer.open("rb") as source:
         content = source.read(MAX_CONFIG_FILE_BYTES + 1)
@@ -185,31 +194,43 @@ def _write_platform_config(directory: Path, content: str, *, check: Callable[[],
     pointer = directory / PLATFORM_CONFIG_NAME
     if pointer.is_symlink():
         raise ValueError("platform.cfg must not be a symbolic link.")
-    atomic_write_files({pointer: content.encode("utf-8")}, before_replace=check)
+    atomic_write_bytes(pointer, content.encode("utf-8"), before_replace=check)
 
 
 def configure_platform_file(
     directory: Path, *, version: AppVersion | None = None, branch_id: str | None = None,
     previous_crossplatform: CrossPlatform | None = None,
 ) -> None:
-    check = watch_settings_files(directory / PLATFORM_CONFIG_NAME)
-    parsed = load_platform_config(directory)
     crossplatform = (
         CrossPlatform.NONE if requires_disabled_crossplatform(version, branch_id=branch_id)
-        else previous_crossplatform or parsed.crossplatform
+        else previous_crossplatform
     )
-    content = parsed.with_crossplatform(crossplatform)
-    if content == parsed.content:
-        return
-    _write_platform_config(directory, content, check=check)
-    if parsed.crossplatform is not crossplatform:
-        log.warning("Set %s crossplatform=%s. %s", directory / PLATFORM_CONFIG_NAME, crossplatform, PLATFORM_PROFILE_NOTICE)
+    sync_platform_config(directory, crossplatform=crossplatform)
+
+
+def sync_platform_config(
+    directory: Path, *, crossplatform: CrossPlatform | None = None,
+    validate: Callable[[SevenDaysPlatformConfig], None] | None = None,
+) -> SevenDaysPlatformConfig:
+    """Apply platform repairs atomically and reject stale reads even when no write is needed."""
+    check = watch_settings_files(directory / PLATFORM_CONFIG_NAME)
+    parsed = load_platform_config(directory)
+    updated = parsed.normalised(crossplatform=crossplatform)
+    if validate is not None:
+        validate(updated)
+    if updated is parsed:
+        check()
+        return parsed
+    _write_platform_config(directory, updated.content, check=check)
+    if parsed.crossplatform is not updated.crossplatform:
+        log.warning("Set %s crossplatform=%s. %s", directory / PLATFORM_CONFIG_NAME, updated.crossplatform, PLATFORM_PROFILE_NOTICE)
     else:
         log.info("Removed PSN from %s because EOS is disabled.", directory / PLATFORM_CONFIG_NAME)
+    return updated
 
 
 async def prepare_sevendays_platform_config(directory: Path, request: AppInstanceCreateRequest) -> None:
-    await run_blocking_cancellable(Event(), configure_platform_file, directory, branch_id=request.steam_branch)
+    await run_blocking_owned(configure_platform_file, directory, branch_id=request.steam_branch)
 
 
 class SevenDaysSteamUpdater(SteamCmd_Update_Manager):
@@ -241,8 +262,8 @@ class SevenDaysSteamUpdater(SteamCmd_Update_Manager):
         succeeded = False
         try:
             current_manifest = await super()._install_branch(branch=branch, validate=validate)
-            await run_blocking_cancellable(
-                Event(), configure_platform_file, self.app.directory, branch_id=branch.branch_id,
+            await run_blocking_owned(
+                configure_platform_file, self.app.directory, branch_id=branch.branch_id,
                 previous_crossplatform=previous.crossplatform if previous is not None else None,
             )
             if current_manifest.build_id is not None and current_manifest != previous_manifest:

@@ -142,8 +142,8 @@ from apps.sevendays.platform_config import (
     NativePlatform,
     SevenDaysPlatformConfig,
     SevenDaysSteamUpdater,
-    load_platform_config,
     prepare_sevendays_platform_config,
+    sync_platform_config,
 )
 from apps.sevendays.profiles import (
     PROFILE_MIGRATION_MOD,
@@ -3289,20 +3289,16 @@ class SevenDays(App[App_Config]):
             yield files
 
     def _validate_platform_config(self, parsed: SevenDaysPlatformConfig) -> None:
-        version = self.cfg.version
         steam_update = self.cfg.steam_update
         parsed.validate_compatibility(
-            version=version, directory=self.directory,
-            branch_id=steam_update.selected_branch if (version is None or version.main is None) and steam_update else None,
+            version=self.cfg.version, directory=self.directory,
+            branch_id=steam_update.selected_branch if steam_update is not None else None,
         )
 
-    def _read_startup_platform_config(self) -> SevenDaysPlatformConfig:
-        parsed = load_platform_config(self.directory)
-        self._validate_platform_config(parsed)
-        return parsed
-
     async def _prepare_startup_platform_config(self) -> None:
-        parsed = await run_blocking(self._read_startup_platform_config)
+        parsed = await run_blocking_owned(
+            self._with_profile_storage, sync_platform_config, self.directory, validate=self._validate_platform_config,
+        )
         self._matchers.reset_startup(parsed)
 
     def _require_profile_migration_idle(self) -> None:

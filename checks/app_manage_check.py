@@ -1963,6 +1963,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch("_manager.Path.iterdir", return_value=iter((scope_path,))),
+                patch.object(config, "ENABLED_DUMP_FILE", temp_path / "enabled_apps.txt"),
                 patch.object(App_Manager, "_load_scope_types", return_value=(ManagedAppStub, App_Config)),
                 patch.object(App_Manager, "_instantiate_app", side_effect=instantiate_dummy),
                 patch.object(DC_Relay, "unregister_app"),

@@ -19,6 +19,7 @@ import zipfile
 import pytest
 
 import config
+from _file import file_stamp
 from _manager import AppDetailsUpdate, App_Manager
 from _mod_ops import ArchiveDataEntry, ClientPackSelection, ClientPackValidationError, WritableArchiveEntry, client_pack_content_hash
 from archive_safety import ZipArchiveLimits, validated_zip_entries
@@ -867,6 +868,43 @@ def test_repair_refuses_running_servers_and_prevents_concurrent_launch(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("backend", ["NONE", "EOS"])
+def test_psn_only_blocks_ul_repair_before_any_runtime_changes(
+    overhaul_app: SevenDays, app_directory: Path, backend: str,
+) -> None:
+    pointer = app_directory / "platform.cfg"
+    pointer.write_text(f"platform=Steam\ncrossplatform={backend}\nserverplatforms=PSN,\n", encoding="utf-8")
+    before = {path: file_stamp(app_directory / path) for path in installation._RUNTIME_CONFIGURATION_FILES}
+    issues = installation.inspect_undead_legacy_installation(app_directory, game_version=overhaul_app.cfg.version)
+    assert any("Add another platform" in issue.message and not issue.repairable for issue in issues)
+    with pytest.raises(ValueError, match="Add another platform"):
+        asyncio.run(installation.repair_undead_legacy_installation(
+            app_directory, game_version=overhaul_app.cfg.version, cache_directory=app_directory / "cache",
+            report=lambda _: None, release=_RELEASE,
+        ))
+    assert before == {path: file_stamp(app_directory / path) for path in before}
+
+
+def test_ul_repair_removes_stale_psn_without_touching_other_files(
+    overhaul_app: SevenDays, app_directory: Path,
+) -> None:
+    pointer = app_directory / "platform.cfg"
+    original = pointer.read_bytes()
+    pointer.write_bytes(original.replace(b"XBL,", b"XBL,PSN,"))
+    before = {path: file_stamp(app_directory / path) for path in installation._RUNTIME_CONFIGURATION_FILES}
+    issues = installation.inspect_undead_legacy_installation(app_directory, game_version=overhaul_app.cfg.version)
+    assert len(issues) == 1 and issues[0].repairable and "PSN" in issues[0].message
+    assert file_stamp(pointer) == before.pop(pointer.name)
+    messages: list[str] = []
+    asyncio.run(installation.repair_undead_legacy_installation(
+        app_directory, game_version=overhaul_app.cfg.version, cache_directory=app_directory / "cache",
+        report=messages.append, release=_RELEASE,
+    ))
+    assert pointer.read_bytes() == original
+    assert before == {path: file_stamp(app_directory / path) for path in before}
+    assert not any("player profile IDs" in message for message in messages)
+
+
 def test_repair_disables_retired_eos_without_downloading_or_migrating_players(
     overhaul_app: SevenDays, app_directory: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -957,6 +995,17 @@ def test_review_tracks_sevendays_pack_inputs_outside_mods(client_pack_app: Seven
         pointer = client_pack_app.directory / path
         pointer.write_bytes(pointer.read_bytes() + b"\n")
         assert NodeClientPackService.source_stamp(client_pack_app) != stamp
+
+
+def test_ul_pack_allows_stale_psn_before_startup_without_changing_the_server(
+    client_pack_app: SevenDays, client_pack_service: NodeClientPackService,
+) -> None:
+    pointer = client_pack_app.directory / "platform.cfg"
+    pointer.write_bytes(b"platform=Steam\r\ncrossplatform=NONE\r\nserverplatforms=Steam,XBL,PSN,LAN,\r\n")
+    before = file_stamp(pointer)
+    entries = client_pack_service.entries(ClientPackSelection(), app=client_pack_app, include_kubejs_scripts=False)
+    assert ArchiveDataEntry(PurePosixPath("platform.cfg"), b"platform=Steam\r\ncrossplatform=NONE\r\n") in entries
+    assert file_stamp(pointer) == before
 
 
 def test_sevendays_hash_cache_reuses_verified_unchanged_content(

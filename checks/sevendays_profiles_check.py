@@ -838,6 +838,19 @@ def test_destination_player_record_alone_is_a_conflict(environment) -> None:
     assert len(ET.parse(pointer).getroot().findall("player")) == 1
 
 
+@pytest.mark.parametrize(("version", "selected", "available"), [
+    ("2.6", "public", False), ("3.5", "v2.6", True),
+])
+def test_profile_inventory_uses_the_installed_version_before_the_selected_branch(
+    environment: tuple[Path, Path, tuple[Path, ...]], version: str, selected: str, available: bool,
+) -> None:
+    directory, saves_root, saves = environment
+    current = profile_inventory(
+        directory, saves_root, saves, active_save=None, version=AppVersion(main=version), branch_id=selected,
+    )
+    assert current.eos_available is available
+
+
 def test_unknown_game_version_allows_steam_but_does_not_offer_eos(environment) -> None:
     directory, saves_root, saves = environment
     current = profile_inventory(directory, saves_root, saves, active_save=None, version=None, branch_id=None)

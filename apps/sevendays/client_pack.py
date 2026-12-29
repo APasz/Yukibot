@@ -40,11 +40,8 @@ _PLATFORM_GUIDE_NAME = "README-7D2D-Platforms.txt"
 def _platform_entries(
     directory: Path, *, game_version: AppVersion | None, game_root_layout: bool, branch_id: str | None = None,
 ) -> tuple[ArchiveDataEntry, ...]:
-    platform_config = load_platform_config(directory)
-    platform_config.validate_compatibility(
-        version=game_version, directory=directory,
-        branch_id=branch_id if game_version is None or game_version.main is None else None,
-    )
+    platform_config = load_platform_config(directory).normalised()
+    platform_config.validate_compatibility(version=game_version, directory=directory, branch_id=branch_id)
     client_lines = ["platform=Steam", f"crossplatform={platform_config.crossplatform}"]
     # Newer clients also require the publisher's backend selection.
     if platform_config.backend_platform is not None:

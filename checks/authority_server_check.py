@@ -71,6 +71,8 @@ class AuthorityServerHealthTests(unittest.IsolatedAsyncioTestCase):
                     for route in server._runner.app.router.routes()
                 ))
                 with (
+                    TemporaryDirectory() as directory,
+                    patch.object(rupdater, "PENDING_PROCESS_RESTART_KIND_PATH", Path(directory) / "pending-restart.json"),
                     patch.object(config, "DATA_AUTHORITY_ENDPOINT", config.AuthorityEndpoint(
                         scheme="http", host="127.0.0.1", port=address[1],
                     )),
@@ -151,7 +153,10 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
                 config.BotConfiguration(KnownBots={"1350601198637551659": snapshot}),
             )
 
-            with patch.object(AuthorityServer, "_BOT_CONFIGURATION_PATH", path):
+            with (
+                patch.object(AuthorityServer, "_BOT_CONFIGURATION_PATH", path),
+                patch.object(config, "DATA_AUTHORITY_CACHE_DIR", Path(tmp)),
+            ):
                 server = AuthorityServer(cast(identity.Name_Cache, cast(object, SimpleNamespace())))
                 response = await server._handle_bots(cast(web.Request, cast(object, SimpleNamespace())))
 

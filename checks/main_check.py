@@ -612,6 +612,7 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
         mod_web = Mock(start=AsyncMock(), stop=AsyncMock())
         loop = asyncio.get_running_loop()
         with (
+            patch.object(main, "record_process_start"),
             patch("main.Access_Control"),
             patch("main.ModWebService", return_value=mod_web),
             patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
@@ -647,6 +648,7 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
         mod_web.stop = AsyncMock()
 
         with (
+            patch.object(main, "record_process_start"),
             patch("main.Access_Control", return_value=Mock()),
             patch("main.ModWebService", return_value=mod_web),
             patch("main.mark_pending_process_restart_if_missing"),

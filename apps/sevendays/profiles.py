@@ -41,7 +41,7 @@ from apps._profile_models import (
 )
 from apps.sevendays.managed_mods import ManagedModDefinition, require_harmony, write_managed_mod_files
 from apps.sevendays.platform_config import (
-    CrossPlatform, EOS_RETIREMENT_NOTICE, NativePlatform, UnknownSevenDaysVersion,
+    CrossPlatform, EOS_RETIREMENT_NOTICE, NativePlatform, PLATFORM_CONFIG_NAME, UnknownSevenDaysVersion,
     load_platform_config, requires_disabled_crossplatform,
 )
 from apps.sevendays.undead_legacy_profiles import (
@@ -631,7 +631,7 @@ def _build_plan(
         plan.write(pointer, content=content)
     plan.observed.add(_safe_path(directory, PROFILE_CATALOG_PATH.as_posix()))
     platform = load_platform_config(directory)
-    platform_path = _safe_path(directory, "platform.cfg")
+    platform_path = _safe_path(directory, PLATFORM_CONFIG_NAME)
     plan.observed.add(platform_path)
     if request.switch_backend:
         target = CrossPlatform.EOS if request.target_backend is NativePlatform.EOS else CrossPlatform.NONE

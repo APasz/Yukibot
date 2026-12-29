@@ -22,7 +22,7 @@ import aiofiles
 import aiohttp
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from _async_utils import run_blocking, run_blocking_cancellable
+from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
 from archive_safety import ZipArchiveLimits, validated_archive_member_path, validated_zip_entries
 from apps._config import AppVersion
 from apps._updater import find_steam_app_manifest, read_steam_app_manifest
@@ -34,6 +34,7 @@ from apps.sevendays.platform_config import (
     configure_platform_file,
     load_platform_config,
     requires_disabled_crossplatform,
+    sync_platform_config,
 )
 from safe_http import PublicAddressResolver, validate_public_http_url
 
@@ -238,7 +239,11 @@ class UndeadLegacyHealthIssue:
     message: str
     repairable: bool
     package_file: Path | None = None
-    changes_player_identity: bool = False
+    platform_repair: Literal["disable_eos", "remove_psn"] | None = None
+
+    @property
+    def changes_player_identity(self) -> bool:
+        return self.platform_repair == "disable_eos"
 
 
 def undead_legacy_download_cache_directory(*, root: Path, node_name: str) -> Path:
@@ -408,12 +413,18 @@ def inspect_undead_legacy_installation(
         issues.append(UndeadLegacyHealthIssue(f"Cannot read serverconfig.xml: {error}", False))
     try:
         platform_config = load_platform_config(directory)
-        if requires_disabled_crossplatform(AppVersion(main=installation.game_version)) and platform_config.crossplatform is not CrossPlatform.NONE:
+        legacy = requires_disabled_crossplatform(AppVersion(main=installation.game_version))
+        repaired = platform_config.normalised(crossplatform=CrossPlatform.NONE if legacy else None)
+        if repaired.crossplatform is not platform_config.crossplatform:
             issues.append(UndeadLegacyHealthIssue(
-                "Legacy 7D2D requires crossplatform=NONE in platform.cfg.", True, changes_player_identity=True,
+                "Legacy 7D2D requires crossplatform=NONE in platform.cfg.", True, platform_repair="disable_eos",
+            ))
+        elif repaired is not platform_config:
+            issues.append(UndeadLegacyHealthIssue(
+                "PSN requires EOS. Startup or repair will remove PSN from serverplatforms.", True, platform_repair="remove_psn",
             ))
     except (OSError, ValueError) as error:
-        issues.append(UndeadLegacyHealthIssue(f"Cannot read platform.cfg: {error}", False))
+        issues.append(UndeadLegacyHealthIssue(f"Invalid platform.cfg: {error}", False))
     return tuple(issues)
 
 
@@ -770,14 +781,18 @@ async def repair_undead_legacy_installation(
     unrepairable = tuple(issue.message for issue in issues if not issue.repairable)
     if unrepairable:
         raise ValueError("Repair requires attention to the base installation first: " + " ".join(unrepairable))
-    if not issues and installation.managed_files:
+    if not issues:
         report("Undead Legacy is healthy; no files need repair.")
         return
-    if any(issue.changes_player_identity for issue in issues):
+    disable_eos = any(issue.changes_player_identity for issue in issues)
+    if disable_eos:
         report(PLATFORM_PROFILE_NOTICE)
-    if installation.managed_files and not any(issue.package_file is not None for issue in issues):
+    if all(issue.platform_repair is not None for issue in issues):
+        report("Repairing Undead Legacy platform.cfg.")
+        await run_blocking_owned(sync_platform_config, directory, crossplatform=CrossPlatform.NONE if disable_eos else None)
+    elif installation.managed_files and not any(issue.package_file is not None for issue in issues):
         report("Repairing Undead Legacy launch configuration.")
-        await run_blocking_cancellable(Event(), _repair_runtime_configuration, directory)
+        await run_blocking_owned(_repair_runtime_configuration, directory)
     else:
         await run_blocking(cleanup_install_downloads, cache_directory)
         archives: list[Path] = []

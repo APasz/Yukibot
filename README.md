@@ -594,7 +594,9 @@ Fresh 7 Days to Die instances offer **Vanilla** and **Undead Legacy** installati
 
 Open **Configs → Platform Config** to edit `platform.cfg`. EOS support ended on 14 December 2026 for game versions before 3.0. For these versions, new installs, Steam updates, verification and Undead Legacy repairs set `crossplatform=NONE`. This includes Alpha branches. Updates to 3.0 or later keep your previous setting. Yukibot does not migrate profiles automatically.
 
-PSN requires EOS. When setup or migration sets `crossplatform=NONE`, Yukibot removes `PSN` from `serverplatforms`. At least one other platform must remain. The editor and startup checks reject `PSN` when EOS is off. To repair a previous migration, remove `PSN` in **Configs → Platform Config**. For example, change `serverplatforms=Steam,XBL,PSN,` to `serverplatforms=Steam,XBL,`. You can keep the migrated characters.
+PSN requires EOS. When `crossplatform=NONE`, Yukibot removes stale `PSN` entries from `serverplatforms` on startup without changing player identities or saves. Setup, backend migration and Undead Legacy repair apply the same rule. You can export a client pack before the next start. Export checks the repair in memory and leaves the server file untouched.
+
+If `PSN` is the only platform listed and EOS is disabled, startup and client export stop. Replace `PSN` with the appropriate platform in **Configs → Platform Config**. The editor rejects `PSN` while EOS is off.
 
 The editor warns that changing EOS/Steam identity can make existing characters appear reset until their player saves are migrated. Both vanilla and UL client packs include matching PC platform configuration and setup/profile guidance. Vanilla retains its mod layout with `overrides/platform.cfg`. UL supplies it at the game root. Older clients must also disable EOS. Startup notifications wait for world loading and registration with every enabled server platform. Registration failures report a startup error.
 

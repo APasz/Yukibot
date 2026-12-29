@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Lock
 from typing import Any, cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from _file import file_stamp
+from _mod_ops import ArchiveDataEntry, ArchiveEntry, ClientPackValidationError
 from apps._app import App
 from apps._config import AppVersion, App_Config, SteamUpdateConfig
 from apps._installation_models import AppInstanceCreateRequest
 from apps._config_models import MAX_CONFIG_FILE_BYTES
+from apps._settings import SettingsConflictError
 from apps.sevendays import APP_REGISTRATION, Matchers, SevenDays
 from apps.sevendays.client_pack import build_sevendays_client_pack_entries
 from apps.sevendays.platform_config import (
@@ -23,7 +26,8 @@ from apps.sevendays.platform_config import (
     load_platform_config,
     requires_disabled_crossplatform,
 )
-from _mod_ops import ArchiveDataEntry, ArchiveEntry, ClientPackValidationError
+from checks.app_manage_helpers import managed_app
+from checks.storage_helpers import concurrent_edit
 
 
 @pytest.mark.parametrize(("version", "legacy"), [
@@ -133,13 +137,21 @@ def test_invalid_platform_config_is_rejected_without_changing_the_file(tmp_path:
     assert pointer.read_text(encoding="utf-8") == content
 
 
-def test_configs_exposes_profile_notice_and_prevents_reenabling_retired_eos(tmp_path: Path) -> None:
-    app = object.__new__(SevenDays)
+def _platform_app(
+    directory: Path, *, version: AppVersion | None = None, steam_update: SteamUpdateConfig | None = None,
+) -> SevenDays:
+    app = managed_app(SevenDays, App_Config(
+        name="sevendays_test", instance_key="test", scope="sevendays", directory=directory, apps_dir=directory,
+        version=version, steam_update=steam_update,
+    ))
     app._profile_storage_lock = Lock()
     app._maintenance_lock = asyncio.Lock()
-    app.directory = tmp_path
     app.settings = None
-    app.cfg = App_Config(name="sevendays_test", instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path, version=AppVersion(main="2.6"))
+    return app
+
+
+def test_configs_exposes_profile_notice_and_prevents_reenabling_retired_eos(tmp_path: Path) -> None:
+    app = _platform_app(tmp_path, version=AppVersion(main="2.6"))
     pointer = tmp_path / "platform.cfg"
     original = "platform=Steam\ncrossplatform=NONE\n"
     pointer.write_text(original, encoding="utf-8")
@@ -148,6 +160,8 @@ def test_configs_exposes_profile_notice_and_prevents_reenabling_retired_eos(tmp_
     assert "restart" not in root.write_notice.lower()
     with pytest.raises(ValueError, match="Set crossplatform=NONE"):
         app.write_config_file("platform/platform.cfg", original.replace("NONE", "EOS"))
+    with pytest.raises(ValueError, match="remove PSN from serverplatforms"):
+        app.write_config_file("platform/platform.cfg", original + "serverplatforms=Steam,PSN,\n")
     assert pointer.read_text(encoding="utf-8") == original
     app.cfg.version = AppVersion(main="3.0")
     app.write_config_file("platform/platform.cfg", original.replace("NONE", "EOS"))
@@ -155,23 +169,15 @@ def test_configs_exposes_profile_notice_and_prevents_reenabling_retired_eos(tmp_
 
 
 def test_alpha_installation_uses_its_steam_branch_before_a_runtime_version_is_known(tmp_path: Path) -> None:
-    app = object.__new__(SevenDays)
-    app.directory = tmp_path
-    app.cfg = App_Config(
-        name="sevendays_test", instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path,
-        steam_update=SteamUpdateConfig(app_id=294420).with_selected_branch("alpha21.2", add_if_missing=True),
-    )
+    branch = SteamUpdateConfig(app_id=294420).with_selected_branch("alpha21.2", add_if_missing=True)
+    app = _platform_app(tmp_path, steam_update=branch)
     with pytest.raises(ValueError, match="Set crossplatform=NONE"):
         app._validate_platform_config_content("platform=Steam\ncrossplatform=EOS\n")
     app._validate_platform_config_content("platform=Steam\ncrossplatform=NONE\n")
 
 
 def test_version_detection_does_not_restore_stale_logs_after_a_steam_build_change(tmp_path: Path) -> None:
-    app = object.__new__(SevenDays)
-    app.cfg = App_Config(
-        name="sevendays_test", instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path,
-        version=AppVersion(steam_build=456, steam_branch="public"),
-    )
+    app = _platform_app(tmp_path, version=AppVersion(steam_build=456, steam_branch="public"))
     with patch("apps.sevendays.detect_sevendays_version", return_value=AppVersion(main="2.6")) as detect:
         assert app.detect_installed_version() is None
         detect.assert_not_called()
@@ -190,19 +196,63 @@ def test_install_hook_enforces_policy_before_registration(tmp_path: Path) -> Non
     assert b"crossplatform=NONE" in pointer.read_bytes()
 
 
-def test_startup_rejects_existing_incompatible_config_without_launch_or_migration(tmp_path: Path) -> None:
-    app = cast(Any, object.__new__(SevenDays))
-    app._profile_storage_lock = Lock()
-    app.directory = tmp_path
-    app.name = "sevendays_test"
-    app.cfg = App_Config(name=app.name, instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path, version=AppVersion(main="2.6"))
-    app._maintenance_lock = asyncio.Lock()
-    app._std_launch = AsyncMock()
-    original = b"platform=Steam\ncrossplatform=EOS\n"
-    (tmp_path / "platform.cfg").write_bytes(original)
-    with pytest.raises(ValueError, match="Set crossplatform=NONE"):
+@pytest.mark.parametrize(("version", "backend"), [
+    ("2.6", CrossPlatform.NONE), ("3.0", CrossPlatform.NONE), ("3.0", CrossPlatform.EOS),
+])
+def test_startup_repairs_stale_psn_only_when_eos_is_disabled(
+    tmp_path: Path, version: str, backend: CrossPlatform,
+) -> None:
+    app = _platform_app(tmp_path, version=AppVersion(main=version))
+    matchers = Mock(spec=Matchers)
+    app._matchers = matchers
+    pointer = tmp_path / "platform.cfg"
+    original = f"platform=Steam\r\ncrossplatform={backend}\r\nserverplatforms=Steam,XBL,PSN,LAN,\r\n"
+    pointer.write_bytes(original.encode())
+    expected = original.replace("PSN,", "") if backend is CrossPlatform.NONE else original
+
+    asyncio.run(app._prepare_startup_platform_config())
+    assert pointer.read_bytes() == expected.encode()
+    matchers.reset_startup.assert_called_once_with(SevenDaysPlatformConfig.parse(expected))
+    modified = file_stamp(pointer)
+    asyncio.run(app._prepare_startup_platform_config())
+    assert file_stamp(pointer) == modified
+
+
+def test_startup_preserves_concurrent_platform_edits(tmp_path: Path) -> None:
+    app = _platform_app(tmp_path, version=AppVersion(main="2.6"))
+    pointer = tmp_path / "platform.cfg"
+    original = b"platform=Steam\ncrossplatform=NONE\nserverplatforms=Steam,PSN,\n"
+    pointer.write_bytes(original)
+    with concurrent_edit(pointer, original.replace(b"PSN,", b"XBL,LAN,")), pytest.raises(SettingsConflictError):
         asyncio.run(app.start())
-    app._std_launch.assert_not_awaited()
+
+
+def test_startup_rejects_an_outdated_identity_provider_even_without_a_repair(tmp_path: Path) -> None:
+    app = _platform_app(tmp_path, version=AppVersion(main="3.0"))
+    pointer = tmp_path / "platform.cfg"
+    pointer.write_bytes(b"platform=Steam\ncrossplatform=NONE\n")
+    edited = b"platform=Steam\ncrossplatform=EOS\n"
+
+    with (
+        patch.object(app, "_validate_platform_config", side_effect=lambda _: pointer.write_bytes(edited)),
+        pytest.raises(SettingsConflictError),
+    ):
+        asyncio.run(app._prepare_startup_platform_config())
+    assert pointer.read_bytes() == edited
+
+
+@pytest.mark.parametrize(("original", "message"), [
+    (b"platform=Steam\ncrossplatform=EOS\nserverplatforms=Steam,PSN,\n", "Set crossplatform=NONE"),
+    (b"platform=Steam\ncrossplatform=NONE\nserverplatforms=PSN,\n", "Add another platform"),
+])
+def test_startup_rejects_existing_incompatible_config_without_launch_or_migration(
+    tmp_path: Path, original: bytes, message: str,
+) -> None:
+    app = _platform_app(tmp_path, version=AppVersion(main="2.6"))
+    (tmp_path / "platform.cfg").write_bytes(original)
+    with patch.object(app, "_std_launch", new_callable=AsyncMock) as launch, pytest.raises(ValueError, match=message):
+        asyncio.run(app.start())
+    launch.assert_not_awaited()
     assert (tmp_path / "platform.cfg").read_bytes() == original
 
 
@@ -271,18 +321,29 @@ def test_vanilla_pack_keeps_mod_layout_and_includes_current_client_backend(tmp_p
     mod = tmp_path / "mod"
     mod.mkdir()
     (mod / "ModInfo.xml").write_text("<xml />", encoding="utf-8")
-    (tmp_path / "platform.cfg").write_text(
-        "platform=Steam\ncrossplatform=NONE\nbackendplatform=Kraken\nserverplatforms=Steam,LAN,\n", encoding="utf-8",
-    )
-    entry = ArchiveEntry(source_path=mod, archive_path=Path("ExampleMod"))
+    pointer = tmp_path / "platform.cfg"
+    pointer.write_text("platform=Steam\ncrossplatform=NONE\nbackendplatform=Kraken\nserverplatforms=Steam,PSN,LAN,\n", encoding="utf-8")
+    stamp = file_stamp(pointer)
+    entry = ArchiveEntry(source_path=mod, archive_path=PurePosixPath("ExampleMod"))
     entries = build_sevendays_client_pack_entries(tmp_path, (entry,), game_version=None, branch_id="public")
     assert entries[0] is entry
     generated = {entry.archive_path.as_posix(): entry.content for entry in entries if isinstance(entry, ArchiveDataEntry)}
     assert generated["overrides/platform.cfg"] == b"platform=Steam\r\ncrossplatform=NONE\r\nbackendplatform=Kraken\r\n"
+    assert file_stamp(pointer) == stamp
     assert b"player profile IDs" in generated["README-7D2D-Platforms.txt"]
-    with pytest.raises(ClientPackValidationError, match="Set crossplatform=NONE"):
-        (tmp_path / "platform.cfg").write_text("platform=Steam\ncrossplatform=EOS\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("content", "error"), [
+    ("crossplatform=EOS\nserverplatforms=Steam,PSN,", "Set crossplatform=NONE"),
+    ("crossplatform=NONE\nserverplatforms=PSN, pSn ,", "Add another platform"),
+])
+def test_client_pack_rejects_platforms_that_startup_cannot_repair(tmp_path: Path, content: str, error: str) -> None:
+    pointer = tmp_path / "platform.cfg"
+    pointer.write_text(f"platform=Steam\n{content}\n", encoding="utf-8")
+    stamp = file_stamp(pointer)
+    with pytest.raises(ClientPackValidationError, match=error):
         build_sevendays_client_pack_entries(tmp_path, (), game_version=AppVersion(main="2.6"))
+    assert file_stamp(pointer) == stamp
 
 
 def test_legacy_validation_explains_profile_change() -> None:
@@ -317,24 +378,21 @@ def test_platform_reader_rejects_special_files_before_opening(tmp_path: Path, mo
 
 @pytest.mark.parametrize(("mounted", "requested", "stale_version", "legacy"), [
     ("v2.6", "public", "3.5", True), ("v3.5.0", "v2.6", "2.6", False),
-    ("alpha21.2", "public", "3.5", True), (None, "v2.6", "2.6", True),
+    ("alpha21.2", "public", "3.5", True), ("", "v2.6", "2.6", True),
+    (None, "v3.5", "2.6", True), (None, "v2.6", "3.5", False),
 ])
 def test_installed_mounted_branch_controls_config_validation_and_client_exports(
     tmp_path: Path, mounted: str | None, requested: str, stale_version: str, legacy: bool,
 ) -> None:
     manifest = tmp_path / "steamapps/appmanifest_294420.acf"
     manifest.parent.mkdir()
-    mounted_config = f'"BetaKey" "{mounted}"' if mounted else ""
+    beta_key = f'"BetaKey" "{mounted}"' if mounted else ""
+    mounted_config = f'"MountedConfig" {{ {beta_key} }}' if mounted is not None else ""
     manifest.write_text(
-        f'"AppState" {{ "appid" "294420" "MountedConfig" {{ {mounted_config} }} '
+        f'"AppState" {{ "appid" "294420" {mounted_config} '
         f'"UserConfig" {{ "betakey" "{requested}" }} }}', encoding="utf-8",
     )
-    app = object.__new__(SevenDays)
-    app.directory = tmp_path
-    app.cfg = App_Config(
-        name="sevendays_test", instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path,
-        version=AppVersion(main=stale_version), steam_update=SteamUpdateConfig(app_id=294420),
-    )
+    app = _platform_app(tmp_path, version=AppVersion(main=stale_version), steam_update=SteamUpdateConfig(app_id=294420))
     content = "platform=Steam\ncrossplatform=EOS\n"
     (tmp_path / "platform.cfg").write_text(content, encoding="utf-8")
     if legacy:
