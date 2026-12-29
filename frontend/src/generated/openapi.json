@@ -14519,12 +14519,6 @@
           "identity": {
             "$ref": "#/components/schemas/BrowserIdentity"
           },
-          "snapshot": {
-            "$ref": "#/components/schemas/HomeSnapshot"
-          },
-          "snapshot_revision": {
-            "$ref": "#/components/schemas/HomeRevision"
-          },
           "heartbeat_seconds": {
             "type": "number",
             "exclusiveMinimum": 0.0,
@@ -14534,22 +14528,37 @@
           "probe_interval_ms": {
             "type": "integer",
             "exclusiveMinimum": 0.0,
-            "title": "Probe Interval Ms"
+            "title": "Probe Interval Ms",
+            "default": 15000
           },
           "probe_timeout_ms": {
             "type": "integer",
             "exclusiveMinimum": 0.0,
-            "title": "Probe Timeout Ms"
+            "title": "Probe Timeout Ms",
+            "default": 4000
+          },
+          "probe_warmup": {
+            "type": "boolean",
+            "title": "Probe Warmup",
+            "default": true
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/HomeSnapshot"
+          },
+          "snapshot_revision": {
+            "$ref": "#/components/schemas/HomeRevision"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "identity",
-          "snapshot",
-          "snapshot_revision",
+          "heartbeat_seconds",
           "probe_interval_ms",
-          "probe_timeout_ms"
+          "probe_timeout_ms",
+          "probe_warmup",
+          "snapshot",
+          "snapshot_revision"
         ],
         "title": "HomeConfiguration"
       },
@@ -14666,6 +14675,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 9007199254740991.0,
                 "minimum": 0.0
               },
               {
@@ -14678,6 +14688,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 9007199254740991.0,
                 "minimum": 0.0
               },
               {
@@ -19150,6 +19161,29 @@
           "identity": {
             "$ref": "#/components/schemas/BrowserIdentity"
           },
+          "heartbeat_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Heartbeat Seconds",
+            "default": 15.0
+          },
+          "probe_interval_ms": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Probe Interval Ms",
+            "default": 15000
+          },
+          "probe_timeout_ms": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Probe Timeout Ms",
+            "default": 4000
+          },
+          "probe_warmup": {
+            "type": "boolean",
+            "title": "Probe Warmup",
+            "default": true
+          },
           "use_24_hour_time": {
             "type": "boolean",
             "title": "Use 24 Hour Time"
@@ -19199,10 +19233,6 @@
           "snapshot": {
             "$ref": "#/components/schemas/MonitorSnapshot"
           },
-          "heartbeat_seconds": {
-            "type": "number",
-            "title": "Heartbeat Seconds"
-          },
           "probe_url": {
             "anyOf": [
               {
@@ -19213,14 +19243,6 @@
               }
             ],
             "title": "Probe Url"
-          },
-          "probe_interval_ms": {
-            "type": "integer",
-            "title": "Probe Interval Ms"
-          },
-          "probe_timeout_ms": {
-            "type": "integer",
-            "title": "Probe Timeout Ms"
           },
           "default_thresholds": {
             "$ref": "#/components/schemas/NodeThresholds"
@@ -19234,6 +19256,10 @@
         "type": "object",
         "required": [
           "identity",
+          "heartbeat_seconds",
+          "probe_interval_ms",
+          "probe_timeout_ms",
+          "probe_warmup",
           "use_24_hour_time",
           "name",
           "label",
@@ -19243,10 +19269,7 @@
           "operator",
           "root",
           "snapshot",
-          "heartbeat_seconds",
           "probe_url",
-          "probe_interval_ms",
-          "probe_timeout_ms",
           "default_thresholds",
           "activity_text_limit"
         ],
@@ -19424,7 +19447,9 @@
           "portal_latency_ms": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -19435,7 +19460,9 @@
           "discord_latency_ms": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"

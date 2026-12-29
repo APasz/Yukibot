@@ -1,6 +1,13 @@
 import type { components } from '../generated/api';
 import { validateHomeSnapshot, validateHomeUsage } from '../generated/home-validator';
-import { latencySignal, nodeStates, nodeStatus } from './node-status';
+import {
+  formatPing,
+  latencySignal,
+  nodeStates,
+  nodeStatus,
+  uptimeRows,
+  type LatencySignal,
+} from './node-status';
 
 export type HomeConfiguration = components['schemas']['HomeConfiguration'];
 export type HomeUsage = components['schemas']['HomeUsage'];
@@ -128,12 +135,8 @@ const latencyRows = [
   { key: 'latency_ms', label: 'Portal to node' },
   { key: 'discord_latency_ms', label: 'Discord' },
 ] as const;
-const uptimeRows = [
-  { key: 'system_uptime', label: 'System uptime', icon: 'schedule' },
-  { key: 'bot_uptime', label: 'Bot uptime', icon: 'timer' },
-] as const;
-type NodeDetail = { label: string; value: string } & (
-  { signal: ReturnType<typeof latencySignal> } | { icon?: (typeof uptimeRows)[number]['icon'] }
+export type NodeDetail = { label: string; value: string } & (
+  { signal: LatencySignal } | { icon?: ReturnType<typeof uptimeRows>[number]['icon'] }
 );
 
 function nodePresentation(node: HomeNode, connected: boolean, now: number) {
@@ -162,12 +165,14 @@ function nodePresentation(node: HomeNode, connected: boolean, now: number) {
     caption += ` · ${format.format(updated)}`;
     details.push({ label: 'Last updated', value: exactTimeFormat.format(updated) });
   }
-  if (!stale) {
+  if (!stale && !node.is_portal) {
     for (const { key, label } of latencyRows) {
       const ms = node[key];
-      if (ms != null) details.push({ label, value: `${ms} ms`, signal: latencySignal(ms) });
+      if (ms != null) details.push({ label, value: formatPing(ms), signal: latencySignal(ms) });
     }
-    for (const { key, label, icon } of uptimeRows) {
+  }
+  if (!stale) {
+    for (const { key, label, icon } of uptimeRows(node.is_portal)) {
       const value = node[key];
       if (value) details.push({ label, value, icon });
     }
@@ -183,21 +188,21 @@ const onlineViews = new WeakMap<HomeNode, HomeNodeView>();
 
 export function homeOverview(source: readonly HomeNode[], connected: boolean, now = Date.now()) {
   const nodes: HomeNodeView[] = [];
-  let portal: HomeNode | undefined;
+  let portal: HomeNodeView | undefined;
   let total = 0;
   let running = 0;
   let alerts = 0;
   let connecting = false;
   let refreshAt = Infinity;
   for (const node of source) {
-    if (node.is_portal) {
-      portal = node;
-      continue;
-    }
     let view = connected ? onlineViews.get(node) : undefined;
     if (!view) {
       view = nodePresentation(node, connected, now);
       if (view.status === 'online') onlineViews.set(node, view);
+    }
+    if (node.is_portal) {
+      portal = view;
+      continue;
     }
     nodes.push(view);
     refreshAt = Math.min(refreshAt, view.refreshAt);

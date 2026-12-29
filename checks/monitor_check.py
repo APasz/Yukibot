@@ -21,7 +21,7 @@ import config
 from _security import Access_Control, Power_Level
 from apps._admission import AppAdmissionSummary
 from checks.browser_layout import assert_connected
-from checks.home_helpers import NODE, SNAPSHOT, SUMMARY
+from checks.home_helpers import NODE, PORTAL, SNAPSHOT, SUMMARY
 from checks.home_helpers import browser as browser
 from checks.home_helpers import home as home
 from checks.home_helpers import home_server as home_server
@@ -374,11 +374,26 @@ def test_monitor_roles_validation_and_stale_writes(
         remote.assert_not_called()
 
 
+@pytest.mark.parametrize("portal", [True, False])
+def test_local_monitor_uses_the_matching_ping_endpoint(
+    home: tuple[TestClient, ModWebService], monitor: Monitor, portal: bool
+) -> None:
+    client, service = home
+    node = replace(NODE, is_current=True, latency_probe_url="/api/node/ping")
+    with (
+        patch.object(service, "_node_links", return_value=(node,)),
+        patch.object(service, "_node_is_portal", return_value=portal),
+        patch.object(service._node_api.system_monitoring, "build_summary", return_value=STATE.system_summary),
+    ):
+        response = client.get(API + "/config", headers={"x-test-auth": "yes"})
+    assert response.status_code == 200
+    assert response.json()["probe_url"] == ("/mod-web/health" if portal else node.latency_probe_url)
+
+
 def test_portal_streams_local_readings(
     home: tuple[TestClient, ModWebService], monitor: Monitor
 ) -> None:
     _, service = home
-    portal = replace(NODE, node_name="portal", label="Portal", is_current=True)
     request = Request(
         {"type": "http", "method": "GET", "headers": [(b"x-test-auth", b"yes")]}
     )
@@ -396,7 +411,7 @@ def test_portal_streams_local_readings(
             assert not monitor.listeners
 
     with (
-        patch.object(service, "_node_links", return_value=(portal, NODE)),
+        patch.object(service, "_node_links", return_value=(PORTAL, NODE)),
         patch.object(service, "_node_is_portal", return_value=True),
         patch.object(
             service._node_api.system_monitoring,
@@ -430,7 +445,7 @@ def test_monitor_stream_publishes_discord_state_without_latency_change(
                 service._node_api, "portal_node_latency_probes_async",
                 return_value={NODE.node_name: ready},
             ) as probes,
-            patch("web_dash.home_frontend._HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS", 0.01),
+            patch.object(service._node_api, "portal_latency_refresh_delay", return_value=0.01),
             patch("web_dash.monitoring.HOME_UPDATE_INTERVAL_SECONDS", 0),
         ):
             async with aclosing(service.monitor_events(request, access)) as stream:

@@ -32,6 +32,7 @@ from mod_web_auth import (
     ModWebUser,
     PendingOAuthState,
 )
+from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BROWSER_UTILITY_DIALOGS, safe_next_path, sign_in_url
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
@@ -225,8 +226,8 @@ def test_node_status_reuses_monitors_and_only_exposes_presence(
         patch.object(service, "_node_links", return_value=(current, remote)),
         patch.object(
             service._node_api,
-            "portal_node_latencies_async",
-            return_value={"erin": latency_ms},
+            "portal_node_latency_probes_async",
+            return_value={"erin": PortalNodeLatencyProbe(latency_ms, None, None)},
         ) as latencies,
         patch.object(
             service, "_remote_node_monitor_snapshot", return_value=snapshot
@@ -259,8 +260,12 @@ def test_node_status_reuses_monitors_and_only_exposes_presence(
     assert "private" not in response.text
 
 
+@pytest.mark.parametrize(
+    ("availability", "expected"),
+    [(RemoteNodeAvailability.OFFLINE, "down"), (RemoteNodeAvailability.ONLINE, "alive")],
+)
 def test_node_status_refreshes_monitors_after_latency_lookup(
-    signin: SignInFixture,
+    signin: SignInFixture, availability: RemoteNodeAvailability, expected: SignInNodeState,
 ) -> None:
     client, service = signin
     portal = ModWebNodeLink(
@@ -272,7 +277,7 @@ def test_node_status_refreshes_monitors_after_latency_lookup(
             node=remote, availability=RemoteNodeAvailability.ONLINE
         ),
         RemoteNodeMonitorSnapshot(
-            node=remote, availability=RemoteNodeAvailability.OFFLINE
+            node=remote, availability=availability, last_offline_epoch_ms=2000
         ),
     )
     with (
@@ -288,18 +293,18 @@ def test_node_status_refreshes_monitors_after_latency_lookup(
         patch.object(service, "_node_bot_avatar_uri", return_value="/avatars/erin.png"),
     ):
 
-        async def measure_latency() -> dict[str, int | None]:
+        async def measure_latency() -> dict[str, PortalNodeLatencyProbe]:
             monitor.assert_called_once_with(node=remote)
-            return {"erin": 800}
+            return {"erin": PortalNodeLatencyProbe(800, None, None, captured_at_epoch_ms=1000)}
 
         with patch.object(
             service._node_api,
-            "portal_node_latencies_async",
+            "portal_node_latency_probes_async",
             side_effect=measure_latency,
         ):
             response = client.get("/api/signin/nodes")
     assert response.status_code == 200
-    assert response.json()[0]["state"] == "down"
+    assert response.json()[0]["state"] == expected
 
 
 def test_portal_only_status_skips_latency_probes(signin: SignInFixture) -> None:
@@ -314,7 +319,7 @@ def test_portal_only_status_skips_latency_probes(signin: SignInFixture) -> None:
             config.BOT_PROFILES[config.BotProfileName.PORTAL],
         ),
         patch.object(service, "_node_links", return_value=(portal,)),
-        patch.object(service._node_api, "portal_node_latencies_async") as latencies,
+        patch.object(service._node_api, "portal_node_latency_probes_async") as latencies,
         patch.object(service, "_remote_node_monitor_snapshot") as monitor,
         patch.object(service, "_node_bot_avatar_uri") as avatar,
     ):
@@ -350,7 +355,7 @@ def test_status_omits_remote_portal_and_keeps_current_bot(
         ),
         patch.object(service, "_known_bot_snapshots", return_value=(portal_metadata,)),
         patch.object(service, "_node_links", return_value=(current, portal)),
-        patch.object(service._node_api, "portal_node_latencies_async", return_value={}),
+        patch.object(service._node_api, "portal_node_latency_probes_async", return_value={}),
         patch.object(service, "_remote_node_monitor_snapshot") as monitor,
         patch.object(
             service, "_node_bot_avatar_uri", return_value="/avatars/yuki.png"

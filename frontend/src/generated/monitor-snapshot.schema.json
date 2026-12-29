@@ -162,6 +162,8 @@
         "portal_latency_ms": {
           "anyOf": [
             {
+              "maximum": 9007199254740991,
+              "minimum": 0,
               "type": "integer"
             },
             {
@@ -173,6 +175,8 @@
         "discord_latency_ms": {
           "anyOf": [
             {
+              "maximum": 9007199254740991,
+              "minimum": 0,
               "type": "integer"
             },
             {

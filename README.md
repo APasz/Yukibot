@@ -131,7 +131,15 @@ In **Properties**, link Startup CPU and Startup RAM independently to their runni
 
 Home groups apps into connected node panels with sticky headings. Select the Portal bar or a node heading, including its points cells, to open system monitoring. The bars beside the ping show browser latency. Four green bars mean under 100 ms, three green bars mean 100–199 ms, two amber bars mean 200–499 ms and one red bar means 500 ms or more. Dim bars with `-- ms` mean no reading is available. A red slash means the browser probe failed.
 
-Portal monitors node health independently. Offline and degraded warnings replace the ping and show elapsed time when known. Hover, focus or long-press the heading for the exact time, Portal and Discord latency, and available uptimes. Touch tooltips respect the saved placement preference.
+Hover over the Portal bar or a node heading to see latency and uptime. You can also focus the link or press and hold it. **Browser to Portal** and **Browser to node** show the same ping as the heading. When Portal serves the dashboard, its tooltip also shows system uptime and Portal uptime.
+
+On a node, **Portal to node** shows the ping from Portal. **Discord** shows how long the bot waits for a heartbeat acknowledgement.
+
+Home and Monitoring send a warm-up request before each HTTP measurement. They time only the second request. Both requests share a four-second limit. The browser measures the time from the start of the request to the first response byte. If a node does not share these times, the browser uses the full request duration. If neither is available, browser delays can affect the reading.
+
+Set `NODE_LATENCY_WARMUP` in `node_api/route_contracts.py` to `False` to time a single request. Network recordings and speed tests always use one request per sample.
+
+Portal checks node health independently. Offline and degraded warnings replace the ping. They show the elapsed time if available. The tooltip shows the exact time and uses your touch placement setting.
 
 CPU and RAM points show free capacity over the total. The row below shows running apps and CPU, RAM and disk usage. Home compares the initial snapshot with the live stream and updates only changed headings and app cards. Changes to list membership or order trigger a fresh snapshot. Usage readings can update independently. Hidden tabs stop browser probes until the dashboard reconnects.
 

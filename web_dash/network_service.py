@@ -42,7 +42,7 @@ from user_appearance import appearance_css_variables
 from user_preferences import ModWebUserSettings
 
 from .browser import browser_deployment
-from .constants import _PORTAL_HEALTH_PATH, log
+from .constants import log
 from .remote_node_monitor import RemoteNodeAvailability
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
@@ -120,8 +120,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
                 node.is_current
                 and config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
             )
-            # The current Portal node API address is loopback, never a browser destination.
-            url = _PORTAL_HEALTH_PATH if is_portal else node.latency_probe_url
+            url = node.browser_probe_url(is_portal=is_portal)
             if url is None:
                 continue
             targets.append(

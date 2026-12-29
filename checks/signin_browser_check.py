@@ -25,6 +25,7 @@ from checks.signin_helpers import dashboard as dashboard
 from checks.signin_helpers import signin as signin
 from deployment_metadata import DeploymentMetadata
 from mod_web_auth import _SESSION_COOKIE_NAME
+from node_api.service import PortalNodeLatencyProbe
 from web_api.signin_routes import (
     SignInAdministrator,
     SignInAdministratorGroup,
@@ -97,7 +98,7 @@ def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
             ),
             patch.object(service, "_node_bot_avatar_uri", side_effect=avatar),
             patch.object(
-                service._node_api, "portal_node_latencies_async", return_value={}
+                service._node_api, "portal_node_latency_probes_async", return_value={}
             ),
             live_server(client, sock),
         ):
@@ -502,8 +503,8 @@ def test_node_badges_reflect_connection_health(
         patch.object(service, "_remote_node_monitor_snapshot", side_effect=snapshot),
         patch.object(
             service._node_api,
-            "portal_node_latencies_async",
-            return_value={"yuki": latency_ms, "erin": latency_ms},
+            "portal_node_latency_probes_async",
+            return_value=dict.fromkeys(("yuki", "erin"), PortalNodeLatencyProbe(latency_ms, None, None)),
         ),
         browser.new_page(viewport={"width": 390, "height": 1000}) as page,
     ):

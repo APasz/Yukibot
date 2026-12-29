@@ -139,11 +139,12 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
     hint = popup;
     popup.addEventListener('beforetoggle', reset);
     const above = !touch || aboveOnTouch();
-    const stop = observePopoverPosition(popup, trigger, () => {
+    const anchor = trigger.querySelector('[data-tooltip-anchor]') ?? trigger;
+    const stop = observePopoverPosition(popup, anchor, () => {
       if (!trigger.isConnected || !trigger.getClientRects().length) return hide();
       // A resize can reveal a collapsed label or remove ellipsis without a DOM mutation.
       if (popup === text && !hintText(trigger)) return hide();
-      positionTooltip(popup, trigger, above);
+      positionTooltip(popup, anchor, above);
     });
     // The first measurement can close a hint outside the viewport.
     if (hint === popup) stopPositioning = stop;

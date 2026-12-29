@@ -16,6 +16,7 @@ from node_api.route_contracts import (
     DiscordHealthComponentState,
     DiscordHealthSnapshot,
     DiscordServiceState,
+    heartbeat_latency_ms,
 )
 
 log = logging.getLogger(__name__)
@@ -372,9 +373,8 @@ class DiscordClientStartupSupervisor:
         if heartbeat_latency is None or not self._gateway_started:
             return
         latency_seconds = heartbeat_latency()
-        is_healthy = math.isfinite(latency_seconds) and latency_seconds <= self._maximum_heartbeat_latency_seconds
-        if is_healthy:
-            self._gateway_latency_ms = max(0, round(latency_seconds * 1000))
+        self._gateway_latency_ms = heartbeat_latency_ms(latency_seconds)
+        if self._gateway_latency_ms is not None and latency_seconds <= self._maximum_heartbeat_latency_seconds:
             self._unhealthy_heartbeat_samples = 0
             if self._heartbeat_degraded:
                 self._heartbeat_degraded = False
@@ -385,7 +385,6 @@ class DiscordClientStartupSupervisor:
             self._publish_state()
             return
 
-        self._gateway_latency_ms = None if not math.isfinite(latency_seconds) else round(latency_seconds * 1000)
         self._unhealthy_heartbeat_samples += 1
         if self._unhealthy_heartbeat_samples >= self._unhealthy_heartbeat_sample_limit:
             self._heartbeat_degraded = True

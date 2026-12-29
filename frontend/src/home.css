@@ -104,10 +104,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.home-node .tooltip-title > span {
+.home-overview .tooltip-title[data-availability] > span {
   color: var(--home-alert, var(--mod-muted));
 }
-.home-node[data-availability='online'] .tooltip-title > span {
+.home-overview .tooltip-title[data-availability='online'] > span {
   color: var(--mod-positive);
 }
 .home-node-reading {
@@ -125,6 +125,7 @@ a.home-summary {
   color: var(--mod-text);
 }
 .home-node-bar a,
+a.home-summary,
 .home-app-identity :is(.home-runtime, .home-players) {
   -webkit-touch-callout: none;
   user-select: none;

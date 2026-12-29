@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeVar
 
 from fastapi import HTTPException, Request, WebSocket, WebSocketException
 
+from _json_data import MAX_SAFE_INTEGER
 from node_auth import NodeApiScope
 
 if TYPE_CHECKING:
@@ -22,7 +23,28 @@ _DiscordHealthEnum = TypeVar("_DiscordHealthEnum", bound=enum.StrEnum)
 NODE_DISCORD_HEARTBEAT_LATENCY_HEADER: str = "X-Yukibot-Discord-Latency-Ms"
 NODE_DISCORD_SERVICE_STATE_HEADER: str = "X-Yukibot-Discord-Service-State"
 PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS: float = 15.0
+NODE_LATENCY_TIMEOUT_SECONDS = 4.0
+NODE_LATENCY_WARMUP = True
 NODE_LATENCY_WARNING_MS = 500
+_MAX_LATENCY_DIGITS = len(str(MAX_SAFE_INTEGER))
+
+
+def node_ping_url(base_url: str) -> str:
+    return f"{base_url.rstrip('/')}/ping"
+
+
+def heartbeat_latency_ms(seconds: float) -> int | None:
+    """Return the gateway reading only if browsers can represent it in milliseconds."""
+    milliseconds = seconds * 1000
+    return round(milliseconds) if 0 <= milliseconds <= MAX_SAFE_INTEGER else None
+
+
+def discord_latency_from_headers(headers: Mapping[str, str]) -> int | None:
+    raw = headers.get(NODE_DISCORD_HEARTBEAT_LATENCY_HEADER)
+    if not raw or len(raw) > _MAX_LATENCY_DIGITS or not raw.isascii() or not raw.isdecimal():
+        return None
+    milliseconds = int(raw)
+    return milliseconds if milliseconds <= MAX_SAFE_INTEGER else None
 
 
 def high_node_latency(latency_ms: int | None) -> bool:
@@ -38,6 +60,14 @@ class DiscordServiceState(enum.StrEnum):
     DEGRADED = "degraded"
     GATEWAY_DEGRADED = "gateway_degraded"
     FAILED = "failed"
+
+    @classmethod
+    def from_headers(cls, headers: Mapping[str, str]) -> DiscordServiceState | None:
+        raw = headers.get(NODE_DISCORD_SERVICE_STATE_HEADER)
+        try:
+            return cls(raw) if raw is not None else None
+        except ValueError:
+            return None
 
 
 class DiscordHealthComponentState(enum.StrEnum):
@@ -95,9 +125,9 @@ class DiscordHealthSnapshot:
             return parsed
 
         raw_latency = payload.get("gateway_latency_ms")
-        if raw_latency is not None and (isinstance(raw_latency, bool) or not isinstance(raw_latency, int)):
-            raise ValueError("Discord health gateway_latency_ms is invalid.")
-        if isinstance(raw_latency, int) and raw_latency < 0:
+        if raw_latency is not None and (
+            isinstance(raw_latency, bool) or not isinstance(raw_latency, int) or not 0 <= raw_latency <= MAX_SAFE_INTEGER
+        ):
             raise ValueError("Discord health gateway_latency_ms is invalid.")
         raw_error = payload.get("last_error")
         if raw_error is not None and not isinstance(raw_error, str):

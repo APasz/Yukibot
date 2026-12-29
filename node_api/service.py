@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
+from http import HTTPStatus
 from pathlib import Path
 from typing import cast
 from urllib.parse import quote, urlencode
 from weakref import WeakSet
 
-import requests
+import aiohttp
 from fastapi import FastAPI, UploadFile
 from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware
@@ -26,7 +27,7 @@ import authority_service
 import identity
 from chat_contracts import CHAT_HISTORY_LIMIT
 import config
-from _async_utils import cancel_task_threadsafe, run_blocking
+from _async_utils import cancel_task_threadsafe, create_deferred_task, run_blocking
 from _file import File_Utils
 from _manager import App_Manager, app_scope_from_name
 from _security import Access_Control, Power_Level
@@ -108,10 +109,15 @@ from .request_auth import NodeRequestAuth
 from .route_contracts import (
     NODE_DISCORD_HEARTBEAT_LATENCY_HEADER,
     NODE_DISCORD_SERVICE_STATE_HEADER,
+    NODE_LATENCY_TIMEOUT_SECONDS,
+    NODE_LATENCY_WARMUP,
     PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
     DiscordHealthSnapshot,
     DiscordServiceState,
+    discord_latency_from_headers,
+    heartbeat_latency_ms,
     high_node_latency,
+    node_ping_url,
 )
 from .settings import (
     NodeSettingList,
@@ -134,7 +140,6 @@ _NODE_API_PREFIX = "/api/node"
 _NODE_TOKEN_TTL_SECONDS = 15 * 60
 _NODE_RESTART_DELAY_SECONDS = 0.25
 _APP_PLAYER_COUNT_TIMEOUT_SECONDS = 1.5
-_PORTAL_NODE_LATENCY_TIMEOUT_SECONDS = 4.0
 _LATENCY_HISTORY_GRACE_SECONDS = 2 * PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
 _APP_FOOTPRINT_CACHE_TTL_SECONDS = 60.0
 _APP_TRANSITION_TTL_SECONDS = 15.0
@@ -157,15 +162,46 @@ class PortalNodeLatencyProbe:
     captured_at_epoch_ms: int | None = None
     high_latency_since_epoch_ms: int | None = None
 
+    def current(self, last_offline_epoch_ms: int | None) -> PortalNodeLatencyProbe | None:
+        """Only show readings from the current connection on live status pages."""
+        if self.latency_ms is None:
+            return None
+        if last_offline_epoch_ms is None:
+            return self
+        if self.captured_at_epoch_ms is None or self.captured_at_epoch_ms <= last_offline_epoch_ms:
+            return None
+        since = self.high_latency_since_epoch_ms
+        if since is not None and since <= last_offline_epoch_ms:
+            # A slow HTTP streak can span a disconnect. Its new start time is unknown.
+            return replace(self, high_latency_since_epoch_ms=None)
+        return self
+
+    @classmethod
+    def unavailable(cls) -> PortalNodeLatencyProbe:
+        return cls(None, None, None, captured_at_epoch_ms=round(time.time() * 1000))
+
+    @classmethod
+    def from_headers(cls, headers: Mapping[str, str], elapsed_seconds: float) -> PortalNodeLatencyProbe:
+        """Keep a valid HTTP reading if the node omits or misreports Discord data."""
+        return cls(
+            latency_ms=max(1, round(elapsed_seconds * 1000)),
+            discord_latency_ms=discord_latency_from_headers(headers),
+            discord_service_state=DiscordServiceState.from_headers(headers),
+            captured_at_epoch_ms=round(time.time() * 1000),
+        )
+
+
+type _LatencyTargets = tuple[tuple[str, str], ...]
+
 
 @dataclass(frozen=True, slots=True)
 class _PortalNodeLatencyBatch:
-    targets: tuple[tuple[str, str], ...]
+    targets: _LatencyTargets
     refresh_after_seconds: float
     task: asyncio.Task[dict[str, PortalNodeLatencyProbe]]
 
     def recent_readings(
-        self, targets: tuple[tuple[str, str], ...], now: float,
+        self, targets: _LatencyTargets, now: float,
     ) -> Mapping[str, PortalNodeLatencyProbe] | None:
         """Keep history only for unchanged node endpoints and short gaps between samples."""
         if (
@@ -221,6 +257,7 @@ class NodeApiService:
         self._discord_service_state: DiscordServiceState | None = None
         self._discord_health: DiscordHealthSnapshot | None = None
         self._portal_node_latency_lock = threading.Lock()
+        self._portal_target_lookups: dict[asyncio.AbstractEventLoop, asyncio.Task[_LatencyTargets]] = {}
         self._portal_node_latency_batch: _PortalNodeLatencyBatch | None = None
         self._portal_node_latency_tasks: set[asyncio.Task[dict[str, PortalNodeLatencyProbe]]] = set()
         self._acl: Access_Control | None = None
@@ -450,7 +487,8 @@ class NodeApiService:
         self._shutting_down = True
         with self._portal_node_latency_lock:
             self._portal_node_latency_batch = None
-            latency_tasks = tuple(self._portal_node_latency_tasks)
+            latency_tasks = (*self._portal_target_lookups.values(), *self._portal_node_latency_tasks)
+            self._portal_target_lookups.clear()
             self._portal_node_latency_tasks.clear()
         for task in latency_tasks:
             cancel_task_threadsafe(task)
@@ -1107,10 +1145,7 @@ class NodeApiService:
         manager = self._manager
         if manager is None or manager.bot is None:
             return None
-        latency_seconds = manager.bot.heartbeat_latency
-        if not math.isfinite(latency_seconds):
-            return None
-        return round(latency_seconds * 1000)
+        return heartbeat_latency_ms(manager.bot.heartbeat_latency)
 
     def _node_ping_headers(self) -> dict[str, str]:
         """Return non-sensitive node liveness metadata for the public ping route."""
@@ -1124,15 +1159,26 @@ class NodeApiService:
             headers[NODE_DISCORD_HEARTBEAT_LATENCY_HEADER] = str(discord_latency_ms)
         return headers
 
-    async def portal_node_latency_probes_async(
-        self,
-    ) -> dict[str, PortalNodeLatencyProbe]:
-        """Share one probe batch per refresh interval across dashboard callers."""
+    async def _shared_latency_targets(self, loop: asyncio.AbstractEventLoop) -> _LatencyTargets:
+        """Share only in-flight reads so later calls see registry changes immediately."""
+        with self._portal_node_latency_lock:
+            if self._shutting_down:
+                return ()
+            lookup = self._portal_target_lookups.get(loop)
+            if lookup is None or lookup.done():
+                lookup = create_deferred_task(
+                    run_blocking(self._portal_node_latency_targets), name="portal-latency-targets",
+                )
+                self._portal_target_lookups[loop] = lookup
+                lookup.add_done_callback(self._discard_portal_target_lookup)
+        return await asyncio.shield(lookup)
 
+    async def portal_node_latency_probes_async(self) -> dict[str, PortalNodeLatencyProbe]:
+        """Share one probe batch per refresh interval across dashboard callers."""
         if config.ACTIVE_BOT_PROFILE.name is not config.BotProfileName.PORTAL:
             return {}
-        targets = await run_blocking(self._portal_node_latency_targets)
         loop = asyncio.get_running_loop()
+        targets = await self._shared_latency_targets(loop)
         refresh_task: asyncio.Task[dict[str, PortalNodeLatencyProbe]] | None = None
         with self._portal_node_latency_lock:
             if self._shutting_down:
@@ -1146,7 +1192,7 @@ class NodeApiService:
                 if not batch.task.done() and batch.task.get_loop() is loop:
                     refresh_task = batch.task
             if refresh_task is None:
-                refresh_task = loop.create_task(
+                refresh_task = create_deferred_task(
                     self._measure_portal_node_latencies(targets, previous=previous),
                     name="portal-node-latencies",
                 )
@@ -1159,19 +1205,35 @@ class NodeApiService:
                 )
         return dict(await asyncio.shield(refresh_task))
 
+    def portal_latency_refresh_delay(self) -> float:
+        """Align dashboard subscribers with the next shared batch, including after a cache hit."""
+        with self._portal_node_latency_lock:
+            batch = self._portal_node_latency_batch
+            if batch is None:
+                return PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+            return max(0.0, batch.refresh_after_seconds - time.monotonic())
+
     def _discard_portal_node_latency_task(self, task: asyncio.Task[dict[str, PortalNodeLatencyProbe]]) -> None:
         with self._portal_node_latency_lock:
             self._portal_node_latency_tasks.discard(task)
 
+    def _discard_portal_target_lookup(self, task: asyncio.Task[_LatencyTargets]) -> None:
+        loop = task.get_loop()
+        with self._portal_node_latency_lock:
+            if self._portal_target_lookups.get(loop) is task:
+                del self._portal_target_lookups[loop]
+
     async def _measure_portal_node_latencies(
-        self, targets: tuple[tuple[str, str], ...], *, previous: Mapping[str, PortalNodeLatencyProbe] | None,
+        self, targets: _LatencyTargets, *, previous: Mapping[str, PortalNodeLatencyProbe] | None,
     ) -> dict[str, PortalNodeLatencyProbe]:
-        measurements = await asyncio.gather(
-            *(
-                run_blocking(self._measure_node_latency_probe, ping_url)
-                for _, ping_url in targets
+        if not targets:
+            return {}
+        async with aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(), headers={"Cache-Control": "no-cache"},
+        ) as session:
+            measurements = await asyncio.gather(
+                *(self._measure_node_latency_probe(session, url) for _, url in targets)
             )
-        )
         readings: dict[str, PortalNodeLatencyProbe] = {}
         for (name, _), probe in zip(targets, measurements, strict=True):
             if high_node_latency(probe.latency_ms):
@@ -1183,12 +1245,8 @@ class NodeApiService:
             readings[name] = probe
         return readings
 
-    async def portal_node_latencies_async(self) -> dict[str, int | None]:
-        probes = await self.portal_node_latency_probes_async()
-        return {node_name: probe.latency_ms for node_name, probe in probes.items()}
-
     @staticmethod
-    def _portal_node_latency_targets() -> tuple[tuple[str, str], ...]:
+    def _portal_node_latency_targets() -> _LatencyTargets:
         targets: dict[str, tuple[str, str]] = {}
         for snapshot in authority_service.load_known_bot_snapshots():
             profile = snapshot.profile.bot_profile
@@ -1200,60 +1258,30 @@ class NodeApiService:
             node_name = mod_web.node_name
             targets.setdefault(
                 node_name.casefold(),
-                (node_name, f"{mod_web.node_api_base_url.rstrip('/')}/ping"),
+                (node_name, node_ping_url(mod_web.node_api_base_url)),
             )
         return tuple(targets.values())
 
     @staticmethod
-    def _measure_node_latency_probe(ping_url: str) -> PortalNodeLatencyProbe:
-        started_at = time.perf_counter()
-        response: requests.Response | None = None
+    async def _measure_node_latency_probe(
+        session: aiohttp.ClientSession, ping_url: str,
+    ) -> PortalNodeLatencyProbe:
+        """Give the warm-up and timed request one deadline. Use only the timed response."""
+        ping = partial(session.get, ping_url, allow_redirects=False)
         try:
-            response = requests.get(
-                ping_url, timeout=_PORTAL_NODE_LATENCY_TIMEOUT_SECONDS, stream=True,
-            )
-            response.raise_for_status()
-            response_headers = response.headers
-        except requests.RequestException:
-            return PortalNodeLatencyProbe(
-                latency_ms=None,
-                discord_latency_ms=None,
-                discord_service_state=None,
-                captured_at_epoch_ms=round(time.time() * 1000),
-            )
-        finally:
-            if response is not None:
-                response.close()
-        raw_discord_service_state = response_headers.get(
-            NODE_DISCORD_SERVICE_STATE_HEADER
-        )
-        try:
-            discord_service_state = (
-                DiscordServiceState(raw_discord_service_state)
-                if raw_discord_service_state is not None
-                else None
-            )
-        except ValueError:
-            discord_service_state = None
-        raw_discord_latency_ms = response_headers.get(
-            NODE_DISCORD_HEARTBEAT_LATENCY_HEADER
-        )
-        try:
-            discord_latency_ms = (
-                int(raw_discord_latency_ms)
-                if raw_discord_latency_ms is not None
-                else None
-            )
-        except ValueError:
-            discord_latency_ms = None
-        if discord_latency_ms is not None and discord_latency_ms < 0:
-            discord_latency_ms = None
-        return PortalNodeLatencyProbe(
-            latency_ms=max(1, round((time.perf_counter() - started_at) * 1000)),
-            discord_latency_ms=discord_latency_ms,
-            discord_service_state=discord_service_state,
-            captured_at_epoch_ms=round(time.time() * 1000),
-        )
+            async with asyncio.timeout(NODE_LATENCY_TIMEOUT_SECONDS):
+                if NODE_LATENCY_WARMUP:
+                    async with ping() as warmup:
+                        if warmup.status != HTTPStatus.NO_CONTENT:
+                            return PortalNodeLatencyProbe.unavailable()
+                started_at = time.perf_counter()
+                async with ping() as response:
+                    elapsed = time.perf_counter() - started_at
+                    if response.status != HTTPStatus.NO_CONTENT:
+                        return PortalNodeLatencyProbe.unavailable()
+                    return PortalNodeLatencyProbe.from_headers(response.headers, elapsed)
+        except (aiohttp.ClientError, TimeoutError):
+            return PortalNodeLatencyProbe.unavailable()
 
     async def _app_player_snapshot(self, app: App) -> _NodeAppPlayerSnapshot | None:
         if not app.check_running():
@@ -1639,7 +1667,7 @@ class NodeApiService:
         return f"{self._base_url(base_url)}/apps"
 
     def ping_url(self, *, base_url: str | None = None) -> str:
-        return f"{self._base_url(base_url)}/ping"
+        return node_ping_url(base_url or self.api_base_url)
 
     def presence_stream_url(self, *, base_url: str | None = None) -> str:
         return f"{self._base_url(base_url)}/presence/stream"

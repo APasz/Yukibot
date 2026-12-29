@@ -19,6 +19,15 @@ export function nodeStatus(availability: Availability, degraded: boolean) {
   return availability === 'online' && degraded ? 'degraded' : availability;
 }
 
+const systemUptime = { key: 'system_uptime', label: 'System uptime', icon: 'schedule' } as const;
+const botUptime = { key: 'bot_uptime', label: 'Bot uptime', icon: 'timer' } as const;
+const nodeUptimes = [systemUptime, botUptime] as const;
+const portalUptimes = [systemUptime, { ...botUptime, label: 'Portal uptime' }] as const;
+
+export function uptimeRows(portal: boolean) {
+  return portal ? portalUptimes : nodeUptimes;
+}
+
 export function pointTone(available: number, capacity: number): 'negative' | 'warning' | 'neutral' {
   return available <= 0 ? 'negative' : available * 4 <= capacity ? 'warning' : 'neutral';
 }
@@ -26,11 +35,13 @@ export function pointTone(available: number, capacity: number): 'negative' | 'wa
 const probeDelays = ['probe_interval_ms', 'probe_timeout_ms'] as const;
 export type ProbeSettings = Pick<
   components['schemas']['HomeConfiguration'],
-  (typeof probeDelays)[number]
+  (typeof probeDelays)[number] | 'probe_warmup'
 >;
 
 /** Browsers can schedule an invalid or overflowing delay as an immediate callback. */
 export function validateProbeSettings(settings: ProbeSettings): void {
+  if (typeof settings.probe_warmup !== 'boolean')
+    throw new TypeError('Invalid browser probe setting: probe_warmup');
   const maxTimerMs = 2 ** 31 - 1;
   for (const key of probeDelays) {
     const delay = settings[key];
@@ -55,9 +66,13 @@ const failedPing = { ...missingPing, tone: 'negative', failed: true } as const;
 
 export type LatencySignal = MeasuredSignal | typeof missingPing | typeof failedPing;
 
+export function formatPing(milliseconds: number | null): string {
+  return `${milliseconds ?? '--'} ms`;
+}
+
 /** Use the displayed latency so the bars always agree with the reading, including 0 ms. */
 export function latencySignal(milliseconds: number): Readonly<MeasuredSignal> {
-  if (!Number.isInteger(milliseconds) || milliseconds < 0)
+  if (!Number.isSafeInteger(milliseconds) || milliseconds < 0)
     throw new RangeError(`Invalid latency: ${milliseconds} ms`);
   for (const band of pingBands) {
     if (milliseconds < band.belowMs) return band;

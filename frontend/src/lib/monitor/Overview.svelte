@@ -4,6 +4,7 @@
   import TooltipControl from '../TooltipControl.svelte';
   import { api } from '../api';
   import { dataSize } from '../metrics';
+  import { formatPing } from '../node-status';
   import { resource } from '../resource.svelte';
   import {
     appendSample,
@@ -112,14 +113,14 @@
     <div class="signals">
       {#if hardware.portal_latency_ms != null}<span
           data-tone={hardware.high_latency ? 'warning' : undefined}
-          >Portal → node <b>{hardware.portal_latency_ms} ms</b></span
+          >Portal to node <b>{formatPing(hardware.portal_latency_ms)}</b></span
         >{/if}
       {#if hardware.discord_state || hardware.discord_latency_ms != null}
         {@const state = hardware.discord_state ? discordStates[hardware.discord_state] : null}
         <span data-tone={state?.tone}
           >Discord <b
             >{state?.label ?? ''}
-            {hardware.discord_latency_ms != null ? hardware.discord_latency_ms + ' ms' : ''}</b
+            {hardware.discord_latency_ms != null ? formatPing(hardware.discord_latency_ms) : ''}</b
           ></span
         >{/if}
       {#each Object.entries(hardware.scopes) as [label, running]}<span

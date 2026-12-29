@@ -10,6 +10,8 @@ from node_api.console import NodeConsoleStdoutSnapshot
 from node_api.route_contracts import DiscordServiceState
 from web_api.workspace_shell import ConsoleConnection
 
+from .constants import _PORTAL_HEALTH_PATH
+
 
 class RemoteNodeCircuitOpenError(RuntimeError):
     def __init__(self, *, node_name: str, retry_after_seconds: float) -> None:
@@ -105,6 +107,10 @@ class ModWebNodeLink:
     api_url: str
     is_current: bool
     latency_probe_url: str | None = field(default=None, kw_only=True)
+
+    def browser_probe_url(self, *, is_portal: bool) -> str | None:
+        """Only the local Portal uses a loopback API that the browser cannot reach."""
+        return _PORTAL_HEALTH_PATH if self.is_current and is_portal else self.latency_probe_url
 
 
 @dataclass(frozen=True, slots=True)

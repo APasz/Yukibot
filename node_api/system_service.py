@@ -501,6 +501,19 @@ class NodeSystemMonitoringService:
             )
         )
 
+    def process_uptime_seconds(self) -> int | None:
+        return self._uptime_seconds(lambda: psutil.Process().create_time())
+
+    def system_uptime_seconds(self) -> int | None:
+        return self._uptime_seconds(psutil.boot_time)
+
+    def _uptime_seconds(self, started_at: Callable[[], float]) -> int | None:
+        try:
+            return max(0, int(time.time() - started_at()))
+        except (OSError, RuntimeError, ValueError, psutil.Error) as error:
+            self._log.warning("Cannot read uptime: node=%s error=%s", self._node_name(), error)
+            return None
+
     def _build_summary_uncached(self) -> NodeSystemSummary:
         cpu_percent: int | None = None
         cpu_per_core_percent: tuple[int, ...] = ()
@@ -511,8 +524,6 @@ class NodeSystemMonitoringService:
         storage_free_bytes: int | None = None
         storage_total_bytes: int | None = None
         disks: tuple[NodeSystemDiskSummary, ...] = ()
-        bot_uptime_seconds: int | None = None
-        uptime_seconds: int | None = None
         cpu_points_available: int | None = None
         cpu_points_capacity: int | None = None
         ram_points_available: int | None = None
@@ -570,23 +581,6 @@ class NodeSystemMonitoringService:
                 )
                 for disk in snapshot.disks
             )
-        try:
-            bot_uptime_seconds = max(
-                0, int(time.time() - psutil.Process().create_time())
-            )
-        except Exception as xcp:
-            self._log.warning(
-                "Node API bot uptime probe failed: node=%s error=%s",
-                self._node_name(),
-                xcp,
-            )
-        try:
-            uptime_seconds = max(0, int(time.time() - psutil.boot_time()))
-        except Exception as xcp:
-            self._log.warning(
-                "Node API uptime probe failed: node=%s error=%s", self._node_name(), xcp
-            )
-
         manager = self._manager
         if manager is not None:
             try:
@@ -620,8 +614,8 @@ class NodeSystemMonitoringService:
             storage_total_bytes=storage_total_bytes,
             cpu_per_core_percent=cpu_per_core_percent,
             disks=disks,
-            bot_uptime_seconds=bot_uptime_seconds,
-            uptime_seconds=uptime_seconds,
+            bot_uptime_seconds=self.process_uptime_seconds(),
+            uptime_seconds=self.system_uptime_seconds(),
             cpu_points_available=cpu_points_available,
             cpu_points_capacity=cpu_points_capacity,
             ram_points_available=ram_points_available,

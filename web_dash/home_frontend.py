@@ -36,8 +36,6 @@ from web_api.workspace_shell import WorkspaceSection, WorkspaceTab
 from .constants import (
     _APP_SECTION_QUERY_PARAM,
     _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
-    _HOME_NODE_LATENCY_TIMEOUT_SECONDS,
-    _PORTAL_HEALTH_PATH,
     log,
 )
 from .links import mod_web_node_app_path, mod_web_node_chat_path, node_proxy_apps_path
@@ -82,11 +80,8 @@ def _current_latencies(
     current: dict[str, PortalNodeLatencyProbe] = {}
     for name, offline_at in online.items():
         probe = probes.get(name)
-        if probe is None or probe.latency_ms is None:
-            continue
-        captured = probe.captured_at_epoch_ms
-        if offline_at is None or (captured is not None and captured > offline_at):
-            current[name] = probe
+        if probe and (reading := probe.current(offline_at)):
+            current[name] = reading
     return current
 
 
@@ -119,14 +114,16 @@ class DashboardProbes:
         while True:
             try:
                 batch = await self._api.portal_node_latency_probes_async()
+                delay = self._api.portal_latency_refresh_delay()
             except OSError, RuntimeError, ValueError:
                 log.exception("Dashboard latency readings unavailable")
                 batch = {}
+                delay = _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
             readings = _current_latencies(batch, self._online)
             if not _same_latencies(self.readings, readings):
                 self._changed.set()
             self.readings = readings
-            await asyncio.sleep(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS)
+            await asyncio.sleep(delay)
 
     async def watch(self, online: dict[str, int | None]) -> None:
         if self._task is not None and self._task.done():
@@ -333,12 +330,14 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         portal = None
         for link in self._node_links():
             if self._node_is_portal(link):
-                # The browser can probe its own origin without a self-subscription.
+                monitoring = self._node_api.system_monitoring if link.is_current else None
                 portal = HomeNode(
                     name=link.node_name,
                     label=link.label,
                     href=link.url,
-                    probe_url=_PORTAL_HEALTH_PATH,
+                    probe_url=link.browser_probe_url(is_portal=True),
+                    system_uptime=_uptime(monitoring.system_uptime_seconds()) if monitoring else None,
+                    bot_uptime=_uptime(monitoring.process_uptime_seconds()) if monitoring else None,
                     is_portal=True,
                     availability=HomeAvailability.ONLINE,
                     apps=(),
@@ -453,8 +452,6 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             identity=identity,
             snapshot=snapshot,
             snapshot_revision=revision,
-            probe_interval_ms=round(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000),
-            probe_timeout_ms=round(_HOME_NODE_LATENCY_TIMEOUT_SECONDS * 1000),
         )
 
     async def home_events(

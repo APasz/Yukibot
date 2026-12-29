@@ -3,7 +3,7 @@
   import './home.css';
   import AppShell from './lib/AppShell.svelte';
   import HomeNodePanel from './lib/HomeNodePanel.svelte';
-  import HomePing from './lib/HomePing.svelte';
+  import HomeNodeLink from './lib/HomeNodeLink.svelte';
   import Icon from './lib/Icon.svelte';
   import { api, requireData } from './lib/api';
   import { watchLive } from './lib/live';
@@ -62,6 +62,7 @@
         settings = {
           probe_interval_ms: data.probe_interval_ms,
           probe_timeout_ms: data.probe_timeout_ms,
+          probe_warmup: data.probe_warmup,
         };
         identity = data.identity;
         return data.heartbeat_seconds;
@@ -98,11 +99,7 @@
     {#if stopReason}<div class="notice error" role="alert">{stopReason}</div>
     {:else if !nodes}<section class="panel" role="status">Loading dashboard…</section>
     {:else if overview && settings}
-      <svelte:element
-        this={overview.portal ? 'a' : 'div'}
-        class="panel home-summary"
-        href={overview.portal?.href}
-      >
+      {#snippet counts()}
         <span class="home-count"
           ><Icon name="grid" /><strong
             >{overview.total} {overview.total === 1 ? 'app' : 'apps'}</strong
@@ -118,13 +115,12 @@
             {:else}<Icon name="spinner" />Connecting{/if}
           </span>
         {/if}
-        {#if overview.portal}
-          <span class="home-portal"
-            ><Icon name="server" />{overview.portal.label}
-            <HomePing url={connected ? overview.portal.probe_url : null} {settings} />
-          </span>
-        {/if}
-      </svelte:element>
+      {/snippet}
+      {#if overview.portal}
+        <HomeNodeLink view={overview.portal} {settings} children={counts} />
+      {:else}
+        <div class="panel home-summary">{@render counts()}</div>
+      {/if}
       <div class="home-nodes">
         {#each overview.nodes as view (view.node.name)}
           <HomeNodePanel {view} readings={usage?.[view.node.name]} {settings} />

@@ -39,6 +39,9 @@ describe('Home presentation contracts', () => {
     expect(() => checkedHomeSnapshot({ nodes: [], unrecognised: true })).toThrow();
     expect(() => checkedHomeSnapshot({ nodes: [{ ...node, updated_at: 'invalid' }] })).toThrow();
     expect(() => checkedHomeSnapshot({ nodes: [{ ...node, degraded_since: 'bad' }] })).toThrow();
+    expect(() =>
+      checkedHomeSnapshot({ nodes: [{ ...node, discord_latency_ms: 2 ** 53 }] }),
+    ).toThrow();
   });
 
   it('rejects duplicate render keys in full snapshots and patches', () => {
@@ -136,11 +139,17 @@ describe('Home presentation contracts', () => {
       system_uptime: '1h 2m',
       bot_uptime: '37m',
     };
-    const view = homeOverview([online, { ...node, name: 'portal', is_portal: true }], true);
+    const view = homeOverview([online, { ...online, name: 'portal', is_portal: true }], true);
     expect(view).toMatchObject({
       total: 1,
       running: 1,
       alerts: 0,
+      portal: {
+        details: [
+          { label: 'System uptime', value: '1h 2m', icon: 'schedule' },
+          { label: 'Portal uptime', value: '37m', icon: 'timer' },
+        ],
+      },
       nodes: [
         {
           caption: '',

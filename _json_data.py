@@ -2,9 +2,11 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import TypeGuard, cast
+from typing import Final, TypeGuard, cast
 
 from pydantic import JsonValue
+
+MAX_SAFE_INTEGER: Final = (1 << 53) - 1
 
 
 def decode_json(data: str | bytes | bytearray) -> JsonValue:

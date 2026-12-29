@@ -8,7 +8,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, RootModel, StringConstraints
 from pydantic.fields import FieldInfo
 
-MAX_SAFE_INTEGER: Final = (1 << 53) - 1
+from _json_data import MAX_SAFE_INTEGER as MAX_SAFE_INTEGER
 
 type NotificationTone = Literal["positive", "negative", "warning", "info"]
 type ModWebNotificationType = Literal["positive", "negative", "warning", "info", "ongoing"]

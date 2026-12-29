@@ -18,7 +18,13 @@ from _authority import AuthorityClient
 from checks.transfer_helpers import _serve
 from http_sessions import ThreadLocalHttpSessions
 from mod_web_auth import ModWebUser
-from node_api.route_contracts import NODE_LATENCY_WARNING_MS, PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+from node_api.route_contracts import (
+    NODE_DISCORD_HEARTBEAT_LATENCY_HEADER,
+    NODE_DISCORD_SERVICE_STATE_HEADER,
+    NODE_LATENCY_WARNING_MS,
+    PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+    DiscordServiceState,
+)
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_auth import NodeApiScope
 from web_dash.service import ModWebService
@@ -276,6 +282,46 @@ def test_probe_callers_share_inflight_work_despite_one_cancellation(portal_servi
     asyncio.run(exercise())
 
 
+def test_simultaneous_dashboard_refreshes_share_one_registry_read(portal_service: NodeApiService) -> None:
+    async def exercise() -> None:
+        with (
+            patch.object(portal_service, "_portal_node_latency_targets", return_value=()) as lookup,
+            patch.object(portal_service, "_measure_portal_node_latencies", return_value={}) as measure,
+        ):
+            await asyncio.gather(*(portal_service.portal_node_latency_probes_async() for _ in range(20)))
+            lookup.assert_called_once()
+            measure.assert_awaited_once()
+            lookup.return_value = (("erin", "https://replacement.example/ping"),)
+            await portal_service.portal_node_latency_probes_async()
+            assert measure.await_count == 2
+
+    asyncio.run(exercise())
+
+
+def test_shutdown_stops_pending_registry_lookups(portal_service: NodeApiService) -> None:
+    async def exercise() -> None:
+        entered = asyncio.Event()
+
+        async def lookup(_loader: object) -> None:
+            entered.set()
+            await asyncio.Event().wait()
+
+        with (
+            patch("node_api.service.run_blocking", side_effect=lookup) as load,
+            patch.object(portal_service, "_measure_portal_node_latencies") as measure,
+        ):
+            caller = asyncio.create_task(portal_service.portal_node_latency_probes_async())
+            await entered.wait()
+            portal_service.begin_shutdown()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+            assert await portal_service.portal_node_latency_probes_async() == {}
+            load.assert_awaited_once()
+            measure.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=2))
+
+
 def test_probe_cache_expires_and_invalidates_changed_targets(portal_service: NodeApiService) -> None:
     now = 100.0
     first = {"yuki": PortalNodeLatencyProbe(12, 34, None)}
@@ -286,9 +332,15 @@ def test_probe_cache_expires_and_invalidates_changed_targets(portal_service: Nod
         patch.object(portal_service, "_measure_portal_node_latencies", new=AsyncMock(side_effect=[first, second, first])) as probe,
     ):
         assert asyncio.run(portal_service.portal_node_latency_probes_async()) == first
+        interval = PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+        assert portal_service.portal_latency_refresh_delay() == interval
+        now += interval / 2
         assert asyncio.run(portal_service.portal_node_latency_probes_async()) == first
-        now += PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+        assert portal_service.portal_latency_refresh_delay() == interval / 2
+        now += interval / 2
+        assert portal_service.portal_latency_refresh_delay() == 0
         assert asyncio.run(portal_service.portal_node_latency_probes_async()) == second
+        assert portal_service.portal_latency_refresh_delay() == interval
         assert asyncio.run(portal_service.portal_node_latency_probes_async()) == second
         with patch.object(portal_service, "_portal_node_latency_targets", return_value=changed):
             assert asyncio.run(portal_service.portal_node_latency_probes_async()) == first
@@ -416,14 +468,88 @@ def test_dashboard_server_shutdown_closes_its_backend_resources() -> None:
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("error", [None, requests.HTTPError("unavailable")])
-def test_latency_probes_skip_response_bodies_and_close_responses(error: requests.HTTPError | None) -> None:
-    response = Mock(spec=requests.Response)
-    response.headers = {"X-Yukibot-Discord-Latency-Ms": "42"}
-    response.raise_for_status.side_effect = error
-    url = "https://node.example/api/node/ping"
-    with patch("node_api.service.requests.get", return_value=response) as get:
-        probe = NodeApiService._measure_node_latency_probe(url)
-    get.assert_called_once_with(url, timeout=4.0, stream=True)
-    response.close.assert_called_once_with()
-    assert probe.discord_latency_ms == (42 if error is None else None)
+@pytest.mark.parametrize("warmup", [True, False])
+def test_portal_measures_only_the_latest_request(portal_service: NodeApiService, warmup: bool) -> None:
+    peers: list[asyncio.Transport | None] = []
+    now = 0.0
+
+    async def ping(request: web.Request) -> web.Response:
+        nonlocal now
+        assert request.headers["Cache-Control"] == "no-cache"
+        peers.append(request.transport)
+        warming = warmup and len(peers) == 1
+        now += 0.8 if warming else 0.015
+        return web.Response(status=204, headers={
+            NODE_DISCORD_HEARTBEAT_LATENCY_HEADER: "80" if warming else "259",
+            NODE_DISCORD_SERVICE_STATE_HEADER: "starting" if warming else "ready",
+        })
+
+    async def exercise() -> None:
+        application = web.Application()
+        application.router.add_get("/ping", ping)
+        async with _serve(application) as base_url:
+            targets = (("erin", f"{base_url}/ping"),)
+            clock = SimpleNamespace(perf_counter=lambda: now, time=lambda: now)
+            with patch("node_api.service.time", clock), patch("node_api.service.NODE_LATENCY_WARMUP", warmup):
+                readings = await portal_service._measure_portal_node_latencies(targets, previous=None)
+        assert len(peers) == (2 if warmup else 1)
+        assert peers[0] is not None and peers[0] is peers[-1]
+        assert readings["erin"] == PortalNodeLatencyProbe(
+            15, 259, DiscordServiceState.READY, captured_at_epoch_ms=round(now * 1000),
+        )
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("statuses", [(503,), (302,), (200,), (204, 503), (204, 200)])
+def test_portal_rejects_unexpected_ping_responses(
+    portal_service: NodeApiService, statuses: tuple[int, ...],
+) -> None:
+    requests_seen = 0
+
+    async def ping(_request: web.Request) -> web.Response:
+        nonlocal requests_seen
+        requests_seen += 1
+        return web.Response(status=statuses[requests_seen - 1], headers={"Location": "/ping"})
+
+    async def exercise() -> None:
+        application = web.Application()
+        application.router.add_get("/ping", ping)
+        async with _serve(application) as base_url:
+            targets = (("erin", f"{base_url}/ping"),)
+            readings = await portal_service._measure_portal_node_latencies(targets, previous=None)
+        assert requests_seen == len(statuses)
+        probe = readings["erin"]
+        assert probe.latency_ms is None and probe.discord_latency_ms is None
+        assert probe.captured_at_epoch_ms is not None
+
+    asyncio.run(exercise())
+
+
+def test_timed_out_node_does_not_discard_other_readings(portal_service: NodeApiService) -> None:
+    async def exercise() -> None:
+        release = asyncio.Event()
+        slow_requests = 0
+
+        async def ping(request: web.Request) -> web.Response:
+            nonlocal slow_requests
+            if request.path == "/slow":
+                slow_requests += 1
+                if slow_requests == 2:
+                    await release.wait()
+            return web.Response(status=204)
+
+        application = web.Application()
+        application.router.add_get("/{node}", ping)
+        async with _serve(application) as base_url:
+            targets = tuple((name, f"{base_url}/{name}") for name in ("slow", "fast"))
+            try:
+                with patch("node_api.service.NODE_LATENCY_TIMEOUT_SECONDS", 0.2):
+                    readings = await portal_service._measure_portal_node_latencies(targets, previous=None)
+            finally:
+                release.set()
+        assert slow_requests == 2
+        assert readings["slow"].latency_ms is None
+        assert readings["fast"].latency_ms is not None
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=2))

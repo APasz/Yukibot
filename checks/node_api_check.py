@@ -16,7 +16,6 @@ from typing import Any, cast, get_type_hints
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 
-import requests
 from fastapi import FastAPI, HTTPException, Request, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute, APIWebSocketRoute
@@ -225,7 +224,7 @@ from node_api.realtime_service import NodeRealtimeService
 from node_api.relay import NodeRelayTTSRequest, RemoteRelayTTSForwarder
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_api.route_contracts import DiscordHealthComponentState, DiscordHealthSnapshot, DiscordServiceState
-from node_api.service import NodeApiService
+from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_api.settings import NodeSettingEntry, NodeSettingForcedState, NodeSettingList
 from node_api.system import (
     NodeRestartRecord,
@@ -1542,6 +1541,8 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response.headers["access-control-allow-origin"], "*")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["timing-allow-origin"], "*")
         exposed_headers = set(response.headers["access-control-expose-headers"].split(", "))
         self.assertTrue(
             {
@@ -3652,20 +3653,26 @@ class NodeApiTests(unittest.TestCase):
             {"X-Yukibot-Discord-Service-State": "degraded"},
         )
 
-    def test_portal_latency_probe_reads_node_discord_latency_from_ping_header(self) -> None:
-        response = Mock(spec=requests.Response, headers={"X-Yukibot-Discord-Latency-Ms": "42"})
-        with patch("node_api.service.requests.get", return_value=response):
-            probe = NodeApiService._measure_node_latency_probe("https://erin.example/api/node/ping")
+    def test_node_ping_omits_invalid_heartbeat_readings(self) -> None:
+        service = NodeApiService()
+        bot = SimpleNamespace(heartbeat_latency=0.0)
+        service._manager = cast(Any, SimpleNamespace(bot=bot))
+        with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.YUKI]):
+            for value in (-0.001, float("nan"), float("inf"), 1e308):
+                with self.subTest(value=value):
+                    bot.heartbeat_latency = value
+                    self.assertIsNone(service._discord_heartbeat_latency_ms())
 
-        self.assertGreaterEqual(probe.latency_ms or 0, 1)
-        self.assertEqual(probe.discord_latency_ms, 42)
-
-    def test_portal_latency_probe_reads_discord_service_state_from_ping_header(self) -> None:
-        response = Mock(spec=requests.Response, headers={"X-Yukibot-Discord-Service-State": "degraded"})
-        with patch("node_api.service.requests.get", return_value=response):
-            probe = NodeApiService._measure_node_latency_probe("https://erin.example/api/node/ping")
-
-        self.assertEqual(probe.discord_service_state, DiscordServiceState.DEGRADED)
+    def test_portal_latency_ignores_invalid_discord_headers(self) -> None:
+        for raw in ("", "-1", "4.5", "unknown", "１２", str(2**53), "9" * 5000):
+            with self.subTest(raw=raw):
+                probe = PortalNodeLatencyProbe.from_headers({
+                    "X-Yukibot-Discord-Latency-Ms": raw,
+                    "X-Yukibot-Discord-Service-State": "unknown",
+                }, 0.015)
+                self.assertEqual(probe.latency_ms, 15)
+                self.assertIsNone(probe.discord_latency_ms)
+                self.assertIsNone(probe.discord_service_state)
 
     def test_presence_stream_does_not_trigger_portal_latency_probes(self) -> None:
         sent_payloads: list[object] = []
@@ -3695,8 +3702,8 @@ class NodeApiTests(unittest.TestCase):
                 return None
 
         service = NodeApiService()
-        portal_latencies = AsyncMock(return_value={"yuki": 12, "erin": 34})
-        with patch.object(service, "portal_node_latencies_async", new=portal_latencies):
+        portal_latencies = AsyncMock(return_value={})
+        with patch.object(service, "portal_node_latency_probes_async", new=portal_latencies):
             asyncio.run(service.realtime.serve_presence_stream(websocket=cast(Any, _PresenceWebSocket())))
 
         self.assertEqual(
@@ -8691,7 +8698,7 @@ class NodeApiTests(unittest.TestCase):
 
             with (
                 patch.object(config, "MOD_WEB_SERVER", server),
-                patch("node_api.service.requests.post", return_value=requests_response) as post_mock,
+                patch("node_api.relay.requests.post", return_value=requests_response) as post_mock,
             ):
                 spoken, queue_size = asyncio.run(
                     forwarder.queue_discord_relay_message(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import threading
@@ -13,7 +14,8 @@ from typing import cast
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.testclient import TestClient
 from playwright.sync_api import Browser, Locator, Route, expect
 
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
@@ -24,6 +26,7 @@ from checks.browser_layout import strip_directions
 from checks.home_helpers import (
     ENTRY,
     NODE,
+    PORTAL,
     SNAPSHOT,
     SUMMARY,
     UPDATED,
@@ -184,10 +187,16 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         first.locator(".home-node-status").hover()
         expect(tooltip.locator(".tooltip-title")).to_have_text("Erin Online")
         rows = tooltip.locator(".tooltip-row")
-        expect(rows).to_have_text(["Portal to node 1 ms", "Discord 226 ms", "System uptime 1h 2m", "Bot uptime 8m"])
-        expect(rows.locator('strong + svg[aria-hidden="true"]')).to_have_count(4)
-        expect(rows.nth(0).locator("path:not(.inactive)")).to_have_count(4)
-        expect(rows.nth(1).locator("path:not(.inactive)")).to_have_count(2)
+        expect(rows).to_have_text([
+            "Browser to node -- ms",
+            "Portal to node 1 ms",
+            "Discord 226 ms",
+            "System uptime 1h 2m",
+            "Bot uptime 8m",
+        ])
+        expect(rows.locator('strong + svg[aria-hidden="true"]')).to_have_count(5)
+        for index, bars in enumerate((0, 4, 2)):
+            expect(rows.nth(index).locator("path:not(.inactive)")).to_have_count(bars)
         assert rows.evaluate_all("""rows => rows.every((row, index) => {
             const value = row.querySelector('strong').getBoundingClientRect();
             const icon = row.querySelector('svg').getBoundingClientRect();
@@ -269,6 +278,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(tooltip).to_have_text("Last known · Running")
         status.hover()
         expect(tooltip).to_contain_text("Last seen 19 Dec 2026, 00:00:00 UTC")
+        expect(tooltip).not_to_contain_text("Browser to node")
         page.clock.fast_forward(16_000)
         expect(status).to_have_text("Offline for 2m")
         expect(tooltip).to_contain_text("Last seen 19 Dec 2026, 00:00:00 UTC")
@@ -533,18 +543,58 @@ def test_narrow_sticky_heading_keeps_keyboard_focus_visible(
             }""")
 
 
+def test_browser_latency_excludes_a_busy_main_thread(
+    home: tuple[TestClient, ModWebService],
+    home_server: tuple[str, ModWebService],
+    browser: Browser,
+) -> None:
+    client, service = home
+    assert isinstance(client.app, FastAPI)
+
+    @client.app.get("/test-ping")
+    async def ping() -> Response:
+        await asyncio.sleep(0.02)
+        return Response(status_code=204)
+
+    node = replace(NODE, latency_probe_url="/test-ping")
+    online = replace(SNAPSHOT, node=node, availability=RemoteNodeAvailability.ONLINE)
+    with (
+        patch.object(service, "_node_links", return_value=(node,)),
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online),
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        page.set_default_timeout(5000)
+        page.add_init_script("""{
+            const fetch = window.fetch;
+            let requests = 0;
+            window.fetch = (...args) => {
+                const response = fetch(...args);
+                if (String(args[0]).includes('/test-ping?') && ++requests === 2) {
+                    // Block JavaScript while the network thread receives the timed response.
+                    setTimeout(() => {
+                        const end = performance.now() + 150;
+                        while (performance.now() < end) {}
+                    }, 5);
+                }
+                return response;
+            };
+        }""")
+        page.goto(home_server[0])
+        duration = page.wait_for_function("""() => {
+            const entries = performance.getEntriesByType('resource')
+                .filter(entry => entry.name.includes('/test-ping?'));
+            const timed = entries[1];
+            return timed && Math.max(1, Math.round(timed.responseStart - timed.requestStart));
+        }""").json_value()
+        expect(page.locator(".home-ping")).to_match_aria_snapshot(f"- text: Browser latency {duration} ms")
+
+
 def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
-    home_server: tuple[str, ModWebService], browser: Browser
+    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path
 ) -> None:
     base_url, service = home_server
     node = replace(NODE, latency_probe_url="/test-ping")
-    portal = replace(
-        NODE,
-        node_name="portal",
-        label="Portal",
-        url="/mod-web/nodes/portal/system",
-        is_current=True,
-    )
     idle = replace(
         SNAPSHOT,
         node=node,
@@ -552,10 +602,12 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
         app_entries=(replace(ENTRY, running=False),),
     )
     with (
-        patch.object(service, "_node_links", return_value=(node, portal)),
+        patch.object(service, "_node_links", return_value=(node, PORTAL)),
         patch.object(
             service, "_node_is_portal", side_effect=lambda link: link.is_current
         ),
+        patch.object(service._node_api.system_monitoring, "system_uptime_seconds", return_value=90000),
+        patch.object(service._node_api.system_monitoring, "process_uptime_seconds", return_value=720),
         patch.object(
             service, "_remote_node_monitor_snapshot", return_value=idle
         ) as monitor,
@@ -569,7 +621,7 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
         page.clock.pause_at(UPDATED + timedelta(seconds=1))
         probe_url = "**/test-ping?*"
         page.route("**/avatar.png", _serve_avatar)
-        page.route("**/mod-web/health?*", lambda route: route.fulfill(status=204))
+        page.route("**/mod-web/health?*", lambda route: route.fulfill(json={"ok": True}))
         page.route(probe_url, lambda route: route.fulfill(status=204))
         page.goto(base_url)
         summary = page.locator(".home-summary")
@@ -578,13 +630,27 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
         expect(summary).not_to_contain_text("Live")
         expect(page.locator(".home-running")).to_have_count(0)
         for bar, destination in (
-            (summary, portal.url),
+            (summary, PORTAL.url),
             (page.locator(".home-node-bar"), node.url),
         ):
             ping = bar.locator(".home-ping")
             expect(ping).to_contain_text("1 ms")
             expect(ping.locator("path:not(.inactive)")).to_have_count(4)
             _assert_link_coverage(bar, destination)
+        portal_ping = summary.locator(".home-ping")
+        portal_ping.hover()
+        tooltip = page.get_by_role("tooltip")
+        expect(tooltip.locator(".tooltip-title")).to_have_text("Portal Online")
+        expect(tooltip.locator(".tooltip-row")).to_have_text([
+            "Browser to Portal 1 ms",
+            "System uptime 1d 1h 0m",
+            "Portal uptime 12m",
+        ])
+        expect(tooltip.locator(".tooltip-row").first.locator("path:not(.inactive)")).to_have_count(4)
+        bounds = tooltip.bounding_box()
+        anchor = portal_ping.bounding_box()
+        assert bounds and anchor and bounds["x"] <= anchor["x"] < bounds["x"] + bounds["width"]
+        tooltip.screenshot(path=str(tmp_path / "portal-tooltip.png"))
         page.route(probe_url, lambda route: route.fulfill(status=503), times=1)
         # A new app snapshot must not restart a probe or clear its last reading.
         live = replace(idle, app_entries=(ENTRY,))
@@ -594,12 +660,18 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
         page.set_viewport_size({"width": 320, "height": 640})
         status = page.locator(".home-node-status")
         expect(status).to_contain_text("1 ms", timeout=1_000)
+        status.hover()
+        browser_row = tooltip.locator(".tooltip-row").first
+        expect(browser_row).to_have_text("Browser to node 1 ms")
+        expect(browser_row.locator("path:not(.inactive)")).to_have_count(4)
         initial = status.bounding_box()
         assert initial
         interval_ms = round(PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000) + 1
         page.clock.fast_forward(interval_ms)
         expect(status).to_contain_text("-- ms")
         expect(status).to_contain_text("Browser latency check failed")
+        expect(browser_row).to_have_text("Browser to node -- ms")
+        expect(browser_row.locator("path")).to_have_count(5)
         expect(status.locator(".home-ping .inactive")).to_have_count(4)
         signal = status.locator(".home-ping svg")
         expect(signal).to_have_attribute("stroke", "var(--mod-negative)")
@@ -608,22 +680,26 @@ def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
             "data-availability", "online"
         )
 
+        delays = iter((800, 1250))
+
         def slow_response(route: Route) -> None:
-            page.clock.fast_forward(1250)
+            page.clock.fast_forward(next(delays))
             route.fulfill(status=204)
 
-        page.route(probe_url, slow_response, times=1)
+        page.route(probe_url, slow_response, times=2)
         page.clock.fast_forward(interval_ms)
         expect(status).to_contain_text("1250 ms")
+        expect(browser_row).to_have_text("Browser to node 1250 ms")
+        expect(browser_row.locator("path:not(.inactive)")).to_have_count(1)
         expect(signal).to_have_attribute("stroke", "var(--mod-negative)")
         expect(signal.locator("path")).to_have_count(4)
         expect(signal.locator(".inactive")).to_have_count(3)
         expect(page.locator(".home-node")).to_have_attribute("data-availability", "online")
         assert status.bounding_box() == initial
         page.clock.resume()
-        page.route(f"**{portal.url}", lambda route: route.fulfill(body="Monitoring"))
+        page.route(f"**{PORTAL.url}", lambda route: route.fulfill(body="Monitoring"))
         summary.click()
-        page.wait_for_url(f"**{portal.url}")
+        page.wait_for_url(f"**{PORTAL.url}")
 
 
 def test_touch_hints_and_degraded_node(
@@ -640,6 +716,8 @@ def test_touch_hints_and_degraded_node(
         high_latency_since_epoch_ms=int(since.timestamp() * 1000),
     )
     with (
+        patch.object(service, "_node_links", return_value=(NODE, PORTAL)),
+        patch.object(service, "_node_is_portal", side_effect=lambda link: link.is_current),
         patch.object(service, "_remote_node_monitor_snapshot", return_value=online),
         patch.object(
             service, "_subscribe_remote_node_monitor", return_value=lambda: None
@@ -661,6 +739,7 @@ def test_touch_hints_and_degraded_node(
     ):
         page.set_default_timeout(5_000)
         page.clock.install(time=UPDATED)
+        page.route("**/mod-web/health?*", lambda route: route.fulfill(json={"ok": True}))
         touch = page.context.new_cdp_session(page)
         tooltip = page.get_by_role("tooltip")
         status = page.locator(".home-node-status")
@@ -692,6 +771,10 @@ def test_touch_hints_and_degraded_node(
             expect(status).to_have_text("Degraded for 2h 5m")
             expect(status.locator(".home-ping")).to_have_count(0)
             expect(page.locator(".home-app")).to_have_attribute("data-stale", "false")
+            hold(page.locator(".home-portal"))
+            expect(tooltip.locator(".tooltip-title")).to_have_text("Portal Online")
+            expect(tooltip).to_contain_text("Browser to Portal")
+            expect(tooltip).to_be_in_viewport(ratio=1)
             hold(status)
             expect(tooltip.locator(".tooltip-title")).to_have_text("Erin Degraded")
             expect(tooltip).to_contain_text("Since 18 Dec 2026, 21:54:47 UTC")

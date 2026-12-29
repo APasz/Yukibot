@@ -27,8 +27,7 @@ from restart_targets import (
     RestartTarget,
 )
 
-from .browser_contracts import BrowserIdentity
-from .home_models import HomeAvailability, HomePoints
+from .home_models import DashboardConfiguration, HomeAvailability, HomePoints, LatencyMs
 
 
 class MonitorModel(BaseModel):
@@ -48,8 +47,8 @@ class MonitorHardware(MonitorModel):
     ram_points: HomePoints | None
     blocked: tuple[str, ...]
     scopes: dict[str, bool]
-    portal_latency_ms: int | None
-    discord_latency_ms: int | None
+    portal_latency_ms: LatencyMs | None
+    discord_latency_ms: LatencyMs | None
     discord_state: DiscordServiceState | None
     high_latency: bool
     thresholds: NodeThresholds | None
@@ -65,8 +64,7 @@ class MonitorSnapshot(MonitorModel):
     deployed_at: int | None
 
 
-class MonitorConfig(MonitorModel):
-    identity: BrowserIdentity
+class MonitorConfig(DashboardConfiguration):
     use_24_hour_time: bool
     name: str
     label: str
@@ -76,10 +74,7 @@ class MonitorConfig(MonitorModel):
     operator: bool
     root: bool
     snapshot: MonitorSnapshot
-    heartbeat_seconds: float
     probe_url: str | None
-    probe_interval_ms: int
-    probe_timeout_ms: int
     default_thresholds: NodeThresholds
     activity_text_limit: int
 

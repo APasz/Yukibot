@@ -52,12 +52,7 @@ from web_api.monitor_models import (
     ThresholdEdit,
 )
 
-from .constants import (
-    _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
-    _HOME_NODE_LATENCY_TIMEOUT_SECONDS,
-    _PORTAL_HEALTH_PATH,
-    log,
-)
+from .constants import log
 from .home_frontend import (
     HOME_UPDATE_INTERVAL_SECONDS,
     DashboardProbes,
@@ -230,16 +225,9 @@ class ModWebMonitoringMixin(ModWebServiceSupport):
                 operator=access.operator,
                 root=access.root,
                 snapshot=_project(access, state),
-                heartbeat_seconds=HOME_HEARTBEAT_SECONDS,
                 default_thresholds=NodeThresholds.defaults(),
                 activity_text_limit=ACTIVITY_TEXT_LIMIT,
-                probe_url=_PORTAL_HEALTH_PATH
-                if node.is_current
-                else node.latency_probe_url,
-                probe_interval_ms=round(
-                    _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000
-                ),
-                probe_timeout_ms=round(_HOME_NODE_LATENCY_TIMEOUT_SECONDS * 1000),
+                probe_url=node.browser_probe_url(is_portal=access.portal),
             )
 
         return await run_blocking(configuration)

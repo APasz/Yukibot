@@ -235,7 +235,7 @@ class DiscordClientStartupSupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(health_snapshots[-1].next_retry_at)
 
     async def test_ongoing_heartbeat_failures_mark_gateway_degraded_then_recover(self) -> None:
-        heartbeat_samples = iter((float("nan"), float("nan"), 0.025))
+        heartbeat_samples = iter((float("nan"), -0.001, 0.025))
         states: list[DiscordServiceState] = []
         recovered = asyncio.Event()
 

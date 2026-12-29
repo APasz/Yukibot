@@ -4561,17 +4561,28 @@ export interface components {
         /** HomeConfiguration */
         HomeConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
-            snapshot: components["schemas"]["HomeSnapshot"];
-            snapshot_revision: components["schemas"]["HomeRevision"];
             /**
              * Heartbeat Seconds
              * @default 15
              */
             heartbeat_seconds: number;
-            /** Probe Interval Ms */
+            /**
+             * Probe Interval Ms
+             * @default 15000
+             */
             probe_interval_ms: number;
-            /** Probe Timeout Ms */
+            /**
+             * Probe Timeout Ms
+             * @default 4000
+             */
             probe_timeout_ms: number;
+            /**
+             * Probe Warmup
+             * @default true
+             */
+            probe_warmup: boolean;
+            snapshot: components["schemas"]["HomeSnapshot"];
+            snapshot_revision: components["schemas"]["HomeRevision"];
         };
         /** HomeMetrics */
         HomeMetrics: {
@@ -6138,6 +6149,26 @@ export interface components {
         /** MonitorConfig */
         MonitorConfig: {
             identity: components["schemas"]["BrowserIdentity"];
+            /**
+             * Heartbeat Seconds
+             * @default 15
+             */
+            heartbeat_seconds: number;
+            /**
+             * Probe Interval Ms
+             * @default 15000
+             */
+            probe_interval_ms: number;
+            /**
+             * Probe Timeout Ms
+             * @default 4000
+             */
+            probe_timeout_ms: number;
+            /**
+             * Probe Warmup
+             * @default true
+             */
+            probe_warmup: boolean;
             /** Use 24 Hour Time */
             use_24_hour_time: boolean;
             /** Name */
@@ -6155,14 +6186,8 @@ export interface components {
             /** Root */
             root: boolean;
             snapshot: components["schemas"]["MonitorSnapshot"];
-            /** Heartbeat Seconds */
-            heartbeat_seconds: number;
             /** Probe Url */
             probe_url: string | null;
-            /** Probe Interval Ms */
-            probe_interval_ms: number;
-            /** Probe Timeout Ms */
-            probe_timeout_ms: number;
             default_thresholds: components["schemas"]["NodeThresholds"];
             /** Activity Text Limit */
             activity_text_limit: number;

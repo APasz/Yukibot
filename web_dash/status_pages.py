@@ -20,9 +20,9 @@ from _async_utils import run_blocking
 from _security import Power_Level
 from apps._install_types import AppInstallProfile
 from node_api.route_contracts import (
-    NODE_DISCORD_SERVICE_STATE_HEADER,
     DiscordServiceState,
     high_node_latency,
+    node_ping_url,
 )
 from web_api.about_routes import AboutApplication, AboutConfiguration
 from web_api.browser import BrowserIdentity, safe_next_path
@@ -94,31 +94,24 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
         *,
         log_failures: bool = True,
     ) -> ModWebNodeStatus:
-        url = node.latency_probe_url or f"{self._absolute_node_api_base_url(node.api_base_url).rstrip('/')}/ping"
-        started_at = asyncio.get_running_loop().time()
+        url = node.latency_probe_url or node_ping_url(self._absolute_node_api_base_url(node.api_base_url))
         try:
             session = await self._remote_http_client()
+            started_at = asyncio.get_running_loop().time()
             async with session.get(
                 url,
+                allow_redirects=False,
                 timeout=self._aiohttp_client_timeout(_REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT),
             ) as response:
                 if response.status != 204:
                     return ModWebNodeStatus(node=node, alive=False, detail=f"Unexpected HTTP {response.status}")
-                raw_discord_service_state = response.headers.get(NODE_DISCORD_SERVICE_STATE_HEADER)
+                latency_ms = round((asyncio.get_running_loop().time() - started_at) * 1000)
+                discord_service_state = DiscordServiceState.from_headers(response.headers)
         except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
             if log_failures and not (self._shutting_down or config.IS_SHUTTINGDOWN):
                 log.warning("Remote mod web login status probe failed: node=%s error=%s", node.node_name, xcp)
             return ModWebNodeStatus(node=node, alive=False, detail=str(xcp))
         self._record_remote_node_success(node)
-        latency_ms = round((asyncio.get_running_loop().time() - started_at) * 1000)
-        try:
-            discord_service_state = (
-                DiscordServiceState(raw_discord_service_state)
-                if raw_discord_service_state is not None
-                else None
-            )
-        except (TypeError, ValueError):
-            discord_service_state = None
         return ModWebNodeStatus(
             node=node,
             alive=True,
@@ -319,7 +312,7 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
                 snapshot = self._remote_node_monitor_snapshot(node=node)
                 if snapshot.availability is RemoteNodeAvailability.ONLINE:
                     has_online_remote = True
-        latencies = await self._node_api.portal_node_latencies_async() if has_online_remote else {}
+        probes = await self._node_api.portal_node_latency_probes_async() if has_online_remote else {}
         nodes: list[SignInNode] = []
         for node in visible_nodes:
             state: SignInNodeState
@@ -330,8 +323,9 @@ class ModWebStatusPagesMixin(ModWebServiceSupport):
                 snapshot = self._remote_node_monitor_snapshot(node=node)
                 match snapshot.availability:
                     case RemoteNodeAvailability.ONLINE:
-                        latency_ms = latencies.get(node.node_name)
-                        state = "degraded" if high_node_latency(latency_ms) else "alive"
+                        probe = probes.get(node.node_name)
+                        reading = probe.current(snapshot.last_offline_epoch_ms) if probe else None
+                        state = "degraded" if reading and high_node_latency(reading.latency_ms) else "alive"
                     case RemoteNodeAvailability.OFFLINE:
                         state = "down"
                     case RemoteNodeAvailability.CONNECTING:

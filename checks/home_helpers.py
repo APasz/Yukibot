@@ -39,6 +39,15 @@ NODE = ModWebNodeLink(
     api_url="/api/node-proxy/erin/apps",
     is_current=False,
 )
+PORTAL = ModWebNodeLink(
+    node_name="portal",
+    label="Portal",
+    url="/mod-web/nodes/portal/system",
+    api_base_url="https://portal.example/api/node",
+    api_url="/api/node-proxy/portal/apps",
+    is_current=True,
+    latency_probe_url="https://portal.example/api/node/ping",
+)
 ENTRY = NodeAppEntry(
     name="survival",
     friendly="Survival",

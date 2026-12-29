@@ -5,15 +5,22 @@ from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
+from _json_data import MAX_SAFE_INTEGER
 from apps._artwork import IconImage
 from apps._install_types import AppInstallProfile
 from apps._update_models import UpdateProgress as UpdateProgress
+from node_api.route_contracts import (
+    NODE_LATENCY_TIMEOUT_SECONDS,
+    NODE_LATENCY_WARMUP,
+    PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+)
 
 from .browser_contracts import BrowserIdentity, Percent
 from .workspace_shell import AppState, WorkspaceTab
 
 HOME_HEARTBEAT_SECONDS = 15.0
 type HomeRevision = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+LatencyMs = Annotated[int, Field(ge=0, le=MAX_SAFE_INTEGER)]
 
 
 class HomeModel(BaseModel):
@@ -79,8 +86,8 @@ class HomeNode(HomeModel):
     availability: HomeAvailability
     updated_at: AwareDatetime | None = None
     probe_url: str | None = None
-    latency_ms: int | None = Field(default=None, ge=0)
-    discord_latency_ms: int | None = Field(default=None, ge=0)
+    latency_ms: LatencyMs | None = None
+    discord_latency_ms: LatencyMs | None = None
     high_latency: bool = False
     degraded_since: AwareDatetime | None = None
     system_uptime: str | None = None
@@ -95,10 +102,18 @@ class HomeSnapshot(HomeModel):
     usage: HomeUsage = Field(default_factory=lambda: HomeUsage({}))
 
 
-class HomeConfiguration(HomeModel):
+class DashboardConfiguration(HomeModel):
+    """Shared connection settings for Home and Monitoring."""
+
+    model_config = ConfigDict(validate_default=True, json_schema_serialization_defaults_required=True)
+
     identity: BrowserIdentity
+    heartbeat_seconds: float = Field(default=HOME_HEARTBEAT_SECONDS, gt=0)
+    probe_interval_ms: int = Field(default=round(PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000), gt=0)
+    probe_timeout_ms: int = Field(default=round(NODE_LATENCY_TIMEOUT_SECONDS * 1000), gt=0)
+    probe_warmup: bool = NODE_LATENCY_WARMUP
+
+
+class HomeConfiguration(DashboardConfiguration):
     snapshot: HomeSnapshot
     snapshot_revision: HomeRevision
-    heartbeat_seconds: float = Field(default=HOME_HEARTBEAT_SECONDS, gt=0)
-    probe_interval_ms: int = Field(gt=0)
-    probe_timeout_ms: int = Field(gt=0)

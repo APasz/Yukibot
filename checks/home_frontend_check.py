@@ -21,7 +21,7 @@ import config
 from _security import Power_Level
 from apps._artwork import IconImage
 from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
-from checks.home_helpers import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
+from checks.home_helpers import ENTRY, NODE, PORTAL, SNAPSHOT, SUMMARY, UPDATED
 from checks.home_helpers import home as home
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
@@ -230,16 +230,19 @@ def test_latency_and_uptime_are_presented_without_extra_probes(
             assert _home_event(snapshot, snapshot.model_copy(update={"nodes": (restarted,)}), None)
 
 
-def test_portal_uses_browser_health_probe_without_a_self_subscription(
-    home: tuple[TestClient, ModWebService],
+@pytest.mark.parametrize("local", [True, False])
+def test_portal_uses_its_own_probe_without_a_self_subscription(
+    home: tuple[TestClient, ModWebService], local: bool,
 ) -> None:
     client, service = home
-    portal = replace(
-        NODE, node_name="portal", label="Portal", url="/portal", is_current=True
-    )
+    portal = replace(PORTAL, is_current=local)
+    monitoring = service._node_api.system_monitoring
     with (
         patch.object(service, "_node_links", return_value=(portal,)),
         patch.object(service, "_node_is_portal", return_value=True),
+        patch.object(monitoring, "system_uptime_seconds", return_value=3720),
+        patch.object(monitoring, "process_uptime_seconds", return_value=480),
+        patch.object(monitoring, "build_summary") as summary,
         patch.object(service, "_remote_node_monitor_snapshot") as monitor,
         patch.object(service, "_subscribe_remote_node_monitor") as subscribe,
         patch.object(service._node_api, "portal_node_latency_probes_async") as probes,
@@ -248,7 +251,9 @@ def test_portal_uses_browser_health_probe_without_a_self_subscription(
         snapshot = response.json()["snapshot"]
         (node,) = snapshot["nodes"]
         assert node["is_portal"] and node["href"] == portal.url and not node["apps"]
-        assert node["probe_url"] == "/mod-web/health"
+        assert node["probe_url"] == ("/mod-web/health" if local else portal.latency_probe_url)
+        assert node["system_uptime"] == ("1h 2m" if local else None)
+        assert node["bot_uptime"] == ("8m" if local else None)
         assert snapshot["usage"] == {}
 
         async def exercise() -> None:
@@ -260,9 +265,25 @@ def test_portal_uses_browser_health_probe_without_a_self_subscription(
                 await stream.aclose()
 
         asyncio.run(exercise())
+        summary.assert_not_called()
         monitor.assert_not_called()
         subscribe.assert_not_called()
         probes.assert_not_called()
+
+
+def test_portal_shows_process_uptime_when_boot_time_is_unavailable(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+    with (
+        patch.object(service, "_node_links", return_value=(PORTAL,)),
+        patch.object(service, "_node_is_portal", return_value=True),
+        patch("node_api.system_service.psutil.boot_time", side_effect=RuntimeError("Missing boot time")),
+        patch.object(service._node_api.system_monitoring, "process_uptime_seconds", return_value=480),
+    ):
+        _, portal = service._home_nodes()
+    assert portal is not None and portal.system_uptime is None
+    assert portal.bot_uptime == "8m"
 
 
 def test_utility_bookmarks_keep_their_query(
@@ -659,7 +680,8 @@ def test_reconnecting_node_never_reuses_the_previous_stream_reading(
     slow = PortalNodeLatencyProbe(
         NODE_LATENCY_WARNING_MS, None, None, captured_at_epoch_ms=1000
     )
-    healthy = PortalNodeLatencyProbe(3, None, None, captured_at_epoch_ms=3000)
+    after_recovery = replace(slow, captured_at_epoch_ms=3000, high_latency_since_epoch_ms=1000)
+    healthy = PortalNodeLatencyProbe(3, None, None, captured_at_epoch_ms=4000)
     recovered = replace(online, last_offline_epoch_ms=2000)
 
     async def exercise() -> None:
@@ -676,6 +698,7 @@ def test_reconnecting_node_never_reuses_the_previous_stream_reading(
                 side_effect=[
                     {NODE.node_name: slow},
                     {NODE.node_name: slow},  # The shared probe cache predates recovery.
+                    {NODE.node_name: after_recovery},
                     {NODE.node_name: healthy},
                 ],
             ),
@@ -683,10 +706,7 @@ def test_reconnecting_node_never_reuses_the_previous_stream_reading(
                 service, "_node_role_color_hex", return_value="#123456"
             ) as color,
             patch("web_dash.home_frontend.HOME_UPDATE_INTERVAL_SECONDS", 0),
-            patch(
-                "web_dash.home_frontend._HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS",
-                0.1,
-            ),
+            patch.object(service._node_api, "portal_latency_refresh_delay", return_value=0.1),
         ):
             stream = service.home_events(_stream_request())
             try:
@@ -700,6 +720,8 @@ def test_reconnecting_node_never_reuses_the_previous_stream_reading(
                 monitor.return_value = recovered
                 notify(recovered)
                 assert '"high_latency":false' in await anext(stream)
+                renewed = await anext(stream)
+                assert '"high_latency":true' in renewed and '"degraded_since":null' in renewed
                 assert '"latency_ms":3' in await anext(stream)
                 color.assert_called_once_with(node_name=NODE.node_name)
             finally:

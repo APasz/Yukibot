@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from apps._app import App
 from .realtime_service import NodeRealtimeService
 from .relay import NodeRelayTTSRequest, NodeRelayTTSService
-from .route_contracts import MappingResponse, NodeAuthenticatedRouteService
+from .route_contracts import MappingResponse, NodeAuthenticatedRouteService, node_ping_url
 from node_auth import NodeApiScope
 
 
@@ -50,9 +50,12 @@ def register_core_routes(
         entry = build_property_entry(app) if properties_only else await build_live_app_entry(app)
         return entry.to_mapping()
 
-    @api.get(f"{api_prefix}/ping")
+    @api.get(node_ping_url(api_prefix))
     async def _ping() -> Response:
-        return Response(status_code=status.HTTP_204_NO_CONTENT, headers=node_ping_headers())
+        return Response(
+            status_code=status.HTTP_204_NO_CONTENT,
+            headers={"Cache-Control": "no-store", "Timing-Allow-Origin": "*", **node_ping_headers()},
+        )
 
     @api.websocket(f"{api_prefix}/presence/stream")
     async def _presence_stream(websocket: WebSocket) -> None:

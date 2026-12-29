@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { browserPing, latencySignal, pointTone, validateProbeSettings } from './node-status';
 
 describe('Displayed latency', () => {
-  it.each([-1, -Infinity, NaN, Infinity, 0.5])('rejects invalid milliseconds %s', (ms) => {
+  it.each([-1, -Infinity, NaN, Infinity, 0.5, 2 ** 53])('rejects invalid milliseconds %s', (ms) => {
     expect(() => latencySignal(ms)).toThrow(RangeError);
   });
 });
@@ -15,7 +15,7 @@ describe('Browser latency signal', () => {
   });
 
   it.each([0, -1, 0.5, NaN, Infinity, 2 ** 31])('rejects an unsafe timer delay of %s', (delay) => {
-    const settings = { probe_interval_ms: 15_000, probe_timeout_ms: 4000 };
+    const settings = { probe_interval_ms: 15_000, probe_timeout_ms: 4000, probe_warmup: true };
     for (const key of ['probe_interval_ms', 'probe_timeout_ms'] as const) {
       expect(() => validateProbeSettings({ ...settings, [key]: delay })).toThrow(key);
     }

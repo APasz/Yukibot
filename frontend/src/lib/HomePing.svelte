@@ -1,19 +1,28 @@
 <script lang="ts">
   import LatencyBars from './LatencyBars.svelte';
   import type { HomeNode } from './home';
-  import { browserPing, type ProbeSettings } from './node-status';
+  import { browserPing, formatPing, type ProbeSettings } from './node-status';
   import { measureProbe } from './probes';
+  import type { Target } from './types';
 
-  let { url: probeUrl, settings }: { url: HomeNode['probe_url']; settings: ProbeSettings } =
-    $props();
+  let {
+    url: probeUrl,
+    kind,
+    settings,
+    ping = $bindable(browserPing(null)),
+  }: {
+    url: HomeNode['probe_url'];
+    kind: Target['kind'];
+    settings: ProbeSettings;
+    ping?: ReturnType<typeof browserPing>;
+  } = $props();
   // Snapshot replacement must not restart sampling for an unchanged endpoint.
   const url = $derived(probeUrl ?? null);
-  let ping = $state.raw(browserPing(null));
 
   $effect(() => {
     ping = browserPing(null);
     if (!url) return;
-    const target = { url };
+    const target = { url, kind, warmup: settings.probe_warmup };
     const { probe_interval_ms, probe_timeout_ms } = settings;
     const controller = new AbortController();
     const timing = { target_id: url, offset_ms: 0, hidden: false, browser_delay_ms: 0 };
@@ -39,9 +48,9 @@
   <span class="reading">
     {#if ping.milliseconds === null}
       <span class="sr-only">Browser latency {ping.failed ? 'check failed' : 'unavailable'}</span>
-      <span aria-hidden="true">-- ms</span>
+      <span aria-hidden="true">{formatPing(null)}</span>
     {:else}
-      <span class="sr-only">Browser latency </span>{ping.milliseconds} ms
+      <span class="sr-only">Browser latency </span>{formatPing(ping.milliseconds)}
     {/if}
   </span>
 </span>

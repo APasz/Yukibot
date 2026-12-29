@@ -26,6 +26,7 @@ from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionExecutionResult, NodeConsoleActionList, NodeConsoleStdoutSnapshot
 from node_api.files import NodeSaveList
 from node_api.mod import NodeModList
+from node_api.route_contracts import node_ping_url
 from node_api.settings import NodeSettingList, NodeSettingMutationResult, NodeSettingsActionResult
 from node_api.system import NodeSystemHistory, NodeSystemLogCatalog, NodeSystemLogTail, NodeSystemSummary
 from node_auth import NodeApiScope
@@ -161,7 +162,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     api_base_url=node_api_base_url,
                     api_url=node_proxy_apps_path(node_name),
                     is_current=False,
-                    latency_probe_url=f"{node_api_base_url.rstrip('/')}/ping",
+                    latency_probe_url=node_ping_url(node_api_base_url),
                 )
             )
         return tuple(links)

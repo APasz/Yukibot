@@ -8,7 +8,7 @@
   import Tabs from './lib/Tabs.svelte';
   import { api } from './lib/api';
   import { watchLive } from './lib/live';
-  import { nodeStates, validateProbeSettings } from './lib/node-status';
+  import { nodeStates, uptimeRows, validateProbeSettings } from './lib/node-status';
   import { provideRecovery } from './lib/notifications';
   import { resource } from './lib/resource.svelte';
   import {
@@ -156,15 +156,23 @@
               {#if presentation.icon}<Icon name={online ? presentation.icon : 'history'} />{/if}
               {presentation.label}
             </span>
-            {#if status === 'online'}<HomePing url={config.probe_url} settings={config} />{/if}
+            {#if status === 'online'}
+              <HomePing
+                kind={config.portal ? 'portal' : 'node'}
+                url={config.probe_url}
+                settings={config}
+              />
+            {/if}
             <TooltipControl class="start-status" tone={starts.tone} tooltip={starts.text}>
               <Icon name={starts.icon} />
             </TooltipControl>
           </div>
         </div>
         {#if hardware}
-          {#each [['System', hardware.system_uptime], ['Bot', hardware.bot_uptime]] as [label, value]}
-            {#if value}<span class="node-cell">{label} uptime <strong>{value}</strong></span>{/if}
+          {#each uptimeRows(config.portal) as { key, label } (key)}
+            {#if hardware[key]}<span class="node-cell"
+                >{label} <strong>{hardware[key]}</strong></span
+              >{/if}
           {/each}
           {#each [hardware.cpu_points, hardware.ram_points] as points, i}
             {#if points}<span class="node-cell"
