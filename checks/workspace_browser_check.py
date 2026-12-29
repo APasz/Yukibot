@@ -6508,6 +6508,122 @@ def test_settings_toolbar_keeps_filters_together_at_tablet_width(workspace_previ
     assert_connected(source, *filters, divider=1)
 
 
+@pytest.mark.parametrize(
+    ("width", "touch", "control_height", "row_height"),
+    [(320, True, 44, 88), (680, False, 44, 88), (690, False, 36, 36), (1024, True, 44, 44)],
+)
+def test_settings_align_single_line_controls(
+    workspace_preview: str, browser: Browser, width: int, touch: bool, control_height: int, row_height: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    with browser.new_page(has_touch=touch, viewport={"width": width, "height": 900}) as page:
+        page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&rows=all")
+        editor = page.get_by_role("tabpanel", name="Settings")
+        xp = editor.locator('[data-setting="xp"]')
+        caption = xp.locator(".value-caption")
+        expect(caption).to_have_text("Normal")
+        rows = editor.locator("[data-setting] > .line:not(:has(textarea))")
+        assert rows.evaluate_all("""(rows, height) => rows.filter(row =>
+            row.offsetHeight !== height || row.scrollWidth > row.clientWidth
+        ).map(row => row.parentElement.dataset.setting)""", row_height) == []
+        for control in (
+            xp.locator(".entry"),
+            editor.get_by_label("Server Name", exact=True),
+            editor.locator(".latch").first,
+        ):
+            expect(control).to_have_css("height", f"{control_height}px")
+        expect(editor.locator(".toggle-rail").first).to_have_css("height", "14px")
+        assert editor.locator(".line:has(textarea)").evaluate("(row, height) => row.offsetHeight > height", row_height)
+
+        exact = xp.get_by_role("textbox")
+        assert_connected(xp.locator(".track"), caption, exact)
+        exact.fill("invalid")
+        expect(xp.get_by_role("alert")).to_be_visible()
+        expect(caption).to_be_empty()
+        expect(xp.locator(".line")).to_have_css("height", f"{row_height}px")
+
+
+def test_settings_duration_select_keeps_conversion(workspace_preview: str, page: Page) -> None:
+    from dataclasses import replace
+
+    from playwright.sync_api import expect
+
+    def select_duration(sample: AppSetting) -> tuple[AppSetting, ...]:
+        return (sample.model_copy(update={
+            "uses_slider": False,
+            "hints": sample.hints.model_copy(update={"editor": "duration"}),
+            "input_unit": "minutes",
+            "current_input_value": "60",
+            "choices": tuple(replace(choice, label=f"{choice.raw_value} minutes") for choice in sample.choices),
+        }),)
+
+    _settings_from_sample(page, "duration", select_duration)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
+    draft = page.locator('[data-setting="duration"] [data-draft]')
+    select = draft.get_by_role("combobox")
+    caption = draft.locator(".value-caption")
+    expect(caption).to_have_text("1h")
+    assert_connected(caption, select)
+    select.select_option("30")
+    expect(caption).to_be_empty()
+    assert_connected(caption, select)
+
+
+def test_settings_slider_remains_usable_with_large_text(workspace_preview: str, browser: Browser) -> None:
+    from playwright.sync_api import expect
+
+    with browser.new_page(has_touch=True, viewport={"width": 320, "height": 820}) as page:
+        page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=xp")
+        page.add_style_tag(content=":root { font-size: 200% }")
+        row = page.locator('[data-setting="xp"]')
+        track = row.locator(".track")
+        box = track.bounding_box()
+        assert box and box["width"] >= 44
+        exact = row.get_by_role("textbox")
+        for edge, value in ((0.1, "50"), (0.9, "200")):
+            track.tap(position={"x": box["width"] * edge, "y": box["height"] / 2})
+            expect(exact).to_have_value(value)
+        assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_settings_long_presets_keep_scroll_and_track_stable(workspace_preview: str, page: Page, width: int) -> None:
+    from dataclasses import replace
+
+    from playwright.sync_api import expect
+
+    label = "Half the usual experience points for each player on the server"
+    count = 100
+
+    def long_preset(sample: AppSetting) -> tuple[AppSetting, ...]:
+        choices = tuple(replace(choice, label=label) if choice.label == "Half" else choice for choice in sample.choices)
+        preset = sample.model_copy(update={"choices": choices, "current_input_value": "50", "loaded_input_value": "100"})
+        return tuple(preset.model_copy(update={"key": f"xp{i}", "label": f"XP {i}"}) for i in range(count))
+
+    page.set_viewport_size({"width": width, "height": 800})
+    _settings_from_sample(page, "xp", long_preset)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&rows=all")
+    rows = page.locator("[data-setting]")
+    expect(rows).to_have_count(count)
+    row = rows.nth(count // 2)
+    assert rows.evaluate_all("rows => rows[0].offsetHeight === rows.at(-1).offsetHeight")
+    row.evaluate("el => el.scrollIntoView({block: 'center'})")
+    caption = row.locator(".value-caption")
+    expect(caption).to_have_text(label)
+    expect(row).to_be_in_viewport(ratio=1)
+    assert caption.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+    track = row.locator(".track")
+    before = track.bounding_box()
+    assert before
+    row.get_by_role("slider").press("ArrowRight")
+    expect(caption).to_have_text("Normal")
+    after = track.bounding_box()
+    assert after and after["width"] == before["width"]
+    assert_connected(track, caption, row.get_by_role("textbox"))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 @pytest.mark.parametrize("width", [360, 1280])
 def test_settings_table_navigation_and_connected_details(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
@@ -6582,7 +6698,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     inset = before["y"] + before["height"] - control["y"] - control["height"]
     assert inset == pytest.approx(0, abs=0.5)
     if width == 1280:
-        assert control["height"] == 32
+        assert control["height"] == 36
         assert before["height"] == control["height"] + 1
         assert before["x"] + before["width"] - control["x"] - control["width"] == pytest.approx(46, abs=0.5)
     else:
@@ -6594,7 +6710,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     exact.fill("0a")
     expect(row.get_by_role("alert")).to_be_visible()
     undo = row.get_by_role("button", name="Undo Chuck Abundance")
-    expect(undo).to_have_css("width", "32px" if width == 1280 else "44px")
+    expect(undo).to_have_css("width", f'{control["height"]:g}px')
     after = row.bounding_box()
     assert after and before["height"] == after["height"]
     exact.fill("37")

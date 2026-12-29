@@ -683,6 +683,7 @@
     min-width: 0;
   }
   fieldset {
+    --control-height: 44px;
     container: settings / inline-size;
     grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--mod-border);
@@ -738,19 +739,15 @@
   .review.bad {
     color: var(--mod-negative-text);
   }
-  @media (pointer: fine) and (min-width: 721px) {
-    fieldset {
-      --control-height: 32px;
-      --undo-width: 24px;
-    }
+  @media (pointer: fine) {
     @container settings (width > 640px) {
-      fieldset > :global(.setting) {
-        --row-inset: 0px;
-        --row-control-border: 0px;
+      fieldset > :global(*) {
+        --control-height: 36px;
+        --undo-width: 24px;
       }
-    }
-    fieldset :global(:is(input:not([type='range'], [type='checkbox']), select, button)) {
-      padding-block: 4px;
+      fieldset :global(:is(input:not([type='range'], [type='checkbox']), select, button)) {
+        padding-block: 4px;
+      }
     }
   }
   @container settings (max-width:800px) {

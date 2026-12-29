@@ -66,12 +66,16 @@
   const duration = $derived(!hidden && !item.extra && item.hints.editor === 'duration');
   const disabled = $derived(!item.can_edit || !!dependency);
   const preset = $derived(item.uses_slider && !item.extra);
-  const namedStops = $derived(
-    preset && item.choices.some((choice) => namedPreset(choice, item.input_unit)),
-  );
+  // One named stop enables captions for every stop, including ordinary values with units.
+  const presetLabelLength = $derived.by(() => {
+    if (!preset || !item.choices.some((choice) => namedPreset(choice, item.input_unit))) return 0;
+    return item.choices.reduce((max, { label }) => Math.max(max, codePointLength(label)), 0);
+  });
   const stop = $derived(preset ? sliderIndex(item, text) : -1);
   const stopLabel = $derived(item.choices[stop]?.label ?? 'Custom');
-  const caption = $derived((duration && durationLabel(item, text)) || (namedStops && stopLabel));
+  const caption = $derived(
+    error ? '' : (durationLabel(item, text) ?? (presetLabelLength ? stopLabel : '')),
+  );
   const scale = $derived(
     preset ? { min: 0, max: item.choices.length - 1, step: 1 } : fieldScale(item),
   );
@@ -170,6 +174,12 @@
   }
 </script>
 
+{#snippet valueCaption()}
+  {#if duration || presetLabelLength}
+    <small class="value-caption" style:--preset-width="{presetLabelLength}ch">{caption}</small>
+  {/if}
+{/snippet}
+
 <SettingRow
   {item}
   {saved}
@@ -232,6 +242,7 @@
       {disabled}
       {update}
     />
+    {@render valueCaption()}
   {:else if item.paragraph && !hidden}
     <textarea
       {id}
@@ -257,6 +268,7 @@
         stepCustom={preset ? stepCustom : undefined}
         update={(next) => (preset ? chooseStop(next) : update(String(next)))}
       />
+      {@render valueCaption()}
       <input
         class="exact"
         {id}
@@ -291,11 +303,8 @@
   {/if}
   {#if error && typeof value !== 'object'}<FieldError id={errorId} message={error} />{/if}
   {#if unitId}<span id={unitId} hidden>{item.input_unit}</span>{/if}
-  {#if namedStops || duration}
-    <small class:concealed={!!error}>{caption || ''}</small>
-  {/if}
   {#if item.max_length !== null && !hidden && !item.is_sensitive}
-    <small>{codePointLength(text)} / {item.max_length}</small>
+    <small class="counter">{codePointLength(text)} / {item.max_length}</small>
   {/if}
 
   {#snippet details()}
@@ -344,37 +353,55 @@
   textarea {
     resize: vertical;
   }
-  .numeric {
+  .numeric,
+  .value-caption {
     --digits: 4.4rem;
+    --preset-limit: 35%;
+  }
+  .numeric {
     display: flex;
   }
+  /* Share scarce space with the track when the user enlarges text. */
+  .numeric > :global(.track),
   .exact {
-    flex: 0 0 var(--digits);
-    outline-offset: -2px;
+    flex-basis: var(--digits);
+  }
+  .exact,
+  .value-caption {
     text-align: center;
     padding-inline: 4px;
     font-variant-numeric: tabular-nums;
   }
+  .exact {
+    outline-offset: -2px;
+  }
+  .value-caption {
+    align-content: center;
+    flex-basis: clamp(var(--digits), var(--preset-width), var(--preset-limit));
+    min-width: 0;
+    line-height: 1.25;
+    background: var(--mod-card-2);
+    border-block: var(--row-control-border) solid var(--mod-border-hot);
+  }
   .numeric > :global(:is(select, button)) {
     border-inline-end: 0;
     width: auto;
-    max-width: 35%;
+    max-width: var(--preset-limit);
     padding-inline: 5px;
   }
   small {
-    display: block;
-    font-size: calc(var(--caption-size) * 1rem);
+    font-size: 0.72rem;
     color: var(--mod-muted);
+  }
+  .counter {
+    display: block;
     text-align: right;
     padding-inline: 6px;
     border-inline: 1px solid var(--mod-border-hot);
   }
-  small,
+  .counter,
   .math {
     min-height: 1lh;
-  }
-  .concealed {
-    visibility: hidden;
   }
   .action-group {
     flex-wrap: wrap;
@@ -387,12 +414,13 @@
     color: var(--mod-negative-text);
   }
   @container settings (max-width:800px) {
-    .numeric {
+    .numeric,
+    .value-caption {
       --digits: 4rem;
     }
   }
   @container settings (max-width:640px) {
-    small {
+    .counter {
       order: -1;
       border: 0;
       padding: 0;

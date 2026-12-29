@@ -144,29 +144,26 @@
 
 <style>
   .setting {
-    --caption-size: 0.72;
     background: var(--mod-card);
     overflow-wrap: anywhere;
     border-top: 1px solid var(--mod-border);
     min-width: 0;
   }
   @media screen {
-    /* Let wrapping names and saved values size the row even when the controls are offscreen. */
-    .compact .control:not(:has(> :global(textarea))) {
+    /* Offscreen estimates must never replace content that can wrap or be resized. */
+    .compact .control:not(:has(:global(:is(textarea, .latch, small)))) {
       content-visibility: auto;
       contain-intrinsic-block-size: var(--control-height);
     }
-    .compact .control:has(> :global(small)) {
-      contain-intrinsic-block-size: calc(var(--control-height) + var(--caption-size) * 1rlh);
-    }
   }
   .line {
+    --row-control-border: 0px;
     position: relative;
     display: grid;
     grid-template-columns: var(--columns);
     align-items: center;
-    gap: var(--row-gap);
-    padding: var(--row-inset, 5px) var(--row-pad);
+    column-gap: var(--row-gap);
+    padding-inline: var(--row-pad);
   }
   .entry,
   .undo {
@@ -258,14 +255,28 @@
   .control > :global(:first-child) {
     flex-grow: 1;
   }
+  .control:has(> :global(.value-caption)) {
+    flex-direction: row;
+  }
+  .control > :global(.value-caption) {
+    order: -1;
+    border-inline-start: 1px solid var(--mod-border-hot);
+  }
   .control > :global(.latch) {
+    min-height: var(--control-height);
     border: 1px solid var(--mod-border-hot);
   }
-  /* Compact rows share the table divider. Dialogs and nested editors keep their own borders. */
-  .control > :global(:is(.control-group, .latch, .picker, select, textarea)),
+  /* Keep the border inside each control's hit area, including grouped inputs. */
+  .control > :global(.control-group) {
+    border-block: 0;
+  }
+  .control > :global(.control-group) > :global(:is(input, select, button)) {
+    border-block: var(--row-control-border) solid var(--mod-border-hot);
+  }
+  .control > :global(:is(.latch, .picker, select, textarea)),
   .control > :global(.numeric) > :global(:is(.track, .exact, .picker, select)),
   .control > :global(.summary) > :global(button) {
-    border-block-width: var(--row-control-border, 1px);
+    border-block-width: var(--row-control-border);
   }
   .jump {
     position: relative;
@@ -373,9 +384,6 @@
     background: var(--mod-accent-surface);
   }
   @container settings (width > 640px) {
-    .line {
-      row-gap: 0;
-    }
     .note {
       grid-column: 3;
       display: flex;
@@ -394,7 +402,7 @@
   }
   @container settings (max-width: 640px) {
     .line {
-      padding-bottom: 0;
+      --row-control-border: 1px;
     }
     .undo,
     .locked {
