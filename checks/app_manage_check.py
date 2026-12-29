@@ -2826,9 +2826,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(relayed_message.relay_embed.title, "Dummy Stopped Unexpectedly")
         self.assertEqual(
             relayed_message.relay_embed.description,
-            "The server process stopped unexpectedly.\n"
-            "Uptime: `1h 2m 3s`\n"
-            "Next step: Review the console output, then try starting the server again.",
+            "The server process stopped unexpectedly.\nUptime: `1h 2m 3s`\nNext step: Review the console output.",
         )
         self.assertIsNotNone(app.runtime_fault)
         assert app.runtime_fault is not None
@@ -2858,15 +2856,14 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(relayed_message.relay_embed.title, "Dummy Stopped Unexpectedly")
         self.assertEqual(
             relayed_message.relay_embed.description,
-            "The server process stopped unexpectedly.\n"
-            "Next step: Review the console output, then try starting the server again.",
+            "The server process stopped unexpectedly.\nNext step: Review the console output.",
         )
         self.assertEqual(
             app.runtime_fault,
             AppRuntimeFault(
                 kind=AppRuntimeFaultKind.UNEXPECTED_EXIT,
                 summary="The server process stopped unexpectedly.",
-                remediation="Review the console output, then try starting the server again.",
+                remediation="Review the console output.",
             ),
         )
 

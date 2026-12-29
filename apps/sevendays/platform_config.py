@@ -60,13 +60,14 @@ class SevenDaysPlatformConfig:
     content: str = field(repr=False)
     crossplatform_span: tuple[int, int] = field(repr=False)
     backend_platform: str | None = None
+    server_platforms_span: tuple[int, int] | None = field(default=None, repr=False)
 
     @classmethod
     def parse(cls, content: str) -> SevenDaysPlatformConfig:
         if len(content.encode("utf-8")) > MAX_CONFIG_FILE_BYTES:
             raise ValueError(f"platform.cfg exceeds {MAX_CONFIG_FILE_BYTES} bytes.")
         values: dict[str, str] = {}
-        crossplatform_span: tuple[int, int] | None = None
+        spans: dict[str, tuple[int, int]] = {}
         offset = 0
         for number, raw_line in enumerate(content.splitlines(keepends=True), start=1):
             line = raw_line.rstrip("\r\n")
@@ -80,9 +81,9 @@ class SevenDaysPlatformConfig:
             if key in values:
                 raise ValueError(f"Duplicate platform.cfg setting: {key}.")
             values[key] = value.strip()
-            if key == "crossplatform":
+            if key in {"crossplatform", "serverplatforms"}:
                 start = line_offset + len(key) + 1 + len(value) - len(value.lstrip())
-                crossplatform_span = start, start + len(values[key])
+                spans[key] = start, start + len(values[key])
         native_platform = next(
             (platform for platform in NativePlatform if platform.value.casefold() == values.get("platform", "").casefold()),
             None,
@@ -93,18 +94,31 @@ class SevenDaysPlatformConfig:
             crossplatform = CrossPlatform(values.get("crossplatform", "").upper())
         except ValueError as error:
             raise ValueError("platform.cfg requires one crossplatform setting: EOS or NONE.") from error
-        if crossplatform_span is None:
-            raise ValueError("platform.cfg requires a crossplatform assignment.")
         backend_platform = values.get("backendplatform")
         if backend_platform is not None and not backend_platform:
             raise ValueError("platform.cfg backendplatform must not be empty.")
-        return cls(native_platform, crossplatform, content, crossplatform_span, backend_platform)
+        return cls(
+            native_platform, crossplatform, content, spans["crossplatform"],
+            backend_platform=backend_platform, server_platforms_span=spans.get("serverplatforms"),
+        )
 
     def with_crossplatform(self, crossplatform: CrossPlatform) -> str:
-        if self.crossplatform is crossplatform:
-            return self.content
-        start, end = self.crossplatform_span
-        return self.content[:start] + crossplatform.value + self.content[end:]
+        edits: list[tuple[int, int, str]] = []
+        if self.crossplatform is not crossplatform:
+            edits.append((*self.crossplatform_span, crossplatform.value))
+        if crossplatform is CrossPlatform.NONE and self.server_platforms_span is not None:
+            # PSN requires EOS. Game 1.4 aborts startup before it can discard PSN itself.
+            start, end = self.server_platforms_span
+            entries = self.content[start:end].split(",")
+            remaining = [entry for entry in entries if entry.strip().upper() != NativePlatform.PSN]
+            if len(remaining) != len(entries):
+                if not any(entry.strip() for entry in remaining):
+                    raise ValueError("PSN requires EOS. Add another platform to serverplatforms before disabling EOS.")
+                edits.append((start, end, ",".join(remaining)))
+        content = self.content
+        for start, end, value in sorted(edits, reverse=True):
+            content = content[:start] + value + content[end:]
+        return content
 
     def validate_compatibility(
         self, *, version: AppVersion | None, branch_id: str | None = None, directory: Path | None = None,
@@ -113,7 +127,8 @@ class SevenDaysPlatformConfig:
             version, branch_id=branch_id, directory=directory,
         ):
             raise ValueError(
-                f"{EOS_RETIREMENT_NOTICE} Set crossplatform=NONE in Configs > Platform Config. {PLATFORM_PROFILE_NOTICE}"
+                f"{EOS_RETIREMENT_NOTICE} Set crossplatform=NONE in Configs > Platform Config "
+                f"and remove PSN from serverplatforms if present. {PLATFORM_PROFILE_NOTICE}"
             )
 
 
@@ -175,10 +190,14 @@ def configure_platform_file(
         CrossPlatform.NONE if requires_disabled_crossplatform(version, branch_id=branch_id)
         else previous_crossplatform or parsed.crossplatform
     )
-    if parsed.crossplatform is crossplatform:
+    content = parsed.with_crossplatform(crossplatform)
+    if content == parsed.content:
         return
-    _write_platform_config(directory, parsed.with_crossplatform(crossplatform), check=check)
-    log.warning("Set %s crossplatform=%s. %s", directory / PLATFORM_CONFIG_NAME, crossplatform, PLATFORM_PROFILE_NOTICE)
+    _write_platform_config(directory, content, check=check)
+    if parsed.crossplatform is not crossplatform:
+        log.warning("Set %s crossplatform=%s. %s", directory / PLATFORM_CONFIG_NAME, crossplatform, PLATFORM_PROFILE_NOTICE)
+    else:
+        log.info("Removed PSN from %s because EOS is disabled.", directory / PLATFORM_CONFIG_NAME)
 
 
 async def prepare_sevendays_platform_config(directory: Path, request: AppInstanceCreateRequest) -> None:

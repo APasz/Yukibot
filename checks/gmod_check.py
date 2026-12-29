@@ -896,7 +896,7 @@ class GmodIntegrationTests(unittest.TestCase):
             AppRuntimeFault(
                 kind=AppRuntimeFaultKind.UNEXPECTED_EXIT,
                 summary="The server process stopped unexpectedly.",
-                remediation="Review the console output, then try starting the server again.",
+                remediation="Review the console output.",
             ),
         )
 

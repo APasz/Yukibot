@@ -63,6 +63,39 @@ def test_enforcement_preserves_comments_other_properties_and_line_endings(tmp_pa
     assert pointer.stat().st_mtime_ns == modified
 
 
+@pytest.mark.parametrize(("platforms", "expected"), [
+    ("Steam,XBL,PSN,", "Steam,XBL,"),
+    ("Steam,PSN", "Steam"),
+    ("PSN,Steam,LAN", "Steam,LAN"),
+    ("Steam, pSn ,XBL,PSN,LAN,", "Steam,XBL,LAN,"),
+    ("Steam,PSN_Test,LAN,", "Steam,PSN_Test,LAN,"),
+])
+@pytest.mark.parametrize("backend", list(CrossPlatform))
+def test_steam_setup_removes_only_psn(
+    tmp_path: Path, platforms: str, expected: str, backend: CrossPlatform,
+) -> None:
+    pointer = tmp_path / "platform.cfg"
+    prefix = "# serverplatforms=PSN,\r\nplatform=Steam\r\nserverplatforms=\t"
+    pointer.write_bytes(f"{prefix}{platforms}  \r\ncrossplatform={backend}".encode())
+    configure_platform_file(tmp_path, branch_id="v1.4")
+    updated = f"{prefix}{expected}  \r\ncrossplatform=NONE".encode()
+    assert pointer.read_bytes() == updated
+    modified = pointer.stat().st_mtime_ns
+    configure_platform_file(tmp_path, branch_id="v1.4")
+    assert pointer.stat().st_mtime_ns == modified
+
+
+def test_psn_only_server_cannot_be_silently_emptied(tmp_path: Path) -> None:
+    pointer = tmp_path / "platform.cfg"
+    original = b"platform=Steam\ncrossplatform=EOS\nserverplatforms=PSN,\n"
+    pointer.write_bytes(original)
+    configure_platform_file(tmp_path, branch_id="public")
+    assert pointer.read_bytes() == original
+    with pytest.raises(ValueError, match="serverplatforms"):
+        configure_platform_file(tmp_path, branch_id="v1.4")
+    assert pointer.read_bytes() == original
+
+
 def test_modern_enforcement_preserves_choice_and_new_backend_properties(tmp_path: Path) -> None:
     pointer = tmp_path / "platform.cfg"
     pointer.write_text("platform=Steam\ncrossplatform=NONE\nbackendplatform=Kraken\n", encoding="utf-8")

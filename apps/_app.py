@@ -23,10 +23,11 @@ import _errors
 import config
 from _async_utils import run_blocking, run_blocking_owned
 from _discord import AM_Receiver as AM_Receiver
-from _file import FileStamp, LogTail as AppStdoutTail, read_log_tail
+from _file import FileStamp, read_log_tail
+from _file import LogTail as AppStdoutTail
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
-from apps._logs import CAPTURES, LOG_PREVIEW_BYTES, LogPattern, maintain_captures, rotate_captures
+from apps._client_pack_changelog import client_pack_changelog
 from apps._config import (
     App_Config,
     AppInstallProfile,
@@ -42,26 +43,30 @@ from apps._config import (
     normalise_app_version,
     normalise_client_pack_mod_snapshots,
 )
-from apps._client_pack_changelog import client_pack_changelog
 from apps._config_files import AppConfigFileRoot, ConfigFiles
 from apps._config_models import ConfigDocument
 from apps._console import ConsoleAction, ConsoleResponseSource
+from apps._logs import CAPTURES, LOG_PREVIEW_BYTES, LogPattern, maintain_captures, rotate_captures
 from apps._map_models import MapProvider
 from apps._mod import Mod, Mod_Manager
 from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
 from apps._names import NameGroup
-from apps._platform import AppPlatform, LINUX_X86_64
+from apps._platform import LINUX_X86_64, AppPlatform
 from apps._process import signal_app_process as signal_app_process
+from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files
 from apps._save_models import SaveFormat, SavePolicy
 from apps._save_storage import PreparedSave
 from apps._save_transactions import (
-    RECOVERY_REQUIRED, SaveRecoveryError, delete_save, pending_import, recover_save_import,
+    RECOVERY_REQUIRED,
+    SaveRecoveryError,
+    delete_save,
+    pending_import,
+    recover_save_import,
 )
-from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files
 from apps._settings import App_Settings, Settings_Manager, reference_ids
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._update_models import AppUpdateInfo, AppUpdateStatus, UpdateProgress
-from apps._updater import SteamCmd_Update_Manager, UpdateGuard, Update_Manager
+from apps._updater import SteamCmd_Update_Manager, Update_Manager, UpdateGuard
 from config import Activity_Manager
 from identity import Name_Cache
 from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource, render_pack_text
@@ -1540,7 +1545,7 @@ class App(Generic[ConfigT], ABC):
         return AppRuntimeFault(
             kind=AppRuntimeFaultKind.UNEXPECTED_EXIT,
             summary="The server process stopped unexpectedly.",
-            remediation="Review the console output, then try starting the server again.",
+            remediation="Review the console output.",
         )
 
     async def player_count(self) -> tuple[int, int] | None:

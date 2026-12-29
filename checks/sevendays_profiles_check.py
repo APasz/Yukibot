@@ -18,7 +18,7 @@ import pytest
 from apps._config import AppVersion
 from apps._updater import AppUpdateState, AppUpdateStatus
 from apps.sevendays import SevenDays
-from apps.sevendays.platform_config import NativePlatform
+from apps.sevendays.platform_config import CrossPlatform, NativePlatform
 from apps.sevendays import profiles
 from apps.sevendays.undead_legacy_profiles import UndeadLegacyPlayerSection, read_undead_legacy_player_data
 from apps.sevendays.profiles import (
@@ -546,14 +546,38 @@ def test_special_profile_files_are_rejected_without_opening_them(environment, mo
         inventory(environment)
 
 
+@pytest.mark.parametrize("backend", list(CrossPlatform))
+def test_steam_migration_backs_up_and_repairs_the_server_platforms(
+    environment: tuple[Path, Path, tuple[Path, ...]], backend: CrossPlatform,
+) -> None:
+    directory, saves_root, _saves = environment
+    pointer = directory / "platform.cfg"
+    original = f"platform=Steam\r\ncrossplatform={backend}\r\nserverplatforms=Steam,XBL,PSN,\r\n".encode()
+    pointer.write_bytes(original)
+    current = inventory(environment, version="1.4")
+    request = request_for(environment)
+    preview = preview_profile_migration(directory, saves_root, current, request)
+    assert preview.ready and preview.backend_changed == (backend is CrossPlatform.EOS)
+    assert pointer.read_bytes() == original
+    result = execute_profile_migration(
+        directory, saves_root, current, ProfileMigrationExecution(migration=request, revision=preview.revision),
+    )
+    assert result.backend_changed == preview.backend_changed
+    assert pointer.read_bytes() == b"platform=Steam\r\ncrossplatform=NONE\r\nserverplatforms=Steam,XBL,\r\n"
+    assert any(path.read_bytes() == original for path in (Path(result.backup_path) / "original").iterdir())
+
+
 def test_selected_save_migrates_without_changing_other_save_or_backend(environment) -> None:
     directory, _saves_root, saves = environment
+    platform = directory / "platform.cfg"
+    original = platform.read_bytes() + b"serverplatforms=Steam,XBL,PSN,\n"
+    platform.write_bytes(original)
     request = request_for(environment, all_saves=False).model_copy(update={"switch_backend": False})
     result = migrate(environment, request)
     assert result.save_count == 1 and not result.backend_changed
     assert (saves[1] / "Player" / f"{EOS.combined}.ttp").is_file()
     assert not (saves[1] / PROFILE_SAVE_MAPPING_NAME).exists()
-    assert "crossplatform=EOS" in (directory / "platform.cfg").read_text()
+    assert platform.read_bytes() == original
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows trims trailing spaces from directory names")

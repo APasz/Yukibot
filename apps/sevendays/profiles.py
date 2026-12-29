@@ -635,10 +635,10 @@ def _build_plan(
     plan.observed.add(platform_path)
     if request.switch_backend:
         target = CrossPlatform.EOS if request.target_backend is NativePlatform.EOS else CrossPlatform.NONE
-        content = platform.with_crossplatform(target).encode("utf-8")
-        if content != platform.content.encode("utf-8"):
-            plan.write(platform_path, content=content)
-            plan.backend_changed = True
+        content = platform.with_crossplatform(target)
+        if content != platform.content:
+            plan.write(platform_path, content=content.encode("utf-8"))
+            plan.backend_changed = platform.crossplatform is not target
     return plan
 
 
