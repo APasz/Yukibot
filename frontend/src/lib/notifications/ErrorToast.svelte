@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { Countdown } from './countdown';
   import { messagePreview, truncateMessage } from './contracts';
   import { retryNotices, type Retry } from './retry.svelte';
   import { useNotificationCenter } from './runtime';
@@ -14,13 +15,13 @@
     signIn,
   }: {
     title: string;
-    message: string;
     tone?: 'negative' | 'warning';
-    retry?: Retry;
     retryLabel?: string;
     busy?: boolean;
     signIn?: string;
-  } = $props();
+  } & (
+    { message: string; retry?: Retry } | { message: string | Countdown; retry?: never }
+  ) = $props();
 
   const getCenter = useNotificationCenter();
   const center = $derived(getCenter());
@@ -39,11 +40,11 @@
   $effect(() => {
     // A manual retry can fail with exactly the same message after dismissal.
     if (retry && busy) return;
-    const full = truncateMessage(message, 'details');
-    const preview = messagePreview(full);
+    const full = typeof message === 'string' ? truncateMessage(message, 'details') : null;
+    const preview = full === null ? message : messagePreview(full);
     const details = preview === full ? null : full;
     const content = { title, tone, details };
-    if (retry) {
+    if (retry && typeof preview === 'string') {
       feedback.show('request', preview, recover, {
         ...content,
         retryLabel,

@@ -1,4 +1,5 @@
 export { NotificationCenter } from './center';
+export type { Countdown } from './countdown';
 export type {
   ActionHandler,
   CenterOptions,

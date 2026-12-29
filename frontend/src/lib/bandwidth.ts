@@ -1,4 +1,5 @@
 import { pause } from './async';
+import type { Countdown } from './notifications';
 import { measureProbe } from './probes';
 import type { BandwidthEndpoint, BandwidthPhase, BandwidthTest, Probe, Target } from './types';
 
@@ -9,19 +10,35 @@ const transferOptions = {
   mode: 'cors',
 } as const satisfies RequestInit;
 const finishTimeoutMs = 1_500;
+const maxHeaderDigits = String(Number.MAX_SAFE_INTEGER).length;
 
 export const bandwidthSessionErrors = {
   409: 'The server is busy with other speed tests. Try again later.',
   422: 'The server does not support these test limits. Refresh the page and try again.',
-  429(response: Response): string {
-    const delay = response.headers.get('Retry-After');
-    const seconds = delay && /^\d+$/.test(delay) ? Number(delay) : 0;
-    return Number.isSafeInteger(seconds) && seconds > 0
-      ? `Wait ${seconds} ${seconds === 1 ? 'second' : 'seconds'} before you test this server again.`
-      : 'Wait before you test this server again.';
-  },
+  429: 'Wait before you test this server again.',
   503: 'Speed test unavailable. Try again later.',
 } as const;
+
+function positiveSeconds(value: string | null): number | null {
+  if (!value || value.length > maxHeaderDigits || !/^\d+$/.test(value)) return null;
+  const seconds = Number(value);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
+export function bandwidthCooldown(response: Response): Countdown | null {
+  if (response.status !== 429) return null;
+  const remainingSeconds = positiveSeconds(response.headers.get('Retry-After'));
+  if (remainingSeconds === null) return null;
+  const totalSeconds = positiveSeconds(
+    response.headers.get('X-Yukibot-Bandwidth-Cooldown-Seconds'),
+  );
+  return {
+    remainingSeconds,
+    totalSeconds: Math.max(remainingSeconds, totalSeconds ?? 0),
+    format: (remaining) =>
+      `Wait ${remaining} ${remaining === 1 ? 'second' : 'seconds'} before you test this server again.`,
+  };
+}
 
 export interface BandwidthProgress {
   phase: BandwidthPhase['phase'] | 'connecting';

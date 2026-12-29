@@ -16,6 +16,7 @@ from starlette.types import Message, Scope
 from _json_data import MAX_SAFE_INTEGER
 from node_api.bandwidth_routes import register_bandwidth_routes
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
+from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER
 from node_auth import NodeApiScope
 from web_api.network_bandwidth import (
     NetworkBandwidthService,
@@ -130,7 +131,10 @@ def test_sessions_are_capped_and_finishing_does_not_bypass_cooldown() -> None:
                 actor_id="one", origin=ORIGIN, size_bytes=NetworkBandwidthSize.MIB_64
             )
         assert cooldown.value.status_code == 429
-        assert cooldown.value.headers == {"Retry-After": str(remaining)}
+        assert cooldown.value.headers == {
+            "Retry-After": str(remaining),
+            BANDWIDTH_COOLDOWN_HEADER: "60",
+        }
     now = 60.0
     service.issue(actor_id="one", origin=ORIGIN)
 
@@ -156,7 +160,10 @@ def test_node_limits_are_independent_and_cooldowns_expire_in_order() -> None:
     with pytest.raises(HTTPException) as cooldown:
         service.issue(actor_id="two", origin=ORIGIN)
     assert cooldown.value.status_code == 429
-    assert cooldown.value.headers == {"Retry-After": "3"}
+    assert cooldown.value.headers == {
+        "Retry-After": "3",
+        BANDWIDTH_COOLDOWN_HEADER: "10",
+    }
 
 
 def test_invalid_speed_test_limits_fail_at_startup() -> None:
@@ -175,7 +182,10 @@ def test_cooldown_preserves_the_full_integer_delay_at_a_fractional_start() -> No
     service.issue(actor_id="one", origin=ORIGIN)
     with pytest.raises(HTTPException) as cooldown:
         service.issue(actor_id="one", origin=ORIGIN)
-    assert cooldown.value.headers == {"Retry-After": str(MAX_SAFE_INTEGER)}
+    assert cooldown.value.headers == {
+        "Retry-After": str(MAX_SAFE_INTEGER),
+        BANDWIDTH_COOLDOWN_HEADER: str(MAX_SAFE_INTEGER),
+    }
 
 
 def test_concurrent_starts_reserve_only_one_slot_per_user() -> None:

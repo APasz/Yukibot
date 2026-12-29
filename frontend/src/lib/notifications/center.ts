@@ -1,4 +1,5 @@
 import { randomId } from '../id';
+import { startCountdown, type ActiveCountdown, type Countdown } from './countdown';
 import {
   catalog,
   commonInput,
@@ -43,6 +44,7 @@ export interface ResolvedPresentation extends DeliveryPolicy {
 }
 export interface NotificationView extends DeepReadonly<HistoryEntry> {
   presentation: Readonly<ResolvedPresentation>;
+  countdown?: ActiveCountdown;
   update_sequence: number;
   remaining_ms: number;
   paused: boolean;
@@ -76,6 +78,7 @@ export interface ProgressUpdate {
 export type ActionHandler = (notification: NotificationView) => void | Promise<void>;
 interface RecordState {
   entry: HistoryEntry;
+  countdown?: ActiveCountdown;
   updateSequence: number;
   presentation: ResolvedPresentation;
   remainingMs: number;
@@ -102,6 +105,8 @@ const priorities = { high: 0, normal: 1, low: 2 } as const;
 const settingKeys = Object.keys(catalog.settings) as (keyof Settings)[];
 const HISTORY_WRITE_DELAY_MS = 100;
 const HISTORY_PAUSE_REASON = 'history-open';
+// Browser timers accept signed 32-bit millisecond delays.
+const MAX_TIMER_MS = 2_147_483_647;
 
 function sameScope(left: NotificationScope, right: NotificationScope): boolean {
   if (left.kind === 'global') return right.kind === 'global';
@@ -170,7 +175,7 @@ export class NotificationCenter {
     return () => this.subscribers.delete(subscription);
   };
 
-  /** Timers run only while a renderer is mounted. Queued time is never consumed. */
+  /** Delivery timeouts count visible time. Server countdowns run independently. */
   attach(): () => void {
     if (this.attached) throw new Error('This notification center already has a renderer.');
     this.attached = true;
@@ -238,16 +243,26 @@ export class NotificationCenter {
     return this.records.get(id)?.entry.status === 'active';
   }
 
-  notify(input: MessageInput): NotificationHandle<MessagePatch> {
+  notify(
+    input: Omit<MessageInput, 'message'> & { message: string | Countdown },
+  ): NotificationHandle<MessagePatch> {
+    const countdown =
+      typeof input.message === 'string' ? undefined : startCountdown(input.message, this.clock);
+    const common = commonInput(input);
+    if (countdown) {
+      if (common.presentation.timeout_ms)
+        throw new Error('A countdown already defines the notification lifetime.');
+      common.presentation.timeout_ms = 0;
+    }
     const notification = parseNotification(
       structuredClone({
-        ...commonInput(input),
+        ...common,
         kind: 'message',
-        message: input.message,
+        message: countdown?.message ?? input.message,
         tone: input.tone ?? 'info',
       }),
     );
-    return this.handle(this.put(notification, input.id));
+    return this.handle(this.put(notification, input.id, { countdown }));
   }
 
   operation(input: OperationInput, { resumeRestored = false } = {}): OperationHandle {
@@ -260,7 +275,7 @@ export class NotificationCenter {
         progress: input.progress === undefined ? { kind: 'indeterminate' } : input.progress,
       }),
     );
-    const handle = this.handle(this.put(notification, input.id, undefined, resumeRestored));
+    const handle = this.handle(this.put(notification, input.id, { resumeRestored }));
     return {
       ...handle,
       finish: (phase, message) => this.update(handle.id, { phase, message, progress: null }),
@@ -342,7 +357,11 @@ export class NotificationCenter {
             progress: patch.progress === undefined ? old.progress : patch.progress,
             message: patch.message ?? old.message,
           };
-    this.put(parseNotification(structuredClone(next)), id);
+    const countdown =
+      patch.message === undefined && patch.presentation?.timeout_ms === undefined
+        ? record.countdown
+        : undefined;
+    this.put(parseNotification(structuredClone(next)), id, { countdown });
   }
 
   dismiss(id: string): void {
@@ -443,8 +462,7 @@ export class NotificationCenter {
     try {
       if (event.kind === 'upsert') {
         this.put(event.notification, event.id, {
-          revision: event.revision,
-          resurface: event.resurface,
+          backend: { revision: event.revision, resurface: event.resurface },
         });
       } else if (existing) {
         existing.entry.backend_revision = event.revision;
@@ -526,8 +544,15 @@ export class NotificationCenter {
   private put(
     notification: Notification,
     requestedId?: string,
-    backend?: { revision: number; resurface: boolean },
-    resumeRestored = false,
+    {
+      backend,
+      resumeRestored,
+      countdown,
+    }: {
+      backend?: { revision: number; resurface: boolean };
+      resumeRestored?: boolean;
+      countdown?: ActiveCountdown;
+    } = {},
   ): string {
     let id = requestedId === undefined ? undefined : parseIdentifier(requestedId);
     const previous = id === undefined ? undefined : this.records.get(id);
@@ -584,6 +609,7 @@ export class NotificationCenter {
     }
     const record: RecordState = {
       entry,
+      countdown: entry.status === 'active' ? countdown : undefined,
       updateSequence: ++this.updateSequence,
       presentation,
       remainingMs: presentation.timeout_ms,
@@ -608,6 +634,7 @@ export class NotificationCenter {
   }
   private archive(record: RecordState, status: Exclude<HistoryEntry['status'], 'active'>): void {
     record.entry.status = status;
+    record.countdown = undefined;
     record.updateSequence = ++this.updateSequence;
     record.entry.updated_at_ms = Math.max(record.entry.updated_at_ms, this.clock.epochMs());
     record.pauses.clear();
@@ -633,16 +660,19 @@ export class NotificationCenter {
     }
   }
   private view(record: RecordState): NotificationView {
+    const { countdown } = record;
     return {
       ...record.entry,
+      countdown,
       presentation: record.presentation,
       update_sequence: record.updateSequence,
       remaining_ms: record.remainingMs,
       paused:
-        !this.attached ||
-        this.globalPauses.size > 0 ||
-        record.pauses.size > 0 ||
-        record.busy.size > 0,
+        !countdown &&
+        (!this.attached ||
+          this.globalPauses.size > 0 ||
+          record.pauses.size > 0 ||
+          record.busy.size > 0),
       busy_actions: [...record.busy.keys()],
       available_actions: record.entry.notification.actions
         .filter((action) => action.kind === 'command' && this.actions.has(action.id))
@@ -656,13 +686,23 @@ export class NotificationCenter {
       this.clock.cancel(this.timer);
       this.timer = null;
     }
-    const active = [...this.records.values()]
-      .filter(({ entry }) => entry.status === 'active')
-      .sort(
-        (a, b) =>
-          priorities[a.presentation.priority] - priorities[b.presentation.priority] ||
-          a.entry.created_at_ms - b.entry.created_at_ms,
-      );
+    const active: RecordState[] = [];
+    for (const record of this.records.values()) {
+      if (record.entry.status !== 'active') continue;
+      if (record.countdown) {
+        record.remainingMs = record.countdown.remainingMs;
+        if (!record.remainingMs) {
+          this.archive(record, 'expired');
+          continue;
+        }
+      }
+      active.push(record);
+    }
+    active.sort(
+      (a, b) =>
+        priorities[a.presentation.priority] - priorities[b.presentation.priority] ||
+        a.entry.created_at_ms - b.entry.created_at_ms,
+    );
     for (const record of active.splice(this.settings.max_visible + this.settings.max_queued))
       this.archive(record, 'overflow');
     const displayed = active.slice(0, this.settings.max_visible);
@@ -702,7 +742,12 @@ export class NotificationCenter {
       record.announcedContent = content;
       announcements.push({
         role: record.presentation.role,
-        text: [data.context.node, data.context.app, data.title, data.message]
+        text: [
+          data.context.node,
+          data.context.app,
+          data.title,
+          record.countdown?.message ?? data.message,
+        ]
           .filter(Boolean)
           .join(': '),
       });
@@ -713,9 +758,15 @@ export class NotificationCenter {
         role: announcements.some((item) => item.role === 'alert') ? 'alert' : 'status',
         text: announcements.map((item) => item.text).join('. '),
       };
+    let nextExpiry = Infinity;
     const activeViewsById = new Map<string, NotificationView>();
-    const activeViews = active.map((record) => {
+    const activeViews = active.map((record, index) => {
       const view = this.view(record);
+      if (
+        record.countdown ||
+        (index < this.settings.max_visible && !view.paused && view.presentation.timeout_ms > 0)
+      )
+        nextExpiry = Math.min(nextExpiry, view.remaining_ms);
       activeViewsById.set(view.id, view);
       return view;
     });
@@ -734,17 +785,13 @@ export class NotificationCenter {
       storage_error: this.storageError,
       announcement: this.announcement,
     };
-    const remaining = visible
-      .filter((record) => !record.paused && record.presentation.timeout_ms > 0)
-      .map((record) => record.remaining_ms);
-    if (remaining.length)
+    if (Number.isFinite(nextExpiry))
       this.timer = this.clock.schedule(
         () => {
           this.timer = null;
-          this.advance();
-          this.publish();
+          this.publish('unchanged');
         },
-        Math.min(...remaining),
+        Math.min(MAX_TIMER_MS, Math.ceil(nextExpiry)),
       );
     this.historyDirty ||= persist !== 'unchanged';
     if (this.storage && this.historyDirty && this.storageTimer === null && persist !== 'defer')
@@ -823,6 +870,7 @@ export class NotificationCenter {
       const entries = history.map(
         ({
           presentation,
+          countdown: _countdown,
           update_sequence: _sequence,
           remaining_ms: _remaining,
           paused: _paused,

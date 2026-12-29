@@ -22,7 +22,7 @@ import config
 from apps._setting_metadata import SETTING_ISSUES, SettingIssue
 from mod_web_auth import ModWebUser
 from node_api.request_auth import CANONICAL_APP_HEADER
-from node_api.route_contracts import unsigned_header_integer
+from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER, unsigned_header_integer
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 
 from .backend import ModWebDashboardBackend
@@ -74,12 +74,14 @@ class NodeHttpError(RuntimeError):
         detail: str,
         issues: tuple[SettingIssue, ...] = (),
         retry_after_seconds: int | None = None,
+        cooldown_seconds: int | None = None,
     ) -> None:
         self.issues = issues
         self.url = url
         self.status_code = status_code
         self.detail = detail
         self.retry_after_seconds = retry_after_seconds
+        self.cooldown_seconds = cooldown_seconds
         super().__init__(
             f"Remote node rejected the request: url={url} status={status_code} detail={detail}"
         )
@@ -89,16 +91,19 @@ class NodeHttpError(RuntimeError):
         cls, url: str, response: aiohttp.ClientResponse
     ) -> NodeHttpError:
         message, issues = await cls.response_error(response)
+        retry_after = cooldown = None
+        if response.status == 429:
+            retry_after = unsigned_header_integer(response.headers.get("Retry-After"))
+            cooldown = unsigned_header_integer(
+                response.headers.get(BANDWIDTH_COOLDOWN_HEADER)
+            )
         return cls(
             url=url,
             status_code=response.status,
             detail=message,
             issues=issues,
-            retry_after_seconds=unsigned_header_integer(
-                response.headers.get("Retry-After")
-            )
-            if response.status == 429
-            else None,
+            retry_after_seconds=retry_after,
+            cooldown_seconds=cooldown,
         )
 
     @staticmethod

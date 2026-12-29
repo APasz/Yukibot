@@ -22,6 +22,7 @@ HttpExceptionFactory: TypeAlias = Callable[[int, str], Exception]
 _DiscordHealthEnum = TypeVar("_DiscordHealthEnum", bound=enum.StrEnum)
 NODE_DISCORD_HEARTBEAT_LATENCY_HEADER: str = "X-Yukibot-Discord-Latency-Ms"
 NODE_DISCORD_SERVICE_STATE_HEADER: str = "X-Yukibot-Discord-Service-State"
+BANDWIDTH_COOLDOWN_HEADER: str = "X-Yukibot-Bandwidth-Cooldown-Seconds"
 PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS: float = 15.0
 NODE_LATENCY_TIMEOUT_SECONDS = 4.0
 NODE_LATENCY_WARMUP = True

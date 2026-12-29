@@ -57,7 +57,14 @@
   const updatedMs = $derived(notification.updated_at_ms);
   const updatedAt = $derived(new Date(updatedMs));
   const receivedAt = $derived(new Date(notification.created_at_ms));
-  const preview = $derived(history ? messagePreview(data.message) : data.message);
+  const countdown = $derived(notification.countdown);
+  const message = $derived($countdown?.message ?? data.message);
+  const preview = $derived(history ? messagePreview(message) : message);
+  const railDuration = $derived(countdown?.durationMs ?? notification.presentation.timeout_ms);
+  // Sample once per animation so an update to the text doesn't restart the rail.
+  const railRemaining = $derived(
+    countdown && !prefersReducedMotion.current ? countdown.remainingMs : notification.remaining_ms,
+  );
   const firstTurn = new SvelteSet<string>();
   function actionBusy(id: string): boolean {
     return notification.busy_actions.includes(id) || firstTurn.has(id);
@@ -233,11 +240,14 @@
     {@render toneIcon()}
   {:else}
     <div class="notification-rail">
-      {#if notification.presentation.timeout_ms > 0}
-        {#key `${notification.update_sequence}:${notification.remaining_ms}`}
+      {#if railDuration > 0}
+        {#key countdown ?? `${notification.update_sequence}:${notification.remaining_ms}`}
           <span
             class="timeout"
-            style={`--remaining: ${notification.remaining_ms / notification.presentation.timeout_ms}; animation-duration: ${notification.remaining_ms}ms; animation-play-state: ${notification.paused ? 'paused' : 'running'}`}
+            style:--remaining={railRemaining / railDuration}
+            style:--remaining-step={$countdown ? $countdown.remainingMs / railDuration : undefined}
+            style:animation-duration={`${railRemaining}ms`}
+            style:animation-play-state={notification.paused ? 'paused' : 'running'}
           ></span>
         {/key}
       {:else if progressRail}
@@ -326,7 +336,7 @@
           ><span class="details-label">Details</span></summary
         >
         <div class="history-detail-body">
-          {#if preview !== data.message}<p class="message">{data.message}</p>{/if}
+          {#if preview !== message}<p class="message">{message}</p>{/if}
           {#if data.details}<pre>{data.details}</pre>{/if}
           <p>
             Received <time datetime={receivedAt.toISOString()}
@@ -757,7 +767,7 @@
       animation: none;
     }
     .timeout {
-      transform: scaleX(var(--remaining));
+      transform: scaleX(var(--remaining-step, var(--remaining)));
     }
     .notification-actions button,
     .notification-actions a {

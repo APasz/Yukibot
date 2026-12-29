@@ -214,7 +214,9 @@ class ModWebNetworkMixin(ModWebServiceSupport):
                 if isinstance(error, HTTPException):
                     raise
                 if error.status_code == 429:
-                    raise bandwidth_cooldown_error(error.retry_after_seconds) from error
+                    raise bandwidth_cooldown_error(
+                        error.retry_after_seconds, cooldown_seconds=error.cooldown_seconds
+                    ) from error
                 if error.status_code == 409:
                     raise bandwidth_busy_error() from error
                 raise HTTPException(

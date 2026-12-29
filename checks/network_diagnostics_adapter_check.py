@@ -18,6 +18,7 @@ from checks.identity_helpers import isolated_name_cache
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.process import NodeAppProcessSummary
+from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER
 from node_api.service import PortalNodeLatencyProbe
 from node_api.system import NodeSystemSummary
 from node_auth import NodeApiScope
@@ -321,34 +322,49 @@ def test_speed_test_requires_a_user_before_looking_up_nodes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("node_status", "retry_after", "expected_status", "expected_delay"),
+    (
+        "node_status",
+        "retry_after",
+        "cooldown",
+        "expected_status",
+        "expected_delay",
+        "expected_total",
+    ),
     [
-        (429, "47", 429, "47"),
-        (429, None, 429, None),
-        (429, "1.5", 429, None),
-        (429, "0", 429, None),
-        (429, "9007199254740992", 429, None),
-        (429, "9" * 5000, 429, None),
-        (409, "12", 409, None),
-        (404, None, 503, None),
-        (422, None, 503, None),
-        (401, None, 503, None),
+        (429, "47", "90", 429, "47", "90"),
+        (429, "47", None, 429, "47", None),
+        (429, "47", "46", 429, "47", None),
+        (429, "47", "1.5", 429, "47", None),
+        (429, None, "60", 429, None, None),
+        (429, "1.5", "60", 429, None, None),
+        (429, "0", "60", 429, None, None),
+        (429, "9007199254740992", None, 429, None, None),
+        (429, "9" * 5000, None, 429, None, None),
+        (409, "12", "60", 409, None, None),
+        (404, None, None, 503, None, None),
+        (422, None, None, 503, None, None),
+        (401, None, None, 503, None, None),
     ],
 )
 def test_portal_reports_remote_bandwidth_limits(
     node_status: int,
     retry_after: str | None,
+    cooldown: str | None,
     expected_status: int,
     expected_delay: str | None,
+    expected_total: str | None,
 ) -> None:
     service = ModWebService()
     application = FastAPI()
     application.include_router(create_network_router(service))
     user = ModWebUser(123, "Player", None, None)
     upstream = AsyncMock()
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    if cooldown:
+        headers[BANDWIDTH_COOLDOWN_HEADER] = cooldown
     upstream.__aenter__.return_value = SimpleNamespace(
         status=node_status,
-        headers={"Retry-After": retry_after} if retry_after else {},
+        headers=headers,
         text=AsyncMock(return_value='{"detail":"Node rejected session."}'),
     )
     session = Mock()
@@ -363,6 +379,7 @@ def test_portal_reports_remote_bandwidth_limits(
         response = client.post("/api/network/bandwidth/erin")
     assert response.status_code == expected_status, response.text
     assert response.headers.get("Retry-After") == expected_delay
+    assert response.headers.get(BANDWIDTH_COOLDOWN_HEADER) == expected_total
     assert "Node rejected session." not in response.text
     authenticate.assert_called_once()
     session.request.assert_called_once()

@@ -305,6 +305,124 @@ describe('notification delivery', () => {
     expect(snapshot().visible).toHaveLength(0);
   });
 
+  const wait = {
+    message: {
+      remainingSeconds: 3,
+      totalSeconds: 10,
+      format: (seconds: number) => `Wait ${seconds}s`,
+    },
+  };
+
+  it('rejects inconsistent countdowns before scheduling delivery', () => {
+    const { center, snapshot } = setup();
+    for (const remainingSeconds of [0, 0.5, 11])
+      expect(() => center.notify({ message: { ...wait.message, remainingSeconds } })).toThrow(
+        'whole seconds',
+      );
+    expect(() => center.notify({ ...wait, presentation: { timeout_ms: 5000 } })).toThrow(
+      'lifetime',
+    );
+    expect(snapshot().history).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps one countdown in sync with the server wait across delivery pauses', () => {
+    const storage = memoryStorage();
+    const write = vi.spyOn(storage, 'setItem');
+    const { center, snapshot } = setup({ storage });
+    const notice = center.notify({ ...wait, tone: 'negative' });
+    const announcement = snapshot().announcement;
+    vi.advanceTimersByTime(250);
+    center.pause(notice.id, 'pointer', true);
+    const current = snapshot();
+    const render = vi.fn();
+    const unsubscribe = current.visible[0]!.countdown!.subscribe(render);
+    expect(render).toHaveBeenLastCalledWith({ message: 'Wait 3s', remainingMs: 2750 });
+    vi.advanceTimersByTime(750);
+    expect(render).toHaveBeenLastCalledWith({ message: 'Wait 2s', remainingMs: 2000 });
+    expect(snapshot()).toBe(current);
+    expect(snapshot().visible[0]).toMatchObject({
+      id: notice.id,
+      countdown: { durationMs: 10000, message: 'Wait 2s' },
+      paused: false,
+      presentation: { dismissible: true },
+    });
+    expect(snapshot().announcement).toBe(announcement);
+    unsubscribe();
+    center.openHistory();
+    vi.advanceTimersByTime(1000);
+    expect(snapshot().history[0]?.countdown?.message).toBe('Wait 1s');
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1000);
+    center.closeHistory();
+    expect(snapshot().active).toHaveLength(0);
+    expect(snapshot().history).toHaveLength(1);
+    expect(snapshot().history[0]?.status).toBe('expired');
+    center.flushHistory();
+    const restored = setup({ storage }).snapshot();
+    expect(restored.storage_error).toBeNull();
+    expect(restored.history[0]?.notification.message).toBe('Wait 3s');
+    expect(restored.history[0]?.countdown).toBeUndefined();
+  });
+
+  it('keeps countdown deadlines across metadata updates and wall clock changes', () => {
+    const { center, snapshot } = setup({ clock: { ...clock, now: () => performance.now() } });
+    const notice = center.notify(wait);
+    vi.advanceTimersByTime(1200);
+    vi.setSystemTime(Date.now() + 30_000);
+    notice.update({ title: 'Server busy' });
+    expect(snapshot().visible[0]?.countdown?.message).toBe('Wait 2s');
+    vi.advanceTimersByTime(1800);
+    expect(snapshot().active).toHaveLength(0);
+  });
+
+  it('expires queued waits without waking the whole center for each second', () => {
+    const { center, snapshot } = setup({ settings: { max_visible: 1 } });
+    center.notify({ message: 'Failure', tone: 'negative' });
+    center.notify(wait);
+    const current = snapshot();
+    vi.advanceTimersByTime(2999);
+    expect(snapshot()).toBe(current);
+    vi.advanceTimersByTime(1);
+    expect(snapshot().queued).toBe(0);
+    expect(snapshot().history[0]?.status).toBe('expired');
+    expect(snapshot().announcement?.text).toBe('Failure');
+  });
+
+  it('keeps long waits precise without overflowing the browser timer', () => {
+    const { center, snapshot } = setup();
+    const seconds = Number.MAX_SAFE_INTEGER;
+    const notice = center.notify({
+      message: { ...wait.message, remainingSeconds: seconds, totalSeconds: seconds },
+    });
+    const current = snapshot();
+    const render = vi.fn();
+    const unsubscribe = current.visible[0]!.countdown!.subscribe(render);
+    vi.advanceTimersByTime(2000);
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(render).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: `Wait ${seconds - 2}s` }),
+    );
+    expect(snapshot()).toBe(current);
+    unsubscribe();
+    notice.dismiss();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('announces the remaining wait when shown and stops ticking on dismissal', () => {
+    const { center, snapshot } = setup({ settings: { max_visible: 1 } });
+    const blocker = center.notify({ message: 'Failure', tone: 'negative' });
+    const notice = center.notify(wait);
+    expect(snapshot().queued).toBe(1);
+    vi.advanceTimersByTime(2000);
+    blocker.dismiss();
+    expect(snapshot().announcement?.text).toBe('Wait 1s');
+    notice.dismiss();
+    expect(snapshot().active).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('uses shared defaults and consumes only visible, unpaused time', () => {
     const { center, snapshot } = setup({ settings: { max_visible: 1 } });
     const first = center.notify({ message: 'First' });

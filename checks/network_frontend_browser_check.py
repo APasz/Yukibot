@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -13,6 +13,7 @@ import pytest
 
 from checks.browser_layout import assert_connected, error_toast
 from checks.browser_layout import browser as browser
+from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER
 from user_preferences import ModWebUserPlateAction
 from web_api.browser import BrowserDeployment, BrowserIdentity, BrowserUtilityLink
 from web_api.network_models import (
@@ -571,12 +572,13 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
         url="/api/probe/erin",
         kind="node",
     )
+    other = NetworkTarget(id="yuki", label="Yuki", url="/api/probe/yuki", kind="node")
     configuration = NetworkConfiguration(
         identity=BrowserIdentity(
             user_id="speed-preview", display_name="APasz", is_admin=True
         ),
-        targets=[target],
-        bandwidth_target_ids=[target.id],
+        targets=[target, other],
+        bandwidth_target_ids=[target.id, other.id],
         limits=NETWORK_LIMITS,
     )
     endpoint = NetworkBandwidthEndpoint(
@@ -623,7 +625,7 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
             case "/api/test-bandwidth/upload":
                 uploads.append(route)
                 return
-            case "/api/probe/erin" | "/api/test-bandwidth/finish":
+            case "/api/probe/erin" | "/api/probe/yuki" | "/api/test-bandwidth/finish":
                 route.fulfill(status=204)
                 return
             case _:
@@ -652,6 +654,8 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
         def request_session() -> Route:
             with page.expect_request("**/api/network/bandwidth/erin"):
                 run.click()
+            # The request event can arrive before Playwright dispatches the route.
+            expect(activity).to_have_attribute("data-phase", "connecting")
             return grant_requests.pop()
 
         def grant_session(route: Route) -> None:
@@ -660,7 +664,6 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
             )
 
         cancelled = request_session()
-        expect(activity).to_have_attribute("data-phase", "connecting")
         expect(activity.get_by_role("status")).to_contain_text(target.label)
         page.get_by_role("button", name="Cancel test", exact=True).click()
         expect(activity).to_have_count(0)
@@ -745,8 +748,51 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
         expect(page.get_by_text("Complete", exact=True)).to_be_visible()
         export_test = page.get_by_role("button", name="Export test", exact=True)
         expect(export_test).to_be_visible()
+        page.clock.pause_at(cast(float, page.evaluate("Date.now() / 1000")) + 1)
+        request_session().fulfill(
+            status=429, headers={"Retry-After": "47", BANDWIDTH_COOLDOWN_HEADER: "60"}
+        )
+        cooldown = error_toast(page, "Speed test")
+        expect(cooldown).to_contain_text("Wait 47 seconds before you test")
+        expect(run).to_be_enabled()
+        rail = cooldown.locator(".notification-rail .timeout")
+
+        def rail_fraction() -> float:
+            return cast(
+                float,
+                rail.evaluate(
+                    "bar => bar.getBoundingClientRect().width / bar.parentElement.getBoundingClientRect().width"
+                ),
+            )
+
+        expect(rail).to_have_css("animation-play-state", "running")
+        assert rail_fraction() == pytest.approx(47 / 60, abs=0.02)
+        rail.evaluate("bar => window.initialDrain = bar.getAnimations()[0]")
+        cooldown.hover()
+        page.clock.fast_forward(23_000)
+        expect(cooldown).to_contain_text("Wait 24 seconds before you test")
+        assert rail.evaluate(
+            "bar => !!window.initialDrain && bar.getAnimations()[0] === window.initialDrain"
+        )
+        page.emulate_media(reduced_motion="reduce")
+        expect(rail).to_have_css("animation-name", "none")
+        assert rail_fraction() == pytest.approx(24 / 60, abs=0.02)
+        page.clock.fast_forward(23_000)
+        expect(cooldown).to_contain_text("Wait 1 second before you test")
+        assert rail_fraction() == pytest.approx(1 / 60, abs=0.01)
+        page.clock.fast_forward(1000)
+        expect(cooldown).to_have_count(0)
+        page.clock.resume()
+        page.emulate_media(reduced_motion="no-preference")
+        expect(export_test).to_be_visible()
+        request_session().fulfill(status=429, headers={"Retry-After": "30"})
+        expect(cooldown).to_contain_text("Wait 30 seconds before you test")
+        destination = page.get_by_role("combobox", name="Destination")
+        destination.select_option(other.id)
+        expect(cooldown).to_have_count(0)
+        destination.select_option(target.id)
+        expect(cooldown).to_have_count(0)
         for status, headers, message in [
-            (429, {"Retry-After": "47"}, "Wait 47 seconds before you test"),
             (429, {"Retry-After": "1"}, "Wait 1 second before you test"),
             (429, {}, "Wait before you test this server again."),
             (409, {}, "The server is busy with other speed tests."),

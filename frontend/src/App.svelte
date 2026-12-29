@@ -14,13 +14,14 @@
   import Icon from './lib/Icon.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import {
+    bandwidthCooldown,
     bandwidthSessionErrors,
     releaseUnusedGrant,
     runBandwidthTest,
     type BandwidthProgress,
   } from './lib/bandwidth';
   import { api, errorMessage, requireData, sessionExpired } from './lib/api';
-  import { notificationsFor, retryNotices } from './lib/notifications';
+  import { notificationsFor, retryNotices, type Countdown } from './lib/notifications';
   import { readDraft, writeDraft } from './lib/drafts';
   import { bandwidthSpeedGuide, dataSize, duration, milliseconds, probeLabel } from './lib/metrics';
   import { Recorder } from './lib/recorder';
@@ -70,7 +71,7 @@
   let bandwidthDuration = $state<BandwidthDuration | null>(null);
   let bandwidthProgress = $state.raw<BandwidthProgress | null>(null);
   let bandwidthResult = $state.raw<BandwidthTest | null>(null);
-  let bandwidthError = $state<string | null>(null);
+  let bandwidthError = $state.raw<string | Countdown | null>(null);
   let bandwidthAbort: AbortController | null = null;
   let recorder: Recorder | null = null;
   let draftPending: Promise<void> = Promise.resolve();
@@ -402,6 +403,11 @@
         signal: AbortSignal.timeout(10_000),
       });
       signal.removeEventListener('abort', clearProgress);
+      const cooldown = bandwidthCooldown(session.response);
+      if (cooldown) {
+        if (!signal.aborted) bandwidthError = cooldown;
+        return;
+      }
       const endpoint = requireData(session, bandwidthSessionErrors);
       if (signal.aborted) {
         await releaseUnusedGrant(target, endpoint);
@@ -861,6 +867,7 @@
             <label class="field-cell"
               ><span class="field-label">Destination</span><select
                 bind:value={bandwidthTargetId}
+                onchange={() => (bandwidthError = null)}
                 disabled={bandwidthProgress !== null}
               >
                 {#each bandwidthTargets as target}<option value={target.id}>{target.label}</option

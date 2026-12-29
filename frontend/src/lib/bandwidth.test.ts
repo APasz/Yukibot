@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bandwidthSessionErrors, runBandwidthTest } from './bandwidth';
+import { bandwidthCooldown, runBandwidthTest } from './bandwidth';
 import { bandwidthStatistics } from './metrics';
 import { Recorder } from './recorder';
 import type { BandwidthEndpoint, Limits, Target } from './types';
@@ -49,11 +49,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(['0', '-1', '1.5', '1e3', '9007199254740992', 'invalid'])(
+it.each(['0', '-1', '1.5', '1e3', '9007199254740992', '00000000000000001', 'invalid'])(
   'omits the wait time for an invalid Retry-After value of %s',
   (delay) => {
     const response = new Response(null, { status: 429, headers: { 'Retry-After': delay } });
-    expect(bandwidthSessionErrors[429](response)).toBe('Wait before you test this server again.');
+    expect(bandwidthCooldown(response)).toBeNull();
+  },
+);
+
+it('only counts down a speed test rate limit with a valid delay', () => {
+  const headers = { 'Retry-After': '47', 'X-Yukibot-Bandwidth-Cooldown-Seconds': '90' };
+  expect(bandwidthCooldown(new Response(null, { status: 503, headers }))).toBeNull();
+  const cooldown = bandwidthCooldown(new Response(null, { status: 429, headers }));
+  expect(cooldown).toMatchObject({ remainingSeconds: 47, totalSeconds: 90 });
+  expect(cooldown?.format(2)).toBe('Wait 2 seconds before you test this server again.');
+  expect(cooldown?.format(1)).toBe('Wait 1 second before you test this server again.');
+});
+
+it.each([null, '30', '47.5', '9007199254740992'])(
+  'keeps the remaining wait when the cooldown total is missing or invalid (%s)',
+  (total) => {
+    const headers = new Headers({ 'Retry-After': '47' });
+    if (total) headers.set('X-Yukibot-Bandwidth-Cooldown-Seconds', total);
+    expect(bandwidthCooldown(new Response(null, { status: 429, headers }))).toMatchObject({
+      remainingSeconds: 47,
+      totalSeconds: 47,
+    });
   },
 );
 

@@ -19,6 +19,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from _json_data import MAX_SAFE_INTEGER
+from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER
 
 from .network_models import (
     BANDWIDTH_LIMITS,
@@ -44,12 +45,16 @@ _TRANSFER_HEADERS: Final[dict[str, str]] = {
 }
 
 
-def bandwidth_cooldown_error(seconds: int | None) -> HTTPException:
-    headers = (
-        {"Retry-After": str(seconds)} if seconds is not None and seconds > 0 else None
-    )
+def bandwidth_cooldown_error(
+    remaining_seconds: int | None, *, cooldown_seconds: int | None
+) -> HTTPException:
+    headers: dict[str, str] = {}
+    if remaining_seconds is not None and remaining_seconds > 0:
+        headers["Retry-After"] = str(remaining_seconds)
+        if cooldown_seconds is not None and cooldown_seconds >= remaining_seconds:
+            headers[BANDWIDTH_COOLDOWN_HEADER] = str(cooldown_seconds)
     return HTTPException(
-        429, "Wait before you test this server again.", headers=headers
+        429, "Wait before you test this server again.", headers=headers or None
     )
 
 
@@ -107,7 +112,8 @@ class NetworkBandwidthService:
             self._last_starts.popitem(last=False)
         if (started := self._last_starts.get(actor_id)) is not None:
             raise bandwidth_cooldown_error(
-                self._cooldown_seconds - floor(now - started)
+                self._cooldown_seconds - floor(now - started),
+                cooldown_seconds=self._cooldown_seconds,
             )
 
         if len(self._sessions) < self._max_sessions:
