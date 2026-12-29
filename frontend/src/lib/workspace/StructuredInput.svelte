@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from '../EdgeLatch.svelte';
   import { tick } from 'svelte';
   import StructuredInput from './StructuredInput.svelte';
   import Icon from '../Icon.svelte';
@@ -182,12 +183,11 @@
       {:else if shape.kind === 'variant'}
         <pre>{JSON.stringify(value, null, 2)}</pre>
       {:else if shape.kind === 'bool' && !shape.choices.length && !namedNull}
-        <input
-          type="checkbox"
-          aria-label={label}
-          aria-invalid={rejected}
-          checked={value === true}
-          onchange={(e) => update(e.currentTarget.checked)}
+        <EdgeLatch
+          label={value === true ? 'On' : 'Off'}
+          ariaLabel={label}
+          invalid={rejected}
+          bind:checked={() => value === true, update}
         />
       {:else if shape.choices.length || shape.kind === 'bool'}
         <select
@@ -413,6 +413,9 @@
 </div>
 
 <style>
+  .line > :global(.latch) {
+    min-width: 4.5rem;
+  }
   .part {
     padding: 8px 12px;
     border-left: 1px solid var(--mod-border);

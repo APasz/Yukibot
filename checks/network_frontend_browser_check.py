@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from checks.browser_layout import assert_connected, error_toast
+from checks.browser_layout import assert_connected, assert_flush_toggle, background_colour, error_toast
 from checks.browser_layout import browser as browser
 from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER
 from user_preferences import ModWebUserPlateAction
@@ -279,16 +279,16 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
         sessions_tab = page.get_by_role("tab", name="Saved sessions", exact=False)
         destinations = page.get_by_role("group", name="Destinations", exact=True)
         portal = destinations.get_by_role("checkbox", name="Portal", exact=True)
-        speed_cell = page.locator(".bandwidth-opt-in")
+        speed_cell = page.locator(".session-controls .latch")
         include_speed = speed_cell.get_by_role("checkbox", name="Speed test at start", exact=True)
-        expect(speed_cell).to_have_css("font-weight", "500")
-        expect(speed_cell.locator(".selection-check")).not_to_be_visible()
+        assert_flush_toggle(speed_cell, checked=False)
+        surface = background_colour(speed_cell)
         original_bounds = speed_cell.bounding_box()
         assert original_bounds is not None
         include_speed.focus()
         include_speed.press("Space")
-        expect(speed_cell).to_have_css("font-weight", "700")
-        expect(speed_cell.locator(".selection-check")).to_be_visible()
+        assert_flush_toggle(speed_cell, checked=True)
+        expect(speed_cell).to_have_css("background-color", surface)
         checked_bounds = speed_cell.bounding_box()
         assert checked_bounds is not None
         assert (checked_bounds["width"], checked_bounds["height"]) == pytest.approx(

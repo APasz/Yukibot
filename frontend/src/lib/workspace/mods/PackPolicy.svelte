@@ -1,5 +1,5 @@
 <script lang="ts">
-  import SelectionLabel from '../../SelectionLabel.svelte';
+  import EdgeLatch from '../../EdgeLatch.svelte';
   import { policies, policy, setPolicy, type PackConfig } from './catalogue';
 
   let {
@@ -28,14 +28,12 @@
     </select>
   </label>
   {#if config.included_in_client && config.policy === 'optional'}
-    <label class="selection-row">
-      <input
-        type="checkbox"
-        checked={config.default_selected}
-        onchange={(event) => update({ ...config, default_selected: event.currentTarget.checked })}
-      />
-      <SelectionLabel text="Selected by default" />
-    </label>
+    <EdgeLatch
+      label="Selected by default"
+      bind:checked={
+        () => config.default_selected, (default_selected) => update({ ...config, default_selected })
+      }
+    />
   {:else if config.included_in_client && config.policy === 'alternative'}
     <label
       >Choice group<input
@@ -45,14 +43,12 @@
         oninput={(event) => update({ ...config, choice_group: event.currentTarget.value })}
       /></label
     >
-    <label class="selection-row">
-      <input
-        type="checkbox"
-        checked={config.default_choice}
-        onchange={(event) => update({ ...config, default_choice: event.currentTarget.checked })}
-      />
-      <SelectionLabel text="Default choice" />
-    </label>
+    <EdgeLatch
+      label="Default choice"
+      bind:checked={
+        () => config.default_choice, (default_choice) => update({ ...config, default_choice })
+      }
+    />
   {/if}
 </div>
 
@@ -64,13 +60,15 @@
     gap: 1px;
     background: var(--mod-border);
   }
-  label {
+  .policy > :global(label) {
     flex: 1 1 130px;
     min-width: 0;
+  }
+  label {
     padding: 8px 12px;
     background: var(--mod-card);
   }
-  .selection-row {
+  .policy > :global(.latch) {
     align-self: stretch;
   }
 </style>

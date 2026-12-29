@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from '../EdgeLatch.svelte';
   import ErrorToast from '../notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -231,10 +232,7 @@
       {#if inventory.eos_unavailable_reason}<p>{inventory.eos_unavailable_reason}</p>{/if}
       <p>{inventory.ownership_notice}</p>
       {#if switching && visible.length}
-        <label class="selection-row">
-          <input type="checkbox" bind:checked={switchBackend} />
-          <SelectionLabel text="Switch server backend to {destination}" />
-        </label>
+        <EdgeLatch label="Switch server backend to {destination}" bind:checked={switchBackend} />
         {#if switchBackend}<p>Unselected profiles may appear reset after switching.</p>{/if}
       {/if}
       <h3>Saves</h3>

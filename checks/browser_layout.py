@@ -62,7 +62,7 @@ def page(browser: Browser) -> Iterator[Page]:
 
 @contextmanager
 def touch_at(
-    session: TouchSession, x: float, y: float
+    session: TouchSession, x: float, y: float, *, cancel: bool = False
 ) -> Generator[Callable[[float, float], None]]:
     """Hold a finger down and move it relative to the initial point."""
 
@@ -83,7 +83,7 @@ def touch_at(
         yield move
     finally:
         session.send(
-            "Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}
+            "Input.dispatchTouchEvent", {"type": "touchCancel" if cancel else "touchEnd", "touchPoints": []}
         )
 
 
@@ -105,6 +105,24 @@ def assert_connected(*controls: Locator, stacked: bool = False, divider: int = 0
         assert first[axis] + first[size] + divider == pytest.approx(second[axis], abs=0.5)
         assert first[cross] == pytest.approx(second[cross], abs=0.5)
         assert first[extent] == pytest.approx(second[extent], abs=0.5)
+
+
+def background_colour(control: Locator) -> str:
+    return cast(str, control.evaluate("el => getComputedStyle(el).backgroundColor"))
+
+
+def assert_flush_toggle(control: Locator, *, checked: bool) -> None:
+    """Check the visible state of a binary switch against its expected value."""
+    from playwright.sync_api import expect
+
+    rail = control.locator(".toggle-rail")
+    expect(rail).to_be_visible()
+    expect(rail).to_have_css("--rail-position", "1" if checked else "0")
+    tick = rail.locator(".mark svg")
+    if checked:
+        expect(tick).to_be_visible()
+    else:
+        expect(tick).to_be_hidden()
 
 
 def assert_strip_pulses(strip: Locator) -> None:

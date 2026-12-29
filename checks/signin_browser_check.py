@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 import pytest
 
 import config
-from checks.browser_layout import assert_connected, swipe, touch_at
+from checks.browser_layout import assert_connected, assert_flush_toggle, swipe, touch_at
 from checks.browser_layout import browser as browser
 from checks.browser_layout import page as page
 from checks.browser_server import live_server
@@ -316,11 +316,18 @@ def test_remember_latch_drag(
     ) as page:
         page.goto(base_url + "/auth/signin")
         remember = page.get_by_role("checkbox", name="Remember me")
-        grip = page.locator(".latch .grip")
-        label = page.locator(".latch-label")
-        track, start = remember.bounding_box(), grip.bounding_box()
-        assert track and start
-        assert start["x"] == track["x"] and start["height"] == track["height"]
+        label = page.locator(".latch").filter(has=remember)
+        rail = label.locator(".toggle-rail")
+        thumb = rail.locator(".thumb")
+        mark = rail.locator(".mark")
+        track, start, center = remember.bounding_box(), thumb.bounding_box(), mark.bounding_box()
+        assert track and start and center
+        assert start["x"] == track["x"]
+        assert start["width"] == pytest.approx(track["width"] / 2, abs=0.5)
+        assert start["height"] == center["width"] == center["height"] == 14
+        assert start["y"] + start["height"] == track["y"] + track["height"]
+        assert center["x"] + center["width"] / 2 == pytest.approx(track["x"] + start["width"], abs=0.5)
+        assert_flush_toggle(label, checked=False)
         assert label.evaluate("el => el.scrollWidth <= el.clientWidth")
         travel = track["width"] - start["width"]
         x = start["x"] + start["width"] / 2
@@ -340,18 +347,19 @@ def test_remember_latch_drag(
         expect(remember).not_to_be_checked()
         drag(x, track["width"])
         expect(remember).to_be_checked()
-        end = grip.bounding_box()
+        end = thumb.bounding_box()
         assert end and end["x"] == pytest.approx(start["x"] + travel, abs=0.5)
-        assert (
-            label.evaluate("el => el.getBoundingClientRect().right") <= end["x"] + 0.5
-        )
+        assert end["x"] + end["width"] == pytest.approx(track["x"] + track["width"], abs=0.5)
+        assert mark.bounding_box() == center
+        assert_flush_toggle(label, checked=True)
         assert (
             remember.evaluate("input => new FormData(input.form).get(input.name)")
             == "true"
         )
         drag(x + travel, -travel)
         expect(remember).not_to_be_checked()
-        assert grip.bounding_box() == start
+        assert thumb.bounding_box() == start
+        assert_flush_toggle(label, checked=False)
         assert remember.evaluate("input => !new FormData(input.form).has(input.name)")
         if session:
             swipe(session, x=x, y=y, dx=4, dy=-80)
@@ -374,19 +382,25 @@ def test_latch_distinguishes_touch_help_from_drag(
         page.goto(base_url + "/auth/signin")
         remember = page.get_by_role("checkbox", name="Remember me")
         hint = page.get_by_role("tooltip")
-        grip = page.locator(".latch .grip").bounding_box()
+        label = page.locator(".latch").filter(has=remember)
+        thumb = label.locator(".thumb").bounding_box()
         track = remember.bounding_box()
-        assert grip and track
+        assert thumb and track
         touch = page.context.new_cdp_session(page)
-        x = grip["x"] + grip["width"] / 2
-        y = grip["y"] + grip["height"] / 2
-        travel = track["width"] - grip["width"]
+        x = thumb["x"] + thumb["width"] / 2
+        y = thumb["y"] + thumb["height"] / 2
+        travel = track["width"] - thumb["width"]
 
         with touch_at(touch, x, y):
             page.clock.fast_forward(500)
         expect(hint).to_contain_text("30 days")
         expect(remember).not_to_be_checked()
         page.keyboard.press("Escape")
+
+        with touch_at(touch, x, y, cancel=True) as move:
+            move(travel, 0)
+        expect(remember).not_to_be_checked()
+        assert_flush_toggle(label, checked=False)
 
         with touch_at(touch, x, y) as move:
             move(travel / 3, 0)

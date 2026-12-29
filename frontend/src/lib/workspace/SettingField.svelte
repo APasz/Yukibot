@@ -1,7 +1,7 @@
 <script lang="ts">
+  import EdgeLatch from '../EdgeLatch.svelte';
   import { getAbortSignal } from 'svelte';
   import Icon from '../Icon.svelte';
-  import SelectionLabel from '../SelectionLabel.svelte';
   import { api, readSignal, validatedData, errorMessage } from '../api';
   import { settingsPath, validationMessages, type InstancePath } from './api';
   import {
@@ -214,18 +214,14 @@
       {/each}
     </div>
   {:else if typeof value === 'boolean'}
-    <label class="selection-row">
-      <input
-        type="checkbox"
-        aria-invalid={!!error}
-        aria-describedby={error ? errorId : undefined}
-        aria-label={item.label}
-        {disabled}
-        checked={value}
-        onchange={(event) => update(event.currentTarget.checked)}
-      />
-      <SelectionLabel text={displayValue(item, value)} />
-    </label>
+    <EdgeLatch
+      label={displayValue(item, value)}
+      ariaLabel={item.label}
+      invalid={!!error}
+      errorId={error ? errorId : undefined}
+      {disabled}
+      bind:checked={() => value === true, update}
+    />
   {:else if item.strict_choice && !preset}
     <SettingChoices
       {id}
@@ -345,13 +341,6 @@
 </SettingRow>
 
 <style>
-  .selection-row {
-    border: 1px solid var(--mod-border-hot);
-    font-size: 0.8rem;
-  }
-  .selection-row:has(input:checked) {
-    border-color: var(--mod-accent-border);
-  }
   textarea {
     resize: vertical;
   }

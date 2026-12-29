@@ -343,7 +343,7 @@
     width: 166px;
     display: grid;
     --latch-divider: 0 0 0 1px;
-    font-size: 0.75rem;
+    --latch-font-size: 0.75rem;
   }
   .narrow {
     display: none;
@@ -355,7 +355,6 @@
     .narrow {
       display: grid;
       width: min(52%, 166px);
-      --latch-grip: 26px;
     }
   }
 </style>

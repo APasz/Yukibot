@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from './lib/EdgeLatch.svelte';
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import PreviewHeader from './lib/PreviewHeader.svelte';
@@ -276,12 +277,8 @@
       >
     </div>
     <div class="actions">
-      <label class="check-label"
-        ><input type="checkbox" bind:checked={withActions} />Include actions</label
-      >
-      <label class="check-label"
-        ><input type="checkbox" bind:checked={persistent} />Keep until dismissed</label
-      >
+      <EdgeLatch label="Include actions" bind:checked={withActions} />
+      <EdgeLatch label="Keep until dismissed" bind:checked={persistent} />
     </div>
     <div class="actions action-group">
       <button class="primary" onclick={() => showMessage()} disabled={!message.trim()}
@@ -301,9 +298,7 @@
     </div>
     <p class="caption" aria-live="polite">Sample actions completed: {actionCount}</p>
     {#if previewError}<p class="notice error" role="alert">{previewError}</p>{/if}
-    <label class="check-label"
-      ><input type="checkbox" bind:checked={actionEnabled} />Enable sample action</label
-    >
+    <EdgeLatch label="Enable sample action" bind:checked={actionEnabled} />
   </section>
   <section class="panel" aria-labelledby="operation-title">
     <div class="panel-heading"><h2 id="operation-title">Operations</h2></div>
@@ -311,9 +306,7 @@
       Progress and completion update one notification. Dismissing it does not cancel the sample
       operation.
     </p>
-    <label class="check-label"
-      ><input type="checkbox" bind:checked={indeterminate} />Indeterminate progress</label
-    >
+    <EdgeLatch label="Indeterminate progress" bind:checked={indeterminate} />
     <div class="actions action-group">
       <button onclick={() => simulate('upload')}>Simulate upload</button>
       <button onclick={() => simulate('download')}>Simulate download</button>

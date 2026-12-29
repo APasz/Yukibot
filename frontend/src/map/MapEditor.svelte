@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SnapToggle from './SnapToggle.svelte';
   import ColorPicker from '../lib/ColorPicker.svelte';
   import Icon from '../lib/Icon.svelte';
   import limits from '../generated/map-limits.json';
@@ -75,14 +76,7 @@
       />
     </div>
     {#if draft.phase !== 'labeling' && !point}
-      <label class="selection-row">
-        <input
-          type="checkbox"
-          checked={client.prefs.data.snap}
-          onchange={(event) => client.prefs.update({ snap: event.currentTarget.checked })}
-        />
-        45° snap
-      </label>
+      <SnapToggle prefs={client.prefs} />
     {/if}
     <div class="action-group">
       {#if draft.phase !== 'labeling'}
@@ -183,8 +177,7 @@
   .summary,
   .hint,
   .color,
-  .action-group,
-  .selection-row {
+  .action-group {
     background: var(--mod-card);
   }
   .summary,
@@ -231,12 +224,8 @@
     border: 0;
     flex: 1 1 auto;
   }
-  .selection-row {
+  form > :global(.latch) {
     flex: 1 0 auto;
-    justify-content: center;
-  }
-  .selection-row:has(input:checked) {
-    background: var(--mod-accent-panel);
   }
   p {
     margin: 0;

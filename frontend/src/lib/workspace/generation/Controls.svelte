@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ToggleRail from '../../ToggleRail.svelte';
   import Icon from '../../Icon.svelte';
   import Artwork from './Artwork.svelte';
   import Multiplier from './Multiplier.svelte';
@@ -24,27 +25,30 @@
   {#each rows as [id, row] (id)}
     {@const title = [row.planet, row.label].filter(Boolean).join(' · ')}
     <div class="row" class:edited={draft.controls.has(id)} class:off={!draft.enabled(id)}>
-      <label class="name" data-tooltip={id}>
+      <label class="name latch">
         <input
           type="checkbox"
           aria-label={title}
+          data-tooltip={id}
           checked={draft.enabled(id)}
           onchange={(e) => draft.setEnabled(id, e.currentTarget.checked)}
         />
-        <Artwork name={id} planet={row.planet} />{row.label}
+        <Artwork name={id} planet={row.planet} />{row.label}<ToggleRail />
       </label>
       {#if all}
         <div class="planet" data-tooltip={row.planet ?? id}>
           {#if row.planet}<Artwork name={row.planet} /><span>{row.planet}</span>{:else}Custom{/if}
         </div>
       {/if}
-      {#each labels as [field, label] (field)}
-        {#if Object.hasOwn(row.values, field)}
-          <Multiplier {draft} {id} {field} {label} />
-        {:else}
-          <span>—</span>
-        {/if}
-      {/each}
+      <div class="multipliers">
+        {#each labels as [field, label] (field)}
+          {#if Object.hasOwn(row.values, field)}
+            <Multiplier {draft} {id} {field} {label} />
+          {:else}
+            <span>—</span>
+          {/if}
+        {/each}
+      </div>
       <button
         aria-label={'Restore ' + title + ' defaults'}
         data-tooltip="Restore defaults"
@@ -92,7 +96,11 @@
     min-height: 46px;
     margin-top: 1px;
   }
-  .row > :global(*) {
+  .multipliers {
+    display: contents;
+  }
+  .row > :not(.multipliers),
+  .multipliers > :global(*) {
     background: var(--surface, #403f41);
     box-shadow:
       inset 1px 1px #ffffff0f,
@@ -113,8 +121,6 @@
   }
   .name {
     color: inherit;
-    padding-block: 4px;
-    cursor: pointer;
   }
   .planet {
     --sprite: 28px;
@@ -174,37 +180,24 @@
     .headings {
       display: none;
     }
+    .all {
+      --leading: minmax(0, 1fr) min(42%, 7rem);
+    }
     .row {
-      grid-template-columns: repeat(var(--count), minmax(0, 1fr));
-      grid-template-rows: auto auto;
+      grid-template-columns: var(--leading) 40px;
       margin: 0 0 3px;
     }
     .row:last-child {
       margin-bottom: 0;
     }
-    .name {
-      grid-area: 1/1/2/-1;
-      gap: 8px;
-      padding-inline: 8px 44px;
-    }
-    .all .name {
-      padding-right: 130px;
-    }
-    .row .planet {
-      grid-area: 1/1/2/-1;
-      justify-self: end;
-      margin-right: 42px;
-      background: transparent;
-      box-shadow: none;
-      pointer-events: none;
+    .multipliers {
+      display: grid;
+      grid-area: 2 / 1 / 3 / -1;
+      grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+      gap: inherit;
     }
     .planet span {
       display: block;
-    }
-    button {
-      grid-area: 1/-2/2/-1;
-      justify-self: end;
-      width: 40px;
     }
   }
 </style>

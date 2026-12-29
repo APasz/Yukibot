@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ToggleRail from './lib/ToggleRail.svelte';
+  import EdgeLatch from './lib/EdgeLatch.svelte';
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
@@ -227,13 +229,10 @@
                   {/each}
                 </select>
               </label>
-              <label class="selection-row">
-                <input
-                  type="checkbox"
-                  bind:checked={draft.appearance.tooltip_above_on_touch_device}
-                />
-                <SelectionLabel text="Touch tooltips above controls" />
-              </label>
+              <EdgeLatch
+                label="Touch tooltips above controls"
+                bind:checked={draft.appearance.tooltip_above_on_touch_device}
+              />
             </fieldset>
           </section>
 
@@ -247,13 +246,12 @@
               <div class="panel-actions action-group">
                 <button
                   type="button"
-                  class="pin-display-toggle"
                   aria-label="Icon only for pinned actions"
                   aria-pressed={draft.user_plate.icon_only}
                   disabled={saving || loading}
                   onclick={() => {
                     if (draft) draft.user_plate.icon_only = !draft.user_plate.icon_only;
-                  }}>Icon only</button
+                  }}>Icon only<ToggleRail /></button
                 >
                 <button
                   type="button"
@@ -399,10 +397,6 @@
   }
   .settings-section {
     scroll-margin-top: 16px;
-  }
-  .pin-display-toggle[aria-pressed='true'] {
-    background: var(--mod-accent-wash);
-    color: var(--mod-accent-text-strong);
   }
   .regional-section {
     grid-column: 1 / -1;

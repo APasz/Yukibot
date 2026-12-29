@@ -381,7 +381,13 @@ Use the [Mods API](../web_api/mod_routes.py) with User access. All paths below a
 
 For individual and bulk checks, send `POST /batch` with `action: "check_update"` and the row IDs. Results follow the request order. Inspect each successful `update` plan for blocked changes, conflicts and missing dependencies, even if the root mod is current. Checks can run while the server is active. They do not authorise an installation.
 
-## Selection rows
+## Switches and selection rows
+
+Use [EdgeLatch](src/lib/EdgeLatch.svelte) for an on/off preference, including boolean settings rows. Bind `checked` to the value and pass a stable `label`. The native checkbox handles forms and keyboard activation. For two named modes, supply `checkedLabel` and a stable `ariaLabel`. This replaces the centred check with a diagonal cut and enables the left and right arrow keys.
+
+For a toolbar toggle, put [ToggleRail](src/lib/ToggleRail.svelte) directly inside the existing button. Set `aria-pressed` or use `role="switch"` with `aria-checked`. Keep the action in the button’s click handler. A drag that changes the value uses the same handler once. Custom checkbox layouts can put the rail after the input inside `<label class="latch">`.
+
+The [Flush design](../design/toggles/03-cut-rail.html) uses a 14px rail by default. Override `--toggle-rail-height` for size or `--toggle-accent`, `--toggle-inactive`, `--toggle-outline` and `--toggle-check` for colours on a container. The [generation editor](src/lib/workspace/generation/Generation.svelte) uses its own amber palette.
 
 Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) together inside `<label class="selection-row">` for selectable rows. The shared styles handle focus, disabled and checked states, and hide the native box when the checkmark is present. Pass the main label as `text` and optional details as children. Keep independent actions outside the label, as in [Server logs](src/lib/workspace/LogsDrawer.svelte).
 

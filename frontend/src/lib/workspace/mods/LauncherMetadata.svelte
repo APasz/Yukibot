@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from '../../EdgeLatch.svelte';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onDestroy, untrack } from 'svelte';
   import { api, ApiError, errorMessage, readSignal } from '../../api';
@@ -310,9 +311,7 @@
         {#if draft.manual === provider}
           <div class="manual">
             {#if provider === 'CURSEFORGE'}
-              <label class="toggle"
-                ><input type="checkbox" bind:checked={useIds} />Use project and file IDs</label
-              >
+              <EdgeLatch label="Use project and file IDs" bind:checked={useIds} />
             {/if}
             {#if useIds}
               <div class="ids">
@@ -419,14 +418,10 @@
     padding: 8px 12px;
   }
   .summary,
-  .heading,
-  .toggle {
+  .heading {
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .summary,
-  .heading {
     padding-left: 12px;
     border-block: 1px solid var(--mod-border);
   }

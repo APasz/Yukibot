@@ -33,6 +33,16 @@ function triggerFor(target: EventTarget | null): Trigger | null {
   return null;
 }
 
+/** Restore a light-dismissed switch hint while the pointer or keyboard focus remains on it. */
+function clickTrigger(event: MouseEvent, touch: boolean): Trigger | null {
+  const control = event.target instanceof Element ? event.target.closest('button, input') : null;
+  if (control instanceof HTMLButtonElement && control.dataset.tooltipId) return control;
+  if (!event.isTrusted || touch || !control?.matches(':hover, :focus-visible')) return null;
+  return control.matches('label.latch > input, button:has(> .toggle-rail)')
+    ? triggerFor(control)
+    : null;
+}
+
 function hintText(trigger: Trigger): string | null {
   if (trigger instanceof SVGElement)
     return trigger.dataset.tooltip ? tooltipText(trigger.dataset.tooltip) : null;
@@ -193,7 +203,8 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
   });
   listen('keydown', (event) => {
     // Let Escape reach the enclosing dialog or menu on the same key press.
-    if (event.key === 'Escape' && hint === text) return hide();
+    if (event.key === 'Escape' && (hint === text || active instanceof HTMLInputElement))
+      return hide();
     if (
       !hint ||
       !active ||
@@ -270,9 +281,6 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
   });
   listen('click', (event) => {
     cancelAnimationFrame(focusFrame);
-    const trigger =
-      event.target instanceof Element ? event.target.closest('button[data-tooltip-id]') : null;
-    const touch = event instanceof PointerEvent && event.pointerType === 'touch';
     if (
       longPress &&
       event.detail &&
@@ -283,8 +291,12 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!longPress.dragged) show(longPress.trigger, true);
-    } else if (trigger instanceof HTMLButtonElement) show(trigger, touch);
-    else if (!(event.target instanceof Node && hint?.contains(event.target))) hide();
+    } else if (!(event.target instanceof Node && hint?.contains(event.target))) {
+      const touch = event instanceof PointerEvent && event.pointerType === 'touch';
+      const trigger = clickTrigger(event, touch);
+      if (trigger) show(trigger, touch);
+      else hide();
+    }
     longPress = undefined;
   });
 

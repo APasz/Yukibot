@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ToggleRail from '../../ToggleRail.svelte';
   import FieldError from '../../FieldError.svelte';
   import { tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -86,7 +87,7 @@
         onclick={() => {
           order = order === 'duplicates' ? 'original' : 'duplicates';
           void navigate();
-        }}><Icon name="repeat" />Duplicates</button
+        }}><Icon name="repeat" />Duplicates<ToggleRail /></button
       >
     {:else if !locked}
       <form onsubmit={add}>
@@ -226,7 +227,7 @@
   }
   .tools :is(button, input, select) {
     border: 0;
-    background: transparent;
+    background: var(--rail-surface, transparent);
     font-size: 0.8rem;
   }
   .tools > * + *,
@@ -236,15 +237,11 @@
   form {
     flex: 1.25;
   }
-  .tools form button,
-  .tools button[aria-pressed='true'] {
+  .tools form button {
     background: var(--mod-accent-wash);
     color: var(--mod-accent-text);
   }
-  .tools button[aria-pressed='true'] {
-    box-shadow: inset 0 2px var(--mod-accent);
-  }
-  .tools button:hover:enabled {
+  .tools button:not([aria-pressed]):hover:enabled {
     background: var(--mod-accent-surface);
   }
   label {

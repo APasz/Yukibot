@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ToggleRail from '../ToggleRail.svelte';
   import { getAbortSignal } from 'svelte';
   import CalculatorDialog, {
     calculatorDebounceMs,
@@ -285,7 +286,7 @@
             aria-label="Only show pinned units"
             onclick={() => (onlyPins = !onlyPins)}
           >
-            <Icon name="pin" /><span>Pinned</span>
+            <Icon name="pin" /><span>Pinned</span><ToggleRail />
           </button>
         </div>
         <CalculatorClipboard bind:this={clipboard} {result} label="value" />
@@ -503,11 +504,6 @@
     padding-inline: 16px;
     gap: 6px;
   }
-  .only[aria-pressed='true'] {
-    background: var(--mod-accent-wash);
-    color: var(--mod-accent-text);
-    box-shadow: inset 0 2px var(--mod-accent);
-  }
   .tools select:focus-visible {
     outline-offset: -2px;
   }
@@ -626,13 +622,13 @@
   }
   .copy :global(svg),
   .pin :global(svg),
-  .only :global(svg) {
+  .only > :global(svg) {
     height: 16px;
     width: 16px;
     color: var(--mod-muted);
   }
   .pin[aria-pressed='true'] :global(svg),
-  .only[aria-pressed='true'] :global(svg) {
+  .only[aria-pressed='true'] > :global(svg) {
     fill: var(--mod-accent);
     color: var(--mod-accent-text);
   }
@@ -646,7 +642,7 @@
   .pinned .identity,
   .pinned .tile,
   .pinned .value,
-  button:enabled:hover :global(svg) {
+  button:enabled:hover > :global(svg) {
     color: var(--mod-accent-text);
   }
   .copy.copied :global(svg) {
@@ -681,7 +677,7 @@
       grid-template-columns: minmax(0, 1fr) 120px var(--action);
     }
     .only {
-      padding: 0;
+      padding-inline: 0;
     }
     .only span {
       display: none;

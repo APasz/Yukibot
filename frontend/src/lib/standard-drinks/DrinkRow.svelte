@@ -55,7 +55,9 @@
     <EdgeLatch
       name={id + '-method'}
       label="Standard drinks"
+      icon="hash"
       checkedLabel="Volume & ABV"
+      checkedIcon="percent"
       ariaLabel={'Use volume and ABV for drink ' + (index + 1)}
       hint={draft.kind === 'beverage' ? 'Use standard drinks' : 'Use volume and ABV'}
       bind:checked={
@@ -129,8 +131,6 @@
   .kind {
     display: grid;
     min-width: 0;
-    --latch-divider: 0;
-    font-size: 0.8rem;
   }
   .inputs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -170,7 +170,6 @@
     }
     .kind {
       grid-column: 2/4;
-      --latch-grip: 26px;
     }
     button {
       grid-column: 4;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from './lib/EdgeLatch.svelte';
   import { onMount } from 'svelte';
   import type { components } from './generated/api';
   import AppShell from './lib/AppShell.svelte';
@@ -131,9 +132,7 @@
             {/each}
           </select>
         </label>
-        <label class="check-label"
-          ><input type="checkbox" bind:checked={phone} />Phone viewport</label
-        >
+        <EdgeLatch label="Phone viewport" bind:checked={phone} />
         {#if selected}
           <div class="action-group">
             <a href={selected.url} target="_blank" rel="noopener">Open page<Icon name="expand" /></a
@@ -198,9 +197,6 @@
     min-width: 0;
     color: var(--mod-muted);
     font-size: 0.8rem;
-  }
-  .check-label {
-    min-height: var(--control-height);
   }
   @media (max-width: 760px) {
     .tools {

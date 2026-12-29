@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ToggleRail from '../lib/ToggleRail.svelte';
   import Icon from '../lib/Icon.svelte';
   import { formatCoordinates } from './coordinates';
   import type { MapController } from './client.svelte';
@@ -25,7 +26,7 @@
         aria-label="Pin index"
         data-tooltip={pinned ? 'Unpin index' : 'Pin index'}
         aria-pressed={pinned}
-        onclick={togglePin}><Icon name="pin" /></button
+        onclick={togglePin}><Icon name="pin" /><ToggleRail /></button
       >{/if}
     <button aria-label="Close index" onclick={close}><Icon name="close" /></button>
   </header>
@@ -94,11 +95,6 @@
   }
   header button {
     flex: none;
-  }
-  header button[aria-pressed='true'] {
-    background: var(--mod-accent-surface);
-    color: var(--mod-accent-text);
-    box-shadow: inset 0 2px var(--mod-accent);
   }
   .rows {
     overflow: auto;

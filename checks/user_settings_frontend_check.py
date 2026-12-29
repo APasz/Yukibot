@@ -12,7 +12,7 @@ from fastapi import Request
 
 import config
 import identity
-from checks.browser_layout import assert_connected, chromium_session, error_toast
+from checks.browser_layout import assert_connected, assert_flush_toggle, chromium_session, error_toast
 from checks.user_settings_helpers import SettingsFixture, settings_server
 from checks.user_settings_helpers import settings as settings
 from discord_time import RoundingUnit, TimestampStyle
@@ -851,7 +851,18 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(about_pin).to_be_focused()
             pin_display = page.get_by_role("button", name="Icon only for pinned actions", exact=True)
             expect(pin_display).to_have_attribute("aria-pressed", "false")
+            assert_flush_toggle(pin_display, checked=False)
             pin_display.click()
+            assert_flush_toggle(pin_display, checked=True)
+            bounds = pin_display.bounding_box()
+            assert bounds
+            pin_display.drag_to(
+                pin_display,
+                source_position={"x": bounds["width"] * 0.75, "y": bounds["height"] / 2},
+                target_position={"x": bounds["width"] * 0.25, "y": bounds["height"] / 2},
+            )
+            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            pin_display.press("Space")
             expect(pin_display).to_have_attribute("aria-pressed", "true")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
             page.get_by_role("button", name="Reset pinned actions", exact=True).click()

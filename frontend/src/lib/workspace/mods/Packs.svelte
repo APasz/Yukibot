@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from '../../EdgeLatch.svelte';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { api } from '../../api';
@@ -238,16 +239,8 @@
             <label
               >Filename template<input required bind:value={metadata.filename_template} /></label
             >
-            <label class="selection-row"
-              ><input type="checkbox" bind:checked={metadata.include_servers_dat} /><SelectionLabel
-                text="Offer servers.dat"
-              /></label
-            >
-            <label class="selection-row"
-              ><input type="checkbox" bind:checked={metadata.include_options_txt} /><SelectionLabel
-                text="Offer options.txt"
-              /></label
-            >
+            <EdgeLatch label="Offer servers.dat" bind:checked={metadata.include_servers_dat} />
+            <EdgeLatch label="Offer options.txt" bind:checked={metadata.include_options_txt} />
           {/if}
           {#each scriptSettings ?? [] as script}
             <label class="selection-row"
@@ -338,7 +331,8 @@
     font-weight: 400;
   }
   .policy,
-  .selection-row {
+  .selection-row,
+  form > :global(.latch) {
     border-top: 1px solid var(--mod-border);
   }
   pre {

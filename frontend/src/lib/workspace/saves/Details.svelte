@@ -1,7 +1,7 @@
 <script lang="ts">
+  import ToggleRail from '../../ToggleRail.svelte';
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
-  import SelectionLabel from '../../SelectionLabel.svelte';
   import { bytes } from '../../metrics';
   import { offered } from '../api';
   import {
@@ -124,11 +124,11 @@
     {/if}
     {#if terrain}
       <p>Save data <strong>{bytes(row.size_bytes)}</strong></p>
-      <label class="selection-row">
+      <label class="latch">
         <input type="checkbox" bind:checked={portable} />
-        <SelectionLabel text="Include terrain"
-          ><span class="muted">{terrain.world} · {bytes(terrain.size_bytes)}</span></SelectionLabel
-        >
+        Include terrain
+        <span class="muted">{terrain.world} · {bytes(terrain.size_bytes)}</span>
+        <ToggleRail />
       </label>
     {/if}
     {#if offered(row, 'download')}
@@ -168,7 +168,6 @@
   .identity,
   .facts,
   p,
-  label,
   .current {
     margin: 0;
     padding: 12px var(--panel-padding);

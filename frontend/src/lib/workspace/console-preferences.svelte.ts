@@ -114,10 +114,9 @@ export class ConsolePreferences {
     this.update(() => ({ pins: null }));
   }
 
-  records(action: Action) {
-    return Object.hasOwn(this.data.recording, action.key)
-      ? this.data.recording[action.key]
-      : action.hints.save_history;
+  records({ key, hints }: Action): boolean {
+    const { recording } = this.data;
+    return Object.hasOwn(recording, key) ? recording[key]! : hints.save_history;
   }
 
   setRecording(action: Action, enabled: boolean) {

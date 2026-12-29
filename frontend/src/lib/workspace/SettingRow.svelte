@@ -258,8 +258,11 @@
   .control > :global(:first-child) {
     flex-grow: 1;
   }
+  .control > :global(.latch) {
+    border: 1px solid var(--mod-border-hot);
+  }
   /* Compact rows share the table divider. Dialogs and nested editors keep their own borders. */
-  .control > :global(:is(.control-group, .selection-row, .picker, select, textarea)),
+  .control > :global(:is(.control-group, .latch, .picker, select, textarea)),
   .control > :global(.numeric) > :global(:is(.track, .exact, .picker, select)),
   .control > :global(.summary) > :global(button) {
     border-block-width: var(--row-control-border, 1px);

@@ -472,8 +472,11 @@
     padding: 0;
     min-width: 0;
   }
-  .machine :global(input[type='checkbox']) {
-    accent-color: var(--amber);
+  .machine :global(.latch) {
+    --latch-font-size: 1em;
+    --toggle-accent: var(--amber);
+    --toggle-outline: var(--gold);
+    --toggle-check: var(--mod-card);
   }
   .machine :global(input[type='number']) {
     appearance: textfield;

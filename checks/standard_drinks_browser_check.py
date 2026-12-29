@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import Locator, Page, expect
 
-from checks.browser_layout import swipe
+from checks.browser_layout import background_colour, swipe
 from checks.user_settings_helpers import SettingsFixture
 from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
@@ -317,6 +317,28 @@ def test_new_rows_use_the_last_edited_method(calculator_page: Page) -> None:
     expect(third.get_by_role("textbox", name="Count", exact=True)).to_be_focused()
 
 
+@pytest.mark.parametrize(("width", "mobile"), [(760, False)])
+def test_method_hint_updates_under_stationary_pointer(calculator_page: Page) -> None:
+    page = calculator_page
+    page.goto("/mod-web/settings?utility=standard_drinks")
+    row = page.get_by_role("group", name="Drink 1", exact=True)
+    method = row.get_by_role("checkbox")
+    hint = row.get_by_role("tooltip")
+    latch = row.locator(".latch")
+    expect(latch.locator(".toggle-rail.choice")).to_be_visible()
+    expect(latch.locator(".mark")).to_have_count(0)
+    method.hover()
+    surface = background_colour(latch)
+    expect(hint).to_have_text("Use volume and ABV")
+    for action in ("Use standard drinks", "Use volume and ABV"):
+        page.mouse.down()
+        page.mouse.up()
+        expect(hint).to_have_text(action)
+        expect(latch).to_have_css("background-color", surface)
+    page.mouse.move(0, 0)
+    expect(hint).to_be_hidden()
+
+
 @pytest.mark.parametrize(("width", "mobile"), [(320, True), (760, False)])
 def test_shandy_and_active_label_drag(calculator_page: Page, width: int, mobile: bool) -> None:
     page = calculator_page
@@ -324,7 +346,7 @@ def test_shandy_and_active_label_drag(calculator_page: Page, width: int, mobile:
     dialog = page.get_by_role("dialog", name="Standard drinks")
     row = dialog.get_by_role("group", name="Drink 1", exact=True)
     method = row.get_by_role("checkbox")
-    label = row.locator(".latch-label")
+    label = row.locator(".latch")
     expect(label).to_have_text("Standard drinks")
     row.get_by_label("Country").select_option("UK")
     count = row.get_by_role("textbox", name="Count")

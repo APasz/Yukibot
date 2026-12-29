@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from './EdgeLatch.svelte';
   import {
     authors,
     changePreset,
@@ -93,9 +94,7 @@
     {/if}
   {:else if sample.body.kind === 'app' || sample.body.kind === 'bot'}
     {#if sample.body.kind === 'bot' && sample.body.stage === 'started'}
-      <label class="check-label wide"
-        ><input type="checkbox" bind:checked={sample.body.debug} />Debug mode</label
-      >
+      <EdgeLatch label="Debug mode" bind:checked={sample.body.debug} />
     {:else if (sample.body.kind === 'app' && sample.body.state === 'stopped') || (sample.body.kind === 'bot' && sample.body.stage === 'stopping')}
       <label class="wide"
         >Uptime in seconds<input type="number" min="0" bind:value={sample.body.uptime} /></label
@@ -105,9 +104,7 @@
     {/if}
   {/if}
   {#if 'with_embed' in sample.body}
-    <label class="check-label wide">
-      <input type="checkbox" bind:checked={sample.body.with_embed} />Include relay embed
-    </label>
+    <EdgeLatch label="Include relay embed" bind:checked={sample.body.with_embed} />
   {/if}
   <label>App name<input bind:value={sample.app_name} /></label>
   {#if sample.body.kind === 'embed' || ('with_embed' in sample.body && sample.body.with_embed)}
@@ -153,13 +150,14 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
     padding: 1rem;
   }
-  .fields label:not(.check-label) {
+  .fields label {
     display: grid;
     gap: 0.4rem;
     min-width: 0;
     font-size: 0.8rem;
     color: var(--mod-muted);
   }
+  .fields > :global(.latch),
   .wide {
     grid-column: 1 / -1;
   }

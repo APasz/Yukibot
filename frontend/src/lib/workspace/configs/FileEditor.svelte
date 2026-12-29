@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ToggleRail from '../../ToggleRail.svelte';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import type { Language } from '@codemirror/language';
   import Icon from '../../Icon.svelte';
@@ -117,7 +118,7 @@
       onclick={() => {
         compare = !compare;
         menu = false;
-      }}><Icon name="compare" /><span>Compare</span></button
+      }}><Icon name="compare" /><span>Compare</span><ToggleRail /></button
     >
   {/if}
   <button
@@ -148,7 +149,7 @@
         ><Icon name="search" /><span>Find</span></button
       >
       <button aria-label="Wrap lines" aria-pressed={prefs.wrap} onclick={toggleWrap}
-        ><Icon name="wrap" /><span>Wrap</span></button
+        ><Icon name="wrap" /><span>Wrap</span><ToggleRail /></button
       >
     {/if}
     {@render links()}
@@ -241,7 +242,9 @@
           {#each tabWidths as tabs}<option value={tabs}>{tabs} spaces</option>{/each}
         </select></label
       >
-      <button aria-pressed={prefs.wrap} onclick={toggleWrap}><Icon name="wrap" />Wrap lines</button>
+      <button aria-pressed={prefs.wrap} onclick={toggleWrap}
+        ><Icon name="wrap" />Wrap lines<ToggleRail /></button
+      >
     </div>
     {#if preferences.warning}<ErrorToast
         title="Editor"
@@ -299,11 +302,6 @@
   }
   .tools .icon-only span {
     display: none;
-  }
-  button[aria-pressed='true'] {
-    color: var(--mod-accent-text);
-    background: var(--mod-accent-wash);
-    box-shadow: inset 0 2px var(--mod-accent);
   }
   .filename,
   .tail,

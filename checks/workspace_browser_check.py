@@ -20,6 +20,7 @@ from fastapi import Request
 from _json_data import decode_json
 from checks.browser_layout import (
     assert_connected,
+    assert_flush_toggle,
     assert_strip_pulses,
     assert_strip_stale,
     chromium_session,
@@ -1818,6 +1819,21 @@ def test_generation_slider_and_exact_input_stay_in_sync(workspace_preview: str, 
     expect(factor).to_have_value("0.000011")
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_generation_switch_hint_and_restore(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    _serve_generation(page)
+    page.set_viewport_size({"width": width, "height": 900})
+    panel = _open_generation(workspace_preview, page)
+    iron = panel.get_by_role("checkbox", name="Nauvis · Iron ore", exact=True)
+    iron.press("Space")
+    expect(iron).not_to_be_checked()
+    expect(page.get_by_role("tooltip")).to_have_text("iron-ore")
+    panel.get_by_role("button", name="Restore Nauvis · Iron ore defaults", exact=True).click()
+    expect(iron).to_be_checked()
+
+
 @pytest.mark.parametrize(("width", "stacked"), [(320, True), (768, False), (1280, False)])
 def test_generation_options_fill_the_available_space(
     workspace_preview: str, page: Page, width: int, stacked: bool,
@@ -2853,8 +2869,10 @@ def test_workspace_mods_workshop(workspace_preview: str, page: Page, width: int)
     )
     switch = collection.get_by_role("switch", name="Auto-update on start")
     expect(switch).to_be_checked()
+    assert_flush_toggle(switch, checked=True)
     switch.click()
     expect(switch).not_to_be_checked()
+    assert_flush_toggle(switch, checked=False)
     page.reload()
     expect(switch).not_to_be_checked()
     switch.click()

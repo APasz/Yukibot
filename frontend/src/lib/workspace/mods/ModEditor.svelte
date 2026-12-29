@@ -1,7 +1,7 @@
 <script lang="ts">
+  import EdgeLatch from '../../EdgeLatch.svelte';
   import { untrack } from 'svelte';
   import Icon from '../../Icon.svelte';
-  import SelectionLabel from '../../SelectionLabel.svelte';
   import type { MetadataNotices } from './metadataNotices';
   import type { InstancePath } from '../api';
   import { editableMetadata } from './metadata';
@@ -135,10 +135,7 @@
       The server mounts this item through its collection. Choose whether players must also download
       it when they join.
     </p>
-    <label class="selection-row">
-      <input type="checkbox" bind:checked={required} />
-      <SelectionLabel text="Required for players" />
-    </label>
+    <EdgeLatch label="Required for players" bind:checked={required} />
   {:else}
     {#if launcher}
       <div class="tabs" role="group" aria-label="Property sections">

@@ -1,6 +1,6 @@
 <script lang="ts">
+  import EdgeLatch from '../../EdgeLatch.svelte';
   import Icon from '../../Icon.svelte';
-  import SelectionLabel from '../../SelectionLabel.svelte';
   import { resource } from '../../resource.svelte';
   import type { PackDraft } from './packDraft.svelte';
   import type { Run } from './requests';
@@ -77,10 +77,7 @@
     </div>
   </div>
 {:else if !stale}
-  <label class="selection-row">
-    <input type="checkbox" bind:checked={draft.automatic} />
-    <SelectionLabel text="Include automatic changes" />
-  </label>
+  <EdgeLatch label="Include automatic changes" bind:checked={draft.automatic} />
   <div class="review">
     {#if configurationChanged}
       <p class="notice warning">Save configuration changes before publishing.</p>
@@ -149,7 +146,7 @@
   .heading .over {
     color: var(--mod-warning-text);
   }
-  .selection-row {
+  .notes + :global(.latch) {
     padding-inline: 13px;
     border-block: 1px solid var(--mod-border);
   }

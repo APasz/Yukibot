@@ -55,6 +55,17 @@ it('isolates preferences by viewer, node and instance and does not persist priva
   expect(localStorage.getItem(prefs.key)).not.toContain('secret');
 });
 
+it('keeps explicit recording overrides in both directions across reloads', () => {
+  const prefs = new ConsolePreferences('42', path);
+  expect(prefs.records(say)).toBe(true);
+  expect(prefs.records(raw)).toBe(false);
+  prefs.setRecording(say, false);
+  prefs.setRecording(raw, true);
+  const reloaded = new ConsolePreferences('42', path);
+  expect(reloaded.records(say)).toBe(false);
+  expect(reloaded.records(raw)).toBe(true);
+});
+
 it('bounds recent inputs, retains favourites, and synchronises deletions', () => {
   const prefs = new ConsolePreferences('42', path);
   prefs.remember(say, 'hello');

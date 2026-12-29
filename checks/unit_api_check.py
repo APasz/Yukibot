@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import expect
 
+from checks.browser_layout import assert_flush_toggle
 from checks.user_settings_helpers import SettingsFixture
 from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
@@ -317,6 +318,36 @@ def test_unit_dialog_group_contrast_and_full_precision(calculator: SettingsFixtu
             text.selectNodeContents(value);
             return text.getBoundingClientRect().height <= parseFloat(getComputedStyle(value).lineHeight);
         }""")
+
+
+@browser_check
+def test_icon_only_filter_keeps_its_hint_and_cancels_a_press_released_outside(calculator: SettingsFixture) -> None:
+    with guest_page(calculator, 390, False) as page:
+        page.goto("/mod-web/settings?utility=unit_converter")
+        name = "Only show pinned units"
+        toggle = page.get_by_role("button", name=name)
+        hint = page.get_by_role("tooltip")
+        toggle.hover()
+        expect(hint).to_have_text(name)
+        page.mouse.down()
+        page.mouse.up()
+        expect(toggle).to_have_attribute("aria-pressed", "true")
+        assert_flush_toggle(toggle, checked=True)
+        expect(hint).to_have_text(name)
+        assert toggle.locator(".mark").evaluate(
+            "mark => getComputedStyle(mark.querySelector('svg')).color === getComputedStyle(mark).color"
+        )
+
+        bounds = toggle.bounding_box()
+        assert bounds
+        page.mouse.down()
+        page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] - 10, steps=4)
+        page.mouse.up()
+        expect(toggle).to_have_attribute("aria-pressed", "true")
+        expect(hint).to_be_hidden()
+        toggle.press("Space")
+        expect(toggle).to_have_attribute("aria-pressed", "false")
+        expect(hint).to_have_text(name)
 
 
 @browser_check

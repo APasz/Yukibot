@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from './lib/EdgeLatch.svelte';
   import { getAbortSignal } from 'svelte';
   import { chatHistoryLimit } from './generated/chat-history-limit';
   import AppShell from './lib/AppShell.svelte';
@@ -278,12 +279,8 @@
               {#each appIconScopes as scope}<option value={scope}>{scope}</option>{/each}
             </select>
           </label>
-          <label class="check-label"
-            ><input type="checkbox" bind:checked={groupMessages} />Group messages</label
-          >
-          <label class="check-label"
-            ><input type="checkbox" bind:checked={use24Hour} />24-hour time</label
-          >
+          <EdgeLatch label="Group messages" bind:checked={groupMessages} />
+          <EdgeLatch label="24-hour time" bind:checked={use24Hour} />
         </div>
         <ChatViewport>
           <ChatTimeline
@@ -341,8 +338,8 @@
     font-size: 0.8rem;
     white-space: nowrap;
   }
-  .panel-heading .check-label {
-    padding: 0.65rem 0.85rem;
+  .panel-heading :global(.latch) {
+    padding-inline: 0.85rem;
   }
   .selection {
     padding: 1rem 1rem 0;

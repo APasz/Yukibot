@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SnapToggle from './SnapToggle.svelte';
   import ErrorToast from '../lib/notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
   import '../../../resources/vendor/leaflet/leaflet.css';
@@ -248,14 +249,7 @@
         {/each}
       </div>
       <div class="action-group">
-        <label class="selection-row">
-          <input
-            type="checkbox"
-            checked={prefs.data.snap}
-            onchange={(event) => prefs?.update({ snap: event.currentTarget.checked })}
-          />
-          45° snap
-        </label>
+        <SnapToggle {prefs} />
         <button
           disabled={unavailable}
           onclick={() => {
@@ -452,9 +446,8 @@
     padding: 0 12px;
     font-size: 0.75rem;
   }
-  .tray .selection-row {
+  .tray :global(.latch) {
     flex: 1;
-    justify-content: center;
   }
   .feedback {
     display: flex;

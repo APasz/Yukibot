@@ -1,8 +1,8 @@
 <script lang="ts">
+  import EdgeLatch from '../../EdgeLatch.svelte';
   import { api } from '../../api';
   import { resource } from '../../resource.svelte';
   import Icon from '../../Icon.svelte';
-  import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
   import type { Catalogue, Schema } from './catalogue';
   import { result } from '../requests';
@@ -79,9 +79,7 @@
   {#each Object.keys(flags) as key}
     {@const flag = key as keyof typeof flags}
     {#if available[flag]}
-      <label class="selection-row">
-        <input type="checkbox" bind:checked={options[flag]} /><SelectionLabel text={flags[flag]} />
-      </label>
+      <EdgeLatch label={flags[flag]} bind:checked={options[flag]} />
     {/if}
   {/each}
 </div>
@@ -109,7 +107,7 @@
     gap: 1px;
     background: var(--mod-border);
   }
-  .choices label {
+  .choices :global(.latch) {
     flex: auto;
   }
   button {

@@ -1,8 +1,8 @@
 <script lang="ts">
+  import EdgeLatch from '../EdgeLatch.svelte';
   import { onMount } from 'svelte';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
-  import SelectionLabel from '../SelectionLabel.svelte';
   import ConsoleSearch from './ConsoleSearch.svelte';
   import type { Action } from './console';
   import type { ConsolePreferences } from './console-preferences.svelte';
@@ -107,16 +107,11 @@
     {:else}<p>No matching actions.</p>{/each}
   {:else}
     {#if selected.parameter?.allows_text_input}
-      <label class="selection-row">
-        <input
-          type="checkbox"
-          checked={prefs.records(selected)}
-          onchange={(event) => prefs.setRecording(selected, event.currentTarget.checked)}
-        />
-        <Icon name="history" />
-        <SelectionLabel text={'Save “' + selected.label + '” inputs here'} />
-        {#if !prefs.records(selected)}<span class="muted" aria-hidden="true">Off</span>{/if}
-      </label>
+      <EdgeLatch
+        icon="history"
+        label="Save “{selected.label}” inputs here"
+        bind:checked={() => prefs.records(selected), (value) => prefs.setRecording(selected, value)}
+      />
       {#if !selected.hints.save_history}<p>
           These inputs can contain secrets. Saved values are stored as plain text on this device.
         </p>{/if}
@@ -176,9 +171,6 @@
     align-items: stretch;
     border-bottom: 1px solid var(--mod-border);
   }
-  .selection-row .muted {
-    flex: none;
-  }
   .select:disabled {
     opacity: 1;
     color: var(--mod-muted);
@@ -225,8 +217,7 @@
     fill: currentColor;
   }
   h3,
-  p,
-  .selection-row {
+  p {
     padding: 10px 14px;
     margin: 0;
     border-bottom: 1px solid var(--mod-border);

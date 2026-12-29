@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from './lib/EdgeLatch.svelte';
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { redirectToSignIn } from './lib/signin';
@@ -650,16 +651,15 @@
                   >{/each}
               </div>
             </fieldset>
-            <label class="selection-row bandwidth-opt-in"
-              ><input
-                type="checkbox"
-                bind:checked={includeBandwidth}
-                disabled={running ||
-                  bandwidthProgress !== null ||
-                  pending !== null ||
-                  !bandwidthTargets.length}
-              /><Icon name="speed" /><SelectionLabel text="Speed test at start" /></label
-            >
+            <EdgeLatch
+              label="Speed test at start"
+              icon="speed"
+              bind:checked={includeBandwidth}
+              disabled={running ||
+                bandwidthProgress !== null ||
+                pending !== null ||
+                !bandwidthTargets.length}
+            />
           </div>
           {#if recording && !running && owned && !saved}<p class="panel-note muted">
               A new recording replaces this draft.
@@ -1101,8 +1101,8 @@
     padding-inline: 12px;
     box-shadow: inset -1px 0 var(--mod-border);
   }
-  .bandwidth-opt-in {
-    padding: 8px 12px;
+  .session-controls > :global(.latch) {
+    padding-inline: 12px;
     border-inline-start: 1px solid var(--mod-border);
   }
   .bandwidth-fields {
@@ -1128,7 +1128,7 @@
     .bandwidth-fields {
       grid-template-columns: minmax(0, 1fr);
     }
-    .bandwidth-opt-in {
+    .session-controls > :global(.latch) {
       border-width: 1px 0 0;
       border-style: solid;
       border-color: var(--mod-border);

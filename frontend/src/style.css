@@ -587,7 +587,7 @@ main {
   border-inline-start: 0;
 }
 .action-group > :where(button, a):not(.primary):not(.stop) {
-  background: transparent;
+  background: var(--rail-surface, transparent);
 }
 .action-group > :where(button, a):focus-visible {
   outline-offset: -3px;
@@ -732,6 +732,71 @@ main {
   80% {
     transform: translateX(3px);
   }
+}
+/* Flush switches share the same rail on native form controls and toolbar buttons. */
+label.latch,
+button:is([aria-pressed], [aria-checked]):has(> .toggle-rail) {
+  --rail-height: var(--toggle-rail-height, 14px);
+  --rail-surface: color-mix(in srgb, var(--mod-muted) 5%, var(--mod-card-2));
+  position: relative;
+  min-width: 0;
+  padding-block: 3px calc(var(--rail-height) + 3px);
+  background: var(--rail-surface);
+  color: var(--mod-text);
+  text-align: center;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  user-select: none;
+  touch-action: pan-y;
+}
+label.latch:has(> input:enabled):hover,
+button:enabled:has(> .toggle-rail):hover {
+  --rail-surface: color-mix(in srgb, var(--mod-muted) 11%, var(--mod-card-2));
+  background: var(--rail-surface);
+  box-shadow: none;
+}
+label.latch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding-inline: 6px;
+  border: solid var(--mod-border);
+  border-width: var(--latch-divider, 0);
+  font-size: var(--latch-font-size, 0.8rem);
+}
+label.latch > input[type='checkbox'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+  touch-action: pan-y;
+  z-index: 1;
+}
+label.latch > .icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.25;
+  color: var(--mod-accent-text);
+}
+label.latch:has(> input:disabled) {
+  opacity: 0.65;
+}
+label.latch > input:disabled {
+  cursor: default;
+}
+label.latch:has(> input:focus-visible) {
+  outline: 2px solid var(--mod-accent-text);
+  outline-offset: -2px;
+  z-index: 1;
+}
+label.latch:has(> input[aria-invalid='true']) {
+  outline: 2px solid var(--mod-negative);
+  outline-offset: -2px;
 }
 .selection-row {
   --selection-checked-weight: 700;
@@ -938,14 +1003,6 @@ html:has(dialog:modal) {
 }
 .report-stats dd {
   font-size: 0.85rem;
-}
-.check-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--mod-text);
-  font-size: 0.8rem;
-  font-weight: 400;
 }
 .muted,
 .caption,

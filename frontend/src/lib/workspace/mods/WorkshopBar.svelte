@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ToggleRail from '../../ToggleRail.svelte';
   import Icon from '../../Icon.svelte';
   import { workshopUrl } from './catalogue';
   import { collectionAction, type WorkshopState } from './workshop';
@@ -17,12 +18,9 @@
     toggle: () => void;
   } = $props();
 
+  const autoUpdate = 'Auto-update on start';
   const id = $derived(workshop.collection_id);
 </script>
-
-{#snippet autoUpdate()}
-  Auto-update on start <b>{workshop.auto_update ? 'On' : 'Off'}</b>
-{/snippet}
 
 <section aria-label="Workshop collection">
   <div class="identity">
@@ -46,17 +44,11 @@
     <div class="controls action-group">
       {#if id}
         {#if editable}
-          <button
-            role="switch"
-            aria-label="Auto-update on start"
-            aria-checked={workshop.auto_update}
-            {disabled}
-            onclick={toggle}
-          >
-            {@render autoUpdate()}
+          <button role="switch" aria-checked={workshop.auto_update} {disabled} onclick={toggle}>
+            {autoUpdate}<ToggleRail />
           </button>
         {:else}
-          <span>{@render autoUpdate()}</span>
+          <span>{autoUpdate} <b>{workshop.auto_update ? 'On' : 'Off'}</b></span>
         {/if}
       {/if}
       {#if editable}
@@ -132,14 +124,6 @@
   .controls button {
     min-height: 42px;
     padding-inline: 10px;
-  }
-  .controls button[aria-checked='true'] {
-    background: var(--mod-accent-wash);
-    color: var(--mod-accent-text);
-  }
-  [aria-checked='true'] b {
-    color: inherit;
-    border-color: var(--mod-accent);
   }
   @container mods (width <= 540px) {
     a {

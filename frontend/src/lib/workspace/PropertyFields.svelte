@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon, { type IconName } from '../Icon.svelte';
-  import SelectionLabel from '../SelectionLabel.svelte';
+  import EdgeLatch from '../EdgeLatch.svelte';
+  import Icon from '../Icon.svelte';
   import { activityIcon } from './model';
   import { readNumber, showNumber } from './number-input';
   import {
@@ -50,11 +50,14 @@
   }
 </script>
 
-{#snippet toggle(label: string, icon: IconName, checked: boolean, change: (value: boolean) => void)}
-  <label class="selection-row">
-    <input type="checkbox" {checked} onchange={(e) => change(e.currentTarget.checked)} />
-    <Icon name={icon} /><SelectionLabel text={label} />
-  </label>
+{#snippet toggleRows(fields: typeof groups.notices)}
+  {#each fields as { key, label, icon } (key)}
+    <EdgeLatch
+      {label}
+      {icon}
+      bind:checked={() => draft[key] === true, (checked) => (draft[key] = checked)}
+    />
+  {/each}
 {/snippet}
 
 <div class="field-grid identity">
@@ -139,9 +142,11 @@
       <section>
         <h3>Activity providers</h3>
         {#each groups.providers as { id, label, enabled } (id)}
-          {@render toggle(label, activityIcon(id), enabled, (checked) =>
-            setProvider(draft, id, checked),
-          )}
+          <EdgeLatch
+            {label}
+            icon={activityIcon(id)}
+            bind:checked={() => enabled, (checked) => setProvider(draft, id, checked)}
+          />
         {/each}
       </section>
     {/if}
@@ -159,16 +164,12 @@
           }}>{all ? 'Clear all' : 'Select all'}</button
         >
       </div>
-      {#each groups.notices as { key, label, icon } (key)}
-        {@render toggle(label, icon, !!draft[key], (checked) => (draft[key] = checked))}
-      {/each}
+      {@render toggleRows(groups.notices)}
     </section>
     {#if groups.relay.length}
       <section>
         <h3>Relay controls</h3>
-        {#each groups.relay as { key, label, icon } (key)}
-          {@render toggle(label, icon, !!draft[key], (checked) => (draft[key] = checked))}
-        {/each}
+        {@render toggleRows(groups.relay)}
       </section>
     {/if}
   </div>
@@ -215,12 +216,8 @@
     min-width: 0;
   }
   section:last-child,
-  .selection-row {
+  section > :global(.latch) {
     flex: 1;
-  }
-  .selection-row {
-    min-height: 40px;
-    padding: 8px 12px;
   }
   .toolbar,
   h3 {

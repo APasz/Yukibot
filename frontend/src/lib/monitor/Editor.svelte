@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EdgeLatch from '../EdgeLatch.svelte';
   import ErrorToast from '../notifications/ErrorToast.svelte';
   import { api, type ValidationIssue } from '../api';
   import { resource } from '../resource.svelte';
@@ -205,11 +206,7 @@
           oninput={scopes.oninput}
         >
           <legend class="sr-only">Allowed apps</legend>
-          <label class="selection-row">
-            <input type="checkbox" bind:checked={edit.enabled} />
-            <Icon name="package" />
-            <SelectionLabel text="Enable app installs" />
-          </label>
+          <EdgeLatch label="Enable app installs" icon="package" bind:checked={edit.enabled} />
           {#if scopes.error}<div class="field-error" id="scope-error" role="alert">
               {tooltipText(scopes.error)}
             </div>{/if}
@@ -251,11 +248,11 @@
               ><span class="field-label">Label · {disk.mount}</span>
               <input bind:value={disk.label} placeholder={choices[disk.mount]} /></label
             >
-            <label class="selection-row">
-              <input type="checkbox" bind:checked={disk.activity} />
-              <Icon name="disk" />
-              <SelectionLabel text={'Show ' + disk.mount + ' in activity'} />
-            </label>
+            <EdgeLatch
+              label="Show {disk.mount} in activity"
+              icon="disk"
+              bind:checked={disk.activity}
+            />
           {:else}<span class="row">No manageable disks.</span>{/each}
         </div>
       {:else if edit.section === 'discord'}

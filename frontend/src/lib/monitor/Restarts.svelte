@@ -1,8 +1,8 @@
 <script lang="ts">
+  import EdgeLatch from '../EdgeLatch.svelte';
   import ErrorToast from '../notifications/ErrorToast.svelte';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
-  import SelectionLabel from '../SelectionLabel.svelte';
   import { api, errorMessage } from '../api';
   import { resource } from '../resource.svelte';
   import { path, result, type Clock, type Capabilities, type Schema } from './model';
@@ -102,16 +102,10 @@
         : 'This disconnects the node while the process restarts.'}
     </p>
     {#if capabilities.supports_app_auto_restart}
-      <label class="selection-row">
-        <input type="checkbox" bind:checked={auto} />
-        <SelectionLabel text="Restart previously running apps" />
-      </label>
+      <EdgeLatch label="Restart previously running apps" bind:checked={auto} />
     {/if}
     {#if capabilities.supports_silent_restart}
-      <label class="selection-row">
-        <input type="checkbox" bind:checked={silent} />
-        <SelectionLabel text="Suppress the restart notice" />
-      </label>
+      <EdgeLatch label="Suppress the restart notice" bind:checked={silent} />
     {/if}
     {#if error}<ErrorToast title="Restarts" message={error} />{/if}
     {#snippet footerActions()}

@@ -3,7 +3,6 @@
   import type { components } from '../generated/api';
   import EdgeLatch from './EdgeLatch.svelte';
   import Icon from './Icon.svelte';
-  import { preventImplicitSubmit } from './gestures';
   import { observePopoverPosition, positionPanel } from './popover';
 
   let {
@@ -56,10 +55,7 @@
           >
         {/each}
       </div>
-      <label class="check-label">
-        <input type="checkbox" bind:checked={showApiActions} onkeydown={preventImplicitSubmit} />
-        Show API pill on app lists
-      </label>
+      <EdgeLatch label="Show API pill on app lists" bind:checked={showApiActions} />
       <input type="hidden" name="show_api_actions" value={String(showApiActions)} />
     </div>
   {:else}
@@ -75,6 +71,8 @@
 
 <style>
   form {
+    --latch-divider: 0 1px 0 0;
+    --latch-font-size: 1em;
     display: grid;
     grid-template-columns: clamp(142px, 37%, 186px) minmax(0, 1fr);
     min-height: 62px;
@@ -98,7 +96,6 @@
   }
   @container (max-width: 385px) {
     form {
-      --latch-grip: 26px;
       font-size: 0.75rem;
     }
     form .primary {
@@ -108,7 +105,6 @@
   }
   @container (max-width: 325px) {
     form {
-      --latch-grip: 24px;
       grid-template-columns: 120px minmax(0, 1fr);
       font-size: 0.71875rem;
     }
@@ -126,6 +122,7 @@
     }
   }
   .picker {
+    --latch-divider: 1px 0 0;
     width: 100cqi;
     border-top: 2px solid var(--mod-accent);
   }
@@ -152,11 +149,5 @@
   }
   .levels button:hover {
     background: var(--mod-accent-surface);
-  }
-  .picker label {
-    border-top: 1px solid var(--mod-border);
-    padding-inline: 12px;
-    min-height: 44px;
-    cursor: pointer;
   }
 </style>
