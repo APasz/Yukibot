@@ -440,7 +440,7 @@
     /* Keep the sticky offset and measured scroll distance on the same pixel. */
     --full-height: clamp(176px, round(100cqi / 6.25, 1px), 260px);
     --short-height: 70px;
-    --strip-size: 6px;
+    --strip-size: 10px;
     --pinned: calc(var(--short-height) + var(--strip-size));
     --below-tabs: calc(var(--pinned) + var(--tabs-height));
     --panel-scroll-margin: calc(var(--below-tabs) + var(--layout-gap));

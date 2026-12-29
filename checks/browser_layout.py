@@ -107,11 +107,38 @@ def assert_connected(*controls: Locator, stacked: bool = False, divider: int = 0
         assert first[extent] == pytest.approx(second[extent], abs=0.5)
 
 
+def assert_strip_pulses(strip: Locator) -> None:
+    """Sample the fade deterministically. Mismatched CSS filter lists jump between endpoints."""
+    samples = cast(list[list[str]], strip.locator(".pattern").evaluate("""pattern => {
+        const animations = pattern.getAnimations({subtree: true});
+        const surface = getComputedStyle(pattern);
+        const centre = getComputedStyle(pattern, '::after');
+        for (const animation of animations) animation.pause();
+        const samples = [0, 0.25, 0.5].map(phase => {
+            for (const animation of animations)
+                animation.currentTime = animation.effect.getTiming().duration * phase;
+            return [surface.filter, surface.opacity, centre.opacity];
+        });
+        for (const animation of animations) animation.play();
+        return samples;
+    }"""))
+    for name, values in zip(("filter", "opacity", "centre opacity"), zip(*samples, strict=True), strict=True):
+        assert len(set(values)) == len(samples), f"Running strip {name} did not fade smoothly: {values}"
+
+
+def assert_strip_stale(strip: Locator) -> None:
+    """A cached or disconnected strip dims the entire pattern and stops moving."""
+    from playwright.sync_api import expect
+
+    expect(strip.locator(".pattern")).to_have_css("opacity", "0.25")
+    assert strip.evaluate("el => !el.getAnimations({subtree: true}).length")
+
+
 def strip_directions(strip: Locator) -> list[int]:
     """Read each chevron track's direction along the long axis, including any reflection."""
     return cast(list[int], strip.evaluate("""strip => {
         const vertical = strip.offsetHeight > strip.offsetWidth;
-        return [...strip.children].map(track => {
+        return [...strip.querySelectorAll('.flow')].map(track => {
             const [motion] = track.getAnimations({subtree: true});
             const end = new DOMMatrix(motion.effect.getKeyframes().at(-1).transform);
             const scale = getComputedStyle(track).scale;

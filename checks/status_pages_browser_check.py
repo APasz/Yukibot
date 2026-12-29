@@ -222,6 +222,7 @@ def test_readable_fallback_when_javascript_or_assets_unavailable(browser: Browse
         if javascript:
             page.route("**/mod-web/frontend/assets/**", lambda route: route.abort())
         page.goto(base_url + "/http/503?tab=chat")
+        expect(page.locator('head > meta[name="darkreader-lock"]')).to_have_count(1)
         expect(page.locator(".status-fallback").get_by_role("heading", name="Service unavailable")).to_be_visible()
         expect(page.locator("pre")).not_to_be_visible()
         page.get_by_text("Technical details", exact=True).click()

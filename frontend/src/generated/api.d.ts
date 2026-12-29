@@ -9329,6 +9329,8 @@ export interface components {
             icon?: components["schemas"]["IconImage"] | null;
             banner?: components["schemas"]["BannerImage"] | null;
             state: components["schemas"]["AppState"] | null;
+            /** Stale */
+            stale?: boolean;
             /** Status */
             status: string;
             /** Enabled */

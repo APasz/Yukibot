@@ -513,6 +513,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             banner=stats.banner if stats else None,
             enabled=stats.enabled if stats else None,
             state=status.state if status else None,
+            stale=runtime_stale,
             status=status.label if status else "Unknown",
             running=stats.running if stats else None,
             player_count=player_stats.player_count if player_stats else None,

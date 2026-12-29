@@ -97,7 +97,11 @@
       <Banner {path} {banner} bind:failed />
     </div>
   {/if}
-  <AppStateStrip state={runtime.state} stale={unavailable} orientation="horizontal" />
+  <AppStateStrip
+    state={runtime.state}
+    stale={unavailable || runtime.stale === true}
+    orientation="horizontal"
+  />
   <div class="identity">
     <div class="icon">
       <AppIcon scope={config.scope} profile={config.install_profile} override={icon} size="fill" />

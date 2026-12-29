@@ -19,10 +19,12 @@
   data-state={state}
   aria-hidden="true"
 >
-  {#if !stale && (state === 'starting' || state === 'stopping')}
-    <span class="flow"></span>
-    {#if orientation === 'horizontal'}<span class="flow"></span>{/if}
-  {/if}
+  <span class="pattern">
+    {#if state === 'starting' || state === 'stopping'}
+      <span class="flow"></span>
+      {#if orientation === 'horizontal'}<span class="flow"></span>{/if}
+    {/if}
+  </span>
 </span>
 
 <style>
@@ -30,7 +32,8 @@
     position: absolute;
     inset: var(--strip-top, 0px) 0 auto;
     height: var(--strip-size);
-    display: flex;
+    /* The strip has a fixed footprint, so offscreen cards can skip their animations. */
+    content-visibility: auto;
     overflow: hidden;
     pointer-events: none;
     background: var(--mod-card);
@@ -42,27 +45,46 @@
     width: var(--strip-size);
     --axis: 180deg;
   }
-  .app-state-strip::before {
+  .pattern {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    background: var(--app-color);
+  }
+  [data-state='running'] .pattern::after {
+    --glow: color-mix(in srgb, var(--app-color) 42%, white);
     content: '';
     position: absolute;
     inset: 0;
-    background: var(--app-color);
+    opacity: 0.5;
+    background: linear-gradient(
+      calc(var(--axis) + 90deg),
+      transparent,
+      var(--glow) calc(50% - 1px),
+      white calc(50% - 1px) calc(50% + 1px),
+      var(--glow) calc(50% + 1px),
+      transparent
+    );
   }
-  .stale::before {
-    opacity: 0.42;
+  [data-state='stopped'] .pattern {
+    opacity: 0.6;
   }
-  [data-state='disabled']::before {
+  .stale .pattern {
+    opacity: 0.25;
+  }
+  [data-state='disabled'] .pattern {
     background: repeating-linear-gradient(
       var(--axis),
       var(--app-color) 0 10px,
       transparent 10px 16px
     );
   }
-  [data-state='crashed']::before {
-    background:
-      repeating-linear-gradient(45deg, var(--mod-card) 0 2px, transparent 2px 5px),
-      repeating-linear-gradient(-45deg, var(--mod-card) 0 2px, transparent 2px 5px),
-      var(--app-color);
+  [data-state='crashed'] .pattern {
+    background: repeating-linear-gradient(
+      45deg,
+      var(--app-color) 0 8px,
+      color-mix(in srgb, var(--app-color) 25%, var(--mod-card)) 8px 13px
+    );
   }
   .flow {
     --step: 20px;
@@ -102,10 +124,14 @@
     --flow-transform: translateY(calc(-1 * var(--step)));
   }
   @media (prefers-reduced-motion: no-preference) {
-    [data-state='running']:not(.stale)::before {
-      animation: pulse 2.4s ease-in-out infinite;
+    [data-state='running']:not(.stale) .pattern {
+      --pulse: 2.4s ease-in-out infinite;
+      animation: pulse var(--pulse);
     }
-    .flow::before {
+    [data-state='running']:not(.stale) .pattern::after {
+      animation: glow var(--pulse);
+    }
+    .app-state-strip:not(.stale) .flow::before {
       animation: travel 900ms linear infinite;
     }
   }
@@ -117,12 +143,21 @@
   @keyframes pulse {
     0%,
     100% {
-      opacity: 0.78;
-      filter: saturate(0.92) brightness(0.92);
+      opacity: 0.88;
+      filter: saturate(1) brightness(0.98);
     }
     50% {
       opacity: 1;
-      filter: saturate(1.16) brightness(1.18);
+      filter: saturate(1.12) brightness(1.16);
+    }
+  }
+  @keyframes glow {
+    0%,
+    100% {
+      opacity: 0.23;
+    }
+    50% {
+      opacity: 0.65;
     }
   }
 </style>

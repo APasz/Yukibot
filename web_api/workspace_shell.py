@@ -1,7 +1,7 @@
 """Presentation contracts for an app's Svelte workspace."""
 
 from enum import StrEnum
-from operator import is_none
+from operator import is_none, not_
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -73,6 +73,7 @@ class WorkspaceRuntime(WorkspaceModel):
     icon: IconImage | None = None
     banner: BannerImage | None = None
     state: AppState | None
+    stale: bool = Field(default_factory=bool, exclude_if=not_)
     status: str
     enabled: bool | None
     running: bool | None

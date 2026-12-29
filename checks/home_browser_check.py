@@ -22,7 +22,7 @@ from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from apps._artwork import IconImage
 from apps._install_types import AppInstallProfile
 from checks.browser_layout import browser as browser
-from checks.browser_layout import assert_connected, strip_directions
+from checks.browser_layout import assert_connected, assert_strip_pulses, assert_strip_stale, strip_directions
 from checks.home_helpers import (
     ENTRY,
     NODE,
@@ -169,7 +169,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(first.locator(".home-running")).to_have_text("Survival")
         strip = card.locator(".app-state-strip")
         expect(strip).to_have_attribute("data-state", "running")
-        assert strip.evaluate("el => el.getAnimations({subtree: true}).length") == 1
+        assert_strip_pulses(strip)
         expect(first.locator(".home-measure")).to_have_text(["10%", "20%", "—"])
         expect(card.locator(".home-runtime")).to_have_text("")
         expect(card.locator(".home-app-meta")).to_contain_text("2 / 20")
@@ -288,7 +288,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(page.locator(".home-summary")).to_contain_text("1 alert")
         expect(first.locator(".home-app")).to_have_attribute("data-stale", "true")
         expect(card.locator(".power")).to_be_disabled()
-        assert strip.evaluate("el => el.getAnimations({subtree: true}).length") == 0
+        assert_strip_stale(strip)
         expect(
             first.get_by_role("heading", name="Survival", exact=True)
         ).to_be_visible()
@@ -516,6 +516,7 @@ def test_home_strips_distinguish_transitions_and_inactive_states(
         page.goto(base_url)
         strips = page.locator(".app-state-strip")
         expect(strips).to_have_count(4)
+        expect(page.locator(".home-node")).to_have_attribute("data-availability", "online")
         expect(page.locator(".home-capabilities")).to_have_count(0)
         assert_connected(page.locator(".home-art").first, page.locator(".power").first, stacked=True)
         for state, direction in (("starting", -1), ("stopping", 1)):
@@ -525,10 +526,12 @@ def test_home_strips_distinguish_transitions_and_inactive_states(
             expect(power).to_have_attribute("aria-busy", "true")
         expect(page.locator(".home-app[data-state='disabled'] .power")).to_be_disabled()
         expect(page.locator(".home-app[data-state='crashed'] .power")).to_be_enabled()
-        for state, layers in (("disabled", 1), ("crashed", 2)):
+        for state in ("disabled", "crashed"):
             strip = page.locator(f".app-state-strip[data-state='{state}']")
-            pattern = cast(str, strip.evaluate("el => getComputedStyle(el, '::before').backgroundImage"))
-            assert pattern.count("repeating-linear-gradient") == layers
+            pattern = cast(str, strip.locator(".pattern").evaluate("el => getComputedStyle(el).backgroundImage"))
+            assert pattern.count("repeating-linear-gradient") == 1
+            assert ("45deg" in pattern) == (state == "crashed")
+            assert strip.evaluate("el => !el.getAnimations({subtree: true}).length")
         page.emulate_media(reduced_motion="reduce")
         assert strips.evaluate_all("els => els.every(el => !el.getAnimations({subtree: true}).length)")
 
@@ -585,6 +588,9 @@ def test_dashboard_loads_only_overridden_icons_and_recovers_from_an_error(
         page.set_viewport_size({"width": 390, "height": 690})
         assert cards.nth(1).evaluate("card => card.offsetHeight") > desktop_height
         last.locator("h3 a").scroll_into_view_if_needed()
+        last_strip = last.locator(".app-state-strip")
+        expect(last_strip).to_be_in_viewport()
+        assert_strip_pulses(last_strip)
         page.evaluate("window.scrollTo(0, 0)")
         page.set_viewport_size({"width": 1280, "height": 720})
         assert last.evaluate("card => card.offsetHeight") == desktop_height

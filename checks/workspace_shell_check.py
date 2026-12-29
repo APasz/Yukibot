@@ -333,9 +333,11 @@ def test_workspace_forgets_players_when_only_the_app_stream_disconnects(count: i
             async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
                 live = _snapshot(await anext(events))
                 assert live.runtime.player_count == count
-                send(NodeAppStateStreamEvent(app_name=APP_NAME, runtime_changed=True))
+                assert not live.runtime.stale
+                send(NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=None))
                 disconnected = _snapshot(await anext(events))
                 assert not disconnected.node_down
+                assert disconnected.runtime.stale and disconnected.runtime.state == live.runtime.state
                 assert disconnected.runtime.start_stop == live.runtime.start_stop
                 assert disconnected.runtime.player_count is None and not disconnected.runtime.players
                 assert all(item.id != "players" for item in disconnected.runtime.activity)

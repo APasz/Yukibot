@@ -93,6 +93,7 @@ def status_page_response(
             '<!doctype html><html lang="en-AU"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             '<meta name="color-scheme" content="dark">'
+            '<meta name="darkreader-lock">'
             f'<title>{escape(page.title)} · Yukibot</title></head>'
             f'<body>{bootstrap}{fallback}</body></html>'
         )

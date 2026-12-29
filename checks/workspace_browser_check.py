@@ -20,6 +20,8 @@ from fastapi import Request
 from _json_data import decode_json
 from checks.browser_layout import (
     assert_connected,
+    assert_strip_pulses,
+    assert_strip_stale,
     chromium_session,
     error_toast,
     strip_directions,
@@ -6108,24 +6110,40 @@ def test_undead_legacy_strip_keeps_base_version_in_details(
     }""")
 
 
+_WORKSPACE_STRIP_HEIGHT = 10
+
+
 def test_workspace_colour_strip_follows_runtime(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(workspace_preview)
     strip = page.locator(".app-state-strip")
+    pattern = strip.locator(".pattern")
     expect(strip).to_have_attribute("data-state", "stopped")
 
     def animations() -> int:
         return cast(int, strip.evaluate("el => el.getAnimations({subtree: true}).length"))
 
+    def check_offline() -> None:
+        tracks = strip.locator(".flow")
+        track_count = tracks.count()
+        assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
+        assert_strip_stale(strip)
+        expect(tracks).to_have_count(track_count)
+        assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+        expect(strip).not_to_have_class(re.compile(r"\bstale\b"))
+
     assert animations() == 0
+    check_offline()
+    expect(pattern).to_have_css("opacity", "0.6")
     for transition, directions in (("starting", [-1, 1]), ("stopping", [1, -1])):
         assert page.request.post(f"{workspace_preview}/running?transition={transition}").ok
         expect(strip).to_have_attribute("data-state", transition)
         assert animations() == 2
-        assert strip.evaluate("""el => [...el.children].every(half =>
+        assert pattern.evaluate("""el => [...el.children].every(half =>
             half.getBoundingClientRect().width === el.getBoundingClientRect().width / 2)""")
         assert strip_directions(strip) == directions
+        check_offline()
         page.emulate_media(reduced_motion="reduce")
         assert animations() == 0
         expect(strip.locator(".flow")).to_have_count(2)
@@ -6133,16 +6151,36 @@ def test_workspace_colour_strip_follows_runtime(workspace_preview: str, page: Pa
 
     assert page.request.post(f"{workspace_preview}/running").ok
     expect(strip).to_have_attribute("data-state", "running")
-    assert animations() == 1
-    assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
-    expect(strip).to_have_class(re.compile(r"\bstale\b"))
-    assert animations() == 0
-    assert strip.evaluate("el => parseFloat(getComputedStyle(el, '::before').opacity)") < 1
-    assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
-    expect(strip).not_to_have_class(re.compile(r"\bstale\b"))
-    assert animations() == 1
+    assert_strip_pulses(strip)
+    check_offline()
+    assert_strip_pulses(strip)
     page.emulate_media(reduced_motion="reduce")
     assert animations() == 0
+    assert pattern.evaluate("""el => {
+        const centre = getComputedStyle(el, '::after');
+        return centre.backgroundImage.includes('linear-gradient') && centre.opacity === '0.5';
+    }""")
+
+
+def test_workspace_strip_dims_without_disabling_controls_on_app_stream_loss(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    strip = page.locator(".app-state-strip")
+    power = page.locator(".controls .power")
+    for state, action in (("stopped", "Start"), ("running", "Stop")):
+        expect(strip).to_have_attribute("data-state", state)
+        assert page.request.post(f"{workspace_preview}/runtime-disconnect").ok
+        assert_strip_stale(strip)
+        expect(strip).to_have_attribute("data-state", state)
+        expect(page.locator(".node.down")).to_have_count(0)
+        expect(power).to_have_text(action)
+        expect(power).to_be_enabled()
+        assert page.request.post(f"{workspace_preview}/running").ok
+        expect(strip).not_to_have_class(re.compile(r"\bstale\b"))
+        assert_strip_pulses(strip)
 
 
 def test_mobile_header_keeps_the_strip_pinned_and_status_clear_during_partial_scroll(
@@ -6222,11 +6260,11 @@ def test_desktop_header_follows_workspace_width_and_clamps_on_resize(
             "(el, width) => el.style.setProperty('--layout-max', width + 'px')", width
         )
         expect(hero).to_have_css("width", f"{width}px")
-        expect(hero).to_have_css("height", f"{height + 6}px")
+        expect(hero).to_have_css("height", f"{height + _WORKSPACE_STRIP_HEIGHT}px")
         page.evaluate("window.scrollTo(0, 600)")
         expect(hero).to_have_css("--progress", "1")
         assert hero.locator(".app-state-strip").evaluate("el => el.getBoundingClientRect().top") == pytest.approx(0, abs=1)
-        assert hero.evaluate("el => el.getBoundingClientRect().bottom") == pytest.approx(76, abs=1)
+        assert hero.evaluate("el => el.getBoundingClientRect().bottom") == pytest.approx(70 + _WORKSPACE_STRIP_HEIGHT, abs=1)
         page.evaluate("window.scrollTo(0, 0)")
         expect(hero).to_have_css("--progress", "0")
 
@@ -6281,7 +6319,7 @@ def test_workspace_scroll_and_details(
         expect(facts.locator(":popover-open")).to_have_count(1)
     assert page.url == original_url
 
-    edge = 6
+    edge = _WORKSPACE_STRIP_HEIGHT
     strip = hero.locator(".app-state-strip")
     expect(strip).to_have_css("height", f"{edge}px")
     assert strip.evaluate("el => el.offsetWidth === el.parentElement.offsetWidth && el.offsetTop === 0")
@@ -8520,6 +8558,14 @@ def _serve_preview(port: int) -> None:
                 )
             )
 
+    def publish_app_event(event: NodeAppStateStreamEvent) -> None:
+        for callback in tuple(runtime_callbacks):
+            callback(event)
+
+    @app.post("/runtime-disconnect")
+    def runtime_disconnect() -> None:
+        publish_app_event(NodeAppStateStreamEvent.runtime(app_name=entry.name, app_stats=None))
+
     @app.post("/progress")
     def progress(running: bool, percent: float = 42.5) -> None:
         status = AppUpdateStatus(
@@ -8528,9 +8574,9 @@ def _serve_preview(port: int) -> None:
             summary="Private log detail",
             progress_percent=percent if running else 100.0,
         )
-        event = NodeAppStateStreamEvent.update(app_name=entry.name, update_progress=UpdateProgress.current(status))
-        for callback in tuple(runtime_callbacks):
-            callback(event)
+        publish_app_event(
+            NodeAppStateStreamEvent.update(app_name=entry.name, update_progress=UpdateProgress.current(status))
+        )
 
     @app.post("/availability")
     def availability(offline: bool) -> None:
@@ -8742,10 +8788,7 @@ def _serve_preview(port: int) -> None:
             storage_free_bytes=None,
             storage_total_bytes=None,
         )
-        for callback in tuple(runtime_callbacks):
-            callback(
-                NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=stats)
-            )
+        publish_app_event(NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=stats))
 
     @app.get("/api/chat/erin/example/config", response_model=None)
     def chat_config() -> ChatConfiguration:

@@ -75,6 +75,7 @@ def test_bootstrap_escapes_html_and_fallback_keeps_details_collapsed(tmp_path: P
     page = http_error_configuration(status_code=500, exception=RuntimeError(detail))
     response = status_page_response(StatusPageDocument(page=page), status_code=500, frontend_root=tmp_path)
     html = bytes(response.body).decode()
+    assert '<meta name="darkreader-lock">' in html.partition("</head>")[0]
     assert bootstrap(html).page.detail_text == "RuntimeError: " + detail
     assert detail not in html
     assert '<details><summary>Technical details</summary>' in html

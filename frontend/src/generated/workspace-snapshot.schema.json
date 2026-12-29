@@ -292,6 +292,10 @@
             }
           ]
         },
+        "stale": {
+          "title": "Stale",
+          "type": "boolean"
+        },
         "status": {
           "title": "Status",
           "type": "string"
