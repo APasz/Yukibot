@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RecordingPlot } from './chart';
+  import Slider from './Slider.svelte';
   import { browserDelayed, milliseconds, probeLabel, probeLatency, sampleTime } from './metrics';
 
   let {
@@ -70,6 +71,8 @@
     offset === null ? null : (recordings[0]?.recording.started_at_ms ?? start) + offset,
   );
   const cursor = $derived(timestamp === null ? null : (timestamp - start) / (end - start));
+  const scale = { min: 0, max: 1000, step: 1 };
+  const reading = $derived(timestamp === null ? null : sampleTime(timestamp));
   const fractions = $derived(chartWidth < 600 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]);
   const x = (timestamp: number) => left + ((timestamp - start) / (end - start)) * (right - left);
   const loads = $derived(
@@ -280,23 +283,17 @@
     </svg>
   </div>
   <div class="timeline-inspector">
-    <label
-      ><span class="sr-only">Inspect timeline</span>
-      <input
-        type="range"
-        min="0"
-        max="1000"
-        value={(cursor ?? 1) * 1000}
-        aria-valuetext={timestamp === null ? 'Latest sample' : sampleTime(timestamp)}
-        oninput={(event) => {
-          pinned = true;
-          inspect(Number(event.currentTarget.value) / 1000);
-        }}
-      />
-      <span class="caption" aria-hidden="true"
-        >{timestamp === null ? 'Point, tap or drag to inspect.' : sampleTime(timestamp)}</span
-      >
-    </label>
+    <Slider
+      label="Inspect timeline"
+      {scale}
+      value={(cursor ?? 1) * scale.max}
+      valueText={reading ?? 'Latest sample'}
+      caption={reading ?? 'Point, tap or drag to inspect.'}
+      update={(value) => {
+        pinned = true;
+        inspect(value / scale.max);
+      }}
+    />
     <button class="text-button" disabled={offset === null} onclick={reset}>Latest</button>
   </div>
 </div>

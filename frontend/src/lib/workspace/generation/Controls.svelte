@@ -1,5 +1,4 @@
 <script lang="ts">
-  import ToggleRail from '../../ToggleRail.svelte';
   import Icon from '../../Icon.svelte';
   import Artwork from './Artwork.svelte';
   import Multiplier from './Multiplier.svelte';
@@ -25,15 +24,14 @@
   {#each rows as [id, row] (id)}
     {@const title = [row.planet, row.label].filter(Boolean).join(' · ')}
     <div class="row" class:edited={draft.controls.has(id)} class:off={!draft.enabled(id)}>
-      <label class="name latch">
+      <label class="name" data-tooltip={id}>
         <input
           type="checkbox"
           aria-label={title}
-          data-tooltip={id}
           checked={draft.enabled(id)}
           onchange={(e) => draft.setEnabled(id, e.currentTarget.checked)}
         />
-        <Artwork name={id} planet={row.planet} />{row.label}<ToggleRail />
+        <Artwork name={id} planet={row.planet} />{row.label}
       </label>
       {#if all}
         <div class="planet" data-tooltip={row.planet ?? id}>
@@ -109,8 +107,9 @@
   .row:nth-child(odd) {
     --surface: #3c3b3d;
   }
-  .row:hover {
-    --surface: #51483d;
+  .row:hover,
+  .row:has(:focus-visible) {
+    --surface: var(--row-hover);
   }
   .name,
   .planet {
@@ -121,6 +120,7 @@
   }
   .name {
     color: inherit;
+    padding-block: 4px;
   }
   .planet {
     --sprite: 28px;
@@ -181,10 +181,11 @@
       display: none;
     }
     .all {
-      --leading: minmax(0, 1fr) min(42%, 7rem);
+      --leading: minmax(0, 1fr) min(36%, 6rem);
     }
     .row {
-      grid-template-columns: var(--leading) 40px;
+      grid-template-columns: var(--leading) 44px;
+      grid-template-rows: minmax(44px, auto) auto;
       margin: 0 0 3px;
     }
     .row:last-child {

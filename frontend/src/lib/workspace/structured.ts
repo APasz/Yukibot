@@ -8,7 +8,7 @@ import {
   type Settings,
   type StructuredSetting,
 } from './settings';
-import { endpointLabels } from './ranges';
+import { endpointLabels } from '../slider';
 import { poolId, poolIssues, rulesByPool } from './spawn-pools';
 
 type Schemas = components['schemas'];

@@ -1,15 +1,14 @@
+import { endpointLabels, type NumericScale } from '../slider';
 import {
   initialValue,
   integerValue,
   numericScale,
   validationError,
-  type NumericScale,
   type ScalarField,
   type Setting,
   type Value,
 } from './settings';
 
-export const endpointLabels = ['Minimum', 'Maximum'] as const;
 export type Endpoints<T> = readonly [T, T];
 
 function numeric(value: string | number) {

@@ -3,6 +3,7 @@
   import { getAbortSignal } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api, readSignal, validatedData, errorMessage } from '../api';
+  import { endpointLabels, type PresetDirection } from '../slider';
   import { settingsPath, validationMessages, type InstancePath } from './api';
   import {
     adjacentPreset,
@@ -16,11 +17,9 @@
     sliderIndex,
     validationError,
     type ScalarField,
-    type PresetDirection,
     type Dependency,
   } from './settings';
   import {
-    endpointLabels,
     fieldScale,
     initialRange,
     moveEndpoint,
@@ -33,7 +32,7 @@
   } from './ranges';
   import SettingRow from './SettingRow.svelte';
   import FieldError from '../FieldError.svelte';
-  import SettingSlider from './SettingSlider.svelte';
+  import Slider from '../Slider.svelte';
   import SettingChoices from './SettingChoices.svelte';
 
   let {
@@ -63,19 +62,25 @@
   const value = $derived(edit ?? initial);
   const text = $derived(typeof value === 'object' ? '' : String(value));
   const hidden = $derived(item.value_is_hidden);
-  const duration = $derived(!hidden && !item.extra && item.hints.editor === 'duration');
+  const duration = $derived(!hidden && item.hints.editor === 'duration');
   const disabled = $derived(!item.can_edit || !!dependency);
   const preset = $derived(item.uses_slider && !item.extra);
   // One named stop enables captions for every stop, including ordinary values with units.
-  const presetLabelLength = $derived.by(() => {
-    if (!preset || !item.choices.some((choice) => namedPreset(choice, item.input_unit))) return 0;
-    return item.choices.reduce((max, { label }) => Math.max(max, codePointLength(label)), 0);
-  });
+  const namedStops = $derived(
+    preset && item.choices.some((choice) => namedPreset(choice, item.input_unit)),
+  );
   const stop = $derived(preset ? sliderIndex(item, text) : -1);
   const stopLabel = $derived(item.choices[stop]?.label ?? 'Custom');
-  const caption = $derived(
-    error ? '' : (durationLabel(item, text) ?? (presetLabelLength ? stopLabel : '')),
-  );
+  const caption = $derived.by(() => {
+    if (!duration && !namedStops) return;
+    if (error) return '';
+    if (typeof value === 'object') {
+      return value.values
+        .map((raw) => durationLabel(item, raw) ?? withUnit(raw, item.input_unit))
+        .join(' – ');
+    }
+    return durationLabel(item, text) ?? (namedStops ? stopLabel : '');
+  });
   const scale = $derived(
     preset ? { min: 0, max: item.choices.length - 1, step: 1 } : fieldScale(item),
   );
@@ -174,12 +179,6 @@
   }
 </script>
 
-{#snippet valueCaption()}
-  {#if duration || presetLabelLength}
-    <small class="value-caption" style:--preset-width="{presetLabelLength}ch">{caption}</small>
-  {/if}
-{/snippet}
-
 <SettingRow
   {item}
   {saved}
@@ -211,8 +210,9 @@
         />
         {#if issue}<FieldError id={endpointId} message={issue} />{/if}
         {#if index === 0}
-          <SettingSlider
+          <Slider
             label={item.label}
+            {caption}
             {scale}
             {disabled}
             value={numberPosition(pair.values[0])}
@@ -242,7 +242,7 @@
       {disabled}
       {update}
     />
-    {@render valueCaption()}
+    {#if duration}<small class="value-caption">{caption}</small>{/if}
   {:else if item.paragraph && !hidden}
     <textarea
       {id}
@@ -259,16 +259,16 @@
       {#if !preset && item.choices.length}
         <SettingChoices {item} {text} {active} {disabled} {update} />
       {/if}
-      <SettingSlider
+      <Slider
         {scale}
         {disabled}
+        {caption}
         label={preset ? item.label : item.label + ' slider'}
         value={preset ? (stop < 0 ? NaN : stop) : numberPosition(text)}
         valueText={preset ? (stop < 0 ? 'Custom ' + text : stopLabel) : undefined}
         stepCustom={preset ? stepCustom : undefined}
         update={(next) => (preset ? chooseStop(next) : update(String(next)))}
       />
-      {@render valueCaption()}
       <input
         class="exact"
         {id}
@@ -356,7 +356,6 @@
   .numeric,
   .value-caption {
     --digits: 4.4rem;
-    --preset-limit: 35%;
   }
   .numeric {
     display: flex;
@@ -377,7 +376,7 @@
   }
   .value-caption {
     align-content: center;
-    flex-basis: clamp(var(--digits), var(--preset-width), var(--preset-limit));
+    flex-basis: var(--digits);
     min-width: 0;
     line-height: 1.25;
     background: var(--mod-card-2);
@@ -386,7 +385,7 @@
   .numeric > :global(:is(select, button)) {
     border-inline-end: 0;
     width: auto;
-    max-width: var(--preset-limit);
+    max-width: 35%;
     padding-inline: 5px;
   }
   small {

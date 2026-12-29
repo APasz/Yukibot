@@ -1,5 +1,4 @@
 <script lang="ts">
-  import ToggleRail from '../../ToggleRail.svelte';
   import FieldError from '../../FieldError.svelte';
   import Icon from '../../Icon.svelte';
   import { readNumber, showNumber } from '../number-input';
@@ -45,12 +44,13 @@
           </label>
         {/if}
         {#each group.toggles as [key, spec] (key)}
-          <label class="latch" class:edited={draft.toggles.has(key)}>
+          <label class:edited={draft.toggles.has(key)}>
+            <span>{spec.label}</span>
             <input
               type="checkbox"
               checked={draft.toggles.get(key) ?? spec.value}
               onchange={(e) => draft.setToggle(key, e.currentTarget.checked)}
-            />{spec.label}<ToggleRail />
+            />
           </label>
         {/each}
         {#each group.numbers as [key, spec] (key)}
@@ -136,11 +136,15 @@
     gap: 6px;
     min-width: 0;
   }
-  section > label:not(.latch),
+  section > label,
   .setting {
     padding: 4px 9px 4px 12px;
     background: var(--mod-card-2);
     min-height: 46px;
+  }
+  label:hover:has(> input[type='checkbox']:enabled),
+  label:has(> input[type='checkbox']:focus-visible) {
+    background: var(--row-hover);
   }
   .setting {
     padding-right: 0;

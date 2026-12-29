@@ -3,6 +3,7 @@
   import { onMount, untrack } from 'svelte';
   import ColorCode from './ColorCode.svelte';
   import Icon from './Icon.svelte';
+  import Slider from './Slider.svelte';
   import {
     COLOR_CHANNEL_SPACES,
     COLOR_FORMATS,
@@ -49,6 +50,8 @@
   } = $props();
 
   const ids = $props.id();
+  const { min, max } = COLOR_CHANNEL_SPACES.hsv.channels[0];
+  const hueScale = { min, max, step: 0.1 };
   let current = $state.raw<Rgba>(untrack(() => requireColor(value, allowAlpha)));
   let hsv = $state.raw<ColorChannels>(untrack(() => colorChannels(current, 'hsv')));
   let format = $state<ColorFormat>('hex');
@@ -273,32 +276,31 @@
 
       <div class="slider-row">
         <label for={`${ids}-hue`}>Hue</label>
-        <input
-          class="hue-slider"
+        <Slider
           id={`${ids}-hue`}
-          type="range"
-          min="0"
-          max="360"
-          step="0.1"
+          label="Hue"
+          spectrum
+          scale={hueScale}
           value={hsv[0]}
-          oninput={(event) => setHsv([event.currentTarget.valueAsNumber, hsv[1], hsv[2]])}
+          valueText={Number(hsv[0].toFixed(1)) + '°'}
+          update={(hue) => setHsv([hue, hsv[1], hsv[2]])}
         />
         <output for={`${ids}-hue`}>{hsv[0].toFixed(0)}°</output>
       </div>
 
       {#if allowAlpha}
+        {@const opacity = Math.round(current.alpha * 100) + '%'}
         <div class="slider-row">
           <label for={`${ids}-alpha`}>Opacity</label>
-          <input
+          <Slider
             id={`${ids}-alpha`}
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
+            label="Opacity"
+            scale={{ min: 0, max: 1, step: 0.01 }}
             value={current.alpha}
-            oninput={(event) => setColor({ ...current, alpha: event.currentTarget.valueAsNumber })}
+            valueText={opacity}
+            update={(alpha) => setColor({ ...current, alpha }, gamutMapped, hsv)}
           />
-          <output for={`${ids}-alpha`}>{Math.round(current.alpha * 100)}%</output>
+          <output for={`${ids}-alpha`}>{opacity}</output>
         </div>
       {/if}
 
@@ -561,46 +563,6 @@
     color: var(--mod-muted);
     font-variant-numeric: tabular-nums;
     text-align: right;
-  }
-  input[type='range'] {
-    width: 100%;
-    min-height: var(--control-height);
-    height: var(--control-height);
-    padding: 0;
-    margin: 0;
-    border: 0;
-    cursor: pointer;
-  }
-  .hue-slider {
-    --hue-gradient: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
-    appearance: none;
-    background: transparent;
-  }
-  .hue-slider::-webkit-slider-runnable-track {
-    height: 12px;
-    background: var(--hue-gradient);
-  }
-  .hue-slider::-moz-range-track {
-    height: 12px;
-    background: var(--hue-gradient);
-  }
-  .hue-slider::-webkit-slider-thumb {
-    appearance: none;
-    width: 18px;
-    height: 18px;
-    margin-top: -3px;
-    background: transparent;
-    border: 2px solid #fff;
-    border-radius: 50%;
-    box-shadow: 0 0 0 1px #000;
-  }
-  .hue-slider::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    background: transparent;
-    border: 2px solid #fff;
-    border-radius: 50%;
-    box-shadow: 0 0 0 1px #000;
   }
   .comparison {
     display: grid;

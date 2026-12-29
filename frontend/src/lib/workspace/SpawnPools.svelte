@@ -1,5 +1,5 @@
 <script lang="ts">
-  import SettingSlider from './SettingSlider.svelte';
+  import Slider from '../Slider.svelte';
   import FieldError from '../FieldError.svelte';
   import { untrack } from 'svelte';
   import { readNumber, showNumber } from './number-input';
@@ -175,7 +175,7 @@
         </small>
       </div>
       <div class="share">
-        <SettingSlider
+        <Slider
           label={label + ' share slider'}
           scale={shareScale}
           value={retained}

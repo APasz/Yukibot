@@ -1,5 +1,6 @@
 import { byRelevance, groupRows } from './settings-list';
 import { checkedNumber } from './number-input';
+import type { NumericScale, PresetDirection } from '../slider';
 import type { components } from '../../generated/api';
 
 type Schemas = components['schemas'];
@@ -157,8 +158,6 @@ export function sliderIndex(setting: Setting, input: string): number {
   return setting.choices.findIndex((item) => numericValue(setting, item.raw_value) === value);
 }
 
-export type PresetDirection = 'higher' | 'lower';
-
 /** Enter the presets from a custom amount without rounding it or assuming a uniform step. */
 export function adjacentPreset(setting: Setting, input: string, direction: PresetDirection) {
   const value = numericValue(setting, input.trim());
@@ -288,12 +287,6 @@ export function numericScale(hints: NumericHints, integer: boolean): NumericScal
     step: step ? Number(step) : 'any',
   };
 }
-
-export type NumericScale = {
-  min: number | undefined;
-  max: number | undefined;
-  step: number | 'any';
-};
 
 export function numericError(
   value: number | bigint,

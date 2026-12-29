@@ -587,6 +587,20 @@ def check_colour_picker(page: Page, width: int) -> None:
     code.press("Enter")
     expect(picker).to_be_visible()
 
+    hue_slider = picker.get_by_role("slider", name="Hue", exact=True)
+    spectrum = hue_slider.locator("..")
+    if width == 320:
+        spectrum.tap()
+    else:
+        spectrum.click()
+    assert float(hue_slider.input_value()) == pytest.approx(180, abs=2)
+    hue_slider.press("Home")
+    hue_slider.press("ArrowRight")
+    expect(hue_slider).to_have_attribute("aria-valuetext", "0.1°")
+    hue_slider.press("End")
+    expect(hue_slider).to_have_value("360")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#FF0000")
+
     picker.get_by_label("Colour format", exact=True).select_option("rgb")
     red = picker.get_by_label("RGB Red", exact=True)
     red.fill("0")
@@ -596,7 +610,13 @@ def check_colour_picker(page: Page, width: int) -> None:
     hue = picker.get_by_label("HSL Hue", exact=True)
     hue.fill("240")
     hue.press("Tab")
-    expect(picker.get_by_label("Hue", exact=True)).to_have_value("240")
+    expect(hue_slider).to_have_value("240")
+    # Even on black, the window and glow must show the chosen hue.
+    assert spectrum.evaluate("""track => {
+        const glow = getComputedStyle(track, '::before').backgroundImage;
+        const hue = getComputedStyle(track.querySelector('.grip'), '::before').backgroundColor;
+        return hue === 'rgb(0, 0, 255)' && glow.startsWith('radial-gradient(') && glow.includes(hue);
+    }""")
     picker.get_by_role("button", name="Saturation 0%, brightness 0%", exact=True).press("Shift+ArrowRight")
     picker.get_by_role("button", name="Saturation 10%, brightness 0%", exact=True).press("Shift+ArrowUp")
     expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#17171A")

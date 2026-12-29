@@ -1794,6 +1794,11 @@ def test_generation_slider_and_exact_input_stay_in_sync(workspace_preview: str, 
     name = "Nauvis · Iron ore · Frequency"
     slider = panel.get_by_role("slider", name=name, exact=True)
     amount = panel.get_by_label(name + " percent", exact=True)
+    slider.press("Tab")
+    expect(amount).to_be_focused()
+    expect(amount).to_have_accessible_description("100% · Clear to restore the game default")
+    amount.press("Shift+Tab")
+    expect(amount).to_have_accessible_description("")
     for typed, outward, key, expected in (("1000", "ArrowRight", "End", "600"), ("1", "ArrowLeft", "Home", "5")):
         amount.fill(typed)
         slider.press(outward)
@@ -1820,18 +1825,35 @@ def test_generation_slider_and_exact_input_stay_in_sync(workspace_preview: str, 
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_generation_switch_hint_and_restore(workspace_preview: str, page: Page, width: int) -> None:
+def test_generation_checkbox_hint_and_restore(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
+
+    def assert_amber_checkbox(control: Locator) -> None:
+        expect(control).to_have_css("accent-color", "rgb(255, 164, 20)")
+        expect(control).to_have_css("width", "16px")
 
     _serve_generation(page)
     page.set_viewport_size({"width": width, "height": 900})
     panel = _open_generation(workspace_preview, page)
     iron = panel.get_by_role("checkbox", name="Nauvis · Iron ore", exact=True)
+    assert_amber_checkbox(iron)
+    label = iron.locator("..")
+    restore = panel.get_by_role("button", name="Restore Nauvis · Iron ore defaults", exact=True)
+    if width == 320:
+        assert_connected(label, label.locator("..").locator(".planet"), restore, divider=1)
     iron.press("Space")
     expect(iron).not_to_be_checked()
+    expect(iron).to_have_css("outline-offset", "2px")
     expect(page.get_by_role("tooltip")).to_have_text("iron-ore")
-    panel.get_by_role("button", name="Restore Nauvis · Iron ore defaults", exact=True).click()
+    expect(iron).to_have_accessible_description("iron-ore")
+    restore.click()
     expect(iron).to_be_checked()
+    expect(iron).not_to_have_accessible_description("iron-ore")
+    label.click()
+    expect(iron).not_to_be_checked()
+    expect(page.get_by_role("tooltip")).to_have_text("iron-ore")
+    panel.get_by_role("button", name="Advanced").click()
+    assert_amber_checkbox(panel.get_by_role("checkbox", name="Pollution", exact=True))
 
 
 @pytest.mark.parametrize(("width", "stacked"), [(320, True), (768, False), (1280, False)])
@@ -6521,7 +6543,8 @@ def test_settings_align_single_line_controls(
         page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&rows=all")
         editor = page.get_by_role("tabpanel", name="Settings")
         xp = editor.locator('[data-setting="xp"]')
-        caption = xp.locator(".value-caption")
+        track = xp.locator(".track")
+        caption = track.locator(".value-caption")
         expect(caption).to_have_text("Normal")
         rows = editor.locator("[data-setting] > .line:not(:has(textarea))")
         assert rows.evaluate_all("""(rows, height) => rows.filter(row =>
@@ -6537,11 +6560,55 @@ def test_settings_align_single_line_controls(
         assert editor.locator(".line:has(textarea)").evaluate("(row, height) => row.offsetHeight > height", row_height)
 
         exact = xp.get_by_role("textbox")
-        assert_connected(xp.locator(".track"), caption, exact)
+        assert_connected(track, exact)
+        grip = track.locator(".grip")
+        expect(grip).to_have_css("height", "10px")
+        expect(grip).to_have_css("width", "16px")
+        assert track.evaluate("""track => {
+            const fade = getComputedStyle(track, '::before');
+            const label = track.querySelector('.value-caption').getBoundingClientRect();
+            const grip = track.querySelector('.grip').getBoundingClientRect();
+            return fade.opacity === '0.3' && fade.backgroundImage.includes('75%') &&
+                fade.maskImage.includes('linear-gradient') && parseFloat(fade.marginRight) === -grip.width &&
+                label.bottom <= grip.top && Math.abs(label.x + label.width / 2 - grip.x - grip.width / 2) < 1;
+        }""")
         exact.fill("invalid")
         expect(xp.get_by_role("alert")).to_be_visible()
         expect(caption).to_be_empty()
+        expect(grip).to_have_count(0)
         expect(xp.locator(".line")).to_have_css("height", f"{row_height}px")
+
+
+def test_settings_duration_range_shares_the_track_with_both_captions(
+    workspace_preview: str, page: Page,
+) -> None:
+    from playwright.sync_api import expect
+
+    def duration_pair(sample: AppSetting) -> tuple[AppSetting, ...]:
+        field = sample.model_copy(update={
+            "uses_slider": False, "strict_choice": False, "choices": (),
+            "input_unit": "minutes", "min_value": "0", "max_value": "180",
+            "current_input_value": "75", "loaded_input_value": "75",
+        })
+        return (
+            field.model_copy(update={
+                "hints": field.hints.model_copy(update={"editor": "duration", "random_extra_key": "extra"}),
+            }),
+            field.model_copy(update={"key": "extra"}),
+        )
+
+    _settings_from_sample(page, "duration", duration_pair)
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
+    row = page.locator('[data-setting="duration"]')
+    track = row.locator(".track")
+    caption = track.locator(".value-caption")
+    expect(caption).to_have_text("1h 15m – 2h 30m")
+    maximum = row.get_by_role("textbox", name="Maximum")
+    assert_connected(row.get_by_role("textbox", name="Minimum"), track, maximum)
+    maximum.fill("135")
+    expect(caption).to_have_text("1h 15m – 2h 15m")
+    assert caption.evaluate("el => el.scrollWidth <= el.clientWidth")
 
 
 def test_settings_duration_select_keeps_conversion(workspace_preview: str, page: Page) -> None:
@@ -6620,7 +6687,7 @@ def test_settings_long_presets_keep_scroll_and_track_stable(workspace_preview: s
     expect(caption).to_have_text("Normal")
     after = track.bounding_box()
     assert after and after["width"] == before["width"]
-    assert_connected(track, caption, row.get_by_role("textbox"))
+    assert_connected(track, row.get_by_role("textbox"))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -6817,6 +6884,17 @@ def test_settings_touch_sliders_distinguish_scrolling_from_edits(
         swipe_track(4, -80)
         expect(exact).to_have_value(dragged)
 
+        if key == "WanderingHordeEnemyCount":
+            box = track.bounding_box()
+            assert box
+            for index, x, bound in ((0, 2, "min"), (1, box["width"] - 2, "max")):
+                slider = track.get_by_role("slider").nth(index)
+                endpoint = slider.get_attribute(bound)
+                assert endpoint is not None
+                track.tap(position={"x": x, "y": box["height"] / 2})
+                expect(slider).to_be_focused()
+                expect(slider).to_have_value(endpoint)
+
         row.locator(".saved").tap()
         row.locator(".facts").get_by_role("button").first.tap()
         expect(row.get_by_role("tooltip")).to_have_text("Keys" if key == "WanderingHordeEnemyCount" else "Key")
@@ -6908,16 +6986,29 @@ def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: 
     minimum = row.get_by_label("Minimum", exact=True)
     maximum = row.get_by_label("Maximum", exact=True)
     track = row.locator(".track")
+    track.evaluate("el => el.style.setProperty('--slider-grip-width', 'calc(1rem + 4px)')")
     track.scroll_into_view_if_needed()
     bounds = track.bounding_box()
     assert bounds
     y = bounds["y"] + bounds["height"] / 2
-    thumb = cast(float, track.evaluate("el => parseFloat(getComputedStyle(el).getPropertyValue('--thumb'))"))
+    grips = track.locator(".grip")
+    expect(grips).to_have_count(2)
+    first = grips.first.bounding_box()
+    assert first
+    thumb = first["width"]
+    assert track.evaluate("""track => {
+        const fade = getComputedStyle(track, '::before');
+        return fade.maskComposite.startsWith('intersect') && fade.marginLeft === fade.marginRight;
+    }""")
     lower = row.get_by_role("slider", name="Minimum")
     start, end = cast(list[int], lower.evaluate("el => [+el.min, +el.max]"))
 
     def center(value: int) -> float:
         return bounds["x"] + thumb / 2 + (bounds["width"] - thumb) * (value - start) / (end - start)
+
+    for index, value in enumerate((5, 15)):
+        grip = grips.nth(index).bounding_box()
+        assert grip and grip["x"] + grip["width"] / 2 == pytest.approx(center(value), abs=0.5)
 
     # Pressing the edge of a thumb should focus it without editing the range.
     offset = thumb / 2 - 1
@@ -6934,6 +7025,10 @@ def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: 
     expect(maximum).to_have_value("20")
     minimum.fill("33")
     expect(maximum).to_have_value("33")
+    assert track.evaluate("el => getComputedStyle(el, '::before').content === 'none'")
+    page.mouse.click(center(33) - 1, y)
+    expect(lower).to_be_focused()
+    expect(minimum).to_have_value("33")
     # Even a grab on the left edge of a shared thumb can drag the upper handle right.
     page.mouse.move(center(33) - 5, y)
     page.mouse.down()
@@ -6952,6 +7047,7 @@ def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: 
     editor.get_by_role("slider").last.press("End")
     expect(editor.get_by_label("Maximum", exact=True)).to_have_value("72")
     editor.get_by_label("Maximum", exact=True).fill("80")
+    expect(editor.locator(".track.filled")).to_have_count(0)
     expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
 
 
@@ -7776,6 +7872,14 @@ def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page
     expect(maximum).to_have_value("3")
     expect(timer.get_by_role("alert")).to_contain_text("Minimum")
     expect(save).to_be_disabled()
+    if limit is not None:
+        # The native step rounds 3.75 to 4. The visible minimum is still at 3.75, past the maximum.
+        grip = timer.locator(".grip.lower").bounding_box()
+        assert grip
+        page.mouse.click(grip["x"] + grip["width"] / 2, grip["y"] + grip["height"] / 2)
+        expect(lower).to_be_focused()
+        expect(minimum).to_have_value("3.75")
+        expect(maximum).to_have_value("3")
     minimum.blur()
     expect(timer.get_by_role("alert")).to_have_count(0)
     minimum.fill("4.5")
@@ -7852,6 +7956,32 @@ def test_range_sliders_respect_individual_limits_and_steps(workspace_preview: st
     editor.get_by_role("slider", name="Maximum").press("Home")
     expect(editor.get_by_label("Maximum", exact=True)).to_have_value("2")
     expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+
+@pytest.mark.parametrize("fixed", [0, 1])
+def test_range_with_one_fixed_endpoint(workspace_preview: str, page: Page, fixed: int) -> None:
+    from playwright.sync_api import expect
+
+    from checks.app_settings_helpers import range_fixture
+
+    field = range_fixture(maximum=10)
+    assert field.shape.positions
+    positions = list(field.shape.positions)
+    position = positions[fixed]
+    bound = ("1.5", "3")[fixed]
+    limits = position.shape.model_copy(update={"minimum": bound, "maximum": bound})
+    positions[fixed] = position.model_copy(update={"shape": limits})
+    shape = field.shape.model_copy(update={"positions": tuple(positions)})
+    editor = _open_structured_editor(workspace_preview, page, field.model_copy(update={"shape": shape}))
+    track = editor.locator(".track")
+    sliders = track.get_by_role("slider")
+    expect(sliders.nth(fixed)).to_be_disabled()
+    movable = sliders.nth(1 - fixed)
+    expect(movable).to_be_enabled()
+    track.click(position={"x": 1, "y": 10} if fixed else None)
+    expect(movable).to_be_focused()
+    expect(movable).to_have_value("0" if fixed else "5")
+    expect(sliders.nth(fixed)).to_have_value(bound)
 
 
 def test_conditional_properties_change_only_their_own_row(workspace_preview: str, page: Page) -> None:

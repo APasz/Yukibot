@@ -684,6 +684,7 @@
   }
   fieldset {
     --control-height: 44px;
+    --slider-borders: 1px 0 1px 1px;
     container: settings / inline-size;
     grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--mod-border);

@@ -33,14 +33,23 @@ function triggerFor(target: EventTarget | null): Trigger | null {
   return null;
 }
 
+/** A label anchors the hint while its control owns focus and the description. */
+function focusTarget(trigger: Trigger): Trigger {
+  return trigger instanceof HTMLLabelElement ? (trigger.control ?? trigger) : trigger;
+}
+
 /** Restore a light-dismissed switch hint while the pointer or keyboard focus remains on it. */
 function clickTrigger(event: MouseEvent, touch: boolean): Trigger | null {
   const control = event.target instanceof Element ? event.target.closest('button, input') : null;
   if (control instanceof HTMLButtonElement && control.dataset.tooltipId) return control;
-  if (!event.isTrusted || touch || !control?.matches(':hover, :focus-visible')) return null;
-  return control.matches('label.latch > input, button:has(> .toggle-rail)')
-    ? triggerFor(control)
-    : null;
+  if (
+    !event.isTrusted ||
+    touch ||
+    !control?.matches('input[type="checkbox"], button:has(> .toggle-rail)')
+  )
+    return null;
+  const trigger = triggerFor(control);
+  return control.matches(':focus-visible') || trigger?.matches(':hover') ? trigger : null;
 }
 
 function hintText(trigger: Trigger): string | null {
@@ -87,12 +96,13 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
     changes.disconnect();
     hint?.removeEventListener('beforetoggle', reset);
     if (active && hint === text) {
-      const remaining = active
+      const target = focusTarget(active);
+      const remaining = target
         .getAttribute('aria-describedby')
         ?.split(/\s+/)
         .filter((key) => key !== id);
-      if (remaining?.length) active.setAttribute('aria-describedby', remaining.join(' '));
-      else active.removeAttribute('aria-describedby');
+      if (remaining?.length) target.setAttribute('aria-describedby', remaining.join(' '));
+      else target.removeAttribute('aria-describedby');
       // Let the native close operation finish before detaching its popover.
       queueMicrotask(() => {
         if (hint !== text) text.remove();
@@ -132,9 +142,10 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
       if (!value) return;
       text.textContent = value;
       (trigger.closest('dialog[open]') ?? document.fullscreenElement ?? document.body).append(text);
-      if (value !== trigger.ariaLabel) {
-        const description = trigger.getAttribute('aria-describedby');
-        trigger.setAttribute('aria-describedby', description ? description + ' ' + id : id);
+      const target = focusTarget(trigger);
+      if (value !== target.ariaLabel) {
+        const description = target.getAttribute('aria-describedby');
+        target.setAttribute('aria-describedby', description ? description + ' ' + id : id);
       }
       // Live values can change without resizing their clipped container.
       changes.observe(trigger, {
@@ -182,7 +193,7 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
       event.pointerType !== 'mouse' ||
       !inside(event.target) ||
       inside(event.relatedTarget) ||
-      active?.matches(':focus-visible')
+      (active && focusTarget(active).matches(':focus-visible'))
     )
       return;
     // Give the pointer time to cross the gap to the hint.
@@ -194,12 +205,12 @@ export function installTooltips(id: string, aboveOnTouch: () => boolean): () => 
     // Opening a dialog or another popover can move focus during its own show operation.
     if (trigger)
       focusFrame = requestAnimationFrame(() => {
-        if (trigger.matches(':focus-visible')) show(trigger);
+        if (focusTarget(trigger).matches(':focus-visible')) show(trigger);
       });
   });
   listen('focusout', (event) => {
     cancelAnimationFrame(focusFrame);
-    if (active === event.target) hide();
+    if (active && focusTarget(active) === event.target) hide();
   });
   listen('keydown', (event) => {
     // Let Escape reach the enclosing dialog or menu on the same key press.

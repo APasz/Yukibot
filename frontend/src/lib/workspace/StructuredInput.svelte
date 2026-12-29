@@ -7,7 +7,7 @@
   import { nullSliderStop } from './settings';
   import { readNumber, showNumber } from './number-input';
   import { moveEndpoint, type Endpoints } from './ranges';
-  import SettingSlider from './SettingSlider.svelte';
+  import Slider from '../Slider.svelte';
   import FieldError from '../FieldError.svelte';
   import {
     choiceText,
@@ -223,7 +223,7 @@
       {:else if shape.kind === 'int' || shape.kind === 'float'}
         <div class="number" class:endpoint>
           {#if !endpoint}
-            <SettingSlider
+            <Slider
               label={label + ' slider'}
               scale={sliderScale}
               value={typeof value === 'number' && !special && value !== nullStop
@@ -332,7 +332,7 @@
       >
         {#each shape.positions as position, index}
           {#if shape.is_range && index === 1 && numericPair(list)}
-            <SettingSlider
+            <Slider
               {label}
               scale={shapeScale(shape.positions[0]!.shape)}
               upperScale={shapeScale(position.shape)}

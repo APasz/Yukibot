@@ -1538,18 +1538,10 @@ button.text-button {
   gap: 16px;
   margin-top: 8px;
 }
-.timeline-inspector label {
-  flex: 1;
-}
 input[type='range'] {
   min-height: 28px;
   margin: 0;
   padding: 0;
   border: 0;
   accent-color: var(--mod-accent);
-}
-.timeline-inspector .caption {
-  min-height: 20px;
-  margin: 0;
-  font-variant-numeric: tabular-nums;
 }

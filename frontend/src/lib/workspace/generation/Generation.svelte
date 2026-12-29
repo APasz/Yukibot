@@ -440,6 +440,7 @@
     --light: #f5f2ed;
     --dim: #cbc8c6;
     --steel: #353436;
+    --row-hover: #51483d;
     --cut: #181718;
     --lip: #555457;
     --focus-outline-offset: -2px;
@@ -472,11 +473,17 @@
     padding: 0;
     min-width: 0;
   }
-  .machine :global(.latch) {
-    --latch-font-size: 1em;
-    --toggle-accent: var(--amber);
-    --toggle-outline: var(--gold);
-    --toggle-check: var(--mod-card);
+  .machine :global(label:has(> input[type='checkbox']:enabled)) {
+    cursor: pointer;
+    user-select: none;
+  }
+  .machine :global(input[type='checkbox']) {
+    accent-color: var(--amber);
+    cursor: inherit;
+  }
+  .machine :global(input[type='checkbox']:focus-visible) {
+    outline: 2px solid var(--gold);
+    outline-offset: 2px;
   }
   .machine :global(input[type='number']) {
     appearance: textfield;

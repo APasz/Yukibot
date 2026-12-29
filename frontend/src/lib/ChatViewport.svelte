@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Slider from './Slider.svelte';
 
   let { children }: { children: Snippet } = $props();
 
   const presets = { Fit: null, Phone: 390, Tablet: 768, Desktop: 1024 };
-  const min = 240;
-  const max = 1920;
+  const scale = { min: 240, max: 1920, step: 1 };
   let width = $state<number | null>(null);
   let available = $state(0);
 
-  function resize(value: number | undefined) {
-    width = value == null ? null : Math.min(max, Math.max(min, Math.round(value)));
+  function bounded(value: number) {
+    return Math.min(scale.max, Math.max(scale.min, Math.round(value)));
   }
 </script>
 
@@ -21,23 +21,21 @@
     {/each}
   </div>
   <div class="size">
-    <input
-      type="range"
-      aria-label="Resize preview"
-      {min}
-      {max}
-      bind:value={() => width ?? available, resize}
+    <Slider
+      label="Resize preview"
+      {scale}
+      value={width ?? bounded(available)}
+      update={(value) => (width = value)}
     />
     <label>
       <input
         type="number"
         aria-label="Width in pixels"
-        {min}
-        {max}
+        {...scale}
         value={width ?? available}
         onchange={(event) => {
           const input = event.currentTarget;
-          resize(input.value ? input.valueAsNumber : undefined);
+          width = input.value ? bounded(input.valueAsNumber) : null;
           input.value = String(width ?? available);
         }}
       /> px
@@ -79,10 +77,6 @@
   }
   input[type='number'] {
     width: 5rem;
-  }
-  input[type='range'] {
-    flex: 1;
-    min-width: 0;
   }
   .viewport {
     overflow-x: auto;
