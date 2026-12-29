@@ -10,6 +10,7 @@
     finalVolume = $bindable(),
     units,
     total,
+    volume,
     result,
     pending,
     maxLength,
@@ -20,6 +21,7 @@
     finalVolume: string;
     units: Snippet<[boolean]>;
     total: Calculation['equivalents'][number]['amount'] | undefined;
+    volume?: Calculation['final_volume_millilitres'];
     result?: Calculation;
     pending: boolean;
     maxLength: number;
@@ -31,7 +33,7 @@
   const totalLabel = $derived(rangeLabel(total));
   const abv = $derived(result?.mix_abv_percent);
   const override = $derived(finalVolume.trim() ? finalVolume : '');
-  const automaticVolume = $derived(override ? undefined : result?.final_volume_millilitres);
+  const automaticVolume = $derived(override ? undefined : volume);
 
   function clearVolume() {
     finalVolume = '';
@@ -75,7 +77,7 @@
         }}
         inputmode="decimal"
         placeholder="Optional"
-        data-tooltip="Enter the total volume, including mixers. Use + to add volumes."
+        data-tooltip="Include mixers in the total. Clear this field to use the sum of the drink volumes."
         aria-invalid={!!issue}
         aria-describedby={issue ? id + '-error' : undefined}
       />

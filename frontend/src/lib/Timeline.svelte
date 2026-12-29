@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { RecordingPlot } from './chart';
   import Slider from './Slider.svelte';
-  import { browserDelayed, milliseconds, probeLabel, probeLatency, sampleTime } from './metrics';
+  import { probeLatency, sampleTime } from './metrics';
+  import { browserTrace, sampleLayer } from './timeline';
 
   let {
     recordings,
@@ -15,9 +16,6 @@
   let width = $state(1000);
   let pinned = $state(false);
   let showPortal = $state(true);
-  $effect(() => {
-    if (offset === null) pinned = false;
-  });
   const chartWidth = $derived(Math.max(240, width));
   const chartHeight = $derived(chartWidth < 600 ? 220 : 260);
   const left = 42;
@@ -71,6 +69,11 @@
     offset === null ? null : (recordings[0]?.recording.started_at_ms ?? start) + offset,
   );
   const cursor = $derived(timestamp === null ? null : (timestamp - start) / (end - start));
+  $effect(() => {
+    if (cursor === null) pinned = false;
+    // Removing or replacing a comparison can leave the cursor outside the chart.
+    else if (cursor < 0 || cursor > 1) reset();
+  });
   const scale = { min: 0, max: 1000, step: 1 };
   const reading = $derived(timestamp === null ? null : sampleTime(timestamp));
   const fractions = $derived(chartWidth < 600 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]);
@@ -89,28 +92,6 @@
     ),
   );
   const y = (rtt: number) => bottom - (rtt / ceiling) * (bottom - top);
-
-  function segments(item: (typeof series)[number]): string[] {
-    const paths: string[] = [];
-    let current = '';
-    let previousOffset: number | null = null;
-    for (const probe of item.probes) {
-      if (
-        probe.status !== 'ok' ||
-        (previousOffset !== null && probe.offset_ms - previousOffset > 15000)
-      ) {
-        if (current) paths.push(current);
-        current = '';
-      }
-      if (probe.status === 'ok') {
-        current += `${current ? ' L' : 'M'}${x(item.recording.started_at_ms + probe.offset_ms)},${y(probeLatency(probe))}`;
-      }
-      previousOffset = probe.offset_ms;
-    }
-    if (current) paths.push(current);
-    return paths;
-  }
-  const geometry = $derived(series.map((item) => ({ ...item, paths: segments(item) })));
 
   function seek(event: PointerEvent): void {
     const bounds =
@@ -193,61 +174,28 @@
         >
       {/each}
       <text x="18" y="17" class="chart-text">ms</text>
-      {#each geometry as item}
+      {#each series as item}
+        {@const trace = browserTrace(item, x, y)}
         {#if showPortal}
-          {#each item.portal as sample}
-            {#if sample.latency_ms != null}
-              <path
-                class="portal-sample"
-                d="M0 -4 L4 0 L0 4 L-4 0 Z"
-                transform={`translate(${x(sample.captured_at_ms)},${y(sample.latency_ms)})`}
-                stroke={item.colour}
-                stroke-width="1.5"
-                fill="var(--mod-card)"
-                data-tooltip={`Portal → ${item.label} · ${milliseconds(sample.latency_ms)} · ${sampleTime(sample.captured_at_ms)}`}
-              />
-            {/if}
-          {/each}
-        {/if}
-        {#each item.paths as path}<path
-            d={path}
+          <g
             stroke={item.colour}
-            fill="none"
-            stroke-width="2"
-          />{/each}
-        {#each item.probes as probe}
-          {@const hint = item.label + ' · ' + probeLabel(probe)}
-          {@const position = x(item.recording.started_at_ms + probe.offset_ms)}
-          {#if probe.status === 'ok'}
-            <circle
-              cx={position}
-              cy={y(probeLatency(probe))}
-              r="2"
-              fill={item.colour}
-              data-tooltip={hint}
-            />
-          {:else if probe.status !== 'browser_delayed'}
-            <line
-              x1={position}
-              x2={position}
-              y1="17"
-              y2="26"
-              stroke="var(--mod-red)"
-              stroke-width="3"
-              data-tooltip={hint}
-            />
-          {/if}
-          {#if browserDelayed(probe, item.recording.browser_delay_threshold_ms)}
-            <line
-              x1={position}
-              x2={position}
-              y1="5"
-              y2="14"
-              stroke="var(--mod-muted)"
-              stroke-width="3"
-              data-tooltip={`${item.label} · Browser delay`}
-            />
-          {/if}
+            stroke-width="1.5"
+            fill="var(--mod-card)"
+            {@attach sampleLayer(() => item, 'portal', x, y)}
+          ></g>
+        {/if}
+        <path d={trace.path} stroke={item.colour} fill="none" stroke-width="2" />
+        <g fill={item.colour} {@attach sampleLayer(() => item, 'browser', x, y)}></g>
+        {#each trace.ticks as tick}
+          <line
+            x1={tick.position}
+            x2={tick.position}
+            y1={tick.delayed ? 5 : 17}
+            y2={tick.delayed ? 14 : 26}
+            stroke={tick.delayed ? 'var(--mod-muted)' : 'var(--mod-red)'}
+            stroke-width="3"
+            data-tooltip={tick.hint}
+          />
         {/each}
       {/each}
       {#each markers as marker}

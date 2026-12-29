@@ -39,12 +39,22 @@
       let travel = 0;
       let position = from;
 
-      function cancel() {
+      function clearGesture() {
         gesture?.abort();
         gesture = undefined;
         if (!travel) return;
         rail.classList.remove('dragging');
         rail.style.removeProperty('--rail-position');
+      }
+
+      function suppressNextClick() {
+        control.addEventListener('click', suppressClick, { capture: true, once: true });
+      }
+
+      function cancel() {
+        clearGesture();
+        // A captured pointer can still generate a click after the window loses focus.
+        suppressNextClick();
       }
 
       function move(event: PointerEvent) {
@@ -69,9 +79,10 @@
       function end(event: PointerEvent) {
         if (event.pointerId !== pointerId) return;
         if (event.type === 'lostpointercapture' && event.target !== control) return;
-        if (event.type === 'pointerup') move(event);
-        cancel();
-        if (!travel || event.type !== 'pointerup') return;
+        if (event.type !== 'pointerup') return cancel();
+        move(event);
+        clearGesture();
+        if (!travel) return;
 
         const checked = position >= 0.5;
         if (checked !== isChecked(control)) {
@@ -79,7 +90,7 @@
           if (event.pointerType === 'mouse' && event.target === control) return;
           control.click();
         }
-        control.addEventListener('click', suppressClick, { capture: true, once: true });
+        suppressNextClick();
       }
 
       window.addEventListener('pointermove', move, options);

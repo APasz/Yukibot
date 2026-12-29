@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { plotRecording, selectTarget } from './chart';
 import {
   contextAt,
   observationIsStale,
@@ -27,6 +28,21 @@ const recording: Recording = {
 };
 
 describe('server context timing', () => {
+  it('filters plotted series without regrouping samples or losing other host readings', () => {
+    const plot = plotRecording({
+      ...recording,
+      targets: [...recording.targets, { id: 'yuki', label: 'Yuki', url: '/yuki', kind: 'node' }],
+      portal_probes: [{ target_id: 'erin', captured_at_ms: 1000, latency_ms: 12 }],
+    });
+    const filtered = selectTarget(plot, 'yuki');
+    expect(filtered.series).toHaveLength(1);
+    expect(filtered.series[0]).toBe(plot.series[1]);
+    expect(filtered.portal).toBe(plot.portal);
+    expect(filtered.portal.get('erin')?.[0]?.latency_ms).toBe(12);
+    expect(selectTarget(plot, 'missing').series).toEqual([]);
+    expect(selectTarget(plot, '')).toBe(plot);
+  });
+
   it.each([
     [15010, 17010, 5000],
     [5010, 7010, -5000],

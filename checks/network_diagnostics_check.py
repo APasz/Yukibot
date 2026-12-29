@@ -33,6 +33,8 @@ from web_api.network_models import (
     NetworkReport,
     NetworkReportInput,
     NetworkTarget,
+    ProbeResourceTiming,
+    SuccessfulProbe,
 )
 from web_api.network_bandwidth import NetworkBandwidthService
 from web_api.network_reports import NetworkReportStore
@@ -554,6 +556,18 @@ def test_recording_keeps_resource_timings_and_portal_capture_times(client: TestC
     timing["first_byte_ms"] = 100
     with pytest.raises(ValidationError, match="exceed the total"):
         NetworkReportInput.model_validate(payload)
+
+
+def test_resource_timing_distinguishes_zero_from_unavailable() -> None:
+    def validate(first_byte: float | None) -> SuccessfulProbe:
+        return SuccessfulProbe(
+            target_id="erin", offset_ms=0, status="ok", hidden=False, browser_delay_ms=0, rtt_ms=0,
+            resource=ProbeResourceTiming(first_byte_ms=first_byte, connect_ms=None, after_response_ms=None),
+        )
+
+    assert validate(0).resource is not None
+    with pytest.raises(ValidationError, match="at least one measurement"):
+        validate(None)
 
 
 @pytest.mark.parametrize("node, times", [("unknown", [1]), ("erin", [1, 1]), ("erin", [2, 1])])

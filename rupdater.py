@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 from subprocess import CompletedProcess
 from threading import Event, RLock, Thread
 from types import TracebackType
-from typing import Final, TextIO, cast
+from typing import BinaryIO, Final, TextIO, cast
 
 from deployment_metadata import (
     DEPLOYMENT_METADATA_RELATIVE_PATH,
@@ -422,7 +422,7 @@ class TargetUpdate:
     pending: DeploymentMetadata
     release: DeploymentMetadata | None
     delete_files: tuple[Path, ...]
-    asset_payloads: Mapping[Path, bytes] = field(repr=False)
+    asset_payloads: Mapping[Path, BinaryIO] = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -713,6 +713,11 @@ def _deployment_sources(paths: Iterable[Path]) -> tuple[Path, ...]:
     return tuple(path for path in paths if not any(path.is_relative_to(root) for root in EXCLUDED_SOURCE_PATHS))
 
 
+def _require_asset_content(path: Path, info: os.stat_result) -> None:
+    if not info.st_size:
+        raise ValueError(f"Empty deployment asset: {path}")
+
+
 def target_assets(target: RemoteTarget) -> tuple[Path, ...]:
     """Select optional local assets by installation, even when targets share a host."""
     assets: list[Path] = []
@@ -723,8 +728,7 @@ def target_assets(target: RemoteTarget) -> tuple[Path, ...]:
             print(f"{target.name}: {path} is missing locally. Keeping any remote copy.")
             continue
         _local_sync_file(path, project_root=REPO_ROOT.resolve())
-        if not info.st_size:
-            raise ValueError(f"Empty deployment asset: {path}")
+        _require_asset_content(path, info)
         assets.append(path)
     return tuple(assets)
 
@@ -732,7 +736,10 @@ def target_assets(target: RemoteTarget) -> tuple[Path, ...]:
 def asset_digest(path: Path) -> str:
     """Snapshot the expected content without holding unchanged media in memory."""
     with _local_sync_file(path, project_root=REPO_ROOT.resolve()).open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+        digest = hashlib.file_digest(source, "sha256")
+        # Release preparation can take minutes after the initial file check.
+        _require_asset_content(path, os.fstat(source.fileno()))
+        return digest.hexdigest()
 
 
 def parse_changed_python_plan(stdout: str) -> SyncPlan:
@@ -876,15 +883,16 @@ def run_checked(
     password: str | None,
     stdin_text: str | None = None,
     stdin_bytes: bytes | None = None,
+    stdin_file: BinaryIO | None = None,
 ) -> None:
-    if stdin_text is not None and stdin_bytes is not None:
-        raise ValueError("stdin_text and stdin_bytes are mutually exclusive")
+    if sum(value is not None for value in (stdin_text, stdin_bytes, stdin_file)) > 1:
+        raise ValueError("stdin_text, stdin_bytes and stdin_file are mutually exclusive")
     _report_command(command)
     input_bytes = stdin_text.encode("utf-8") if stdin_text is not None else stdin_bytes
     with subprocess.Popen(
         command,
         cwd=REPO_ROOT,
-        stdin=subprocess.PIPE if input_bytes is not None else None,
+        stdin=subprocess.PIPE if input_bytes is not None else stdin_file,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=False,
@@ -1142,8 +1150,13 @@ def ssh_shell_command(session: RemoteSession, command: str) -> list[str]:
     ]
 
 
-def run_remote_shell(session: RemoteSession, command: str, *, stdin_bytes: bytes | None = None) -> None:
-    run_checked(ssh_shell_command(session, command), password=session.target.password, stdin_bytes=stdin_bytes)
+def run_remote_shell(
+    session: RemoteSession, command: str, *, stdin_bytes: bytes | None = None, stdin_file: BinaryIO | None = None,
+) -> None:
+    run_checked(
+        ssh_shell_command(session, command), password=session.target.password,
+        stdin_bytes=stdin_bytes, stdin_file=stdin_file,
+    )
 
 
 def run_remote_shell_captured(session: RemoteSession, command: str) -> str:
@@ -1183,20 +1196,29 @@ if [ -f "$asset" ]; then sha256sum < "$asset"; fi"""
     return digest
 
 
-def changed_asset_payloads(session: RemoteSession, digests: Mapping[Path, str]) -> dict[Path, bytes]:
-    payloads: dict[Path, bytes] = {}
+def changed_asset_payloads(
+    session: RemoteSession, digests: Mapping[Path, str], stack: ExitStack,
+) -> dict[Path, BinaryIO]:
+    """Keep verified snapshots independent of later local edits, with bounded memory."""
+    payloads: dict[Path, BinaryIO] = {}
     for path, digest in digests.items():
         if remote_asset_digest(session, path) == digest:
             log.info("Unchanged %s on %s", path, session.target.name)
             continue
-        payload = _local_sync_file(path, project_root=REPO_ROOT.resolve()).read_bytes()
-        if hashlib.sha256(payload).hexdigest() != digest:
+        payload = stack.enter_context(tempfile.TemporaryFile())
+        checksum = hashlib.sha256()
+        with _local_sync_file(path, project_root=REPO_ROOT.resolve()).open("rb") as source:
+            while chunk := source.read(COMMAND_IO_CHUNK_BYTES):
+                checksum.update(chunk)
+                payload.write(chunk)
+        if checksum.hexdigest() != digest:
             raise RuntimeError(f"Asset changed during deployment: {path}. Retry the update.")
+        payload.seek(0)
         payloads[path] = payload
     return payloads
 
 
-def sync_target_asset(session: RemoteSession, path: Path, payload: bytes) -> None:
+def sync_target_asset(session: RemoteSession, path: Path, payload: BinaryIO) -> None:
     """Replace the installed file only after receiving the full payload."""
     destination = remote_file_path(session.target, path)
     quoted = shlex.quote(destination.as_posix())
@@ -1208,9 +1230,10 @@ def sync_target_asset(session: RemoteSession, path: Path, payload: bytes) -> Non
 
 
 def _run_with_remote_payload(
-    session: RemoteSession, payload: bytes, command: str, *, create_root: bool = False,
+    session: RemoteSession, payload: bytes | BinaryIO, command: str, *, create_root: bool = False,
 ) -> None:
     """Keep large manifests out of SSH arguments. Only consume a complete transfer."""
+    size = len(payload) if isinstance(payload, bytes) else os.fstat(payload.fileno()).st_size
     directory = shlex.quote(DEPLOYMENT_METADATA_RELATIVE_PATH.parent.as_posix())
     cleanup = shlex.quote(f'{REMOTE_RM_PATH} -f -- "$payload"')
     script = f"""set -e
@@ -1219,13 +1242,16 @@ payload=$(mktemp {directory}/.rupdater.XXXXXXXX)
 trap {cleanup} 0
 {REMOTE_CAT_PATH} > "$payload"
 received=$(wc -c < "$payload")
-if ! [ "$received" -eq {len(payload)} ]; then
+if ! [ "$received" -eq {size} ]; then
     echo "Incomplete deployment payload" >&2
     exit 1
 fi
 {command}"""
     project_command = build_remote_project_command(session.target, script, create_root=create_root)
-    run_remote_shell(session, project_command, stdin_bytes=payload)
+    if isinstance(payload, bytes):
+        run_remote_shell(session, project_command, stdin_bytes=payload)
+    else:
+        run_remote_shell(session, project_command, stdin_file=payload)
 
 
 def delete_remote_files(session: RemoteSession, files: list[Path]) -> None:
@@ -1598,7 +1624,7 @@ def stale_deployment_files(*, previous: DeploymentMetadata, current: DeploymentM
 
 def plan_target_update(
     session: RemoteSession, incoming: DeploymentMetadata, plan: SyncPlan, *,
-    asset_digests: Mapping[Path, str], release: bool,
+    asset_digests: Mapping[Path, str], stack: ExitStack, release: bool,
 ) -> TargetUpdate:
     """Keep every possibly installed path recoverable across repeated interruptions."""
     active = read_deployment_metadata(session)
@@ -1639,7 +1665,7 @@ def plan_target_update(
         pending=inventory,
         release=candidate if release else None,
         delete_files=tuple(path for path in dict.fromkeys(delete_files) if path not in written),
-        asset_payloads=changed_asset_payloads(session, asset_digests),
+        asset_payloads=changed_asset_payloads(session, asset_digests, stack),
     )
 
 
@@ -1785,7 +1811,7 @@ def main() -> int:
             sessions.callback(close_remote_session, session)
             _set_stage(UpdateStage.CHECK, detail)
             updates[target.name] = plan_target_update(
-                session, incoming, sync_plan, release=args.release,
+                session, incoming, sync_plan, release=args.release, stack=sessions,
                 asset_digests={path: asset_digests[path] for path in assets_by_target[target.name]},
             )
 

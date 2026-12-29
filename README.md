@@ -145,7 +145,7 @@ CPU and RAM points show free capacity over the total. The row below shows runnin
 
 Select anywhere in the app's main row, from its colour strip through the space beside its name, to open the app. Hover, focus or long-press the runtime icon or player count for details. Mods and Chat appear beside the app when available, or below it on narrow screens. The remaining shortcuts follow the workspace tab order in a separate row. Shift-click Map or Chat to open a popout. The `?dev_api=1` option adds developer API links independently.
 
-At User level or higher, select the button below an app’s icon to start it. To stop a running app from Home, select **Stop**, then select the checkmark within five seconds. The workspace and Game Update skip this second click only when the server is known to be empty.
+At User level or higher, use the button below an app’s icon to start or stop it. On Home, select **Stop**, then select the checkmark within five seconds. The workspace and Game Update skip confirmation only if the server reports zero players and lists no names.
 
 Home shares one upstream connection per app node through the Portal's monitors. The Portal itself appears as a link. Hidden tabs close their SSE stream and reconnect on return. Temporary failures back off, and session and ACL checks continue during streaming. Last-known apps and point budgets remain visible during outages. Private, atomic snapshots under `.cache/mod_web_nodes` are bound to node identity and API origin, saved at most every ten seconds and flushed on clean shutdown. Invalid caches are logged and replaced by fresh node data. Existing `?utility=` links, including bookmarks under `/mod-web/legacy-utilities`, redirect to the corresponding Svelte page or dialog. Build first, then run `BOT_PROFILE=yuki YUKIBOT_HOME_BROWSER=1 uv run pytest checks/home_frontend_check.py checks/home_browser_check.py checks/monitor_check.py -q` for API, recovery and compiled-browser checks.
 
@@ -184,16 +184,34 @@ Modal dialogs that contain or can load expandable sections stay at the top of th
 
 Open **Standard drinks** from Utilities, a pinned action or `/mod-web?utility=standard_drinks`. The direct link opens the dialog over Settings. Guests can use it after sign-in.
 
-- Enter the count from the drink label. Click or drag **Standard drinks** to switch to **Volume & ABV**. Each row keeps both entries. Only the visible entry counts.
-- The initial input method is **Standard drinks**. New rows use the method from your last edit. They default to your saved country, or Australia if no definition is available.
-- Select **Total** to change the display country. Pin countries to keep them in view. Drag a pin by its grip or focus its pin button and press **Alt + ↑/↓** to change the order. Pins sync with your account. Select a country name to see its source.
-- For a mixed drink, enter the **Final volume (mL)** including mixers. For example, enter `330 + 170` for 330 mL of beer and 170 mL of lemonade. If every row has a volume, the calculator adds the volumes automatically. Clear your override to use the sum again.
-- This browser remembers the input method and display country for each account. Turn on **Remember drinks** to save the entries and final volume on this device. Turn it off to delete the saved entries and stop saving in other tabs. Open tabs keep their current entries.
+- Enter the count from the drink label. To enter volume and alcohol by volume (ABV), click or drag the **Standard drinks** switch. Each row keeps both entries. Only the visible entry counts.
+- New rows use the input method you last edited. The initial method is **Standard drinks**. The default country is your saved country, or Australia if your country has no definition.
+- Select **Total** to change the display country. Select a country name to see its source. Pin a country to keep it in view. To change the order, drag the grip or focus the pin button and press **Alt + ↑/↓**. Pins sync with your account.
+- Include mixers in **Final volume (mL)**. For example, enter `330 + 170` for 330 mL of beer and 170 mL of lemonade. Clear this field to use the sum of the volumes. The calculator can add the volumes only if every row uses **Volume & ABV**.
+- This browser remembers the input method and display country for each account. Turn on **Remember drinks** to save entries and final volume in this browser. Turn it off to delete the saved entries and stop saving in other tabs. Open tabs keep their current entries.
 - **Reset** clears the calculation and restores the default display country. It keeps your pins, input method and memory setting.
 
-The dashboard and Discord share [national definitions](standard_drink_definitions.py) and [Decimal calculations](standard_drinks.py). `GET /api/standard-drinks/config` returns the profile, default unit, definitions and limits. Send `display_unit`, `rows` and an optional `final_volume_millilitres` to `POST /api/standard-drinks/calculate`. Each row has either `kind: "beverage"` with `volume_millilitres` and `alcohol_by_volume_percent`, or `kind: "standard_drinks"` with `from_unit` and `amount`. Numeric expressions accept `+`, `*`, `x` and `×`. The response includes each row's contribution, total grams, country equivalents, final volume and `mix_abv_percent`. Equal decimal string bounds indicate a single value. A null amount indicates an unavailable definition. Counts already in the target unit stay exact even for ranges. Build first, then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/standard_drinks*_check.py -q`.
+The dashboard and Discord share [national definitions](standard_drink_definitions.py) and [Decimal calculations](standard_drinks.py). `GET /api/standard-drinks/config` returns the profile, default unit, definitions and limits. Send `display_unit`, `rows` and an optional `final_volume_millilitres` to `POST /api/standard-drinks/calculate`. Numeric expressions accept `+`, `*`, `x` and `×`.
 
-Settings has Appearance, User plate, and Regional sections. Appearance uses connected colour rows with editable codes. On/off switches show a check in the centre of the bottom rail when enabled. Click, drag or press Space to change the setting. Selected pinned actions appear in bold with a tinted background. The account-wide Icon only preference hides labels on pinned header links; the chooser keeps its labels. Save persists the complete draft, while Discard and section resets never write immediately. Existing timestamp-tool defaults survive these edits. The sticky save bar reports validation and stale-tab conflicts without clearing the draft, and leaving with unsaved changes prompts the browser's confirmation. Expired saves keep the draft open and offer sign-in in another tab. Dashboard and legacy `?utility=settings` links redirect before rendering, so Back returns to the previous page. The shared palette in `web_api/theme.py` supplies defaults for saved colours and the generated stylesheet. The header honours authorised pinned actions. Preferences remain account-wide; device overrides are deferred. Build first, then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/user_settings_frontend_check.py -q` for the API and responsive Chromium checks.
+| Row `kind` | Required fields |
+| --- | --- |
+| `beverage` | `volume_millilitres`, `alcohol_by_volume_percent` |
+| `standard_drinks` | `from_unit`, `amount` |
+
+The response includes each row’s contribution, total grams, country equivalents, final volume and `mix_abv_percent`. Equal decimal bounds indicate a single value. A null amount indicates an unavailable definition. Counts already in the target unit stay exact even for ranges.
+
+Build the frontend first. Then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/standard_drinks*_check.py -q`.
+
+**Settings** has three sections. **Appearance** includes editable colour codes. **Pinned Actions** lets you pin authorised actions in the header. **Regional** includes country and time zone settings.
+
+- Click a switch, drag it or press **Space** to change a setting. A checkmark in the centre of the bottom bar means the setting is on.
+- The action picker shows pinned actions in bold on a tinted background. **Icon only** hides the labels in the header. The picker keeps the labels.
+- Select **Save** to apply the complete draft to your account. **Discard** and section resets leave the saved settings unchanged. Existing timestamp defaults stay in place.
+- The save bar shows validation errors and conflicts with other tabs. It keeps your draft. If your session expires, sign in again in another tab. If you leave with unsaved changes, the browser asks for confirmation.
+
+Dashboard and legacy `?utility=settings` links redirect before the page loads so **Back** returns to the previous page. The shared palette in `web_api/theme.py` supplies the defaults for saved colours and the generated stylesheet. Settings apply across devices.
+
+Build the frontend first. Then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/user_settings_frontend_check.py -q` for the API and responsive Chromium checks.
 
 Settings remain available to authenticated guests when guest access is enabled. Saves check revisions inside the local storage or authority transaction, and the Currency, Discord Time and Unit converter dialogs preserve unrelated edits in the Settings draft. Local saves and revision-checked authority saves share the same storage-document validation; invalid records stop a checked save before it commits. Remote receipts are validated before updating the cache, and a cache write failure is logged without turning a confirmed authority save into an error. Remote saves require the authority's `/authority/user-settings/mutate-checked` endpoint; update the authority before nodes using revision checks. Older authorities return an explicit upgrade error without receiving a write through the legacy endpoint.
 
@@ -311,23 +329,39 @@ With Vite running, the opt-in browser checks exercise mobile, tablet and desktop
 BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/network_frontend_browser_check.py -q
 ```
 
-Sessions record browser HTTP probes, event markers and host CPU and memory snapshots. All selected destinations use the same two-second schedule. A pending request skips its next round. The recorder skips missed rounds after a browser stall. It continues through temporary outages and saves the latest draft in IndexedDB for the signed-in user.
+Each session records browser HTTP requests, event markers and host CPU and memory readings. Every two seconds, the recorder checks each selected destination unless its previous request is still pending. It skips missed rounds after a browser stall. Recording continues through temporary outages. IndexedDB keeps the latest draft for the signed-in user.
 
-The chart and summary use the time from request start to the first response byte. This includes server processing. If the browser hides these timestamps, or the recording predates this feature, they use total time. **Individual probes** shows total time, connection setup, start delay and time after the response. The last interval includes response validation. Exports keep total time in `rtt_ms` and the measured phases in `resource`.
+The chart and summary show the time from request start to the first response byte. This includes server processing. If the recording lacks these timestamps, the chart and summary use total request time. Open **Individual probes** to see total time, connection setup, start delay and time after the response. The last interval includes the browser’s response check. Exports store total time in `rtt_ms` and the measured phases in `resource`.
 
 Grey marks indicate browser delays. The default threshold is 100 ms at the start or after the response. A successful request still contributes to the statistics. Set `browser_delay_threshold_ms` in `NETWORK_LIMITS` to change the threshold for new sessions. Background tabs can miss samples.
 
-Use **Portal → node** to show or hide the diamonds. Each diamond marks a separate Portal measurement at its capture time. While users record nodes, Portal shares one probe batch every two seconds across viewers. Host snapshots keep their ten-second interval. The dashboard keeps its 15-second refresh interval. Host snapshots also fill gaps in the Portal readings.
+Select **Portal → node** to show or hide the diamonds. Each diamond marks a Portal reading at its capture time. During recording, Portal shares one batch of probes every two seconds across viewers. Host snapshots arrive every ten seconds and fill gaps in the Portal readings. The dashboard refreshes every 15 seconds.
 
 The recorder estimates the clock difference from the most precise Portal poll. It excludes time spent waiting on Portal. If the poll cannot distinguish the difference from network delay, the chart keeps the original times. Exports preserve the original capture times. To place a Portal reading on the browser clock, subtract `portal_clock_offset_ms` from `captured_at_ms`. Older reports have no correction.
 
-The separate speed test runs directly between the browser and the selected Portal/node. Portal is omitted from the speed-test selector when a game node uses the same configured public hostname; latency probes still measure each service. The time selector allows 5 seconds (default), 10 seconds, or 20 seconds per direction, following a 3-second idle baseline: about 13, 23, or 43 seconds total. The data selector caps each direction at 32 MiB (default), 64 MiB, 128 MiB, 256 MiB, 512 MiB, or 1 GiB. Each direction stops at whichever cap is reached first. Suggested connection speeds recalculate for the selected duration, leaving roughly a quarter of the data cap as headroom. Rates reflect observed HTTP throughput, with uploads counted only after the node acknowledges them. Results preserve both selected limits, include median idle/loaded latency, and can be exported. Short tests and data caps can understate capacity on fast or distant links. Hiding the tab or cancelling stops the test and retains partial results.
+The speed test connects your browser directly to the selected node or Portal. If Portal and a game node share a public hostname, the speed test lists only the game node. Latency probes still measure each service.
 
-The **Speed test at start** switch is off by default. Enable it to run one test at the start of a recording using the speed utility's selected destination and limits. Tests started during recording are saved with it and shaded on the timeline as artificial load. Standalone tests do not start a recording. Portal transfers use `/api/network/bandwidth/transfers` so they reach Portal even when `/api/node/*` routes to a separate game node. Nodes need the updated bandwidth routes. Transfer-only credentials last for the selected test duration plus 10 seconds of grace, with a minimum lifetime of 30 seconds. Upload bodies are discarded and downloads use a bounded in-memory payload.
+The test first measures idle latency for three seconds. It then tests download and upload speeds. Each transfer stops at the first limit it reaches.
+
+| Limit per direction | Default | Other options |
+| --- | --- | --- |
+| Time | 5 seconds | 10 or 20 seconds |
+| Data | 32 MiB | 64, 128, 256 or 512 MiB, or 1 GiB |
+
+With these time limits, a full test takes about 13, 23 or 43 seconds. The suggested speeds leave about a quarter of the data limit unused. Short tests and low limits can understate capacity on fast or distant links.
+
+Results include the selected limits, HTTP transfer rates and median latency when idle and under load. The test counts uploads only after the node acknowledges them. If you cancel the test or hide the tab, the test stops and keeps the partial results.
+
+Turn on **Speed test at start** to run one test when recording starts. The switch is off by default. The recorder uses the destination and limits from **Speed test**. It saves tests that start during a recording and shades the transfer periods on the timeline. A standalone test does not start a recording.
+
+Portal uses `/api/network/bandwidth/transfers` even if `/api/node/*` points to a separate game node. Nodes need the updated bandwidth routes. Transfer credentials last for the idle period and both transfers, plus 10 seconds. The minimum lifetime is 30 seconds. The server discards uploads and reuses a fixed buffer for downloads.
 
 By default, each node allows two speed tests at a time. Each user must wait 60 seconds between test starts on the same node. You can set `max_sessions` and `cooldown_seconds` when you create a `NetworkBandwidthService`. Both values must be positive integers.
 
-The wait starts when the node accepts a test. If you cancel the test, the wait still applies. A rejected retry does not extend the wait. When a node returns HTTP 429 with `Retry-After`, Portal counts down the remaining seconds and closes the warning at zero. The top rail shows the fraction of the full cooldown left. It starts full on older nodes that omit `X-Yukibot-Bandwidth-Cooldown-Seconds`. If all slots are in use, the node returns HTTP 409. You can export your last result until the next test starts.
+The wait starts when the node accepts a test. Cancelling the test keeps the same deadline. A rejected retry does not extend it. You can export the last result until the next test starts.
+
+- **HTTP 429** means the user must wait. If the node sends `Retry-After`, Portal counts down the seconds and closes the warning at zero. The top bar shows the fraction of the wait that remains. It starts full if the node omits `X-Yukibot-Bandwidth-Cooldown-Seconds`.
+- **HTTP 409** means all test slots are in use. Try again later.
 
 The game process section lists currently running apps across available nodes. Choose an app before recording to include its process-tree CPU usage, RSS memory, disk I/O rates, threads, uptime, and available player counts. The choice stays fixed for that session and is preserved in drafts, saved reports, and JSON exports. Inspecting the connection timeline also selects the corresponding process observation. CPU uses one logical CPU as 100%, so a multithreaded app can exceed 100%; RSS sums the process tree and can double-count shared pages. CPU and I/O rates need two observations of the same process tree and reset after restarts or tree changes. Missing or inaccessible measurements remain unavailable. Nodes need the updated `/api/node/apps/{app_name}/process` endpoint to supply process telemetry; older reports remain readable.
 
@@ -552,9 +586,9 @@ For a hidden branch, `custom_verify_available` requires the mounted branch and b
 
 Fresh 7 Days to Die instances offer **Vanilla** and **Undead Legacy** installation profiles. Undead Legacy currently pairs game 2.6 (`v2.6`) with UL 2.7.40. It downloads both pinned official release archives, or accepts an absolute path to a complete ZIP already on the selected node. Existing instances cannot be converted. The regular Steam updater is disabled for this profile while overhaul updating is deferred.
 
-7D2D **Configs** includes `platform.cfg`. EOS support for pre-3.0 releases ended on 14 December 2026, so fresh legacy installs (vanilla and Undead Legacy, including Alpha branches) set `crossplatform=NONE`. Steam updates, verification and Undead Legacy repairs reapply the rule. Updates to 3.0+ preserve the previous crossplatform choice. Existing incompatible installations fail startup with an actionable Configs error. Yukibot does not migrate profiles automatically.
+Open **Configs → Platform Config** to edit `platform.cfg`. EOS support ended on 14 December 2026 for game versions before 3.0. For these versions, new installs, Steam updates, verification and Undead Legacy repairs set `crossplatform=NONE`. This includes Alpha branches. Updates to 3.0 or later keep your previous setting. Yukibot does not migrate profiles automatically.
 
-PSN requires EOS. When setup or profile migration sets `crossplatform=NONE`, Yukibot removes `PSN` from `serverplatforms` and keeps the other entries. If a previous migration left 1.4 unable to boot, remove `PSN` in **Configs → Platform Config**. For example, change `serverplatforms=Steam,XBL,PSN,` to `serverplatforms=Steam,XBL,`. You can keep the migrated characters.
+PSN requires EOS. When setup or migration sets `crossplatform=NONE`, Yukibot removes `PSN` from `serverplatforms`. At least one other platform must remain. The editor and startup checks reject `PSN` when EOS is off. To repair a previous migration, remove `PSN` in **Configs → Platform Config**. For example, change `serverplatforms=Steam,XBL,PSN,` to `serverplatforms=Steam,XBL,`. You can keep the migrated characters.
 
 The editor warns that changing EOS/Steam identity can make existing characters appear reset until their player saves are migrated. Both vanilla and UL client packs include matching PC platform configuration and setup/profile guidance. Vanilla retains its mod layout with `overrides/platform.cfg`. UL supplies it at the game root. Older clients must also disable EOS. Startup notifications wait for world loading and registration with every enabled server platform. Registration failures report a startup error.
 

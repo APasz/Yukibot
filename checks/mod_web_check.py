@@ -3618,7 +3618,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             event,
-            NodeAppStateStreamEvent.runtime(
+            NodeAppStateStreamEvent.initial(
                 app_name="minecraft_alpha",
                 app_stats=app_stats,
             ),
@@ -3683,7 +3683,7 @@ class ModWebTests(unittest.TestCase):
                 running_names=("Minecraft Alpha",),
             )
             service._remote_app_runtime_summary_async = AsyncMock(  # type: ignore[method-assign]
-                side_effect=[app_stats, ConnectionError("Lost runtime"), app_stats]
+                side_effect=[app_stats, ConnectionError("Lost runtime"), ConnectionError("Still offline"), app_stats]
             )
             service._remote_app_entry_async = AsyncMock(  # type: ignore[method-assign]
                 return_value=SimpleNamespace(update_progress=None)
@@ -3720,13 +3720,15 @@ class ModWebTests(unittest.TestCase):
             self.assertEqual(
                 updates,
                 [
-                    NodeAppStateStreamEvent.both(
+                    NodeAppStateStreamEvent.initial(
                         app_name="minecraft_alpha",
                         app_stats=app_stats,
                         system_summary=system_summary,
                     ),
                     NodeAppStateStreamEvent(app_name="minecraft_alpha", runtime_changed=True),
-                    NodeAppStateStreamEvent.runtime(app_name="minecraft_alpha", app_stats=app_stats),
+                    NodeAppStateStreamEvent.initial(
+                        app_name="minecraft_alpha", app_stats=app_stats, system_summary=system_summary,
+                    ),
                 ],
             )
             self.assertEqual(

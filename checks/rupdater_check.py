@@ -870,6 +870,21 @@ class RupdaterLifecycleTests(unittest.TestCase):
         status.assert_not_called()
         self.assertFalse((self.root / "portal").exists())
 
+    def test_video_truncated_during_release_preparation_stops_before_connecting(self) -> None:
+        source = _training_video(self.source)
+
+        def truncate_video() -> str:
+            source.write_bytes(b"")
+            return ""
+
+        with (
+            patch.object(rupdater, "working_tree_status", side_effect=truncate_video),
+            patch.object(rupdater, "open_remote_session") as connect,
+            self.assertRaisesRegex(ValueError, "Empty deployment asset"),
+        ):
+            self._update("portal")
+        connect.assert_not_called()
+
     def test_invalid_asset_destination_stops_all_targets_before_writes(self) -> None:
         _training_video(self.source)
         destination = self.root / "portal" / TRAINING_VIDEO_RELATIVE_PATH
@@ -894,6 +909,20 @@ class RupdaterLifecycleTests(unittest.TestCase):
             self._update("portal")
         self.assertFalse((self.root / "portal").exists())
         self.prepare.assert_not_called()
+
+    def test_upload_streams_the_verified_snapshot_even_if_the_source_changes(self) -> None:
+        content = b"a" * rupdater.COMMAND_IO_CHUNK_BYTES + b"last chunk"
+        source = _training_video(self.source, content)
+        runtime = self.prepare.return_value
+
+        def change_after_preflight(*_args: object, **_kwargs: object) -> MagicMock:
+            source.write_bytes(b"later edit")
+            return runtime
+
+        self.prepare.side_effect = change_after_preflight
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("Buffered changed video")):
+            self._update("portal")
+        self.assertEqual((self.root / "portal" / TRAINING_VIDEO_RELATIVE_PATH).read_bytes(), content)
 
     def test_pending_write_failure_prevents_live_transfer_in_both_modes(self) -> None:
         with patch.object(rupdater, "REMOTE_MV_PATH", "/bin/false"):

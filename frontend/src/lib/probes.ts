@@ -35,31 +35,42 @@ async function validPing(response: Response, kind: Target['kind']): Promise<bool
   return false;
 }
 
-/** Observe only the timed request, even when the page's resource timing buffer is full. */
+const timedRequests = new Map<string, (entry: PerformanceEntry) => void>();
+let resourceObserver: PerformanceObserver | undefined;
+
+function deliverTimings(entries: readonly PerformanceEntry[]) {
+  for (const entry of entries) timedRequests.get(entry.name)?.(entry);
+}
+
+/** Share one observer across concurrent destinations, even when the timing buffer is full. */
 function observeRequest(endpoint: string, signal: AbortSignal, mode: 'warmup' | 'recording') {
   let entry: PerformanceEntry | undefined;
-  let observer: PerformanceObserver | undefined;
   let waiting: AbortController | undefined;
   function disconnect(): void {
+    timedRequests.delete(endpoint);
+    if (timedRequests.size) return;
     try {
-      observer?.disconnect();
+      resourceObserver?.disconnect();
     } catch {
       // A restricted timing API must never change the HTTP result.
     }
-    observer = undefined;
+    resourceObserver = undefined;
   }
 
   try {
     if (
+      !resourceObserver &&
       typeof PerformanceObserver !== 'undefined' &&
       PerformanceObserver.supportedEntryTypes?.includes('resource')
     ) {
-      observer = new PerformanceObserver((list) => {
-        entry ??= list.getEntriesByName(endpoint)[0];
-        if (entry) waiting?.abort();
-      });
-      observer.observe({ entryTypes: ['resource'] });
+      resourceObserver = new PerformanceObserver((list) => deliverTimings(list.getEntries()));
+      resourceObserver.observe({ entryTypes: ['resource'] });
     }
+    if (resourceObserver)
+      timedRequests.set(endpoint, (reading) => {
+        entry ??= reading;
+        waiting?.abort();
+      });
   } catch {
     // Some browsers expose the observer but block resource observation.
     disconnect();
@@ -71,8 +82,9 @@ function observeRequest(endpoint: string, signal: AbortSignal, mode: 'warmup' | 
       let rtt_ms = (mode === 'warmup' ? receivedAt : finishedAt) - startedAt;
       let resource: ResourceTiming | undefined;
       try {
-        if (observer) {
-          entry ??= observer.takeRecords().find((item) => item.name === endpoint);
+        if (resourceObserver && timedRequests.has(endpoint)) {
+          // Draining the queue for one response must also deliver its siblings' entries.
+          if (!entry) deliverTimings(resourceObserver.takeRecords());
           // Fetch can resolve before the browser publishes its resource timing.
           if (!entry) {
             waiting = new AbortController();

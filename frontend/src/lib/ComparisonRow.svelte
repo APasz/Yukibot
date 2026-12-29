@@ -23,7 +23,7 @@
   const movable = $derived(pinned && pins.visible.length > 1);
   const draggable = $derived(movable && !pins.disabled);
   const label = $derived((pinned ? 'Unpin ' : 'Pin ') + code);
-  const drag = $derived(pins.drag);
+  const drag = $derived(movable ? pins.drag : undefined);
 
   function moveWithKeys(event: KeyboardEvent) {
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;

@@ -158,7 +158,9 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
         )
 
     reports = {str(recording.id): report_for(recording)}
-    other = recording.model_copy(update={"id": uuid4(), "title": "Earlier session"})
+    other = recording.model_copy(
+        update={"id": uuid4(), "title": "Earlier session", "started_at_ms": started_at - 60_000}
+    )
     reports[str(other.id)] = report_for(other)
     app_list = NetworkAppList(
         apps=[monitored_app] if monitored_app else [], unavailable_nodes=[]
@@ -446,7 +448,12 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
         ).to_be_visible()
         expect(page.locator(".chart-marker")).to_have_count(2)
         expect(page.locator(".portal-sample")).to_have_count(8)
+        slider.press("Home")
+        expect(slider).to_have_value("0")
         page.get_by_role("button", name="Remove", exact=True).click()
+        expect(page.get_by_role("button", name="Latest", exact=True)).to_be_disabled()
+        expect(slider).to_have_attribute("aria-valuetext", "Latest sample")
+        expect(erin).to_contain_text("7 ms · stale")
         page.get_by_role("textbox", name="Session notes").fill(
             "Session notes survive switching workspaces."
         )

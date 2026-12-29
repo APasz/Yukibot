@@ -365,6 +365,16 @@ def test_remember_latch_drag(
             swipe(session, x=x, y=y, dx=4, dy=-80)
             page.wait_for_function("scrollY > 0")
             expect(remember).not_to_be_checked()
+        else:
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + travel, y, steps=4)
+            page.evaluate("window.dispatchEvent(new Event('blur'))")
+            page.mouse.up()
+            expect(remember).not_to_be_checked()
+            remember.press("Space")
+            expect(remember).to_be_checked()
+            remember.uncheck()
         expect(page.get_by_role("group", name="Permission level")).to_be_hidden()
         expect(page).to_have_url(base_url + "/auth/signin")
 

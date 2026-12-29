@@ -191,11 +191,8 @@ describe('probe transport', () => {
       let publish: (entry: ResourceTiming) => void;
       class Observer {
         static supportedEntryTypes = ['resource'];
-        constructor(notify: (list: { getEntriesByName(name: string): ResourceTiming[] }) => void) {
-          publish = (entry) =>
-            notify({
-              getEntriesByName: (name) => (name === entry.name ? [entry] : []),
-            });
+        constructor(notify: (list: { getEntries(): ResourceTiming[] }) => void) {
+          publish = (entry) => notify({ getEntries: () => [entry] });
         }
         observe = vi.fn();
         takeRecords = () => (delivery === 'queued' ? records : []);
@@ -225,6 +222,49 @@ describe('probe transport', () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+
+  it('routes concurrent timings by URL and drains the shared queue once', async () => {
+    class Timing {
+      constructor(
+        readonly name: string,
+        readonly requestStart: number,
+        readonly responseStart: number,
+      ) {}
+    }
+    const records: Timing[] = [];
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const takeRecords = vi.fn(() => records.splice(0));
+    vi.stubGlobal('PerformanceResourceTiming', Timing);
+    vi.stubGlobal(
+      'PerformanceObserver',
+      class {
+        static supportedEntryTypes = ['resource'];
+        observe = observe;
+        disconnect = disconnect;
+        takeRecords = takeRecords;
+      },
+    );
+    const signal = new AbortController().signal;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const start = performance.now() + 1;
+      records.unshift(new Timing(url, start, start + (url.includes('/other') ? 7 : 3)));
+      vi.advanceTimersByTime(10);
+      return new Response(null, { status: 204 });
+    });
+    const probes = await Promise.all(
+      [target.url, '/other'].map((url) =>
+        measureProbe({ ...target, url }, timing, 5000, signal, 'recording'),
+      ),
+    );
+    expect(probes).toMatchObject([
+      { resource: { first_byte_ms: 3 } },
+      { resource: { first_byte_ms: 7 } },
+    ]);
+    expect(observe).toHaveBeenCalledOnce();
+    expect(takeRecords).toHaveBeenCalledOnce();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
 
   it.each([
     ['node', new Response('Sign in')],

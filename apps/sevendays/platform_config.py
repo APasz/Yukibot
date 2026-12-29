@@ -102,19 +102,25 @@ class SevenDaysPlatformConfig:
             backend_platform=backend_platform, server_platforms_span=spans.get("serverplatforms"),
         )
 
+    def _psn_removal(self) -> tuple[int, int, str] | None:
+        """Game 1.4 aborts startup before it can discard PSN when EOS is off."""
+        if self.server_platforms_span is None:
+            return None
+        start, end = self.server_platforms_span
+        entries = self.content[start:end].split(",")
+        remaining = [entry for entry in entries if entry.strip().upper() != NativePlatform.PSN]
+        if len(remaining) == len(entries):
+            return None
+        if not any(entry.strip() for entry in remaining):
+            raise ValueError("PSN requires EOS. Add another platform to serverplatforms and remove PSN.")
+        return start, end, ",".join(remaining)
+
     def with_crossplatform(self, crossplatform: CrossPlatform) -> str:
         edits: list[tuple[int, int, str]] = []
         if self.crossplatform is not crossplatform:
             edits.append((*self.crossplatform_span, crossplatform.value))
-        if crossplatform is CrossPlatform.NONE and self.server_platforms_span is not None:
-            # PSN requires EOS. Game 1.4 aborts startup before it can discard PSN itself.
-            start, end = self.server_platforms_span
-            entries = self.content[start:end].split(",")
-            remaining = [entry for entry in entries if entry.strip().upper() != NativePlatform.PSN]
-            if len(remaining) != len(entries):
-                if not any(entry.strip() for entry in remaining):
-                    raise ValueError("PSN requires EOS. Add another platform to serverplatforms before disabling EOS.")
-                edits.append((start, end, ",".join(remaining)))
+        if crossplatform is CrossPlatform.NONE and (edit := self._psn_removal()) is not None:
+            edits.append(edit)
         content = self.content
         for start, end, value in sorted(edits, reverse=True):
             content = content[:start] + value + content[end:]
@@ -123,12 +129,14 @@ class SevenDaysPlatformConfig:
     def validate_compatibility(
         self, *, version: AppVersion | None, branch_id: str | None = None, directory: Path | None = None,
     ) -> None:
-        if self.crossplatform is not CrossPlatform.NONE and requires_disabled_crossplatform(
-            version, branch_id=branch_id, directory=directory,
-        ):
+        if self.crossplatform is CrossPlatform.NONE:
+            if self._psn_removal() is not None:
+                raise ValueError("PSN requires EOS. In Configs > Platform Config, remove PSN from serverplatforms.")
+            return
+        if requires_disabled_crossplatform(version, branch_id=branch_id, directory=directory):
             raise ValueError(
-                f"{EOS_RETIREMENT_NOTICE} Set crossplatform=NONE in Configs > Platform Config "
-                f"and remove PSN from serverplatforms if present. {PLATFORM_PROFILE_NOTICE}"
+                f"{EOS_RETIREMENT_NOTICE} Set crossplatform=NONE in Configs > Platform Config. "
+                f"Remove PSN from serverplatforms if present. {PLATFORM_PROFILE_NOTICE}"
             )
 
 

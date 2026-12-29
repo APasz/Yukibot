@@ -85,6 +85,18 @@ def test_steam_setup_removes_only_psn(
     assert pointer.stat().st_mtime_ns == modified
 
 
+def test_disabled_eos_rejects_stale_psn_until_repaired() -> None:
+    original = "platform=Steam\ncrossplatform=NONE\nserverplatforms=Steam, pSn ,PSN_Test,\n"
+    parsed = SevenDaysPlatformConfig.parse(original)
+    with pytest.raises(ValueError, match="remove PSN from serverplatforms"):
+        parsed.validate_compatibility(version=AppVersion(main="1.4"))
+    repaired = SevenDaysPlatformConfig.parse(parsed.with_crossplatform(CrossPlatform.NONE))
+    repaired.validate_compatibility(version=AppVersion(main="1.4"))
+    assert repaired.content == original.replace(" pSn ,", "")
+    enabled = SevenDaysPlatformConfig.parse(parsed.with_crossplatform(CrossPlatform.EOS))
+    enabled.validate_compatibility(version=AppVersion(main="3.0"))
+
+
 def test_psn_only_server_cannot_be_silently_emptied(tmp_path: Path) -> None:
     pointer = tmp_path / "platform.cfg"
     original = b"platform=Steam\ncrossplatform=EOS\nserverplatforms=PSN,\n"

@@ -4968,7 +4968,7 @@ def test_workspace_follows_runtime_updates(workspace_preview: str, page: Page) -
     ).to_have_text("Running")
     expect(page.get_by_role("button", name="Stop", exact=True)).to_be_enabled()
     expect(kill).to_be_enabled()
-    expect(hint).to_contain_text("Unsaved changes")
+    expect(hint).to_contain_text("Players can lose unsaved progress")
     page.get_by_role("button", name="Chat relay").click()
     relay = page.get_by_role("group", name="Chat relay", exact=True)
     expect(relay.locator("dt")).to_have_text(["Game → Chat", "Chat → Game"])

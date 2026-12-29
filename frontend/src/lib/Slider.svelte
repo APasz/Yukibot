@@ -121,7 +121,7 @@
   class:annotated={!!caption}
   class:filled={!spectrum && start !== undefined && end !== undefined && end > start}
   class:unavailable={!domain}
-  data-tooltip={!domain ? 'Enter an exact value. This setting has no fixed range.' : undefined}
+  data-tooltip={!domain ? 'Slider unavailable. Enter an exact value.' : undefined}
   style:--start={start}
   style:--end={end}
   onmousedowncapture={(event) => event.preventDefault()}
@@ -146,7 +146,7 @@
       disabled={disabled || !domain || min === max}
       value={Number.isFinite(position) ? position : min}
       aria-label={dual ? label + ' ' + endpointLabels[index] + ' slider' : label}
-      aria-valuetext={domain ? valueText : 'No bounded scale'}
+      aria-valuetext={domain ? valueText : 'Slider unavailable'}
       oninput={(event) => update(event.currentTarget.valueAsNumber, index)}
       onkeydown={(event) => {
         if (!offScale) return;

@@ -229,17 +229,17 @@ class SuccessfulProbe(ProbeBase):
 
     @model_validator(mode="after")
     def validate_timing(self) -> Self:
-        if self.resource is not None:
-            phases = (
-                self.resource.first_byte_ms,
-                self.resource.connect_ms,
-                self.resource.after_response_ms,
-            )
-            if all(phase is None for phase in phases):
-                raise ValueError("Resource timing requires at least one measurement.")
-            measured = sum(phase for phase in phases if phase is not None)
-            if measured > self.rtt_ms and not isclose(measured, self.rtt_ms):
-                raise ValueError("Probe phases cannot exceed the total time.")
+        timing = self.resource
+        if timing is None:
+            return self
+        first = timing.first_byte_ms
+        connect = timing.connect_ms
+        after = timing.after_response_ms
+        if first is None and connect is None and after is None:
+            raise ValueError("Resource timing requires at least one measurement.")
+        measured = sum((first or 0.0, connect or 0.0, after or 0.0))
+        if measured > self.rtt_ms and not isclose(measured, self.rtt_ms):
+            raise ValueError("Probe phases cannot exceed the total time.")
         return self
 
 

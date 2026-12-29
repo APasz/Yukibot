@@ -58,6 +58,7 @@
   });
 
   const powerBusy = 'Wait for the current action to finish.';
+  const killWarning = 'Kill stops the server immediately. Players can lose unsaved progress.';
   const powerUnavailable = $derived(
     unavailable ? 'Node unavailable.' : killing ? powerBusy : undefined,
   );
@@ -173,14 +174,14 @@
     {runtime}
     busy={killing && !unavailable}
     disabled={killBlock !== undefined}
-    tooltip={killBlock ?? 'Stop immediately. Unsaved changes can be lost.'}
+    tooltip={killBlock ?? killWarning}
     onclick={() => (confirmKill = true)}
   />
 {/if}
 
 {#if confirmKill && runtime.kill}
   <Dialog title="Kill {title}?" onclose={() => (confirmKill = false)}>
-    <p>This skips a normal shutdown. Unsaved progress could be lost.</p>
+    <p>{killWarning}</p>
     {#snippet footerActions()}
       <button onclick={() => (confirmKill = false)}>Cancel</button>
       <button

@@ -128,6 +128,18 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         user: ModWebUser,
         on_update: Callable[[NodeAppStateStreamEvent], None],
     ) -> None:
+        stale = False
+
+        def publish(event: NodeAppStateStreamEvent) -> None:
+            nonlocal stale
+            if event.runtime_changed:
+                stale = event.app_stats is None
+            on_update(event)
+
+        def invalidate() -> None:
+            if not stale:
+                publish(NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=None))
+
         while True:
             try:
                 token = self._remote_token(
@@ -155,7 +167,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                                     "Remote app state stream app mismatch: "
                                     f"expected={app_name!r} got={event.app_name!r}"
                                 )
-                            on_update(event)
+                            publish(event)
                             continue
                         if message.type in {
                             aiohttp.WSMsgType.CLOSE,
@@ -179,7 +191,8 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                         node=node,
                         app_name=app_name,
                         user=user,
-                        on_update=on_update,
+                        on_update=publish,
+                        on_failure=invalidate,
                     )
                 log.warning(
                     "Remote app state stream failed: node=%s app=%s error=%s",
@@ -187,7 +200,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                     app_name,
                     xcp,
                 )
-            on_update(NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=None))
+            invalidate()
             await asyncio.sleep(_REMOTE_CHAT_STREAM_RECONNECT_DELAY_SECONDS)
 
     async def _remote_console_stdout_stream_listener(
@@ -345,6 +358,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
         on_update: Callable[[NodeAppStateStreamEvent], None],
+        on_failure: Callable[[], None],
     ) -> None:
         previous_app_stats: NodeAppRuntimeSummary | None = None
         previous_system_summary: NodeSystemSummary | None = None
@@ -380,7 +394,8 @@ class ModWebStreamsMixin(ModWebServiceSupport):
             except Exception as xcp:
                 # Republish the first good sample even when it matches the last known state.
                 previous_app_stats = None
-                on_update(NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=None))
+                previous_system_summary = None
+                on_failure()
                 log.warning(
                     "Remote app state polling failed: node=%s app=%s error=%s",
                     node.node_name,
@@ -538,6 +553,11 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         update_progress: UpdateProgress | None,
         previous_update_progress: UpdateProgress | None,
     ) -> NodeAppStateStreamEvent | None:
+        # The first poll must also clear progress retained from a previous connection.
+        if previous_app_stats is None:
+            return NodeAppStateStreamEvent.initial(
+                app_name=app_name, app_stats=app_stats, system_summary=system_summary, update_progress=update_progress,
+            )
         runtime_changed = previous_app_stats != app_stats
         system_changed = system_summary is not None and previous_system_summary != system_summary
         update_changed = previous_update_progress != update_progress

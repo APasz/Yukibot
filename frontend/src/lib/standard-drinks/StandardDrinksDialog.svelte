@@ -140,7 +140,8 @@
         storageWarning = '';
       } else {
         editor.remember = false;
-        storageWarning = 'Another tab changed Remember drinks. Reopen to load saved entries.';
+        storageWarning =
+          'Another tab changed Remember drinks. Reopen this dialog to load the saved entries.';
       }
     } catch {
       if (action === 'toggle') editor.remember = !editor.remember;
@@ -241,7 +242,7 @@
     <EdgeLatch
       name="remember-drinks"
       label="Remember drinks"
-      hint="Save entries on this device. Turn this off to delete saved entries."
+      hint="Save drinks in this browser. Turn this off to delete the saved entries."
       bind:checked={() => editor!.remember, setRemember}
     />
   {/if}
@@ -294,6 +295,7 @@
         bind:displayUnit={editor.displayUnit}
         bind:finalVolume={editor.finalVolume}
         {units}
+        volume={calculation?.final_volume_millilitres}
         {result}
         total={amounts.get(editor.displayUnit)}
         maxLength={config.max_expression_length}

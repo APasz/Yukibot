@@ -27,7 +27,7 @@
   import { bandwidthSpeedGuide, dataSize, duration, milliseconds, probeLabel } from './lib/metrics';
   import { Recorder } from './lib/recorder';
   import { latestProbes, VISIBLE_PROBE_LIMIT } from './lib/probes';
-  import { plotRecording } from './lib/chart';
+  import { plotRecording, selectTarget } from './lib/chart';
   import type { NetworkPreview } from './lib/notice-previews';
   import type {
     AppList,
@@ -94,14 +94,15 @@
     },
   ]);
 
-  const primary = $derived(recording && plotRecording(recording, targetId));
-  const secondary = $derived(comparison && plotRecording(comparison.recording, targetId, 1));
+  const sessionPlot = $derived(recording && plotRecording(recording));
+  const comparisonPlot = $derived(comparison && plotRecording(comparison.recording, 1));
+  const primary = $derived(sessionPlot && selectTarget(sessionPlot, targetId));
   const plotted = $derived(
     primary
       ? [
           { ...primary, label: owner?.display_name ?? title },
-          ...(secondary && comparison
-            ? [{ ...secondary, label: comparison.summary.owner_name }]
+          ...(comparisonPlot && comparison
+            ? [{ ...selectTarget(comparisonPlot, targetId), label: comparison.summary.owner_name }]
             : []),
         ]
       : [],
@@ -707,8 +708,8 @@
             />
             <ProbeSummary plot={primary} />
             <p class="caption">
-              Latency measures time to first byte. If unavailable, we use total time. HTTP failures
-              do not measure game packet loss.
+              Latency is the time to the first response byte. If unavailable, the chart uses total
+              request time. HTTP failures do not measure game packet loss.
             </p>
             {#each recording.bandwidth_tests ?? [] as item}
               <details class="bandwidth-recorded">
@@ -726,8 +727,9 @@
               {#if probesExpanded}
                 {#if recording.browser_delay_threshold_ms != null}
                   <p class="caption">
-                    We flag delays of {milliseconds(recording.browser_delay_threshold_ms)} or more at
-                    the start or after the response. Each probe counts once.
+                    The summary counts a probe once if the start delay or the delay after the
+                    response reaches
+                    {milliseconds(recording.browser_delay_threshold_ms)}.
                   </p>
                 {/if}
                 <div class="table-scroll probe-table">
@@ -861,7 +863,8 @@
             </div>
           </div>
           <p class="panel-note muted">
-            Test download, upload and latency under load. Results join any active recording.
+            Measure download speed, upload speed and latency under load. Active recordings include
+            the results.
           </p>
           <div class="field-grid bandwidth-fields">
             <label class="field-cell"
@@ -903,7 +906,7 @@
               ~{Math.ceil(
                 (configuration.bandwidth_limits.idle_duration_ms + 2 * (bandwidthDuration ?? 0)) /
                   1000,
-              )} s · up to {dataSize(2 * (bandwidthSize ?? 0))} total · loads connection
+              )} s · up to {dataSize(2 * (bandwidthSize ?? 0))} total · may slow other traffic
             </p>
             {#if bandwidthProgress && bandwidthTarget && activeTab === 'speed'}
               <BandwidthActivity target={bandwidthTarget} progress={bandwidthProgress} />
@@ -994,9 +997,9 @@
           <div>
             <dt>Timeline</dt>
             <dd>
-              Lines show browser requests. Diamonds show Portal requests. The recorder corrects
-              measurable differences between the two clocks. Dashed lines mark events. The table
-              includes only browser requests.
+              Lines show browser requests. Diamonds show Portal requests. The recorder adjusts
+              Portal times for measured clock differences. Dashed lines mark events. The table shows
+              only browser requests.
             </dd>
           </div>
           <div>
@@ -1006,8 +1009,7 @@
           <div>
             <dt>Browser delays</dt>
             <dd>
-              A grey mark shows a browser delay. If the request succeeds, it still contributes to
-              latency statistics.
+              Grey marks show browser delays. Latency statistics include all successful requests.
             </dd>
           </div>
           <div>
