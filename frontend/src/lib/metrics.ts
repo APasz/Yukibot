@@ -39,7 +39,24 @@ export function probesByTarget(probes: readonly Probe[]): ReadonlyMap<string, re
   return grouped;
 }
 
-export function statistics(probes: readonly Probe[]): ProbeStatistics {
+/** Older recordings and restricted browsers only have the total fetch time. */
+export function probeLatency(probe: Extract<Probe, { status: 'ok' }>): number {
+  return probe.resource?.first_byte_ms ?? probe.rtt_ms;
+}
+
+export function browserDelayed(probe: Probe, threshold?: number | null): boolean {
+  return (
+    probe.status === 'browser_delayed' ||
+    (threshold != null &&
+      (probe.browser_delay_ms >= threshold ||
+        (probe.status === 'ok' && (probe.resource?.after_response_ms ?? 0) >= threshold)))
+  );
+}
+
+export function statistics(
+  probes: readonly Probe[],
+  delayThreshold?: number | null,
+): ProbeStatistics {
   const values: number[] = [];
   let changeTotal = 0;
   let changeCount = 0;
@@ -49,17 +66,18 @@ export function statistics(probes: readonly Probe[]): ProbeStatistics {
   let failureStart: number | null = null;
   let longestFailureMs: number | null = null;
   for (const probe of probes) {
+    if (browserDelayed(probe, delayThreshold)) delayed += 1;
     if (probe.status === 'browser_delayed') {
-      delayed += 1;
       previous = null;
       failureStart = null;
     } else if (probe.status === 'ok') {
-      values.push(probe.rtt_ms);
+      const latency = probeLatency(probe);
+      values.push(latency);
       if (previous !== null) {
-        changeTotal += Math.abs(probe.rtt_ms - previous);
+        changeTotal += Math.abs(latency - previous);
         changeCount += 1;
       }
-      previous = probe.rtt_ms;
+      previous = latency;
       if (failureStart !== null) {
         longestFailureMs = Math.max(longestFailureMs ?? 0, probe.offset_ms - failureStart);
         failureStart = null;
@@ -86,6 +104,19 @@ export function statistics(probes: readonly Probe[]): ProbeStatistics {
 
 export function milliseconds(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : `${Math.round(value)} ms`;
+}
+
+const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+
+/** Older reports can contain timestamps outside the browser's date range. */
+export function sampleTime(timestamp: number | null | undefined): string {
+  if (timestamp == null) return '—';
+  try {
+    return clock.format(timestamp);
+  } catch (error) {
+    if (error instanceof RangeError) return '—';
+    throw error;
+  }
 }
 
 interface BandwidthPhaseStatistics {
@@ -138,7 +169,9 @@ export function duration(value: number): string {
 export function probeLabel(probe: Probe): string {
   switch (probe.status) {
     case 'ok':
-      return milliseconds(probe.rtt_ms);
+      return probe.resource?.first_byte_ms == null
+        ? `${milliseconds(probe.rtt_ms)} total`
+        : `${milliseconds(probeLatency(probe))} to first byte`;
     case 'timeout':
       return 'Request timed out';
     case 'http_error':

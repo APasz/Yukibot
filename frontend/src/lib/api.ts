@@ -7,11 +7,7 @@ export const api = createClient<paths>({
   cache: 'no-store',
 });
 
-/** Bound a read without treating an expired deadline as a cancelled view. */
-export function readSignal(lifetime?: AbortSignal, timeoutMs = 30_000): AbortSignal {
-  const deadline = AbortSignal.timeout(timeoutMs);
-  return lifetime ? AbortSignal.any([lifetime, deadline]) : deadline;
-}
+export { readSignal } from './async';
 
 export type ValidationIssue = {
   path: readonly (string | number)[];

@@ -1,3 +1,9 @@
+/** Bound a read without treating an expired deadline as a cancelled view. */
+export function readSignal(lifetime?: AbortSignal, timeoutMs = 30_000): AbortSignal {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return lifetime ? AbortSignal.any([lifetime, deadline]) : deadline;
+}
+
 export function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const finish = () => {

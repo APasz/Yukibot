@@ -30,6 +30,7 @@ const limits: Limits = {
   interval_ms: 2000,
   timeout_ms: 5000,
   context_interval_ms: 10000,
+  browser_delay_threshold_ms: 100,
   max_duration_ms: 60000,
   max_targets: 16,
   retention_days: 7,
@@ -291,14 +292,15 @@ it.each([5000, 10000, 20000])(
 
 it('does not run transfers during normal recording, and attaches an explicitly requested test when stopped', async () => {
   const fetch = transport();
-  const recorder = new Recorder(
-    [target],
-    'Game',
+  const recorder = new Recorder({
+    targets: [target],
+    title: 'Game',
     limits,
-    () => {},
-    async () => ({ observed_at_ms: Date.now(), nodes: [] }),
-    () => {},
-  );
+    onChange: () => {},
+    onStop: () => {},
+    loadContext: async () => ({ observed_at_ms: Date.now(), nodes: [] }),
+    loadPortal: async () => ({ received_at_ms: Date.now(), sent_at_ms: Date.now(), probes: [] }),
+  });
   await vi.advanceTimersByTimeAsync(50);
   expect(fetch.mock.calls.every(([url]) => String(url).includes('/ping'))).toBe(true);
   const pending = recorder.measureBandwidth(

@@ -1,14 +1,12 @@
 <script lang="ts">
-  import type { Recording } from './types';
-  import { milliseconds, probesByTarget, statistics } from './metrics';
-  import { seriesColour } from './chart';
-  let { recording }: { recording: Recording } = $props();
-  const grouped = $derived(probesByTarget(recording.probes));
+  import type { RecordingPlot } from './chart';
+  import { milliseconds, statistics } from './metrics';
+  let { plot }: { plot: RecordingPlot } = $props();
   const summaries = $derived(
-    recording.targets.map((target, index) => ({
+    plot.series.map(({ target, colour, probes }) => ({
       target,
-      colour: seriesColour(index),
-      stats: statistics(grouped.get(target.id) ?? []),
+      colour,
+      stats: statistics(probes, plot.recording.browser_delay_threshold_ms),
     })),
   );
 </script>

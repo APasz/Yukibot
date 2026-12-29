@@ -29,10 +29,12 @@ from web_api.network_bandwidth import (
 from web_api.network_models import (
     BANDWIDTH_LIMITS,
     MAX_BANDWIDTH_REQUEST_BYTES,
+    NETWORK_LIMITS,
     NetworkBandwidthDuration,
     NetworkBandwidthGrant,
     NetworkBandwidthSize,
     NetworkContext,
+    NetworkPortalProbe,
 )
 from web_api.network_reports import NetworkReportStore
 from web_api.network_routes import create_network_router
@@ -393,6 +395,26 @@ def test_old_or_unreachable_nodes_cannot_break_normal_diagnostics() -> None:
             )
             == 2
         )
+
+
+def test_recording_poll_checks_access_without_loading_the_profile_or_host_stats() -> None:
+    service = ModWebService()
+    interval = NETWORK_LIMITS.interval_ms / 1000
+    fresh = {"erin": PortalNodeLatencyProbe(7, None, None, captured_at_epoch_ms=3000)}
+    request = Request({"type": "http"})
+    with (
+        patch.object(service, "_require_http_user") as auth,
+        patch.object(service, "browser_identity_for") as profile,
+        patch.object(service._node_api, "portal_node_latency_probes_async", return_value=fresh) as probes,
+        patch.object(service._node_api.system_monitoring, "build_summary") as summary,
+    ):
+        service.require_network_access(request)
+        readings = asyncio.run(service.network_latency(after_ms=1000))
+    assert readings == [NetworkPortalProbe(target_id="erin", captured_at_ms=3000, latency_ms=7)]
+    auth.assert_called_once_with(request=request, required_level=Power_Level.visitor)
+    profile.assert_not_called()
+    probes.assert_awaited_once_with(interval_seconds=interval, after_ms=1000)
+    summary.assert_not_called()
 
 
 def test_context_preserves_capture_times_and_marks_retained_offline_metrics() -> None:

@@ -149,6 +149,7 @@ const network: Configuration = {
     interval_ms: 2000,
     timeout_ms: 5000,
     context_interval_ms: 10000,
+    browser_delay_threshold_ms: 100,
     max_duration_ms: 1800000,
     max_targets: 16,
     retention_days: 7,

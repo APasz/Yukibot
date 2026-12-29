@@ -1,5 +1,9 @@
 {
   "$defs": {
+    "DelayThreshold": {
+      "exclusiveMinimum": 0,
+      "type": "integer"
+    },
     "DelayedProbe": {
       "additionalProperties": false,
       "properties": {
@@ -464,6 +468,40 @@
       "minLength": 1,
       "type": "string"
     },
+    "NetworkPortalProbe": {
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "$ref": "#/$defs/NetworkNodeId"
+        },
+        "captured_at_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Captured At Ms",
+          "type": "integer"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Latency Ms"
+        }
+      },
+      "required": [
+        "target_id",
+        "captured_at_ms",
+        "latency_ms"
+      ],
+      "title": "NetworkPortalProbe",
+      "type": "object"
+    },
     "NetworkProbe": {
       "discriminator": {
         "mapping": {
@@ -677,6 +715,54 @@
       "minimum": 0,
       "type": "integer"
     },
+    "ProbeDuration": {
+      "maximum": 5000,
+      "minimum": 0,
+      "type": "number"
+    },
+    "ProbeResourceTiming": {
+      "additionalProperties": false,
+      "description": "Browser measurements. Cross-origin restrictions can hide individual phases.",
+      "properties": {
+        "first_byte_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbeDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connect_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbeDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after_response_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbeDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "first_byte_ms",
+        "connect_ms",
+        "after_response_ms"
+      ],
+      "title": "ProbeResourceTiming",
+      "type": "object"
+    },
     "RecordedContext": {
       "additionalProperties": false,
       "properties": {
@@ -745,10 +831,18 @@
           "type": "string"
         },
         "rtt_ms": {
-          "maximum": 5000,
-          "minimum": 0,
-          "title": "Rtt Ms",
-          "type": "number"
+          "$ref": "#/$defs/ProbeDuration"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbeResourceTiming"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -787,6 +881,31 @@
       "title": "Duration Ms",
       "type": "integer"
     },
+    "browser_delay_threshold_ms": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DelayThreshold"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "portal_clock_offset_ms": {
+      "anyOf": [
+        {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Portal Clock Offset Ms"
+    },
     "title": {
       "maxLength": 120,
       "minLength": 1,
@@ -814,6 +933,14 @@
       },
       "maxItems": 15000,
       "title": "Probes",
+      "type": "array"
+    },
+    "portal_probes": {
+      "items": {
+        "$ref": "#/$defs/NetworkPortalProbe"
+      },
+      "maxItems": 15000,
+      "title": "Portal Probes",
       "type": "array"
     },
     "contexts": {

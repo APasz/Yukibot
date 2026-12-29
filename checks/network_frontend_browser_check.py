@@ -26,11 +26,14 @@ from web_api.network_models import (
     NetworkMarker,
     NetworkMonitoredApp,
     NetworkNodeContext,
+    NetworkPortalBatch,
+    NetworkPortalProbe,
     NetworkReport,
     NetworkReportInput,
     NetworkReportList,
     NetworkReportSummary,
     NetworkTarget,
+    ProbeResourceTiming,
     RecordedContext,
     SuccessfulProbe,
 )
@@ -54,7 +57,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
 
     targets = [
         NetworkTarget(
-            id=name.lower(), label=name, url=f"/api/probe/{name.lower()}", kind="node"
+            id=name.lower(), label=name, url=f"/api/probe/{name.lower()}", kind="portal" if name == "Portal" else "node"
         )
         for name in ("Portal", "Yuki", "Erin")
     ]
@@ -80,17 +83,19 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
         limits=NETWORK_LIMITS,
     )
     started_at = 1800000000000
+    clock_offset = 300000
+    portal_start = started_at + clock_offset
     snapshot = NetworkContext(
-        observed_at_ms=started_at,
+        observed_at_ms=portal_start,
         nodes=[
             NetworkNodeContext(
                 target_id=target.id,
                 availability="online",
-                captured_at_ms=started_at,
+                captured_at_ms=portal_start,
                 cpu_percent=3,
                 ram_percent=23,
                 portal_latency_ms=3,
-                portal_probe_captured_at_ms=started_at,
+                portal_probe_captured_at_ms=portal_start,
             )
             for target in targets
         ],
@@ -106,6 +111,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
         else None
     )
     sample_count = 5000 if width == 1920 else 101
+    measured = ProbeResourceTiming(first_byte_ms=36, connect_ms=2, after_response_ms=3)
     recording = NetworkReportInput(
         id=uuid4(),
         title="Game connection check",
@@ -120,11 +126,17 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
                 browser_delay_ms=0,
                 status="ok",
                 rtt_ms=85.0 + target_index * 10 + (index % 7) * 0.5,
+                resource=measured if target.id == "yuki" else None,
             )
             for index in range(sample_count)
             for target_index, target in enumerate(targets)
         ],
         contexts=[RecordedContext(offset_ms=0, snapshot=snapshot)],
+        portal_clock_offset_ms=clock_offset,
+        portal_probes=[
+            NetworkPortalProbe(target_id=target.id, captured_at_ms=portal_start + 100000, latency_ms=7)
+            for target in targets if target.kind == "node"
+        ],
         markers=[NetworkMarker(offset_ms=60000, label="Interaction delayed")],
         monitored_app=monitored_app,
     )
@@ -164,6 +176,11 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
             body = app_list.model_dump_json()
         elif path == "/api/network/context":
             body = snapshot.model_dump_json()
+        elif path == "/api/network/latency":
+            body = NetworkPortalBatch(
+                received_at_ms=portal_start, sent_at_ms=portal_start,
+                probes=[NetworkPortalProbe(target_id="erin", captured_at_ms=portal_start, latency_ms=9)],
+            ).model_dump_json()
         elif path == "/api/network/reports":
             if route.request.method == "POST":
                 saved = report_for(
@@ -299,6 +316,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
             page.get_by_role("button", name="Stop recording", exact=True)
         ).to_be_visible()
         expect(portal).to_be_disabled()
+        expect(page.locator(".context-card").filter(has_text="Erin")).to_contain_text("9 ms")
         speed_tab.click()
         expect(page.locator(".session-status")).to_contain_text("Recording")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -351,13 +369,24 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
             "Game connection check"
         )
         expect(page.locator(".chart-marker")).to_have_count(1)
+        overlay = page.get_by_role("checkbox", name="Portal → node", exact=True)
+        expect(overlay).to_be_checked()
+        expect(page.locator(".portal-sample")).to_have_count(4)
+        overlay.uncheck()
+        expect(page.locator(".portal-sample")).to_have_count(0)
+        overlay.check()
+        erin = page.locator(".context-card").filter(has_text="Erin")
+        expect(erin).to_contain_text("7 ms · stale")
         disclosures = page.locator(".individual-probes")
         expect(disclosures.locator("tbody tr")).to_have_count(0)
         disclosures.locator("summary").click()
         expect(disclosures.locator("tbody tr")).to_have_count(100)
+        expect(disclosures.locator("tbody tr").nth(1)).to_contain_text("36 ms to first byte")
         slider = page.get_by_role("slider", name="Inspect timeline")
         slider.focus()
         slider.press("Home")
+        expect(erin).not_to_contain_text("7 ms")
+        expect(erin).to_contain_text("3 ms")
         expect(
             page.get_by_role("button", name="Latest", exact=True)
         ).to_be_enabled()
@@ -380,6 +409,8 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
             assert dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(top, abs=1)
         screenshot("expanded")
         dialog.get_by_role("combobox").select_option("erin")
+        expect(dialog.locator(".portal-sample")).to_have_count(2)
+        expect(dialog.get_by_role("table", name="Browser to endpoint HTTP measurements").locator("tbody tr")).to_have_count(1)
         expect(dialog.locator(".chart-legend")).to_contain_text("Erin")
         expect(dialog.locator(".chart-legend")).not_to_contain_text("Yuki")
         dialog.get_by_role("button", name="Latest", exact=True).click()
@@ -413,6 +444,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
             page.get_by_text("aligned by clock time", exact=False)
         ).to_be_visible()
         expect(page.locator(".chart-marker")).to_have_count(2)
+        expect(page.locator(".portal-sample")).to_have_count(8)
         page.get_by_role("button", name="Remove", exact=True).click()
         page.get_by_role("textbox", name="Session notes").fill(
             "Session notes survive switching workspaces."
@@ -468,7 +500,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
         plot.locator("circle").last.hover()
         last_probe = recording.probes[-1]
         assert isinstance(last_probe, SuccessfulProbe)
-        expect(page.get_by_role("tooltip")).to_have_text(f"Erin · {int(last_probe.rtt_ms + 0.5)} ms")
+        expect(page.get_by_role("tooltip")).to_have_text(f"Erin · {int(last_probe.rtt_ms + 0.5)} ms total")
         page.keyboard.press("Escape")
         plot_box = plot.bounding_box()
         assert plot_box is not None
@@ -574,6 +606,10 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
                 body = NetworkAppList(apps=[], unavailable_nodes=[]).model_dump_json()
             case "/api/network/reports":
                 body = NetworkReportList(reports=[]).model_dump_json()
+            case "/api/network/latency":
+                body = NetworkPortalBatch(
+                    received_at_ms=1800000000000, sent_at_ms=1800000000000, probes=[],
+                ).model_dump_json()
             case "/api/network/context":
                 body = NetworkContext(
                     observed_at_ms=1800000000000, nodes=[]

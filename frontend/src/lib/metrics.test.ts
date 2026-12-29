@@ -5,6 +5,7 @@ import {
   dataSize,
   percentile,
   probesByTarget,
+  sampleTime,
   statistics,
 } from './metrics';
 import type { Probe } from './types';
@@ -12,6 +13,12 @@ import type { Probe } from './types';
 const base = { target_id: 'erin', hidden: false, browser_delay_ms: 0 };
 
 describe('diagnostic statistics', () => {
+  it('handles absent and out-of-range sample times in older reports', () => {
+    expect(sampleTime(undefined)).toBe('—');
+    expect(sampleTime(Number.MAX_SAFE_INTEGER)).toBe('—');
+    expect(sampleTime(0)).not.toBe('—');
+  });
+
   it.each([
     [32, 40],
     [64, 80],
@@ -80,6 +87,25 @@ describe('diagnostic statistics', () => {
     expect(statistics(observations).median).toBe(250);
     expect(statistics(observations.slice(0, 3)).median).toBe(200);
     expect(statistics(observations.slice(0, 1)).median).toBe(100);
+  });
+
+  it('uses first byte when available and counts each delayed probe only once', () => {
+    const resource = { first_byte_ms: 25, connect_ms: 2, after_response_ms: 100 };
+    const probes: Probe[] = [
+      { ...base, status: 'ok', offset_ms: 0, rtt_ms: 180, resource },
+      { ...base, status: 'ok', offset_ms: 2000, rtt_ms: 190, resource, browser_delay_ms: 110 },
+      { ...base, status: 'ok', offset_ms: 4000, rtt_ms: 30, browser_delay_ms: 99 },
+      { ...base, status: 'ok', offset_ms: 6000, rtt_ms: 50, browser_delay_ms: 100 },
+    ];
+    expect(statistics(probes, 100)).toMatchObject({
+      successful: 4,
+      failed: 0,
+      delayed: 3,
+      maximum: 50,
+      median: 27.5,
+    });
+    expect(statistics(probes, 120).delayed).toBe(0);
+    expect(statistics(probes).delayed).toBe(0);
   });
 
   it('keeps interleaved destinations separate without changing observation order', () => {

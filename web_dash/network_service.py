@@ -39,6 +39,7 @@ from web_api.network_models import (
     NetworkContext,
     NetworkMonitoredApp,
     NetworkNodeContext,
+    NetworkPortalProbe,
     NetworkTarget,
 )
 from web_api.network_reports import NetworkReportStore
@@ -74,6 +75,10 @@ class ModWebNetworkMixin(ModWebServiceSupport):
 
     def network_identity(self, request: Request) -> BrowserIdentity:
         return self.browser_identity(request)
+
+    def require_network_access(self, request: Request) -> None:
+        """Check polling access without building a user profile or loading display settings."""
+        self._require_http_user(request=request, required_level=Power_Level.visitor)
 
     def browser_identity(self, request: Request) -> BrowserIdentity:
         user = self._require_http_user(
@@ -341,6 +346,19 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             if entry is not None and process.state == "running"
             else None,
         )
+
+    async def network_latency(self, after_ms: int | None) -> list[NetworkPortalProbe]:
+        """Return the shared recording batch without loading host or process stats."""
+        probes = await self._node_api.portal_node_latency_probes_async(
+            interval_seconds=NETWORK_LIMITS.interval_ms / 1000, after_ms=after_ms,
+        )
+        return [
+            NetworkPortalProbe(
+                target_id=name, captured_at_ms=probe.captured_at_epoch_ms, latency_ms=probe.latency_ms,
+            )
+            for name, probe in probes.items()
+            if probe.captured_at_epoch_ms is not None
+        ]
 
     async def network_context(
         self,

@@ -27,6 +27,7 @@ from node_api.route_contracts import (
 )
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_auth import NodeApiScope
+from web_api.network_models import NETWORK_LIMITS
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
 
@@ -346,6 +347,63 @@ def test_probe_cache_expires_and_invalidates_changed_targets(portal_service: Nod
             assert asyncio.run(portal_service.portal_node_latency_probes_async()) == first
         assert probe.await_count == 3
         assert probe.await_args is not None and probe.await_args.args == (changed,)
+
+
+def test_recorders_share_fast_probes_without_speeding_up_the_dashboard(portal_service: NodeApiService) -> None:
+    interval = NETWORK_LIMITS.interval_ms / 1000
+    now = 100.0
+
+    async def exercise() -> None:
+        nonlocal now
+        with (
+            patch("node_api.service.time", SimpleNamespace(monotonic=lambda: now)),
+            patch.object(portal_service, "_measure_portal_node_latencies", return_value={}) as measure,
+        ):
+            await portal_service.portal_node_latency_probes_async()
+            now += interval
+            await portal_service.portal_node_latency_probes_async()
+            measure.assert_awaited_once()
+            await asyncio.gather(*(
+                portal_service.portal_node_latency_probes_async(interval_seconds=interval)
+                for _ in range(8)
+            ))
+            assert measure.await_count == 2
+            assert portal_service.portal_latency_refresh_delay() == PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+            now += interval
+            await portal_service.portal_node_latency_probes_async()
+            assert measure.await_count == 2
+
+    asyncio.run(exercise())
+
+
+def test_early_recording_poll_waits_before_reading_the_registry(portal_service: NodeApiService) -> None:
+    interval = NETWORK_LIMITS.interval_ms / 1000
+    now = 100.0
+    cached = {"yuki": PortalNodeLatencyProbe(3, None, None, captured_at_epoch_ms=1000)}
+    fresh = {"yuki": PortalNodeLatencyProbe(7, None, None, captured_at_epoch_ms=3000)}
+
+    async def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    async def exercise() -> None:
+        nonlocal now
+        with (
+            patch("node_api.service.time", SimpleNamespace(monotonic=lambda: now)),
+            patch.object(portal_service, "_portal_node_latency_targets", wraps=portal_service._portal_node_latency_targets) as lookup,
+            patch.object(portal_service, "_measure_portal_node_latencies", side_effect=[cached, fresh]) as probe,
+        ):
+            poll = portal_service.portal_node_latency_probes_async
+            assert await poll(interval_seconds=interval) == cached
+            now += interval / 2
+            assert await poll(interval_seconds=interval, after_ms=999) == cached
+            lookup.assert_called_once()
+            with patch("node_api.service.asyncio.sleep", side_effect=advance) as sleep:
+                assert await poll(interval_seconds=interval, after_ms=1000) == fresh
+                sleep.assert_awaited_once_with(interval / 2)
+            assert lookup.call_count == probe.await_count == 2
+
+    asyncio.run(exercise())
 
 
 def test_degraded_since_tracks_consecutive_slow_probes(portal_service: NodeApiService) -> None:

@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { measureProbe, Recorder } from './recorder';
-import type { Context, Limits, MonitoredApp, Recording, Target } from './types';
+import { measureProbe } from './probes';
+import { Recorder, type RecorderOptions } from './recorder';
+import type {
+  Context,
+  Limits,
+  MonitoredApp,
+  PortalBatch,
+  PortalProbe,
+  Recording,
+  Target,
+} from './types';
 
 const target: Target = {
   id: 'erin',
@@ -13,9 +22,24 @@ const limits: Limits = {
   interval_ms: 2000,
   timeout_ms: 5000,
   context_interval_ms: 10000,
+  browser_delay_threshold_ms: 100,
   max_duration_ms: 60000,
   max_targets: 16,
   retention_days: 7,
+};
+
+function portalBatch(probes: PortalProbe[] = [], timestamp = Date.now()): PortalBatch {
+  return { received_at_ms: timestamp, sent_at_ms: timestamp, probes };
+}
+
+const options: RecorderOptions = {
+  targets: [target],
+  title: 'UL',
+  limits,
+  onChange: () => {},
+  onStop: () => {},
+  loadContext: async () => ({ observed_at_ms: Date.now(), nodes: [] }),
+  loadPortal: async () => portalBatch(),
 };
 
 beforeEach(() => {
@@ -28,6 +52,23 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+function mockTiming(entry: Partial<PerformanceResourceTiming>) {
+  class ResourceEntry implements PerformanceEntry {
+    entryType = 'resource';
+    name = target.url;
+    duration = 0;
+    startTime = 0;
+    toJSON() {
+      return entry;
+    }
+  }
+  vi.stubGlobal('PerformanceObserver', undefined);
+  vi.stubGlobal('PerformanceResourceTiming', ResourceEntry);
+  return vi
+    .spyOn(performance, 'getEntriesByName')
+    .mockReturnValue([Object.assign(new ResourceEntry(), entry)]);
+}
 
 describe('probe transport', () => {
   it('measures successful requests without sending credentials to a node', async () => {
@@ -43,7 +84,44 @@ describe('probe transport', () => {
     });
   });
 
-  const dashboard = { ...target, warmup: true };
+  it.each([
+    {
+      entry: {
+        connectStart: 2,
+        connectEnd: 12,
+        requestStart: 15,
+        responseStart: 42,
+        responseEnd: 50,
+      },
+      resource: { connect_ms: 10, first_byte_ms: 27, after_response_ms: 150 },
+    },
+    {
+      entry: { requestStart: 0, responseStart: 0, responseEnd: 44 },
+      resource: { connect_ms: null, first_byte_ms: null, after_response_ms: 156 },
+    },
+    {
+      entry: { requestStart: 10, responseStart: 10, responseEnd: 205 },
+      resource: { connect_ms: null, first_byte_ms: 0, after_response_ms: null },
+    },
+    { entry: { requestStart: 15, responseStart: 12, responseEnd: 205 }, resource: undefined },
+  ])('records one request with available browser phases: $entry', async ({ entry, resource }) => {
+    mockTiming(entry);
+    const fetch = vi.fn(async () => {
+      vi.advanceTimersByTime(200);
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const result = await measureProbe(
+      target,
+      timing,
+      5000,
+      new AbortController().signal,
+      'recording',
+    );
+    expect(result).toEqual({ ...timing, status: 'ok', rtt_ms: 200, resource });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it.each([
     { requestStart: 805, responseStart: 820, startTime: 801, responseEnd: 821, expected: 15 },
@@ -53,23 +131,51 @@ describe('probe transport', () => {
     { requestStart: 0, responseStart: 0, expected: 160 },
     { requestStart: 10, responseStart: 20, expected: 160 },
   ])('times only the latest dashboard request with %o', async (entry) => {
-    vi.stubGlobal('PerformanceObserver', undefined);
-    class ResourceTiming {}
-    vi.stubGlobal('PerformanceResourceTiming', ResourceTiming);
-    const lookup = vi.fn().mockReturnValue([Object.assign(new ResourceTiming(), entry)]);
-    vi.spyOn(performance, 'getEntriesByName').mockImplementation(lookup);
+    const lookup = mockTiming(entry);
     const fetch = vi.fn(async (_url: string) => {
       vi.advanceTimersByTime(fetch.mock.calls.length === 1 ? 800 : 160);
       return new Response(null, { status: 204 });
     });
     vi.stubGlobal('fetch', fetch);
-    const result = await measureProbe(dashboard, timing, 4000, new AbortController().signal);
+    const result = await measureProbe(target, timing, 4000, new AbortController().signal, 'warmup');
     expect(result).toMatchObject({ status: 'ok', rtt_ms: entry.expected });
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch.mock.calls[0]?.[0]).not.toEqual(fetch.mock.calls[1]?.[0]);
     expect(lookup).toHaveBeenCalledExactlyOnceWith(fetch.mock.calls[1]?.[0], 'resource');
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it.each(['observe', 'takeRecords', 'lookup', 'disconnect'] as const)(
+    'keeps the HTTP result when %s fails',
+    async (failure) => {
+      const blocked = () => {
+        throw new Error('Timing unavailable');
+      };
+      const disconnect = vi.fn(failure === 'disconnect' ? blocked : () => {});
+      class Observer {
+        static supportedEntryTypes = ['resource'];
+        observe = failure === 'observe' ? blocked : vi.fn();
+        takeRecords = blocked;
+        disconnect = disconnect;
+      }
+      vi.stubGlobal('PerformanceObserver', failure === 'lookup' ? undefined : Observer);
+      vi.spyOn(performance, 'getEntriesByName').mockImplementation(blocked);
+      vi.stubGlobal('fetch', async () => {
+        vi.advanceTimersByTime(120);
+        return new Response(null, { status: 204 });
+      });
+      const result = await measureProbe(
+        target,
+        timing,
+        5000,
+        new AbortController().signal,
+        'recording',
+      );
+      expect(result).toMatchObject({ status: 'ok', rtt_ms: 120 });
+      expect(disconnect).toHaveBeenCalledTimes(failure === 'lookup' ? 0 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it.each(['queued', 'late', 'missing', 'cancelled'] as const)(
     'handles %s timing data when the resource timing buffer is full',
@@ -107,7 +213,7 @@ describe('probe transport', () => {
         }
         return new Response(null, { status: 204 });
       });
-      const result = measureProbe(dashboard, timing, 4000, controller.signal);
+      const result = measureProbe(target, timing, 4000, controller.signal, 'warmup');
       await vi.advanceTimersByTimeAsync(100);
       if (delivery === 'cancelled') expect(await result).toBeNull();
       else
@@ -130,10 +236,11 @@ describe('probe transport', () => {
     const fetch = vi.fn().mockResolvedValue(response);
     vi.stubGlobal('fetch', fetch);
     const result = await measureProbe(
-      { ...dashboard, kind },
+      { ...target, kind },
       timing,
       4000,
       new AbortController().signal,
+      'warmup',
     );
     expect(result?.status).toBe('network_error');
     expect(fetch).toHaveBeenCalledOnce();
@@ -153,7 +260,7 @@ describe('probe transport', () => {
       return new Response(null, { status: 204 });
     });
     vi.stubGlobal('fetch', fetch);
-    expect(await measureProbe(dashboard, timing, 4000, controller.signal)).toBeNull();
+    expect(await measureProbe(target, timing, 4000, controller.signal, 'warmup')).toBeNull();
     expect(fetch).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -194,7 +301,7 @@ describe('probe transport', () => {
           return new Response(null, { status: 204 });
         }),
     );
-    const timed = measureProbe(dashboard, timing, 5000, new AbortController().signal);
+    const timed = measureProbe(target, timing, 5000, new AbortController().signal, 'warmup');
     await vi.advanceTimersByTimeAsync(4200);
     expect(await timed).toMatchObject({ status: 'timeout' });
 
@@ -215,19 +322,39 @@ describe('probe transport', () => {
   });
 });
 
+it('batches simultaneous samples, preserves published drafts and flushes on stop', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Offline')));
+  vi.stubGlobal('requestAnimationFrame', (draw: FrameRequestCallback) =>
+    setTimeout(() => draw(performance.now()), 16),
+  );
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  const snapshots: Recording[] = [];
+  const recorder = new Recorder({
+    ...options,
+    targets: [target, { ...target, id: 'yuki' }],
+    loadPortal: async () =>
+      portalBatch([{ target_id: 'erin', captured_at_ms: Date.now(), latency_ms: 3 }]),
+    onChange: (recording) => snapshots.push(recording),
+  });
+  await vi.advanceTimersByTimeAsync(2001);
+  expect(snapshots).toHaveLength(2);
+  await recorder.stop();
+  expect(snapshots).toHaveLength(3);
+  expect(snapshots.map(({ probes }) => probes.length)).toEqual([0, 2, 4]);
+  expect(snapshots.map(({ portal_probes }) => portal_probes?.length)).toEqual([0, 1, 2]);
+  expect(snapshots.map(({ contexts }) => contexts.length)).toEqual([0, 1, 1]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('retains observations through outages, records markers, and stops without leaking timers', async () => {
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Offline')));
   const snapshots: Recording[] = [];
   const stopped = vi.fn();
-  const context: Context = { observed_at_ms: 0, nodes: [] };
-  const recorder = new Recorder(
-    [target],
-    'UL',
-    limits,
-    (recording) => snapshots.push(recording),
-    async () => context,
-    stopped,
-  );
+  const recorder = new Recorder({
+    ...options,
+    onChange: (recording) => snapshots.push(recording),
+    onStop: stopped,
+  });
   await vi.advanceTimersByTimeAsync(6000);
   recorder.mark('Container delayed');
   await recorder.stop();
@@ -243,17 +370,13 @@ it('retains observations through outages, records markers, and stops without lea
 it('places context at response time and freezes the duration when stopped with a request pending', async () => {
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Offline')));
   let finishContext: ((context: Context) => void) | undefined;
-  const recorder = new Recorder(
-    [target],
-    'UL',
-    limits,
-    () => {},
-    () =>
+  const recorder = new Recorder({
+    ...options,
+    loadContext: () =>
       new Promise<Context>((resolve) => {
         finishContext = resolve;
       }),
-    () => {},
-  );
+  });
   await vi.advanceTimersByTimeAsync(3000);
   finishContext?.({ observed_at_ms: Date.now(), nodes: [] });
   await vi.advanceTimersByTimeAsync(10000);
@@ -291,18 +414,167 @@ it('keeps the monitored app and its process observations with the recording', as
       },
     },
   };
-  const recorder = new Recorder(
-    [target],
-    'UL',
-    limits,
-    () => {},
-    async () => context,
-    () => {},
-    app,
-  );
+  const recorder = new Recorder({
+    ...options,
+    monitoredApp: app,
+    loadContext: async () => context,
+  });
   await vi.advanceTimersByTimeAsync(1000);
   await recorder.stop();
   expect(recorder.recording.monitored_app).toEqual(app);
   expect(recorder.recording.contexts[0]?.snapshot?.app?.process.cpu_percent).toBe(175.5);
   expect(recorder.recording.contexts[0]?.snapshot?.app?.player_count).toBe(2);
+});
+
+it('uses fixed rounds and skips only the destination still in flight', async () => {
+  const starts: [string, number][] = [];
+  vi.stubGlobal('fetch', (url: string) => {
+    const path = new URL(url).pathname;
+    starts.push([path, performance.now()]);
+    const latency = path === '/slow' ? 2400 : 120;
+    return new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(new Response(null, { status: 204 })), latency);
+    });
+  });
+  const recorder = new Recorder({
+    ...options,
+    targets: [target, { ...target, id: 'slow', url: '/slow' }],
+  });
+  await vi.advanceTimersByTimeAsync(6700);
+  await recorder.stop();
+  expect(starts).toEqual([
+    ['/ping', 0],
+    ['/slow', 0],
+    ['/ping', 2000],
+    ['/ping', 4000],
+    ['/slow', 4000],
+    ['/ping', 6000],
+  ]);
+  expect(recorder.recording.probes.every((probe) => probe.browser_delay_ms === 0)).toBe(true);
+  expect(recorder.recording.probes.map((probe) => probe.offset_ms)).toEqual([
+    0, 0, 2000, 4000, 4000, 6000,
+  ]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('flags a late start and skips missed ticks without replaying them', async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetch);
+  const clock = vi.fn(() => 0);
+  vi.stubGlobal('PerformanceObserver', undefined);
+  vi.stubGlobal('performance', { now: clock });
+  const recorder = new Recorder(options);
+  await vi.advanceTimersByTimeAsync(100);
+  clock.mockReturnValue(2300);
+  await vi.advanceTimersByTimeAsync(1900);
+  expect(recorder.recording.probes.at(-1)).toMatchObject({
+    status: 'ok',
+    offset_ms: 2300,
+    browser_delay_ms: 300,
+  });
+  clock.mockReturnValue(9500);
+  await vi.advanceTimersByTimeAsync(1700);
+  expect(recorder.recording.probes.at(-1)).toMatchObject({
+    status: 'browser_delayed',
+    offset_ms: 9500,
+    browser_delay_ms: 5500,
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  clock.mockReturnValue(10000);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(recorder.recording.probes.at(-1)).toMatchObject({ offset_ms: 10000, browser_delay_ms: 0 });
+  await recorder.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('records unique Portal captures only for selected nodes and recovers from outages', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+  const sample = { target_id: target.id, captured_at_ms: Date.now(), latency_ms: 3 };
+  const other = { ...sample, target_id: 'other', captured_at_ms: sample.captured_at_ms + 5 };
+  const later = { ...sample, captured_at_ms: sample.captured_at_ms + 6000 };
+  const loadPortal = vi
+    .fn<RecorderOptions['loadPortal']>()
+    .mockResolvedValueOnce(portalBatch([sample, other]))
+    .mockResolvedValueOnce(portalBatch([sample], Date.now() + 2000))
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce(portalBatch([later], later.captured_at_ms));
+  const loadContext = vi.fn(options.loadContext);
+  const recorder = new Recorder({ ...options, loadPortal, loadContext });
+  await vi.advanceTimersByTimeAsync(6100);
+  await recorder.stop();
+  expect(recorder.recording.portal_probes).toEqual([sample, later]);
+  expect(loadPortal.mock.calls.map(([, after]) => after)).toEqual([
+    undefined,
+    other.captured_at_ms,
+    other.captured_at_ms,
+    other.captured_at_ms,
+  ]);
+  expect(loadContext).toHaveBeenCalledOnce();
+  expect(recorder.recording.probes).toHaveLength(4);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('uses the most precise poll to align clocks and keeps raw captures and cursors', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Offline')));
+  const start = Date.now();
+  const samples: PortalProbe[] = [];
+  const loadPortal = vi.fn<RecorderOptions['loadPortal']>(async () => {
+    const sentAt = Date.now();
+    const precise = samples.length === 1;
+    const received = sentAt + 60000 + (precise ? 10 : 300);
+    const captured = received + (precise ? 1000 : 0);
+    const sample = { target_id: target.id, captured_at_ms: captured, latency_ms: 3 };
+    samples.push(sample);
+    await new Promise((resolve) => setTimeout(resolve, precise ? 1020 : 400));
+    return { received_at_ms: received, sent_at_ms: captured, probes: [sample] };
+  });
+  const recorder = new Recorder({ ...options, loadPortal });
+  await vi.advanceTimersByTimeAsync(4500);
+  await recorder.stop();
+  expect(recorder.recording.portal_clock_offset_ms).toBe(60000);
+  expect(recorder.recording.portal_probes).toEqual(samples);
+  expect(loadPortal.mock.calls.map(([, after]) => after)).toEqual([
+    undefined,
+    start + 60300,
+    start + 63010,
+  ]);
+});
+
+it('keeps browser rounds running during a slow Portal poll and discards its result on stop', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Offline')));
+  const loadPortal = vi.fn<RecorderOptions['loadPortal']>(
+    (signal) =>
+      new Promise((resolve) => {
+        signal.addEventListener(
+          'abort',
+          () =>
+            resolve(
+              portalBatch([{ target_id: target.id, captured_at_ms: Date.now(), latency_ms: 3 }]),
+            ),
+          { once: true },
+        );
+      }),
+  );
+  const recorder = new Recorder({ ...options, loadPortal });
+  await vi.advanceTimersByTimeAsync(4100);
+  await recorder.stop();
+  expect(loadPortal).toHaveBeenCalledOnce();
+  expect(recorder.recording.probes).toHaveLength(3);
+  expect(recorder.recording.portal_probes).toEqual([]);
+  expect(recorder.recording.portal_clock_offset_ms).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('does not request node measurements for a Portal-only recording', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+  const loadPortal = vi.fn(options.loadPortal);
+  const recorder = new Recorder({
+    ...options,
+    targets: [{ ...target, kind: 'portal' }],
+    loadPortal,
+  });
+  await vi.advanceTimersByTimeAsync(2100);
+  await recorder.stop();
+  expect(loadPortal).not.toHaveBeenCalled();
 });

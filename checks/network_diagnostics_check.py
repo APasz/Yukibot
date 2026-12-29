@@ -29,6 +29,7 @@ from web_api.network_models import (
     NetworkContext,
     NetworkMonitoredApp,
     NetworkNodeContext,
+    NetworkPortalProbe,
     NetworkReport,
     NetworkReportInput,
     NetworkTarget,
@@ -64,6 +65,9 @@ class DiagnosticBackend:
                 duration_ms=duration_ms,
             ),
         )
+
+    def require_network_access(self, request: Request) -> None:
+        self.network_identity(request)
 
     def network_identity(self, request: Request) -> BrowserIdentity:
         user_id = request.headers.get("x-test-user")
@@ -129,6 +133,9 @@ class DiagnosticBackend:
             ],
             unavailable_nodes=[],
         )
+
+    async def network_latency(self, after_ms: int | None) -> list[NetworkPortalProbe]:
+        return [NetworkPortalProbe(target_id="erin", captured_at_ms=(after_ms or 0) + 1, latency_ms=3)]
 
 
 @pytest.fixture
@@ -218,6 +225,7 @@ def test_assets_are_immutable_and_cannot_escape_asset_directory(
     [
         "/api/network/config",
         "/api/network/context",
+        "/api/network/latency",
         "/api/network/reports",
         "/api/network/apps",
     ],
@@ -226,6 +234,7 @@ def test_api_requires_authentication_and_does_not_cache_context(
     client: TestClient, path: str
 ) -> None:
     assert client.get(path).status_code == 401
+    assert client.get(path, headers={"x-test-user": "blocked"}).status_code == 403
     response = client.get(path, headers={"x-test-user": "one"})
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -404,6 +413,16 @@ def test_speed_results_round_trip_without_credentials_and_old_reports_still_load
     client: TestClient,
 ) -> None:
     data = recording()
+    phases = [
+        {
+            "phase": phase,
+            "offset_ms": index * 1000,
+            "end_ms": (index + 1) * 1000,
+            "transferred_bytes": 0 if index == 0 else 1000,
+            "ended_by": "duration",
+        }
+        for index, phase in enumerate(("idle", "download", "upload"))
+    ]
     test = {
         "target": {
             "id": "portal",
@@ -416,16 +435,7 @@ def test_speed_results_round_trip_without_credentials_and_old_reports_still_load
         "transfer_duration_ms": NetworkBandwidthDuration.SECONDS_10.value,
         "duration_ms": 3000,
         "probes": [],
-        "phases": [
-            {
-                "phase": phase,
-                "offset_ms": index * 1000,
-                "end_ms": (index + 1) * 1000,
-                "transferred_bytes": 0 if index == 0 else 1000,
-                "ended_by": "duration",
-            }
-            for index, phase in enumerate(("idle", "download", "upload"))
-        ],
+        "phases": phases,
         "state": "completed",
         "error": None,
     }
@@ -449,7 +459,7 @@ def test_speed_results_round_trip_without_credentials_and_old_reports_still_load
         .test.max_bytes_per_direction
         == DEFAULT_BANDWIDTH_SIZE.value
     )
-    test["phases"][1]["transferred_bytes"] = NetworkBandwidthSize.MIB_64.value
+    phases[1]["transferred_bytes"] = NetworkBandwidthSize.MIB_64.value
     response = client.post(
         "/api/network/reports", headers={"x-test-user": "one"}, json=data
     )
@@ -514,6 +524,47 @@ def test_selected_process_telemetry_round_trips_with_a_recording(
         client.post("/api/network/reports", headers=headers, json=payload).status_code
         == 422
     )
+
+
+def test_recording_keeps_resource_timings_and_portal_capture_times(client: TestClient) -> None:
+    headers = {"x-test-user": "one", "origin": "http://testserver"}
+    response = client.get("/api/network/latency?after_ms=1000999", headers=headers)
+    batch = response.json()
+    assert batch["probes"] == [{"target_id": "erin", "captured_at_ms": 1001000, "latency_ms": 3}]
+    assert 0 < batch["received_at_ms"] <= batch["sent_at_ms"]
+    assert client.get("/api/network/latency?after_ms=-1", headers=headers).status_code == 422
+    payload = recording()
+    payload["portal_probes"] = batch["probes"]
+    payload["portal_clock_offset_ms"] = -7000
+    payload["browser_delay_threshold_ms"] = NETWORK_LIMITS.browser_delay_threshold_ms
+    timing = {"first_byte_ms": 62.5, "connect_ms": 1.5, "after_response_ms": 120}
+    payload["probes"] = [
+        {
+            "target_id": "erin", "offset_ms": 0, "hidden": False, "browser_delay_ms": 10,
+            "status": "ok", "rtt_ms": 210, "resource": timing,
+        }
+    ]
+    saved = client.post("/api/network/reports", headers=headers, json=payload)
+    assert saved.status_code == 200
+    report = client.get(f"/api/network/reports/{payload['id']}", headers=headers).json()["recording"]
+    assert report["probes"][0]["resource"] == timing
+    assert report["portal_probes"] == payload["portal_probes"]
+    assert report["portal_clock_offset_ms"] == -7000
+    assert report["browser_delay_threshold_ms"] == NETWORK_LIMITS.browser_delay_threshold_ms
+    timing["first_byte_ms"] = 100
+    with pytest.raises(ValidationError, match="exceed the total"):
+        NetworkReportInput.model_validate(payload)
+
+
+@pytest.mark.parametrize("node, times", [("unknown", [1]), ("erin", [1, 1]), ("erin", [2, 1])])
+def test_invalid_portal_samples_are_rejected(node: str, times: list[int]) -> None:
+    payload = recording()
+    payload["portal_probes"] = [
+        {"target_id": node, "captured_at_ms": 1000000 + timestamp, "latency_ms": None}
+        for timestamp in times
+    ]
+    with pytest.raises(ValidationError, match="Portal probe"):
+        NetworkReportInput.model_validate(payload)
 
 
 def test_report_validation_distinguishes_http_failures_and_unknown_targets() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Annotated, Protocol
 from uuid import UUID
@@ -23,6 +24,8 @@ from .network_models import (
     NetworkConfiguration,
     NetworkContext,
     NetworkNodeId,
+    NetworkPortalBatch,
+    NetworkPortalProbe,
     NetworkReport,
     NetworkReportInput,
     NetworkReportList,
@@ -33,11 +36,13 @@ from .browser import FRONTEND_ROOT, BrowserIdentity, frontend_page, no_browser_c
 
 
 class NetworkBackend(Protocol):
+    def require_network_access(self, request: Request) -> None: ...
     def network_identity(self, request: Request) -> BrowserIdentity: ...
     def network_configuration(
         self, identity: BrowserIdentity
     ) -> NetworkConfiguration: ...
     async def network_apps(self) -> NetworkAppList: ...
+    async def network_latency(self, after_ms: int | None) -> list[NetworkPortalProbe]: ...
     async def network_bandwidth_session(
         self,
         request: Request,
@@ -95,15 +100,26 @@ def create_network_router(
         node_name: Annotated[NetworkNodeId | None, Query()] = None,
         app_name: Annotated[NetworkAppName | None, Query()] = None,
     ) -> NetworkContext:
-        service().network_identity(request)
+        service().require_network_access(request)
         if (node_name is None) != (app_name is None):
             raise HTTPException(422, "Choose both a node and an app.")
         return await service().network_context(request, node_name, app_name)
 
     @router.get("/api/network/apps", operation_id="network_apps")
     async def apps(request: Request) -> NetworkAppList:
-        service().network_identity(request)
+        service().require_network_access(request)
         return await service().network_apps()
+
+    @router.get("/api/network/latency", operation_id="network_latency")
+    async def latency(
+        request: Request, after_ms: Annotated[int | None, Query(ge=0)] = None,
+    ) -> NetworkPortalBatch:
+        received_at = round(time.time() * 1000)
+        service().require_network_access(request)
+        probes = await service().network_latency(after_ms)
+        return NetworkPortalBatch(
+            received_at_ms=received_at, sent_at_ms=round(time.time() * 1000), probes=probes,
+        )
 
     @router.get("/api/network/reports", operation_id="network_reports")
     async def reports(request: Request) -> NetworkReportList:

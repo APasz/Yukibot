@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from math import isclose
 from typing import Annotated, Final, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from _json_data import MAX_SAFE_INTEGER
 from .browser import BrowserDeployment, BrowserIdentity
 from .browser_contracts import Percent
 from node_api.process import NodeAppProcessSummary
 
 type NetworkNodeId = Annotated[str, Field(min_length=1, max_length=128)]
 type NetworkAppName = Annotated[str, Field(min_length=1, max_length=256)]
+type DelayThreshold = Annotated[int, Field(gt=0)]
 
 
 class NetworkModel(BaseModel):
@@ -23,17 +26,19 @@ class NetworkModel(BaseModel):
 
 
 class NetworkLimits(NetworkModel):
-    interval_ms: int
-    timeout_ms: int
-    context_interval_ms: int
-    max_duration_ms: int
-    max_targets: int
-    retention_days: int
+    interval_ms: int = Field(gt=0)
+    timeout_ms: int = Field(gt=0)
+    browser_delay_threshold_ms: DelayThreshold
+    context_interval_ms: int = Field(gt=0)
+    max_duration_ms: int = Field(gt=0)
+    max_targets: int = Field(gt=0)
+    retention_days: int = Field(gt=0)
 
 
 NETWORK_LIMITS = NetworkLimits(
     interval_ms=2000,
     timeout_ms=5000,
+    browser_delay_threshold_ms=100,
     context_interval_ms=10000,
     max_duration_ms=1800000,
     max_targets=16,
@@ -41,6 +46,7 @@ NETWORK_LIMITS = NetworkLimits(
 )
 MAX_REPORTS_PER_USER = 20
 MAX_STORED_REPORTS = 200
+MAX_REPORT_PROBES = 15000
 
 
 class NetworkBandwidthSize(IntEnum):
@@ -205,9 +211,36 @@ class ProbeBase(NetworkModel):
     browser_delay_ms: int = Field(ge=0, le=86400000)
 
 
+type ProbeDuration = Annotated[float, Field(ge=0, le=NETWORK_LIMITS.timeout_ms)]
+
+
+class ProbeResourceTiming(NetworkModel):
+    """Browser measurements. Cross-origin restrictions can hide individual phases."""
+
+    first_byte_ms: ProbeDuration | None
+    connect_ms: ProbeDuration | None
+    after_response_ms: ProbeDuration | None
+
+
 class SuccessfulProbe(ProbeBase):
     status: Literal["ok"]
-    rtt_ms: float = Field(ge=0, le=NETWORK_LIMITS.timeout_ms)
+    rtt_ms: ProbeDuration
+    resource: ProbeResourceTiming | None = None
+
+    @model_validator(mode="after")
+    def validate_timing(self) -> Self:
+        if self.resource is not None:
+            phases = (
+                self.resource.first_byte_ms,
+                self.resource.connect_ms,
+                self.resource.after_response_ms,
+            )
+            if all(phase is None for phase in phases):
+                raise ValueError("Resource timing requires at least one measurement.")
+            measured = sum(phase for phase in phases if phase is not None)
+            if measured > self.rtt_ms and not isclose(measured, self.rtt_ms):
+                raise ValueError("Probe phases cannot exceed the total time.")
+        return self
 
 
 class FailedProbe(ProbeBase):
@@ -296,6 +329,20 @@ class NetworkRecordedBandwidthTest(NetworkModel):
     test: NetworkBandwidthTest
 
 
+class NetworkPortalProbe(NetworkModel):
+    target_id: NetworkNodeId
+    captured_at_ms: int = Field(ge=0, le=MAX_SAFE_INTEGER)
+    latency_ms: int | None = Field(ge=0, le=MAX_SAFE_INTEGER)
+
+
+class NetworkPortalBatch(NetworkModel):
+    """Portal timestamps bracket the work done on the server, including any wait."""
+
+    received_at_ms: int = Field(ge=0)
+    sent_at_ms: int = Field(ge=0)
+    probes: list[NetworkPortalProbe] = Field(max_length=NETWORK_LIMITS.max_targets)
+
+
 class NetworkNodeContext(NetworkModel):
     target_id: NetworkNodeId
     availability: Literal["online", "connecting", "offline"]
@@ -339,12 +386,17 @@ class NetworkReportInput(NetworkModel):
     id: UUID = Field(strict=False)
     started_at_ms: int = Field(ge=0)
     duration_ms: int = Field(ge=0, le=NETWORK_LIMITS.max_duration_ms)
+    browser_delay_threshold_ms: DelayThreshold | None = None
+    portal_clock_offset_ms: int | None = Field(default=None, ge=-MAX_SAFE_INTEGER, le=MAX_SAFE_INTEGER)
     title: str = Field(min_length=1, max_length=120)
     notes: str = Field(default="", max_length=2000)
     targets: list[NetworkTarget] = Field(
         min_length=1, max_length=NETWORK_LIMITS.max_targets
     )
-    probes: list[NetworkProbe] = Field(max_length=15000)
+    probes: list[NetworkProbe] = Field(max_length=MAX_REPORT_PROBES)
+    portal_probes: list[NetworkPortalProbe] = Field(
+        default_factory=list, max_length=MAX_REPORT_PROBES
+    )
     contexts: list[RecordedContext] = Field(max_length=1000)
     markers: list[NetworkMarker] = Field(max_length=100)
     monitored_app: NetworkMonitoredApp | None = None
@@ -357,6 +409,14 @@ class NetworkReportInput(NetworkModel):
         target_ids = {target.id for target in self.targets}
         if len(target_ids) != len(self.targets):
             raise ValueError("Probe target identifiers must be unique.")
+        node_ids = {target.id for target in self.targets if target.kind == "node"}
+        last_capture: dict[str, int] = {}
+        for sample in self.portal_probes:
+            if sample.target_id not in node_ids:
+                raise ValueError("A Portal probe must refer to a selected node.")
+            if sample.captured_at_ms <= last_capture.get(sample.target_id, -1):
+                raise ValueError("Portal probe times must increase for each node.")
+            last_capture[sample.target_id] = sample.captured_at_ms
         for probe in self.probes:
             if probe.target_id not in target_ids:
                 raise ValueError("A probe refers to an unknown target.")

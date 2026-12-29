@@ -1,21 +1,19 @@
 <script lang="ts">
-  import type { Recording } from './types';
-  import { probeLabel, probesByTarget } from './metrics';
-  import { seriesColour } from './chart';
+  import type { RecordingPlot } from './chart';
+  import { browserDelayed, milliseconds, probeLabel, probeLatency, sampleTime } from './metrics';
 
   let {
     recordings,
-    targetId,
     offset,
     onseek,
   }: {
-    recordings: { label: string; recording: Recording }[];
-    targetId: string;
+    recordings: (RecordingPlot & { label: string })[];
     offset: number | null;
     onseek: (offset: number | null) => void;
   } = $props();
   let width = $state(1000);
   let pinned = $state(false);
+  let showPortal = $state(true);
   $effect(() => {
     if (offset === null) pinned = false;
   });
@@ -33,28 +31,25 @@
     ),
   );
   const series = $derived(
-    recordings.flatMap(({ label, recording }, reportIndex) => {
-      const grouped = probesByTarget(recording.probes);
-      return recording.targets.flatMap((target, targetIndex) =>
-        targetId && target.id !== targetId
-          ? []
-          : [
-              {
-                label: `${recordings.length > 1 ? `${label} · ` : ''}${target.label}`,
-                recording,
-                target,
-                colour: seriesColour(targetIndex, reportIndex),
-                probes: grouped.get(target.id) ?? [],
-              },
-            ],
-      );
-    }),
+    recordings.flatMap(({ label, recording, series }) =>
+      series.map((item) => ({
+        ...item,
+        recording,
+        label: recordings.length > 1 ? `${label} · ${item.target.label}` : item.target.label,
+      })),
+    ),
+  );
+  const hasPortal = $derived(
+    series.some((item) => item.portal.some((sample) => sample.latency_ms != null)),
   );
   const ceiling = $derived.by(() => {
     let maximum = 100;
     for (const item of series) {
       for (const probe of item.probes) {
-        if (probe.status === 'ok') maximum = Math.max(maximum, probe.rtt_ms);
+        if (probe.status === 'ok') maximum = Math.max(maximum, probeLatency(probe));
+      }
+      if (showPortal) {
+        for (const sample of item.portal) maximum = Math.max(maximum, sample.latency_ms ?? 0);
       }
     }
     return maximum * 1.15;
@@ -105,7 +100,7 @@
         current = '';
       }
       if (probe.status === 'ok') {
-        current += `${current ? ' L' : 'M'}${x(item.recording.started_at_ms + probe.offset_ms)},${y(probe.rtt_ms)}`;
+        current += `${current ? ' L' : 'M'}${x(item.recording.started_at_ms + probe.offset_ms)},${y(probeLatency(probe))}`;
       }
       previousOffset = probe.offset_ms;
     }
@@ -152,6 +147,13 @@
     {#each series as item}<span><i style={`background:${item.colour}`}></i>{item.label}</span
       >{/each}
     <span><i class="failure-key"></i>Failed request</span>
+    <span><i class="delay-key"></i>Browser delay</span>
+    {#if hasPortal}
+      <label class="portal-key">
+        <input type="checkbox" bind:checked={showPortal} />
+        <i></i>Portal → node
+      </label>
+    {/if}
     {#if loads.length}<span><i class="bandwidth-key"></i>Speed test load</span>{/if}
   </div>
   <div class="timeline-plot" bind:clientWidth={width}>
@@ -159,7 +161,7 @@
       class="timeline"
       viewBox={`0 0 ${chartWidth} ${chartHeight}`}
       role="img"
-      aria-label="HTTP round-trip latency over time"
+      aria-label="HTTP latency over time"
       onpointermove={(event) => {
         if (!pinned || event.buttons === 1) seek(event);
       }}
@@ -169,7 +171,10 @@
         pinned = true;
       }}
     >
-      <desc>Red marks show failed requests. Grey marks show browser scheduling delays.</desc>
+      <desc
+        >Lines show browser latency. Diamonds show Portal probes. Red marks show failed requests.
+        Grey marks show browser delays.</desc
+      >
       {#each loads as load}<rect
           x={x(load.start)}
           y={top}
@@ -186,6 +191,21 @@
       {/each}
       <text x="18" y="17" class="chart-text">ms</text>
       {#each geometry as item}
+        {#if showPortal}
+          {#each item.portal as sample}
+            {#if sample.latency_ms != null}
+              <path
+                class="portal-sample"
+                d="M0 -4 L4 0 L0 4 L-4 0 Z"
+                transform={`translate(${x(sample.captured_at_ms)},${y(sample.latency_ms)})`}
+                stroke={item.colour}
+                stroke-width="1.5"
+                fill="var(--mod-card)"
+                data-tooltip={`Portal → ${item.label} · ${milliseconds(sample.latency_ms)} · ${sampleTime(sample.captured_at_ms)}`}
+              />
+            {/if}
+          {/each}
+        {/if}
         {#each item.paths as path}<path
             d={path}
             stroke={item.colour}
@@ -194,23 +214,35 @@
           />{/each}
         {#each item.probes as probe}
           {@const hint = item.label + ' · ' + probeLabel(probe)}
+          {@const position = x(item.recording.started_at_ms + probe.offset_ms)}
           {#if probe.status === 'ok'}
             <circle
-              cx={x(item.recording.started_at_ms + probe.offset_ms)}
-              cy={y(probe.rtt_ms)}
+              cx={position}
+              cy={y(probeLatency(probe))}
               r="2"
               fill={item.colour}
               data-tooltip={hint}
             />
-          {:else}
+          {:else if probe.status !== 'browser_delayed'}
             <line
-              x1={x(item.recording.started_at_ms + probe.offset_ms)}
-              x2={x(item.recording.started_at_ms + probe.offset_ms)}
+              x1={position}
+              x2={position}
               y1="17"
               y2="26"
-              stroke={probe.status === 'browser_delayed' ? 'var(--mod-muted)' : 'var(--mod-red)'}
+              stroke="var(--mod-red)"
               stroke-width="3"
               data-tooltip={hint}
+            />
+          {/if}
+          {#if browserDelayed(probe, item.recording.browser_delay_threshold_ms)}
+            <line
+              x1={position}
+              x2={position}
+              y1="5"
+              y2="14"
+              stroke="var(--mod-muted)"
+              stroke-width="3"
+              data-tooltip={`${item.label} · Browser delay`}
             />
           {/if}
         {/each}
@@ -242,12 +274,7 @@
           x={left + fraction * (right - left)}
           y={chartHeight - 10}
           text-anchor="middle"
-          class="chart-text"
-          >{new Date(start + fraction * (end - start)).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })}</text
+          class="chart-text">{sampleTime(start + fraction * (end - start))}</text
         >
       {/each}
     </svg>
@@ -260,18 +287,14 @@
         min="0"
         max="1000"
         value={(cursor ?? 1) * 1000}
-        aria-valuetext={timestamp === null
-          ? 'Latest sample'
-          : new Date(timestamp).toLocaleTimeString()}
+        aria-valuetext={timestamp === null ? 'Latest sample' : sampleTime(timestamp)}
         oninput={(event) => {
           pinned = true;
           inspect(Number(event.currentTarget.value) / 1000);
         }}
       />
       <span class="caption" aria-hidden="true"
-        >{timestamp === null
-          ? 'Point, tap or drag to inspect.'
-          : new Date(timestamp).toLocaleTimeString()}</span
+        >{timestamp === null ? 'Point, tap or drag to inspect.' : sampleTime(timestamp)}</span
       >
     </label>
     <button class="text-button" disabled={offset === null} onclick={reset}>Latest</button>

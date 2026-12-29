@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/network/latency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latency */
+        get: operations["network_latency"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/network/reports": {
         parameters: {
             query?: never;
@@ -3798,6 +3815,7 @@ export interface components {
             /** File Id */
             file_id: number;
         };
+        DelayThreshold: number;
         /** DelayedProbe */
         DelayedProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -6482,6 +6500,7 @@ export interface components {
             interval_ms: number;
             /** Timeout Ms */
             timeout_ms: number;
+            browser_delay_threshold_ms: components["schemas"]["DelayThreshold"];
             /** Context Interval Ms */
             context_interval_ms: number;
             /** Max Duration Ms */
@@ -6527,6 +6546,26 @@ export interface components {
             portal_probe_captured_at_ms?: number | null;
         };
         NetworkNodeId: string;
+        /**
+         * NetworkPortalBatch
+         * @description Portal timestamps bracket the work done on the server, including any wait.
+         */
+        NetworkPortalBatch: {
+            /** Received At Ms */
+            received_at_ms: number;
+            /** Sent At Ms */
+            sent_at_ms: number;
+            /** Probes */
+            probes: components["schemas"]["NetworkPortalProbe"][];
+        };
+        /** NetworkPortalProbe */
+        NetworkPortalProbe: {
+            target_id: components["schemas"]["NetworkNodeId"];
+            /** Captured At Ms */
+            captured_at_ms: number;
+            /** Latency Ms */
+            latency_ms: number | null;
+        };
         NetworkProbe: components["schemas"]["SuccessfulProbe"] | components["schemas"]["FailedProbe"] | components["schemas"]["DelayedProbe"];
         /** NetworkRecordedBandwidthTest */
         NetworkRecordedBandwidthTest: {
@@ -6556,6 +6595,9 @@ export interface components {
             started_at_ms: number;
             /** Duration Ms */
             duration_ms: number;
+            browser_delay_threshold_ms?: components["schemas"]["DelayThreshold"] | null;
+            /** Portal Clock Offset Ms */
+            portal_clock_offset_ms?: number | null;
             /** Title */
             title: string;
             /**
@@ -6567,6 +6609,8 @@ export interface components {
             targets: components["schemas"]["NetworkTarget"][];
             /** Probes */
             probes: components["schemas"]["NetworkProbe"][];
+            /** Portal Probes */
+            portal_probes?: components["schemas"]["NetworkPortalProbe"][];
             /** Contexts */
             contexts: components["schemas"]["RecordedContext"][];
             /** Markers */
@@ -7606,6 +7650,16 @@ export interface components {
             kind: "text";
             /** Content */
             content: string;
+        };
+        ProbeDuration: number;
+        /**
+         * ProbeResourceTiming
+         * @description Browser measurements. Cross-origin restrictions can hide individual phases.
+         */
+        ProbeResourceTiming: {
+            first_byte_ms: components["schemas"]["ProbeDuration"] | null;
+            connect_ms: components["schemas"]["ProbeDuration"] | null;
+            after_response_ms: components["schemas"]["ProbeDuration"] | null;
         };
         /** @enum {string} */
         ProfileBackend: "Steam" | "EOS";
@@ -8805,8 +8859,8 @@ export interface components {
              * @enum {string}
              */
             status: "ok";
-            /** Rtt Ms */
-            rtt_ms: number;
+            rtt_ms: components["schemas"]["ProbeDuration"];
+            resource?: components["schemas"]["ProbeResourceTiming"] | null;
         };
         /** TerrainImport */
         TerrainImport: {
@@ -9462,6 +9516,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NetworkAppList"];
+                };
+            };
+        };
+    };
+    network_latency: {
+        parameters: {
+            query?: {
+                after_ms?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkPortalBatch"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

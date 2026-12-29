@@ -112,6 +112,56 @@
         }
       }
     },
+    "/api/network/latency": {
+      "get": {
+        "tags": [
+          "network-diagnostics"
+        ],
+        "summary": "Latency",
+        "operationId": "network_latency",
+        "parameters": [
+          {
+            "name": "after_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Ms"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPortalBatch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/network/reports": {
       "get": {
         "tags": [
@@ -12283,6 +12333,10 @@
         ],
         "title": "CurseForgeFileReference"
       },
+      "DelayThreshold": {
+        "type": "integer",
+        "exclusiveMinimum": 0.0
+      },
       "DelayedProbe": {
         "properties": {
           "target_id": {
@@ -20268,26 +20322,35 @@
         "properties": {
           "interval_ms": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Interval Ms"
           },
           "timeout_ms": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Timeout Ms"
+          },
+          "browser_delay_threshold_ms": {
+            "$ref": "#/components/schemas/DelayThreshold"
           },
           "context_interval_ms": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Context Interval Ms"
           },
           "max_duration_ms": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Max Duration Ms"
           },
           "max_targets": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Max Targets"
           },
           "retention_days": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Retention Days"
           }
         },
@@ -20296,6 +20359,7 @@
         "required": [
           "interval_ms",
           "timeout_ms",
+          "browser_delay_threshold_ms",
           "context_interval_ms",
           "max_duration_ms",
           "max_targets",
@@ -20449,6 +20513,71 @@
         "maxLength": 128,
         "minLength": 1
       },
+      "NetworkPortalBatch": {
+        "properties": {
+          "received_at_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Received At Ms"
+          },
+          "sent_at_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Sent At Ms"
+          },
+          "probes": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkPortalProbe"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Probes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "received_at_ms",
+          "sent_at_ms",
+          "probes"
+        ],
+        "title": "NetworkPortalBatch",
+        "description": "Portal timestamps bracket the work done on the server, including any wait."
+      },
+      "NetworkPortalProbe": {
+        "properties": {
+          "target_id": {
+            "$ref": "#/components/schemas/NetworkNodeId"
+          },
+          "captured_at_ms": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Captured At Ms"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_id",
+          "captured_at_ms",
+          "latency_ms"
+        ],
+        "title": "NetworkPortalProbe"
+      },
       "NetworkProbe": {
         "oneOf": [
           {
@@ -20533,6 +20662,29 @@
             "minimum": 0.0,
             "title": "Duration Ms"
           },
+          "browser_delay_threshold_ms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DelayThreshold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "portal_clock_offset_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": -9007199254740991.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portal Clock Offset Ms"
+          },
           "title": {
             "type": "string",
             "maxLength": 120,
@@ -20561,6 +20713,14 @@
             "type": "array",
             "maxItems": 15000,
             "title": "Probes"
+          },
+          "portal_probes": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkPortalProbe"
+            },
+            "type": "array",
+            "maxItems": 15000,
+            "title": "Portal Probes"
           },
           "contexts": {
             "items": {
@@ -23633,6 +23793,54 @@
           "content"
         ],
         "title": "PreviewText"
+      },
+      "ProbeDuration": {
+        "type": "number",
+        "maximum": 5000.0,
+        "minimum": 0.0
+      },
+      "ProbeResourceTiming": {
+        "properties": {
+          "first_byte_ms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeDuration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connect_ms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeDuration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after_response_ms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeDuration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "first_byte_ms",
+          "connect_ms",
+          "after_response_ms"
+        ],
+        "title": "ProbeResourceTiming",
+        "description": "Browser measurements. Cross-origin restrictions can hide individual phases."
       },
       "ProfileBackend": {
         "type": "string",
@@ -27253,10 +27461,17 @@
             "title": "Status"
           },
           "rtt_ms": {
-            "type": "number",
-            "maximum": 5000.0,
-            "minimum": 0.0,
-            "title": "Rtt Ms"
+            "$ref": "#/components/schemas/ProbeDuration"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeResourceTiming"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

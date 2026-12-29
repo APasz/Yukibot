@@ -22,9 +22,10 @@
   import { api, errorMessage, requireData, sessionExpired } from './lib/api';
   import { notificationsFor, retryNotices } from './lib/notifications';
   import { readDraft, writeDraft } from './lib/drafts';
-  import { bandwidthSpeedGuide, dataSize, duration, probeLabel } from './lib/metrics';
+  import { bandwidthSpeedGuide, dataSize, duration, milliseconds, probeLabel } from './lib/metrics';
   import { Recorder } from './lib/recorder';
   import { latestProbes, VISIBLE_PROBE_LIMIT } from './lib/probes';
+  import { plotRecording } from './lib/chart';
   import type { NetworkPreview } from './lib/notice-previews';
   import type {
     AppList,
@@ -91,12 +92,14 @@
     },
   ]);
 
+  const primary = $derived(recording && plotRecording(recording, targetId));
+  const secondary = $derived(comparison && plotRecording(comparison.recording, targetId, 1));
   const plotted = $derived(
-    recording
+    primary
       ? [
-          { label: owner?.display_name ?? title, recording },
-          ...(comparison
-            ? [{ label: comparison.summary.owner_name, recording: comparison.recording }]
+          { ...primary, label: owner?.display_name ?? title },
+          ...(secondary && comparison
+            ? [{ ...secondary, label: comparison.summary.owner_name }]
             : []),
         ]
       : [],
@@ -184,7 +187,7 @@
     detailsTimer = undefined;
     if (preview || !configuration || !recording || !owned) return;
     const userId = configuration.identity.user_id;
-    const copy = structuredClone({ ...recording, title: title.trim() || recording.title, notes });
+    const copy = { ...recording, title: title.trim() || recording.title, notes };
     draftPending = draftPending
       .then(async () => {
         await writeDraft(userId, copy);
@@ -312,6 +315,15 @@
     };
   });
 
+  async function readSample<T>(request: Promise<{ data?: T; response: Response }>): Promise<T> {
+    try {
+      return requireData(await request);
+    } catch (error) {
+      if (sessionExpired(error)) fail(error);
+      throw error;
+    }
+  }
+
   function start(): void {
     if (preview || !configuration || running || pending !== null || bandwidthProgress) return;
     const targets = configuration.targets.filter((target) => selectedIds.includes(target.id));
@@ -325,32 +337,33 @@
     notes = '';
     owner = configuration.identity;
     running = true;
-    recorder = new Recorder(
+    recorder = new Recorder({
       targets,
-      title.trim(),
-      configuration.limits,
-      (next) => {
+      title: title.trim(),
+      limits: configuration.limits,
+      monitoredApp: app,
+      onChange: (next) => {
         recording = next;
       },
-      async (signal) => {
-        try {
-          return requireData(
-            await api.GET('/api/network/context', {
-              signal,
-              params: { query: app ? { node_name: app.target_id, app_name: app.app_name } : {} },
-            }),
-          );
-        } catch (error) {
-          if (sessionExpired(error)) fail(error);
-          throw error;
-        }
-      },
-      () => {
+      loadContext: (signal) =>
+        readSample(
+          api.GET('/api/network/context', {
+            signal,
+            params: { query: app ? { node_name: app.target_id, app_name: app.app_name } : {} },
+          }),
+        ),
+      loadPortal: (signal, after_ms) =>
+        readSample(
+          api.GET('/api/network/latency', {
+            signal,
+            params: { query: { after_ms } },
+          }),
+        ),
+      onStop: () => {
         running = false;
         keepDraft();
       },
-      app,
-    );
+    });
     keepDraft();
     if (includeBandwidth) void speedTest(recorder);
   }
@@ -662,7 +675,7 @@
           {/if}
         </section>
 
-        {#if recording}
+        {#if recording && primary}
           <ExpandablePanel title="Connection timeline">
             {#snippet tools()}
               <label class="compact-label"
@@ -683,12 +696,14 @@
               </div>{/if}
             <Timeline
               recordings={plotted}
-              {targetId}
               offset={selectedOffset}
               onseek={(offset) => (selectedOffset = offset)}
             />
-            <ProbeSummary {recording} />
-            <p class="caption">HTTP probes · failures are not game packet loss.</p>
+            <ProbeSummary plot={primary} />
+            <p class="caption">
+              Latency measures time to first byte. If unavailable, we use total time. HTTP failures
+              do not measure game packet loss.
+            </p>
             {#each recording.bandwidth_tests ?? [] as item}
               <details class="bandwidth-recorded">
                 <summary
@@ -702,26 +717,42 @@
                 >Individual probes <span class="muted">· latest {VISIBLE_PROBE_LIMIT}</span
                 ></summary
               >
-              {#if probesExpanded}<div class="table-scroll probe-table">
+              {#if probesExpanded}
+                {#if recording.browser_delay_threshold_ms != null}
+                  <p class="caption">
+                    We flag delays of {milliseconds(recording.browser_delay_threshold_ms)} or more at
+                    the start or after the response. Each probe counts once.
+                  </p>
+                {/if}
+                <div class="table-scroll probe-table">
                   <table>
                     <thead
                       ><tr
-                        ><th>Time</th><th>Destination</th><th>Result</th><th>Browser state</th></tr
+                        ><th>Time</th><th>Destination</th><th>Result</th>
+                        <th>Connect</th><th>Total</th><th>Start delay</th>
+                        <th
+                          ><abbr
+                            data-tooltip="Time from the last byte to the end of the browser check."
+                            >After response</abbr
+                          ></th
+                        ><th>Tab</th></tr
                       ></thead
                     >
                     <tbody>
-                      {#each visibleProbes as probe}<tr>
+                      {#each visibleProbes as probe}
+                        {@const result = probe.status === 'ok' ? probe : null}
+                        <tr>
                           <td>+{duration(probe.offset_ms)}</td>
                           <td>{targetLabels.get(probe.target_id) ?? probe.target_id}</td>
                           <td
                             class:bad={probe.status !== 'ok' && probe.status !== 'browser_delayed'}
                             >{probeLabel(probe)}</td
                           >
-                          <td
-                            >{probe.hidden ? 'Background' : 'Visible'}{probe.browser_delay_ms > 0
-                              ? ` · ${probe.browser_delay_ms} ms late`
-                              : ''}</td
-                          >
+                          <td>{milliseconds(result?.resource?.connect_ms)}</td>
+                          <td>{milliseconds(result?.rtt_ms)}</td>
+                          <td>{milliseconds(probe.browser_delay_ms)}</td>
+                          <td>{milliseconds(result?.resource?.after_response_ms)}</td>
+                          <td>{probe.hidden ? 'Background' : 'Visible'}</td>
                         </tr>{/each}
                     </tbody>
                   </table>
@@ -732,7 +763,9 @@
           {#if recording.monitored_app}<section class="panel" aria-label="Game process telemetry">
               <ProcessTelemetry {recording} offset={selectedOffset} />
             </section>{/if}
-          <section class="panel"><ServerContext {recording} offset={selectedOffset} /></section>
+          <section class="panel">
+            <ServerContext {recording} portal={primary.portal} offset={selectedOffset} />
+          </section>
 
           <section class="panel">
             <div class="section-heading panel-heading">
@@ -954,26 +987,34 @@
           <div>
             <dt>Timeline</dt>
             <dd>
-              Dashed lines mark events; missing RTTs stay blank. Browser scheduling delays are
-              excluded from latency statistics.
+              Lines show browser requests. Diamonds show Portal requests. The recorder corrects
+              measurable differences between the two clocks. Dashed lines mark events. The table
+              includes only browser requests.
             </dd>
           </div>
           <div>
             <dt>Variation</dt>
-            <dd>Mean absolute change between consecutive successful RTTs.</dd>
+            <dd>Average absolute change in latency between consecutive successful requests.</dd>
+          </div>
+          <div>
+            <dt>Browser delays</dt>
+            <dd>
+              A grey mark shows a browser delay. If the request succeeds, it still contributes to
+              latency statistics.
+            </dd>
           </div>
           <div>
             <dt>Processes</dt>
             <dd>
-              Totals include child processes. 100% CPU = one logical core. RSS may double-count
-              shared memory; disk I/O is OS-reported.
+              Totals include child processes. 100% CPU equals one logical core. RSS can count shared
+              memory twice. The operating system reports disk activity.
             </dd>
           </div>
           <div>
             <dt>Limits</dt>
             <dd>
-              Shared hosts are one reference. These measurements cannot locate ISP faults or
-              establish game tick health.
+              Services on the same host share a network path. These measurements cannot locate an
+              ISP fault or assess game performance.
             </dd>
           </div>
         </dl>

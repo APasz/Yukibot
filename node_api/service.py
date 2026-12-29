@@ -140,7 +140,7 @@ _NODE_API_PREFIX = "/api/node"
 _NODE_TOKEN_TTL_SECONDS = 15 * 60
 _NODE_RESTART_DELAY_SECONDS = 0.25
 _APP_PLAYER_COUNT_TIMEOUT_SECONDS = 1.5
-_LATENCY_HISTORY_GRACE_SECONDS = 2 * PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+_LATENCY_HISTORY_MAX_AGE_SECONDS = 3 * PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
 _APP_FOOTPRINT_CACHE_TTL_SECONDS = 60.0
 _APP_TRANSITION_TTL_SECONDS = 15.0
 _NODE_APP_ENTRY_CACHE_TTL_SECONDS = 5.0
@@ -197,8 +197,11 @@ type _LatencyTargets = tuple[tuple[str, str], ...]
 @dataclass(frozen=True, slots=True)
 class _PortalNodeLatencyBatch:
     targets: _LatencyTargets
-    refresh_after_seconds: float
+    started_at_seconds: float
     task: asyncio.Task[dict[str, PortalNodeLatencyProbe]]
+
+    def refresh_delay(self, now: float, interval_seconds: float) -> float:
+        return max(0.0, self.started_at_seconds + interval_seconds - now)
 
     def recent_readings(
         self, targets: _LatencyTargets, now: float,
@@ -208,7 +211,7 @@ class _PortalNodeLatencyBatch:
             not self.task.done()
             or self.task.cancelled()
             or self.task.exception() is not None
-            or now > self.refresh_after_seconds + _LATENCY_HISTORY_GRACE_SECONDS
+            or now - self.started_at_seconds > _LATENCY_HISTORY_MAX_AGE_SECONDS
         ):
             return None
         readings = self.task.result()
@@ -1173,10 +1176,30 @@ class NodeApiService:
                 lookup.add_done_callback(self._discard_portal_target_lookup)
         return await asyncio.shield(lookup)
 
-    async def portal_node_latency_probes_async(self) -> dict[str, PortalNodeLatencyProbe]:
-        """Share one probe batch per refresh interval across dashboard callers."""
+    async def portal_node_latency_probes_async(
+        self, *, interval_seconds: float = PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+        after_ms: int | None = None,
+    ) -> dict[str, PortalNodeLatencyProbe]:
+        """Share one probe batch across recordings and dashboard subscribers."""
         if config.ACTIVE_BOT_PROFILE.name is not config.BotProfileName.PORTAL:
             return {}
+        if after_ms is not None:
+            # A recorder can arrive early. Check its cursor against the same batch
+            # as its deadline, before reading the registry or starting any work.
+            with self._portal_node_latency_lock:
+                if self._shutting_down:
+                    return {}
+                batch = self._portal_node_latency_batch
+                now = time.monotonic()
+                delay = batch.refresh_delay(now, interval_seconds) if batch else 0
+                if batch and delay:
+                    cached = batch.recent_readings(batch.targets, now)
+                    if not cached:
+                        delay = 0
+                    elif any((probe.captured_at_epoch_ms or 0) > after_ms for probe in cached.values()):
+                        return dict(cached)
+            if delay:
+                await asyncio.sleep(delay)
         loop = asyncio.get_running_loop()
         targets = await self._shared_latency_targets(loop)
         refresh_task: asyncio.Task[dict[str, PortalNodeLatencyProbe]] | None = None
@@ -1187,7 +1210,7 @@ class NodeApiService:
             now = time.monotonic()
             previous = batch.recent_readings(targets, now) if batch else None
             if batch is not None and batch.targets == targets:
-                if previous is not None and now < batch.refresh_after_seconds:
+                if previous is not None and batch.refresh_delay(now, interval_seconds) > 0:
                     return dict(previous)
                 if not batch.task.done() and batch.task.get_loop() is loop:
                     refresh_task = batch.task
@@ -1200,7 +1223,7 @@ class NodeApiService:
                 refresh_task.add_done_callback(self._discard_portal_node_latency_task)
                 self._portal_node_latency_batch = _PortalNodeLatencyBatch(
                     targets=targets,
-                    refresh_after_seconds=now + PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+                    started_at_seconds=now,
                     task=refresh_task,
                 )
         return dict(await asyncio.shield(refresh_task))
@@ -1211,7 +1234,7 @@ class NodeApiService:
             batch = self._portal_node_latency_batch
             if batch is None:
                 return PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
-            return max(0.0, batch.refresh_after_seconds - time.monotonic())
+            return batch.refresh_delay(time.monotonic(), PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS)
 
     def _discard_portal_node_latency_task(self, task: asyncio.Task[dict[str, PortalNodeLatencyProbe]]) -> None:
         with self._portal_node_latency_lock:

@@ -22,14 +22,15 @@
   $effect(() => {
     ping = browserPing(null);
     if (!url) return;
-    const target = { url, kind, warmup: settings.probe_warmup };
+    const target = { url, kind };
+    const mode = settings.probe_warmup ? 'warmup' : 'elapsed';
     const { probe_interval_ms, probe_timeout_ms } = settings;
     const controller = new AbortController();
     const timing = { target_id: url, offset_ms: 0, hidden: false, browser_delay_ms: 0 };
     let timer: ReturnType<typeof setTimeout>;
 
     async function sample(): Promise<void> {
-      const reading = await measureProbe(target, timing, probe_timeout_ms, controller.signal);
+      const reading = await measureProbe(target, timing, probe_timeout_ms, controller.signal, mode);
       if (controller.signal.aborted) return;
       ping = browserPing(reading);
       timer = setTimeout(sample, probe_interval_ms);

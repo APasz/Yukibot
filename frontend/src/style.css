@@ -615,6 +615,10 @@ main {
 .panel-tools.panel-actions {
   gap: 0;
 }
+.panel-tools > .icon-button {
+  flex: 0 0 var(--control-height);
+  padding: 0;
+}
 .panel-actions > .compact-label {
   padding: 0;
 }
@@ -980,7 +984,8 @@ html:has(dialog:modal) {
   font-size: 0.75rem;
   margin: 0 0 8px;
 }
-.chart-legend span {
+.chart-legend span,
+.chart-legend .portal-key {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -993,6 +998,17 @@ html:has(dialog:modal) {
 .chart-legend i.failure-key {
   background: var(--mod-red);
   width: 3px;
+}
+.chart-legend i.delay-key {
+  background: var(--mod-muted);
+  width: 3px;
+}
+.chart-legend .portal-key {
+  cursor: pointer;
+}
+.portal-key i {
+  border: 1px solid currentColor;
+  transform: rotate(45deg);
 }
 .timeline {
   width: 100%;

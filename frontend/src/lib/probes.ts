@@ -1,5 +1,5 @@
 import { pause } from './async';
-import type { Probe, Target } from './types';
+import type { Probe, ResourceTiming, Target } from './types';
 
 export const VISIBLE_PROBE_LIMIT = 100;
 
@@ -13,7 +13,7 @@ export function latestProbes(probes: readonly Probe[], targetId: string | null):
 }
 
 export type ProbeTiming = Pick<Probe, 'target_id' | 'offset_ms' | 'hidden' | 'browser_delay_ms'>;
-type ProbeTarget = Pick<Target, 'url' | 'kind'> & { warmup?: boolean };
+type ProbeTarget = Pick<Target, 'url' | 'kind'>;
 
 const browserDelayGraceMs = 1000;
 const timingDeliveryLimitMs = 50;
@@ -36,47 +36,101 @@ async function validPing(response: Response, kind: Target['kind']): Promise<bool
 }
 
 /** Observe only the timed request, even when the page's resource timing buffer is full. */
-function observeRequest(endpoint: string, signal: AbortSignal) {
+function observeRequest(endpoint: string, signal: AbortSignal, mode: 'warmup' | 'recording') {
   let entry: PerformanceEntry | undefined;
   let observer: PerformanceObserver | undefined;
   let waiting: AbortController | undefined;
-  if (
-    typeof PerformanceObserver !== 'undefined' &&
-    PerformanceObserver.supportedEntryTypes?.includes('resource')
-  ) {
-    observer = new PerformanceObserver((list) => {
-      entry ??= list.getEntriesByName(endpoint)[0];
-      if (entry) waiting?.abort();
-    });
-    observer.observe({ entryTypes: ['resource'] });
+  function disconnect(): void {
+    try {
+      observer?.disconnect();
+    } catch {
+      // A restricted timing API must never change the HTTP result.
+    }
+    observer = undefined;
+  }
+
+  try {
+    if (
+      typeof PerformanceObserver !== 'undefined' &&
+      PerformanceObserver.supportedEntryTypes?.includes('resource')
+    ) {
+      observer = new PerformanceObserver((list) => {
+        entry ??= list.getEntriesByName(endpoint)[0];
+        if (entry) waiting?.abort();
+      });
+      observer.observe({ entryTypes: ['resource'] });
+    }
+  } catch {
+    // Some browsers expose the observer but block resource observation.
+    disconnect();
   }
 
   return {
-    async duration(startedAt: number, receivedAt: number): Promise<number> {
-      if (observer) {
-        entry ??= observer.takeRecords().find((item) => item.name === endpoint);
-        // Fetch can resolve before the browser publishes its resource timing.
-        if (!entry) {
-          waiting = new AbortController();
-          await pause(timingDeliveryLimitMs, AbortSignal.any([signal, waiting.signal]));
+    disconnect,
+    async read(startedAt: number, receivedAt: number, finishedAt: number) {
+      let rtt_ms = (mode === 'warmup' ? receivedAt : finishedAt) - startedAt;
+      let resource: ResourceTiming | undefined;
+      try {
+        if (observer) {
+          entry ??= observer.takeRecords().find((item) => item.name === endpoint);
+          // Fetch can resolve before the browser publishes its resource timing.
+          if (!entry) {
+            waiting = new AbortController();
+            await pause(timingDeliveryLimitMs, AbortSignal.any([signal, waiting.signal]));
+          }
+        } else {
+          entry = performance.getEntriesByName?.(endpoint, 'resource').at(-1);
         }
-      } else {
-        entry = performance.getEntriesByName?.(endpoint, 'resource').at(-1);
+        if (
+          typeof PerformanceResourceTiming !== 'undefined' &&
+          entry instanceof PerformanceResourceTiming
+        ) {
+          if (mode === 'warmup') {
+            const latency =
+              entry.requestStart === 0
+                ? phaseDuration(entry.startTime, entry.responseEnd, startedAt, receivedAt)
+                : phaseDuration(entry.requestStart, entry.responseStart, startedAt, receivedAt);
+            rtt_ms = latency ?? rtt_ms;
+          } else {
+            resource = resourceTiming(entry, startedAt, receivedAt, finishedAt);
+          }
+        }
+      } catch {
+        // Keep elapsed time if the browser blocks access to a timing entry.
       }
-      if (
-        typeof PerformanceResourceTiming !== 'undefined' &&
-        entry instanceof PerformanceResourceTiming
-      ) {
-        // Cross-origin nodes without Timing-Allow-Origin expose only the full resource duration.
-        const detailed = entry.requestStart > 0;
-        const start = detailed ? entry.requestStart : entry.startTime;
-        const end = detailed ? entry.responseStart : entry.responseEnd;
-        if (start >= startedAt && end > 0 && end >= start && end <= receivedAt) return end - start;
-      }
-      return receivedAt - startedAt;
+      return { rtt_ms, resource };
     },
-    disconnect: () => observer?.disconnect(),
   };
+}
+
+/** A zero start means that the browser hid the phase. Reject out-of-window values. */
+function phaseDuration(
+  start: number,
+  end: number,
+  earliest: number,
+  latest: number,
+): number | null {
+  return start > 0 && start >= earliest && end >= start && end <= latest ? end - start : null;
+}
+
+function resourceTiming(
+  entry: PerformanceResourceTiming,
+  startedAt: number,
+  receivedAt: number,
+  finishedAt: number,
+): ResourceTiming | undefined {
+  const { requestStart, responseStart, connectStart, connectEnd, responseEnd } = entry;
+  const firstByte = phaseDuration(requestStart, responseStart, startedAt, receivedAt);
+  const connect =
+    firstByte === null ? null : phaseDuration(connectStart, connectEnd, startedAt, requestStart);
+  const afterResponse = phaseDuration(
+    responseEnd,
+    finishedAt,
+    firstByte === null ? startedAt : responseStart,
+    finishedAt,
+  );
+  if (firstByte === null && afterResponse === null) return undefined;
+  return { first_byte_ms: firstByte, connect_ms: connect, after_response_ms: afterResponse };
 }
 
 /** A dashboard warm-up shares the sample deadline. Recordings use one request. */
@@ -85,6 +139,7 @@ export async function measureProbe(
   timing: ProbeTiming,
   timeoutMs: number,
   signal: AbortSignal,
+  mode: 'elapsed' | 'warmup' | 'recording' = 'elapsed',
 ): Promise<Probe | null> {
   if (signal.aborted) return null;
   const timeout = new AbortController();
@@ -102,11 +157,12 @@ export async function measureProbe(
       signal: requestSignal,
     };
 
-    let warming = target.warmup;
+    let warming = mode === 'warmup';
     for (;;) {
       url.searchParams.set('_diagnostic', `${Date.now()}-${++probeSequence}`);
       const endpoint = url.href;
-      if (target.warmup && !warming) measurement = observeRequest(endpoint, requestSignal);
+      if (!warming && mode !== 'elapsed')
+        measurement = observeRequest(endpoint, requestSignal, mode);
       const startedAt = performance.now();
       const response = await fetch(endpoint, options);
       const receivedAt = performance.now();
@@ -124,10 +180,9 @@ export async function measureProbe(
         warming = false;
         continue;
       }
-      const elapsed = measurement
-        ? await measurement.duration(startedAt, receivedAt)
-        : finishedAt - startedAt;
-      return signal.aborted ? null : { ...timing, status: 'ok', rtt_ms: elapsed };
+      if (!measurement) return { ...timing, status: 'ok', rtt_ms: finishedAt - startedAt };
+      const result = await measurement.read(startedAt, receivedAt, finishedAt);
+      return signal.aborted ? null : { ...timing, status: 'ok', ...result };
     }
   } catch {
     if (signal.aborted) return null;
