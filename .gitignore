@@ -44,6 +44,7 @@ voice_users.json
 wagons.json
 
 # Game instances and local assets
+/resources/videos/RickRoll.mp4
 /apps/*/instances.json
 moddb;*.jsonl
 mod-metadata;*.json

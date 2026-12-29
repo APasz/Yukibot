@@ -375,7 +375,7 @@
     box-shadow: 0 8px 24px #0006;
     font-size: 0.8rem;
     overflow-wrap: anywhere;
-    pointer-events: auto;
+    pointer-events: var(--notification-pointer-events, auto);
   }
   .comfortable {
     --cell-padding: var(--notification-padding, 11px 14px);

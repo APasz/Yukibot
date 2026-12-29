@@ -19,7 +19,7 @@ import tempfile
 import time
 import traceback
 from argparse import ArgumentParser, Namespace
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
@@ -35,6 +35,7 @@ from typing import Final, TextIO, cast
 from deployment_metadata import (
     DEPLOYMENT_METADATA_RELATIVE_PATH,
     PENDING_DEPLOYMENT_RELATIVE_PATH,
+    TRAINING_VIDEO_RELATIVE_PATH,
     DeploymentMetadata,
     parse_deployment_source_path,
     parse_deployment_target_name,
@@ -74,7 +75,11 @@ ALWAYS_SYNCED_FILES: tuple[Path, ...] = (
 )
 FRONTEND_DIRECTORY: Final[Path] = Path("frontend")
 FRONTEND_BUILD_DIRECTORY: Final[Path] = FRONTEND_DIRECTORY / "dist"
-EXCLUDED_SOURCE_DIRECTORIES: Final[tuple[Path, ...]] = (Path("checks"), Path("work"), FRONTEND_BUILD_DIRECTORY)
+TARGET_ASSETS: Final[dict[str, tuple[Path, ...]]] = {"portal": (Path(TRAINING_VIDEO_RELATIVE_PATH),)}
+EXCLUDED_SOURCE_PATHS: Final = (
+    Path("checks"), Path("work"), FRONTEND_BUILD_DIRECTORY,
+    *(path for assets in TARGET_ASSETS.values() for path in assets),
+)
 REMOTE_VENV: Final = ".venv"
 REMOTE_COMMAND_PATHS: Final = (REMOTE_TAR_PATH, REMOTE_MKDIR_PATH, REMOTE_CAT_PATH, REMOTE_MV_PATH, REMOTE_RM_PATH)
 REMOTE_PROGRAMS: Final = ("uv", "mktemp", "wc", "xargs", "sha256sum")
@@ -417,6 +422,7 @@ class TargetUpdate:
     pending: DeploymentMetadata
     release: DeploymentMetadata | None
     delete_files: tuple[Path, ...]
+    asset_payloads: Mapping[Path, bytes] = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,8 +709,30 @@ def _append_unique_path(files: list[Path], seen: set[Path], path: Path) -> None:
 
 
 def _deployment_sources(paths: Iterable[Path]) -> tuple[Path, ...]:
-    """Keep development files local. The compiled frontend is added from the current build."""
-    return tuple(path for path in paths if not any(path.is_relative_to(root) for root in EXCLUDED_SOURCE_DIRECTORIES))
+    """Keep development files and separately deployed assets out of the shared archive."""
+    return tuple(path for path in paths if not any(path.is_relative_to(root) for root in EXCLUDED_SOURCE_PATHS))
+
+
+def target_assets(target: RemoteTarget) -> tuple[Path, ...]:
+    """Select optional local assets by installation, even when targets share a host."""
+    assets: list[Path] = []
+    for path in TARGET_ASSETS.get(target.name, ()):
+        try:
+            info = (REPO_ROOT / path).lstat()
+        except FileNotFoundError:
+            print(f"{target.name}: {path} is missing locally. Keeping any remote copy.")
+            continue
+        _local_sync_file(path, project_root=REPO_ROOT.resolve())
+        if not info.st_size:
+            raise ValueError(f"Empty deployment asset: {path}")
+        assets.append(path)
+    return tuple(assets)
+
+
+def asset_digest(path: Path) -> str:
+    """Snapshot the expected content without holding unchanged media in memory."""
+    with _local_sync_file(path, project_root=REPO_ROOT.resolve()).open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def parse_changed_python_plan(stdout: str) -> SyncPlan:
@@ -795,17 +823,23 @@ def dry_run_report_path() -> Path:
     return REPO_ROOT / "update_remotes_dry.txt"
 
 
-def write_dry_run_report(targets: list[RemoteTarget], plan: SyncPlan, files: list[Path]) -> Path:
+def write_dry_run_report(
+    assets_by_target: Mapping[str, tuple[Path, ...]], plan: SyncPlan, files: list[Path],
+) -> Path:
     report_path: Path = dry_run_report_path()
     report_lines: list[str] = [
         "Planned Yukibot sync",
-        f"Targets: {', '.join(target.name for target in targets)}",
-        f"Write count: {len(files)}",
+        f"Targets: {', '.join(assets_by_target)}",
+        f"Shared write count: {len(files)}",
         f"Delete count: {len(plan.delete_files)}",
         "",
     ]
     report_lines.append("Write files:")
     report_lines.extend(path.as_posix() for path in files)
+    for name, assets in assets_by_target.items():
+        if assets:
+            report_lines.extend(["", f"Write if changed ({name} only):"])
+            report_lines.extend(path.as_posix() for path in assets)
     if plan.delete_files:
         report_lines.extend(["", "Delete files:"])
         report_lines.extend(path.as_posix() for path in plan.delete_files)
@@ -1119,6 +1153,58 @@ def run_remote_shell_captured(session: RemoteSession, command: str) -> str:
 def sync_files(session: RemoteSession, archive_bytes: bytes) -> None:
     # tar accepts EOF between members even when the rest of the archive was lost.
     _run_with_remote_payload(session, archive_bytes, f'{REMOTE_TAR_PATH} -xf "$payload"')
+
+
+def remote_asset_digest(session: RemoteSession, path: Path) -> str | None:
+    """Check the destination before any target is modified."""
+    destination = remote_file_path(session.target, path)
+    directories = shlex.join(
+        (session.target.remote_root / parent).as_posix() for parent in reversed(path.parents) if parent.parts
+    )
+    command = build_remote_environment_command() + f"""
+for directory in {directories}; do
+    if [ -L "$directory" ] || {{ [ -e "$directory" ] && [ ! -d "$directory" ]; }}; then
+        echo "Invalid asset directory: $directory" >&2
+        exit 1
+    fi
+done
+asset={shlex.quote(destination.as_posix())}
+if [ -L "$asset" ] || {{ [ -e "$asset" ] && [ ! -f "$asset" ]; }}; then
+    echo "Invalid asset destination: $asset" >&2
+    exit 1
+fi
+if [ -f "$asset" ]; then sha256sum < "$asset"; fi"""
+    output = run_remote_shell_captured(session, command)
+    if not output:
+        return None
+    digest = output.partition(" ")[0]
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError(f"Invalid SHA-256 checksum for {path} on {session.target.name}.")
+    return digest
+
+
+def changed_asset_payloads(session: RemoteSession, digests: Mapping[Path, str]) -> dict[Path, bytes]:
+    payloads: dict[Path, bytes] = {}
+    for path, digest in digests.items():
+        if remote_asset_digest(session, path) == digest:
+            log.info("Unchanged %s on %s", path, session.target.name)
+            continue
+        payload = _local_sync_file(path, project_root=REPO_ROOT.resolve()).read_bytes()
+        if hashlib.sha256(payload).hexdigest() != digest:
+            raise RuntimeError(f"Asset changed during deployment: {path}. Retry the update.")
+        payloads[path] = payload
+    return payloads
+
+
+def sync_target_asset(session: RemoteSession, path: Path, payload: bytes) -> None:
+    """Replace the installed file only after receiving the full payload."""
+    destination = remote_file_path(session.target, path)
+    quoted = shlex.quote(destination.as_posix())
+    directory = shlex.quote(destination.parent.as_posix())
+    _run_with_remote_payload(
+        session, payload,
+        f'{REMOTE_MKDIR_PATH} -p -- {directory} && {REMOTE_MV_PATH} -fT -- "$payload" {quoted}',
+    )
 
 
 def _run_with_remote_payload(
@@ -1511,20 +1597,28 @@ def stale_deployment_files(*, previous: DeploymentMetadata, current: DeploymentM
 
 
 def plan_target_update(
-    session: RemoteSession, incoming: DeploymentMetadata, plan: SyncPlan, *, release: bool,
+    session: RemoteSession, incoming: DeploymentMetadata, plan: SyncPlan, *,
+    asset_digests: Mapping[Path, str], release: bool,
 ) -> TargetUpdate:
     """Keep every possibly installed path recoverable across repeated interruptions."""
     active = read_deployment_metadata(session)
     pending = read_deployment_metadata(session, pending=True)
     name = session.target.name
     delete_files = list(plan.delete_files)
-    candidate = replace(incoming, target_name=name)
+    # Keep installed optional files in the inventory when a checkout lacks them.
+    assets = {PurePosixPath(path) for path in asset_digests}
+    for path in TARGET_ASSETS.get(name, ()):
+        if path not in asset_digests and any(
+            previous and PurePosixPath(path) in previous.source_paths for previous in (active, pending)
+        ):
+            assets.add(PurePosixPath(path))
+    candidate = replace(incoming, target_name=name, source_paths=(*incoming.source_paths, *assets))
     inventory = candidate
     if release:
         if active is not None:
-            delete_files.extend(stale_deployment_files(previous=active, current=incoming))
+            delete_files.extend(stale_deployment_files(previous=active, current=candidate))
         if pending is not None:
-            stale = stale_deployment_files(previous=pending, current=incoming)
+            stale = stale_deployment_files(previous=pending, current=candidate)
             delete_files.extend(stale)
             # Until cleanup succeeds the new pending file must still cover earlier attempts.
             if stale:
@@ -1539,12 +1633,13 @@ def plan_target_update(
             f"{name} is on {active.revision}, local HEAD is {incoming.revision}. "
             "Partial updates require matching revisions. Run rupdater.py --release --restart."
         )
-    written = {Path(path) for path in incoming.source_paths}
+    written = {Path(path) for path in candidate.source_paths}
     return TargetUpdate(
         session=session,
         pending=inventory,
         release=candidate if release else None,
         delete_files=tuple(path for path in dict.fromkeys(delete_files) if path not in written),
+        asset_payloads=changed_asset_payloads(session, asset_digests),
     )
 
 
@@ -1559,11 +1654,15 @@ def finish_target_update(update: TargetUpdate) -> None:
         print(f"Activated release {activated.revision[:7]} on {activated.target_name}.")
 
 
-def print_check_plan(target: RemoteTarget, files: list[Path], delete_files: list[Path]) -> None:
+def print_check_plan(
+    target: RemoteTarget, files: list[Path], delete_files: tuple[Path, ...], *, assets: tuple[Path, ...],
+) -> None:
     print(f"[check] {target.name} ({target.host})")
-    print("  write:")
-    for path in files:
-        print(f"    {path.as_posix()} -> {remote_file_path(target, path).as_posix()}")
+    for label, paths in (("write", files), ("write if changed", assets)):
+        if paths:
+            print(f"  {label}:")
+            for path in paths:
+                print(f"    {path.as_posix()} -> {remote_file_path(target, path).as_posix()}")
     if delete_files:
         print("  delete:")
         for path in delete_files:
@@ -1642,6 +1741,7 @@ def main() -> int:
         build_frontend()
     _set_stage(UpdateStage.PLAN)
     frontend_files: list[Path] = frontend_runtime_files(allow_missing=preview)
+    assets_by_target = {target.name: target_assets(target) for target in targets}
 
     if args.release:
         if working_tree_status():
@@ -1657,13 +1757,13 @@ def main() -> int:
         print(f"Preparing to sync {len(files)} files")
 
     if args.dry:
-        report_path: Path = write_dry_run_report(targets, sync_plan, files)
+        report_path: Path = write_dry_run_report(assets_by_target, sync_plan, files)
         print(f"Wrote dry run report to {report_path}")
         return 0
 
     if args.check:
         for target in targets:
-            print_check_plan(target, files, list[Path](sync_plan.delete_files))
+            print_check_plan(target, files, sync_plan.delete_files, assets=assets_by_target[target.name])
         return 0
 
     _set_stage(UpdateStage.ARCHIVE)
@@ -1671,6 +1771,8 @@ def main() -> int:
     if args.release:
         print(f"Preparing release {incoming.revision[:7]} to sync {len(files)} files")
     archive_bytes = build_sync_archive(files, revision=incoming.revision if args.release else None)
+    asset_paths = {path for paths in assets_by_target.values() for path in paths}
+    asset_digests = {path: asset_digest(path) for path in asset_paths}
     updates: dict[str, TargetUpdate] = {}
 
     with tempfile.TemporaryDirectory(prefix="yukibot-ssh-") as directory, ExitStack() as sessions:
@@ -1682,7 +1784,10 @@ def main() -> int:
             session = open_remote_session(target, control_directory)
             sessions.callback(close_remote_session, session)
             _set_stage(UpdateStage.CHECK, detail)
-            updates[target.name] = plan_target_update(session, incoming, sync_plan, release=args.release)
+            updates[target.name] = plan_target_update(
+                session, incoming, sync_plan, release=args.release,
+                asset_digests={path: asset_digests[path] for path in assets_by_target[target.name]},
+            )
 
         runtime = prepare_remote_environments(
             tuple(update.session for update in updates.values()), archive_bytes, update_uv=not args.no_uv_update,
@@ -1697,6 +1802,8 @@ def main() -> int:
             write_deployment_metadata(session, update.pending, pending=True)
             _set_stage(UpdateStage.TRANSFER, detail)
             sync_files(session, archive_bytes)
+            for path, payload in update.asset_payloads.items():
+                sync_target_asset(session, path, payload)
             _set_stage(UpdateStage.DELETE, detail)
             delete_remote_files(session, delete_files)
             _set_stage(UpdateStage.DEPENDENCIES, detail)
@@ -1704,7 +1811,7 @@ def main() -> int:
             if not args.restart:
                 _set_stage(UpdateStage.METADATA, detail)
                 finish_target_update(update)
-            print_synced_files(target, files, delete_files)
+            print_synced_files(target, [*files, *update.asset_payloads], delete_files)
 
         if args.restart:
             for index, target in enumerate(ordered_restart_targets(targets)):

@@ -19,7 +19,7 @@ import config
 import requests
 import rupdater
 from _authority import AUTHORITY_HEALTH_PATH, AuthorityClient
-from deployment_metadata import DeploymentMetadata
+from deployment_metadata import TRAINING_VIDEO_RELATIVE_PATH, DeploymentMetadata
 from node_auth import NodeApiScope, verify_node_token
 
 
@@ -741,6 +741,13 @@ def _frontend_fixture(root: Path) -> list[Path]:
     return sorted((path for path in files if path.is_relative_to(rupdater.FRONTEND_BUILD_DIRECTORY)), key=lambda path: path.as_posix())
 
 
+def _training_video(root: Path, content: bytes = b"video") -> Path:
+    video = root / TRAINING_VIDEO_RELATIVE_PATH
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(content)
+    return video
+
+
 def _commit_fixture(root: Path, files: dict[Path, bytes]) -> str:
     for path, content in files.items():
         destination = root / path
@@ -774,7 +781,8 @@ class RupdaterLifecycleTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory(prefix="updater's test ")))
         self.source = self.root / "source"
         _frontend_fixture(self.source)
-        self.revision = _commit_fixture(self.source, {Path(".gitignore"): b"frontend/dist/\n"})
+        ignored = f"frontend/dist/\n/{TRAINING_VIDEO_RELATIVE_PATH}\n"
+        self.revision = _commit_fixture(self.source, {Path(".gitignore"): ignored.encode()})
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(patch.object(rupdater, "REPO_ROOT", self.source))
         self.enterContext(patch.object(rupdater, "require_program"))
@@ -815,6 +823,76 @@ class RupdaterLifecycleTests(unittest.TestCase):
         for all_tracked in (False, True):
             with self.assertRaisesRegex(RuntimeError, "pending.*--release --restart"):
                 self._update(*names, release=False, all_tracked=all_tracked)
+        self.prepare.assert_not_called()
+
+    def test_optional_video_only_updates_portal_when_content_changes(self) -> None:
+        path = TRAINING_VIDEO_RELATIVE_PATH
+        source = _training_video(self.source, b"first")
+        installed = self.root / "portal" / path
+        self._update("yuki", "portal")
+        self.assertEqual(installed.read_bytes(), source.read_bytes())
+        self.assertFalse((self.root / "yuki" / path).exists())
+        for name in ("yuki", "portal"):
+            manifest = DeploymentMetadata.from_json(self._active(name).read_text())
+            self.assertEqual(path in manifest.source_paths, name == "portal")
+
+        original = installed.stat()
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("Buffered unchanged video")):
+            self._update("portal", release=False)
+        self.assertEqual(installed.stat().st_ino, original.st_ino)
+        source.write_bytes(b"other")
+        self._update("portal", "yuki", release=False, all_tracked=True)
+        self.assertEqual(installed.read_bytes(), source.read_bytes())
+        self.assertFalse((self.root / "yuki" / path).exists())
+
+        source.unlink()
+        self._update("portal")
+        self.assertEqual(installed.read_bytes(), b"other")
+        self.assertIn(path, DeploymentMetadata.from_json(self._active("portal").read_text()).source_paths)
+
+    def test_portal_asset_rejects_symlinks_before_connecting(self) -> None:
+        path = self.source / TRAINING_VIDEO_RELATIVE_PATH
+        path.parent.mkdir(parents=True)
+        path.symlink_to(self.source / "main.py")
+        self._update("yuki", release=False)
+        with patch.object(rupdater, "open_remote_session") as connect:
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                self._update("portal", release=False)
+            connect.assert_not_called()
+
+    def test_empty_video_stops_release_before_commit(self) -> None:
+        _training_video(self.source, b"")
+        with (
+            patch.object(rupdater, "working_tree_status") as status,
+            self.assertRaisesRegex(ValueError, "Empty deployment asset"),
+        ):
+            self._update("portal")
+        status.assert_not_called()
+        self.assertFalse((self.root / "portal").exists())
+
+    def test_invalid_asset_destination_stops_all_targets_before_writes(self) -> None:
+        _training_video(self.source)
+        destination = self.root / "portal" / TRAINING_VIDEO_RELATIVE_PATH
+        destination.mkdir(parents=True)
+        with self.assertRaises(CalledProcessError):
+            self._update("yuki", "portal")
+        self.assertFalse((self.root / "yuki").exists())
+        self.assertFalse(self._pending("portal").exists())
+        self.assertTrue(destination.is_dir())
+        self.restart.assert_not_called()
+
+    def test_video_changed_after_snapshot_stops_before_writes(self) -> None:
+        source = _training_video(self.source, b"original")
+
+        def replace_video(_session: rupdater.RemoteSession, _path: Path) -> None:
+            source.write_bytes(b"replaced")
+
+        with (
+            patch.object(rupdater, "remote_asset_digest", side_effect=replace_video),
+            self.assertRaisesRegex(RuntimeError, "Asset changed"),
+        ):
+            self._update("portal")
+        self.assertFalse((self.root / "portal").exists())
         self.prepare.assert_not_called()
 
     def test_pending_write_failure_prevents_live_transfer_in_both_modes(self) -> None:
@@ -1572,6 +1650,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                 with self.subTest(dry=dry, all_tracked=all_tracked), TemporaryDirectory() as directory:
                     root = Path(directory)
                     expected = _frontend_fixture(root)
+                    _training_video(root)
                     stdout = io.StringIO()
                     with (
                         patch.object(rupdater, "REPO_ROOT", root),
@@ -1580,7 +1659,6 @@ class RupdaterFrontendTests(unittest.TestCase):
                         patch.object(rupdater, "configured_targets", return_value=[target]),
                         patch.object(rupdater, "select_sync_plan", return_value=rupdater.SyncPlan(write_files=(Path("main.py"),), delete_files=())),
                         patch.object(rupdater, "build_frontend") as build,
-                        patch.object(rupdater, "print_check_plan") as print_plan,
                         patch.object(rupdater, "open_remote_session") as open_remote,
                         redirect_stdout(stdout),
                     ):
@@ -1588,16 +1666,15 @@ class RupdaterFrontendTests(unittest.TestCase):
                     build.assert_not_called()
                     open_remote.assert_not_called()
                     self.prepare.assert_not_called()
-                    if dry:
-                        report = (root / "update_remotes_dry.txt").read_text()
-                        for path in expected:
-                            self.assertIn(path.as_posix(), report)
-                        self.assertNotIn("node_modules", report)
-                    else:
-                        print_plan.assert_called_once()
-                        files = print_plan.call_args.args[1]
-                        self.assertTrue(set(expected).issubset(files))
-                        self.assertTrue(all("node_modules" not in path.parts for path in files))
+                    report = (root / "update_remotes_dry.txt").read_text() if dry else stdout.getvalue()
+                    label = "Write if changed (portal only):" if dry else "write if changed:"
+                    shared, marker, conditional = report.partition(label)
+                    self.assertTrue(marker)
+                    self.assertNotIn(str(TRAINING_VIDEO_RELATIVE_PATH), shared)
+                    self.assertIn(str(TRAINING_VIDEO_RELATIVE_PATH), conditional)
+                    for path in expected:
+                        self.assertIn(path.as_posix(), shared)
+                    self.assertNotIn("node_modules", report)
                     self.assertIn("Preview uses existing frontend assets", stdout.getvalue())
 
 

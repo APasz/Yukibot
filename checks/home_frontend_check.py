@@ -33,7 +33,7 @@ from node_api.route_contracts import NODE_LATENCY_WARNING_MS
 from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BROWSER_UTILITY_DIALOGS
 from web_api.home_models import HomeSnapshot, HomeUsage
-from web_api.home_routes import LEGACY_UTILITIES_PATH
+from web_api.home_routes import LEGACY_UTILITIES_PATH, TRAINING_ROUTE
 from web_api.workspace_shell import WorkspaceSection
 from web_dash.home_frontend import _home_event
 from web_dash.remote_node_monitor import (
@@ -56,6 +56,7 @@ def test_new_home_routes_keep_portal_ownership(
         with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[profile]):
             for path in (
                 LEGACY_UTILITIES_PATH,
+                TRAINING_ROUTE,
                 "/api/home/config",
                 "/api/home/events",
                 "/api/monitor/erin/events",
@@ -106,6 +107,35 @@ def test_home_document_and_api_enforce_existing_session(
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
         assert "_nicegui" not in response.text and "socket.io" not in response.text
+
+
+def test_home_training_video_requires_access_and_supports_seeking(
+    home: tuple[TestClient, ModWebService], tmp_path: Path
+) -> None:
+    client, _ = home
+    auth = {"x-test-auth": "yes"}
+    video = tmp_path / "training.mp4"
+    with patch("web_api.home_routes.TRAINING_VIDEO", video):
+        assert client.get(TRAINING_ROUTE, headers=auth).status_code == 404
+        video.touch()
+        assert client.get(TRAINING_ROUTE, headers=auth).status_code == 404
+        video.write_bytes(b"0123456789")
+        assert client.get(TRAINING_ROUTE).status_code == 401
+        assert client.head(TRAINING_ROUTE).status_code == 401
+        head = client.head(TRAINING_ROUTE, headers=auth)
+        assert head.status_code == 200
+        assert head.headers["content-type"] == "video/mp4"
+        assert head.headers["content-length"] == "10"
+        assert head.headers["accept-ranges"] == "bytes"
+        assert head.content == b""
+        response = client.get(TRAINING_ROUTE, headers={**auth, "range": "bytes=3-6"})
+        assert response.status_code == 206
+        assert response.headers["content-range"] == "bytes 3-6/10"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.content == b"3456"
+        original = video.rename(tmp_path / "original.mp4")
+        video.symlink_to(original)
+        assert client.get(TRAINING_ROUTE, headers=auth).status_code == 404
 
 
 def test_offline_projection_retains_apps_and_point_budgets_without_probes(

@@ -1,10 +1,11 @@
 """Standalone Home document, initial state and authenticated event stream."""
 
+import stat
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Annotated, Protocol
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -12,6 +13,7 @@ from fastapi.responses import (
 )
 
 from _async_utils import run_blocking
+from deployment_metadata import TRAINING_VIDEO_RELATIVE_PATH
 from user_preferences import ModWebUserPlateAction
 
 from .browser import (
@@ -28,6 +30,8 @@ from .browser import (
 from .home_models import HomeConfiguration, HomeRevision
 
 LEGACY_UTILITIES_PATH = "/mod-web/legacy-utilities"
+TRAINING_ROUTE = "/api/home/training.mp4"
+TRAINING_VIDEO = Path(__file__).resolve().parents[1] / TRAINING_VIDEO_RELATIVE_PATH
 type DeveloperApiQuery = Annotated[str | None, Query(max_length=16)]
 
 
@@ -87,6 +91,19 @@ def create_home_router(
         request: Request, dev_api: DeveloperApiQuery = None
     ) -> HomeConfiguration:
         return await service().home_configuration(request)
+
+    @router.api_route(TRAINING_ROUTE, methods=["GET", "HEAD"], include_in_schema=False)
+    def training_video(request: Request) -> FileResponse:
+        service().authorize_home(request)
+        try:
+            info = TRAINING_VIDEO.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            info = None
+        if info is None or not stat.S_ISREG(info.st_mode) or not info.st_size:
+            raise HTTPException(404, "Training video unavailable.")
+        return FileResponse(
+            TRAINING_VIDEO, media_type="video/mp4", stat_result=info, headers=BROWSER_NO_STORE_HEADERS,
+        )
 
     @router.get("/api/home/events", include_in_schema=False)
     async def events(

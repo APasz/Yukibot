@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import './home.css';
   import AppShell from './lib/AppShell.svelte';
+  import HomeKonami from './lib/HomeKonami.svelte';
   import HomeNodePanel from './lib/HomeNodePanel.svelte';
   import HomeNodeLink from './lib/HomeNodeLink.svelte';
   import Icon from './lib/Icon.svelte';
@@ -99,6 +100,7 @@
     {#if stopReason}<div class="notice error" role="alert">{stopReason}</div>
     {:else if !nodes}<section class="panel" role="status">Loading dashboard…</section>
     {:else if overview && settings}
+      <HomeKonami />
       {#snippet counts()}
         <span class="home-count"
           ><Icon name="grid" /><strong

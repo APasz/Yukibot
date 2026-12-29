@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.testclient import TestClient
-from playwright.sync_api import Browser, Locator, Route, expect
+from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from apps._artwork import IconImage
@@ -46,6 +46,7 @@ from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BrowserIdentity
 from web_api.home_models import HOME_HEARTBEAT_SECONDS
 from web_api.home_models import HomeAvailability as RemoteNodeAvailability
+from web_api.home_routes import TRAINING_ROUTE, TRAINING_VIDEO
 from web_api.workspace_shell import InstanceCommand, PowerAction
 from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
 from web_dash.service import ModWebService
@@ -368,6 +369,136 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
                 callback(SNAPSHOT)
             page.wait_for_url("**/auth/signin?**")
             assert "next_path=%2Fmod-web" in page.url
+
+
+def _enter_code(page: Page, letters: str = "ba", *, hold_enter: bool = False) -> None:
+    for direction in ("Up", "Up", "Down", "Down", "Left", "Right", "Left", "Right"):
+        page.keyboard.press(f"Arrow{direction}")
+    for letter in letters:
+        page.keyboard.press(letter)
+    page.keyboard.down("Enter")
+    if not hold_enter:
+        page.keyboard.up("Enter")
+
+
+def test_home_konami_code(
+    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path
+) -> None:
+    base_url, _ = home_server
+    video_requests = 0
+
+    def unavailable(route: Route) -> None:
+        nonlocal video_requests
+        video_requests += 1
+        route.fulfill(status=404)
+
+    with browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page:
+        page.clock.install()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route(f"**{TRAINING_ROUTE}", unavailable)
+        page.goto(base_url)
+        expect(page.locator(".home-summary")).to_be_visible()
+        panel = page.get_by_role("dialog", name="Administrator Control Panel")
+        notice = page.locator(".notification-card .message")
+        notice_ms = 1_500
+
+        page.evaluate("document.body.appendChild(document.createElement('input')).focus()")
+        _enter_code(page)
+        expect(page.locator("input:focus")).to_have_value("ba")
+        expect(notice).to_have_count(0)
+        page.locator("input:focus").evaluate("input => input.remove()")
+
+        _enter_code(page, "ab")
+        expect(notice).to_have_text("Access attempt denied")
+        page.clock.fast_forward(notice_ms)
+        expect(notice).to_have_count(0)
+        expect(panel).to_have_count(0)
+        assert video_requests == 0
+
+        _enter_code(page)
+        page.keyboard.press("Escape")
+        page.clock.fast_forward(notice_ms)
+        expect(panel).to_have_count(0)
+        assert video_requests == 0
+
+        _enter_code(page, "bx")
+        _enter_code(page, "BA", hold_enter=True)
+        expect(notice).to_have_text("Administrator mode unlocked")
+        expect(page.locator(".notification-card .occurrences")).to_have_count(0)
+        expect(panel).to_have_count(0)
+        # A pointer parked over the toast must not stall the reveal.
+        box = notice.bounding_box()
+        assert box is not None
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.clock.fast_forward(notice_ms)
+        expect(panel).to_be_visible()
+        link = panel.get_by_role("link", name="Watch on YouTube")
+        expect(link).to_be_visible()
+        page.keyboard.press("Enter")
+        expect(panel).to_be_visible()
+        assert video_requests == 1
+        panel.screenshot(path=str(tmp_path / "konami.png"))
+        watch_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        page.context.route("https://www.youtube.com/**", lambda route: route.fulfill(body="Video"))
+        with page.context.expect_page() as popout:
+            link.click()
+        expect(popout.value).to_have_url(watch_url)
+        popout.value.close()
+        expect(panel).to_be_visible()
+        panel.get_by_role("button", name="Revoke privileges").click()
+        expect(panel).to_have_count(0)
+
+        page.set_viewport_size({"width": 320, "height": 640})
+        _enter_code(page)
+        page.clock.fast_forward(notice_ms)
+        expect(link).to_be_visible()
+        assert video_requests == 2
+        assert panel.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth")
+        panel.screenshot(path=str(tmp_path / "konami-narrow.png"))
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Notification history").click()
+        history = page.get_by_role("dialog", name="Notification history")
+        expect(history).to_be_visible()
+        expect(history).not_to_contain_text(re.compile("Administrator mode|Access attempt"))
+        history.locator(".history-list").focus()
+        _enter_code(page)
+        expect(notice).to_have_count(0)
+        page.keyboard.press("Escape")
+        page.clock.fast_forward(notice_ms)
+        expect(panel).to_have_count(0)
+        assert errors == []
+
+
+@pytest.mark.skipif(not TRAINING_VIDEO.is_file(), reason="Local training video not installed.")
+def test_home_konami_video_playback(
+    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path
+) -> None:
+    with browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page:
+        if not page.evaluate("""document.createElement('video').canPlayType(
+            'video/mp4; codecs="avc1.4D401F, mp4a.40.2"')"""):
+            pytest.skip("Browser lacks H.264/AAC support.")
+        page.goto(f"{home_server[0]}/mod-web")
+        expect(page.locator(".home-summary")).to_be_visible()
+        _enter_code(page)
+        panel = page.get_by_role("dialog", name="Administrator Control Panel")
+        player = panel.locator("video")
+        expect(player).to_be_visible()
+        video = player.element_handle()
+        page.wait_for_function(
+            "v => !v.paused && !v.muted && v.volume > 0 && v.currentTime > 0 && v.videoWidth > 0",
+            arg=video, timeout=5_000,
+        )
+        assert video.evaluate("v => v.controls && v.playsInline")
+        panel.screenshot(path=str(tmp_path / "training.png"))
+        video.evaluate("v => { v.currentTime = v.duration / 2; }")
+        page.wait_for_function("v => !v.seeking && v.currentTime >= v.duration / 2", arg=video)
+        page.set_viewport_size({"width": 320, "height": 640})
+        assert panel.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth")
+        panel.screenshot(path=str(tmp_path / "training-narrow.png"))
+        page.keyboard.press("Escape")
+        expect(panel).to_have_count(0)
+        assert video.evaluate("v => v.paused && !v.hasAttribute('src')")
 
 
 def test_home_power_uses_workspace_actions_and_live_player_confirmation(

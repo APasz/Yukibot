@@ -12,6 +12,7 @@ from typing import Final, cast
 
 DEPLOYMENT_METADATA_RELATIVE_PATH: Final = PurePosixPath(".yukibot/deployment.json")
 PENDING_DEPLOYMENT_RELATIVE_PATH: Final = DEPLOYMENT_METADATA_RELATIVE_PATH.with_suffix(".pending.json")
+TRAINING_VIDEO_RELATIVE_PATH: Final = PurePosixPath("resources/videos/RickRoll.mp4")
 DEPLOYMENT_METADATA_SCHEMA_VERSION: Final[int] = 1
 _COMMIT_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{7,40}")
 _TARGET_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9-]*")
