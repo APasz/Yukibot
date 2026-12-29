@@ -264,12 +264,14 @@ class RemoteNodeMonitor:
                 raise ValueError("State event does not belong to this node.")
             if event.app_entries is not None:
                 _validate_apps(current.node, event.app_entries)
-            has_data = event.app_entries is not None or event.system_summary is not None
+            # System readings alone cannot make cached game controls safe to use.
+            fresh = event.app_entries is not None or (
+                event.system_summary is not None
+                and (current.app_entries is None or current.availability is RemoteNodeAvailability.ONLINE)
+            )
             next_snapshot = replace(
                 current,
-                availability=RemoteNodeAvailability.ONLINE
-                if has_data
-                else current.availability,
+                availability=RemoteNodeAvailability.ONLINE if fresh else current.availability,
                 app_entries=event.app_entries
                 if event.app_entries is not None
                 else current.app_entries,
@@ -277,8 +279,8 @@ class RemoteNodeMonitor:
                 if event.system_summary is not None
                 else current.system_summary,
                 last_event=event,
-                last_error=None if has_data else current.last_error,
-                updated_at=datetime.now(UTC) if has_data else current.updated_at,
+                last_error=None if fresh else current.last_error,
+                updated_at=datetime.now(UTC) if fresh else current.updated_at,
             )
         self._replace_snapshot(next_snapshot)
 

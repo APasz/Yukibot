@@ -185,6 +185,7 @@ def test_home_app_preserves_scope_color_player_count_and_chat_link(
     assert app.color == color
     assert app.icon == icon
     assert (app.player_count, app.player_capacity) == (2, 20)
+    assert app.start_stop and app.start_stop.action == "stop"
     chat = next(tab for tab in app.capabilities if tab.id == "chat")
     assert chat.popout_href == "/mod-web/nodes/erin/chat/survival"
 
@@ -374,6 +375,13 @@ def test_monitor_recovers_after_restart_and_retains_state_when_node_is_offline(
             )
             assert restarted.snapshot.availability is RemoteNodeAvailability.CONNECTING
             assert restarted.snapshot.updated_at == timestamp
+            # A system sample must not enable power controls on cached games.
+            update(NodeStateStreamEvent.system(node_name=NODE.node_name, system_summary=SUMMARY))
+            assert restarted.snapshot.availability is RemoteNodeAvailability.CONNECTING
+            assert restarted.snapshot.updated_at == timestamp
+            update(NodeStateStreamEvent.apps(node_name=NODE.node_name, app_entries=(ENTRY,)))
+            assert restarted.snapshot.availability is RemoteNodeAvailability.ONLINE
+            assert restarted.snapshot.system_summary == SUMMARY
             mark_offline(ConnectionError("Node is offline."))
             recovered.set()
             await asyncio.Event().wait()
@@ -639,11 +647,12 @@ def test_dashboard_stream_sends_only_changed_cards_and_replaces_reordered_lists(
                     assert data.usage.root[NODE.node_name].cpu_percent == 35
                     cards.assert_not_called()
 
-                    changed = replace(other, player_count=0, connected_player_names=())
+                    changed = replace(other, running=False, player_count=0, connected_player_names=())
                     sample = replace(sample, app_entries=(replace(ENTRY), changed))
                     data = await update(sample)
                     (app,) = data.nodes[0].apps
                     assert app.name == changed.name and app.player_label == "0 / 20"
+                    assert app.start_stop and app.start_stop.action == "start" and not app.start_stop.disabled
                     assert "usage" not in data.model_fields_set
                     assert cards.call_count == 1
 
@@ -654,10 +663,23 @@ def test_dashboard_stream_sends_only_changed_cards_and_replaces_reordered_lists(
                     assert any(link.id is WorkspaceSection.CONFIGS for link in node.apps[0].api_links)
                     assert cards.call_count == 1
 
+                    # A capacity change can block a launch without changing the app entries.
+                    sample = replace(sample, system_summary=replace(summary, start_blocked_app_ids=(changed.name,)))
+                    (blocked,) = (await update(sample)).nodes[0].apps
+                    assert blocked.name == changed.name
+                    assert blocked.start_stop and blocked.start_stop.disabled and blocked.start_stop.action is None
+                    assert cards.call_count == 1
+
+                    sample = replace(sample, system_summary=summary)
+                    (unblocked,) = (await update(sample)).nodes[0].apps
+                    assert unblocked == app
+                    assert cards.call_count == 1
+
                     level.return_value = Power_Level.visitor
                     restricted = await update(sample)
                     assert len(restricted.nodes[0].apps) == 2
                     for card in restricted.nodes[0].apps:
+                        assert card.start_stop is None
                         assert [link.id for link in card.api_links] == [WorkspaceSection.MODS]
                         assert all(link.id is not WorkspaceSection.CONFIGS for link in card.capabilities)
                     assert cards.call_count == 3

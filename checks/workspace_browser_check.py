@@ -4700,6 +4700,44 @@ def test_console_popout_and_persistent_favourite(
     popup.close()
 
 
+@pytest.mark.parametrize(("players", "warning"), [
+    ("true", "1 player connected"),
+    ("unknown", "Player count unavailable"),
+])
+def test_power_stop_requires_confirmation(
+    workspace_preview: str, page: Page, players: str, warning: str, tmp_path: Path,
+) -> None:
+    from playwright.sync_api import expect
+
+    if players == "unknown":
+        page.set_viewport_size({"width": 320, "height": 720})
+    page.clock.install()
+    page.goto(workspace_preview)
+    power = page.locator(".controls .power")
+    expect(power).to_have_text("Start")
+    assert page.request.post(f"{workspace_preview}/running?players={players}").ok
+    expect(power).to_have_text("Stop")
+    power.dblclick()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(power).to_have_accessible_name("Confirm stop")
+    expect(power).to_have_accessible_description(warning)
+    if players == "true":
+        expect(power).to_have_attribute("data-tooltip", "Alex")
+    assert power.evaluate("button => button.scrollWidth <= button.clientWidth")
+    page.locator(".controls").screenshot(path=str(tmp_path / "confirm.png"))
+    page.keyboard.press("Escape")
+    expect(power).to_have_text("Stop")
+    expect(power).to_be_focused()
+    power.press("Enter")
+    expect(power).to_contain_text("Confirm stop")
+    page.clock.fast_forward(600)
+    pending = _hold_request(page, "**/api/workspace/*/*/actions", lambda: power.press("Enter"))
+    assert pending.request.post_data_json == {"action": "stop"}
+    expect(power).to_have_text("Stopping…")
+    pending.fulfill(json={"message": "Stop requested."})
+    expect(page.locator(".notification-stack")).to_contain_text("Stop requested.")
+
+
 def test_pending_power_action_handles_either_order_of_response_and_runtime(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -4950,7 +4988,10 @@ def _enable_updates(route: Route) -> None:
     route.fulfill(response=response, json={**response.json(), "updates": True})
 
 
-def test_game_update_factorio_running(workspace_preview: str, page: Page) -> None:
+@pytest.mark.parametrize("players", ["false", "true", "unknown"])
+def test_game_update_factorio_running(
+    workspace_preview: str, page: Page, players: str, tmp_path: Path,
+) -> None:
     from playwright.sync_api import expect
 
     from apps._update_models import (
@@ -4977,19 +5018,35 @@ def test_game_update_factorio_running(workspace_preview: str, page: Page) -> Non
     )
     page.route("**/api/workspace/*/*/config", _enable_updates)
     page.route("**/update/catalogue?*", lambda route: route.fulfill(json=catalogue.model_dump(mode="json")))
+    if players == "unknown":
+        page.set_viewport_size({"width": 320, "height": 720})
+    page.clock.install()
     page.goto(f"{workspace_preview}/?tab=update")
     drawer = page.get_by_role("dialog", name="Game Update")
     expect(drawer.get_by_role("radiogroup", name="Release channel")).to_be_visible()
     expect(drawer.get_by_role("radio")).to_have_count(2)
     expect(drawer.get_by_text("Offline", exact=True)).to_be_visible()
     expect(page.get_by_role("article", name="Notification")).to_have_count(0)
-    assert page.request.post(f"{workspace_preview}/running").ok
+    assert page.request.post(f"{workspace_preview}/running?players={players}").ok
     stop = drawer.get_by_role("button", name="Stop server")
     expect(stop).to_be_enabled()
     page.route("**/api/workspace/*/*/actions", lambda route: route.fulfill(
         status=503, json={"detail": "Stop request failed."},
     ), times=1)
     stop.click()
+    if players != "false":
+        confirm = drawer.get_by_role("button", name="Confirm stop")
+        expect(confirm).to_be_visible()
+        warning = "1 player connected" if players == "true" else "Player count unavailable"
+        expect(confirm).to_have_accessible_description(warning)
+        block = drawer.locator(".server-block")
+        assert block.evaluate("row => row.scrollWidth <= row.clientWidth")
+        block.screenshot(path=str(tmp_path / "confirm.png"))
+        page.keyboard.press("Escape")
+        expect(stop).to_be_visible()
+        stop.click()
+        page.clock.fast_forward(600)
+        confirm.click()
     toast = drawer.locator(".notification-stack article")
     expect(toast).to_contain_text("Stop request failed.")
     expect(drawer.locator(".update-page")).not_to_contain_text("Stop request failed.")
@@ -8655,7 +8712,7 @@ def _serve_preview(port: int) -> None:
         extended: bool = False,
         version: str = "1.0",
         running: bool = True,
-        players: bool = False,
+        players: bool | Literal["unknown"] = False,
         outbound_only: bool = False,
         transition: NodeAppTransitionState = NodeAppTransitionState.NONE,
     ) -> None:
@@ -8669,8 +8726,8 @@ def _serve_preview(port: int) -> None:
             transition_state=transition,
             enabled=True,
             version=version,
-            player_count=int(players),
-            connected_player_names=("Alex",) if players else (),
+            player_count=None if players == "unknown" else int(players),
+            connected_player_names=("Alex",) if players is True else (),
             player_capacity=8,
             relay_support=ChatRelaySupport.OUTBOUND if outbound_only else ChatRelaySupport.BIDIRECTIONAL,
             activity_providers=(

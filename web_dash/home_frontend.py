@@ -43,8 +43,8 @@ from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 from .utils import _app_display_name, _format_uptime_seconds
-from .workspace import workspace_tabs
-from .workspace_activity import player_count_text, runtime_status
+from .workspace import START_LEVEL, workspace_tabs
+from .workspace_activity import player_count_text, runtime_status, start_stop_control
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
 _HOME_LINK_CACHE_SIZE = 512
@@ -70,6 +70,7 @@ class _AppViews:
 
     entries: tuple[NodeAppEntry, ...]
     level: Power_Level
+    blocked: tuple[str, ...]
     apps: tuple[HomeApp, ...]
 
 
@@ -269,7 +270,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         return href, capabilities, api_links
 
     def _home_app_view(
-        self, entry: NodeAppEntry, *, level: Power_Level, node_name: str, api: bool
+        self, entry: NodeAppEntry, *, level: Power_Level, node_name: str, api: bool, start_blocked: bool = False,
     ) -> HomeApp:
         href, capabilities, api_links = self._home_links(
             node_name, entry.name, api, workspace_tabs(entry, level)
@@ -287,6 +288,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             ),
             state=status.state,
             state_label=status.label,
+            start_stop=start_stop_control(status, start_blocked=start_blocked) if level >= START_LEVEL else None,
             fault=None
             if fault is None
             else "\n".join(part for part in (fault.summary, fault.remediation) if part),
@@ -305,13 +307,18 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
 
     def _home_cards(
         self, entries: tuple[NodeAppEntry, ...], previous: _AppViews | None,
-        *, level: Power_Level, node_name: str, api: bool,
+        *, level: Power_Level, node_name: str, api: bool, blocked: tuple[str, ...],
     ) -> _AppViews:
         """A node publishes its entire app list even when only one player count changes."""
         if previous is not None and previous.level != level:
             previous = None
-        if previous is not None and previous.entries is entries:
+        if previous is not None and previous.entries is entries and previous.blocked == blocked:
             return previous
+        blocked_ids = set(blocked)
+        admission_changes = (
+            blocked_ids.symmetric_difference(previous.blocked)
+            if previous is not None and previous.blocked != blocked else ()
+        )
         reusable = {
             entry.name: (entry, app)
             for entry, app in zip(previous.entries, previous.apps, strict=True)
@@ -319,11 +326,18 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         apps: list[HomeApp] = []
         for entry in entries:
             cached = reusable.get(entry.name)
-            if cached is not None and cached[0] == entry:
-                apps.append(cached[1])
+            if cached is None or (cached[0] is not entry and cached[0] != entry):
+                app = self._home_app_view(
+                    entry, level=level, node_name=node_name, api=api, start_blocked=entry.name in blocked_ids,
+                )
             else:
-                apps.append(self._home_app_view(entry, level=level, node_name=node_name, api=api))
-        return _AppViews(entries, level, tuple(apps))
+                app = cached[1]
+                if app.start_stop is not None and entry.name in admission_changes:
+                    control = start_stop_control(runtime_status(entry), start_blocked=entry.name in blocked_ids)
+                    if control != app.start_stop:
+                        app = app.model_copy(update={"start_stop": control})
+            apps.append(app)
+        return _AppViews(entries, level, blocked, tuple(apps))
 
     def _home_nodes(self) -> tuple[tuple[_NodeHeader, ...], HomeNode | None]:
         headers: list[_NodeHeader] = []
@@ -382,6 +396,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             views = self._home_cards(
                 snapshot.app_entries or (), cards.get(node.node_name),
                 level=level, node_name=node.node_name, api=api,
+                blocked=summary.start_blocked_app_ids if summary and level >= START_LEVEL else (),
             )
             cards[node.node_name] = views
             nodes.append(

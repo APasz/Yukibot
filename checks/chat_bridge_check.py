@@ -348,7 +348,7 @@ class ChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         stats = runtime_summary()
         unsubscribe = Mock()
         with (
-            patch.object(self.bridge.node.chat, "_build_live_runtime_summary", new=AsyncMock(return_value=stats)),
+            patch.object(self.bridge.node.chat, "_build_live_runtime_summary", new=AsyncMock(return_value=stats)) as read,
             patch.object(
                 self.bridge.node._app_state_subscriptions, "subscribe_app_runtime", return_value=unsubscribe
             ) as subscribe,
@@ -359,8 +359,10 @@ class ChatBridgeTests(unittest.IsolatedAsyncioTestCase):
                 initial = await receive()
                 assert initial.snapshot is not None
                 self.assertEqual(initial.snapshot.endpoint_count, 2)
+                subscribe.call_args.args[1](NodeAppStateStreamEvent.runtime(app_name=app.name, app_stats=None))
                 await self.bridge.discord(101, "from Discord")
                 delta = await receive()
+                read.assert_awaited_once()
                 self.assertEqual([event.content for event in delta.events], ["from Discord"])
                 self.assertEqual(delta.revision, initial.revision + 1)
                 app._running = True

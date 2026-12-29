@@ -1129,9 +1129,10 @@ class NodeAppStateStreamEvent:
         cls,
         *,
         app_name: str,
-        app_stats: NodeAppRuntimeSummary,
+        app_stats: NodeAppRuntimeSummary | None,
         update_progress: UpdateProgress | None = None,
     ) -> "NodeAppStateStreamEvent":
+        """A missing sample invalidates runtime data until the next successful read."""
         return cls(
             app_name=app_name,
             runtime_changed=True,
@@ -1664,7 +1665,7 @@ class NodeAppStateSubscriptionService:
     async def _watch_app_runtime(self, app_name: str, app_key: str) -> None:
         current_task = asyncio.current_task()
         last_summary: NodeAppRuntimeSummary | None = None
-        has_summary = False
+        first_sample = True
         last_update_progress: UpdateProgress | None = None
         has_update_state = False
         try:
@@ -1689,27 +1690,27 @@ class NodeAppStateSubscriptionService:
                         app_name,
                         xcp,
                     )
-                    await asyncio.sleep(self._app_runtime_interval_seconds)
-                    continue
-                runtime_changed = (not has_summary) or summary != last_summary
-                update_changed = include_update_state and (
+                    # Publish one invalidation per outage without clearing a running update.
+                    summary = None
+                    update_progress = None
+                runtime_changed = first_sample or summary != last_summary
+                update_changed = summary is not None and include_update_state and (
                     (not has_update_state) or update_progress != last_update_progress
                 )
-                if (not has_summary) or runtime_changed or update_changed:
-                    event_update_progress = update_progress if update_changed or not has_summary else None
+                if runtime_changed or update_changed:
                     update = (
                         NodeAppStateStreamEvent.initial(
                             app_name=app_name,
                             app_stats=summary,
-                            update_progress=event_update_progress,
+                            update_progress=update_progress,
                         )
-                        if not has_summary
+                        if first_sample and summary is not None
                         else NodeAppStateStreamEvent(
                             app_name=app_name,
                             runtime_changed=runtime_changed,
                             update_changed=update_changed,
                             app_stats=summary if runtime_changed else None,
-                            update_progress=event_update_progress if update_changed else None,
+                            update_progress=update_progress if update_changed else None,
                         )
                     )
                     for callback in callbacks:
@@ -1722,8 +1723,8 @@ class NodeAppStateSubscriptionService:
                                 app_name,
                             )
                     last_summary = summary
-                    has_summary = True
-                    if include_update_state:
+                    first_sample = False
+                    if update_changed:
                         last_update_progress = update_progress
                         has_update_state = True
                 await asyncio.sleep(self._app_runtime_interval_seconds)

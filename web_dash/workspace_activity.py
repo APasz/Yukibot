@@ -107,16 +107,24 @@ def version_tooltip(version_source: AppVersionSource) -> str:
     return "Server startup"
 
 
+# Frozen controls are shared across cards and live updates, including player-only changes.
+_LIVE_CONTROLS = {
+    _RUNNING.state: PowerControl(action="stop", label="Stop", disabled=False),
+    _STARTING.state: PowerControl(action=None, label=_STARTING.label, disabled=True),
+    _STOPPING.state: PowerControl(action=None, label=_STOPPING.label, disabled=True),
+}
+_BLOCKED_START = PowerControl(action=None, label="Blocked", disabled=True)
+_START = PowerControl(action="start", label="Start", disabled=False)
+_DISABLED_START = _START.model_copy(update={"disabled": True})
+
+
 def start_stop_control(status: RuntimeStatus | None, *, start_blocked: bool) -> PowerControl:
-    """Use the same transition and label as the app header, even if the process is already running."""
-    if status is not None:
-        if status.state in ("starting", "stopping"):
-            return PowerControl(action=None, label=status.label, disabled=True)
-        if status.state == "running":
-            return PowerControl(action="stop", label="Stop", disabled=False)
+    """Admission only affects Start. A running app can still be stopped at capacity."""
+    if status is not None and (control := _LIVE_CONTROLS.get(status.state)) is not None:
+        return control
     if start_blocked:
-        return PowerControl(action=None, label="Blocked", disabled=True)
-    return PowerControl(action="start", label="Start", disabled=status is None or status.state == "disabled")
+        return _BLOCKED_START
+    return _DISABLED_START if status is None or status.state == "disabled" else _START
 
 
 def kill_disabled(stats: NodeAppRuntimeSummary | None) -> bool:

@@ -394,9 +394,7 @@ class NodeRealtimeService:
             runtime_changed=first.runtime_changed or second.runtime_changed,
             system_changed=first.system_changed or second.system_changed,
             update_changed=first.update_changed or second.update_changed,
-            app_stats=second.app_stats
-            if second.app_stats is not None
-            else first.app_stats,
+            app_stats=second.app_stats if second.runtime_changed else first.app_stats,
             system_summary=second.system_summary
             if second.system_summary is not None
             else first.system_summary,

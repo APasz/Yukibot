@@ -4535,6 +4535,7 @@ export interface components {
             state: components["schemas"]["AppState"];
             /** State Label */
             state_label: string;
+            start_stop: components["schemas"]["PowerControl"] | null;
             /** Fault */
             fault?: string | null;
             /** Scope */

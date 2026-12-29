@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { workspaceArtwork, type ArtworkState } from './artwork';
-import { fitItems, offlineChangeBlock } from './model';
+import { connectedPlayerCount, fitItems, offlineChangeBlock } from './model';
+
+it.each([
+  [{ players: [] }, null],
+  [{ players: [], player_count: null }, null],
+  [{ players: [], player_count: 0 }, 0],
+  [{ players: [], player_count: 3 }, 3],
+  [{ players: ['Alex'] }, 1],
+  [{ players: ['Alex'], player_count: 0 }, 1],
+  [{ players: ['Alex'], player_count: 3 }, 3],
+])('uses both the count and known names for %j', (status, expected) => {
+  expect(connectedPlayerCount(status)).toBe(expected);
+});
 
 it('only allows offline changes after the server has settled', () => {
   for (const state of ['stopped', 'disabled', 'crashed'] as const)

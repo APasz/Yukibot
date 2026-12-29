@@ -3525,6 +3525,7 @@ class ModWebTests(unittest.TestCase):
                             ).to_mapping()
                         ),
                     ),
+                    SimpleNamespace(type=aiohttp.WSMsgType.CLOSE),
                 ]
             )
             session = _FakeClientSession(websocket)
@@ -3533,7 +3534,7 @@ class ModWebTests(unittest.TestCase):
 
             def on_update(event: NodeAppStateStreamEvent) -> None:
                 updates.append(event)
-                if len(updates) >= 2:
+                if len(updates) >= 3:
                     update_seen.set()
 
             with patch("web_dash.streams.aiohttp.ClientSession", return_value=session):
@@ -3564,6 +3565,7 @@ class ModWebTests(unittest.TestCase):
                         app_name="minecraft_alpha",
                         app_stats=app_stats,
                     ),
+                    NodeAppStateStreamEvent(app_name="minecraft_alpha", runtime_changed=True),
                 ],
             )
             self.assertEqual(
@@ -3680,7 +3682,9 @@ class ModWebTests(unittest.TestCase):
                 storage_total_bytes=30,
                 running_names=("Minecraft Alpha",),
             )
-            service._remote_app_runtime_summary_async = AsyncMock(return_value=app_stats)  # type: ignore[method-assign]
+            service._remote_app_runtime_summary_async = AsyncMock(  # type: ignore[method-assign]
+                side_effect=[app_stats, ConnectionError("Lost runtime"), app_stats]
+            )
             service._remote_app_entry_async = AsyncMock(  # type: ignore[method-assign]
                 return_value=SimpleNamespace(update_progress=None)
             )
@@ -3691,7 +3695,8 @@ class ModWebTests(unittest.TestCase):
 
             def on_update(event: NodeAppStateStreamEvent) -> None:
                 updates.append(event)
-                update_seen.set()
+                if len(updates) >= 3:
+                    update_seen.set()
 
             with (
                 patch("web_dash.streams.aiohttp.ClientSession", return_value=session),
@@ -3719,7 +3724,9 @@ class ModWebTests(unittest.TestCase):
                         app_name="minecraft_alpha",
                         app_stats=app_stats,
                         system_summary=system_summary,
-                    )
+                    ),
+                    NodeAppStateStreamEvent(app_name="minecraft_alpha", runtime_changed=True),
+                    NodeAppStateStreamEvent.runtime(app_name="minecraft_alpha", app_stats=app_stats),
                 ],
             )
             self.assertEqual(

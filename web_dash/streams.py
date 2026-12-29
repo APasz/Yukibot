@@ -187,6 +187,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                     app_name,
                     xcp,
                 )
+            on_update(NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=None))
             await asyncio.sleep(_REMOTE_CHAT_STREAM_RECONNECT_DELAY_SECONDS)
 
     async def _remote_console_stdout_stream_listener(
@@ -377,6 +378,9 @@ class ModWebStreamsMixin(ModWebServiceSupport):
             except asyncio.CancelledError:
                 raise
             except Exception as xcp:
+                # Republish the first good sample even when it matches the last known state.
+                previous_app_stats = None
+                on_update(NodeAppStateStreamEvent.runtime(app_name=app_name, app_stats=None))
                 log.warning(
                     "Remote app state polling failed: node=%s app=%s error=%s",
                     node.node_name,

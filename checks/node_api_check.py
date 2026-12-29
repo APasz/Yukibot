@@ -6996,23 +6996,19 @@ class NodeApiTests(unittest.TestCase):
                 player_capacity=12,
                 relay_support=ChatRelaySupport.BIDIRECTIONAL,
             )
-            summaries = iter((first_summary, second_summary, second_summary))
             notifications: list[NodeAppStateStreamEvent] = []
-            second_notification = asyncio.Event()
-
-            async def build_live_summary(_: App) -> NodeAppRuntimeSummary:
-                return next(summaries)
+            recovered = asyncio.Event()
 
             def on_update(update: NodeAppStateStreamEvent) -> None:
                 notifications.append(update)
-                if len(notifications) >= 2:
-                    second_notification.set()
+                if len(notifications) >= 4:
+                    recovered.set()
 
             with (
                 patch.object(
                     service,
                     "build_live_app_runtime_summary",
-                    side_effect=build_live_summary,
+                    side_effect=[first_summary, second_summary, OSError("Lost runtime"), OSError(), second_summary],
                 ),
                 patch.object(
                     service._app_state_subscriptions,
@@ -7022,7 +7018,7 @@ class NodeApiTests(unittest.TestCase):
             ):
                 unsubscribe = service.subscribe_local_app_runtime(app.name, on_update)
                 try:
-                    await asyncio.wait_for(second_notification.wait(), timeout=0.2)
+                    await asyncio.wait_for(recovered.wait(), timeout=1)
                 finally:
                     unsubscribe()
                     await asyncio.sleep(0)
@@ -7031,6 +7027,8 @@ class NodeApiTests(unittest.TestCase):
                 notifications,
                 [
                     NodeAppStateStreamEvent.initial(app_name=app.name, app_stats=first_summary),
+                    NodeAppStateStreamEvent.runtime(app_name=app.name, app_stats=second_summary),
+                    NodeAppStateStreamEvent.runtime(app_name=app.name, app_stats=None),
                     NodeAppStateStreamEvent.runtime(app_name=app.name, app_stats=second_summary),
                 ],
             )

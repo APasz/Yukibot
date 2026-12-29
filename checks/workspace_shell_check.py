@@ -323,6 +323,28 @@ def test_workspace_start_block_prefers_fresh_data_and_tracks_only_this_app(avail
     asyncio.run(asyncio.wait_for(exercise(), timeout=3))
 
 
+@pytest.mark.parametrize("count", [0, 1])
+def test_workspace_forgets_players_when_only_the_app_stream_disconnects(count: int) -> None:
+    service = ModWebService()
+    stats = replace(runtime_summary(), running=True, player_count=count, connected_player_names=("Alex",) if count else ())
+
+    async def exercise() -> None:
+        with _workspace_stream(service, stats) as request, _workspace_updates(service) as send:
+            async with aclosing(service.workspace_events(request, USER, NODE, APP_NAME)) as events:
+                live = _snapshot(await anext(events))
+                assert live.runtime.player_count == count
+                send(NodeAppStateStreamEvent(app_name=APP_NAME, runtime_changed=True))
+                disconnected = _snapshot(await anext(events))
+                assert not disconnected.node_down
+                assert disconnected.runtime.start_stop == live.runtime.start_stop
+                assert disconnected.runtime.player_count is None and not disconnected.runtime.players
+                assert all(item.id != "players" for item in disconnected.runtime.activity)
+                send(NodeAppStateStreamEvent.runtime(app_name=APP_NAME, app_stats=stats))
+                assert _snapshot(await anext(events)) == live
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
+
+
 def test_workspace_replays_progress_without_overriding_a_fresh_runtime_read() -> None:
     service = ModWebService()
     stats = runtime_summary()

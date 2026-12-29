@@ -17,6 +17,7 @@ const app: HomeApp = {
   color: null,
   state: 'running',
   state_label: 'Running',
+  start_stop: { action: 'stop', label: 'Stop', disabled: false },
   install_profile: 'standard',
   players: [],
   capabilities: [],
@@ -84,7 +85,12 @@ describe('Home presentation contracts', () => {
     expect(homeOverview(update.nodes, false).nodes[1]?.status).toBe('cached');
     expect(update.usage).toBe(usage);
 
-    const changed = { ...second, state: 'stopped' };
+    const changed: HomeApp = {
+      ...second,
+      state: 'stopped',
+      state_label: 'Stopped',
+      start_stop: { action: 'start', label: 'Start', disabled: false },
+    };
     const result = applyHomePatch(update, { nodes: [{ ...node, apps: [changed] }], usage: {} });
     expect(result.nodes[0]?.apps[0]).toBe(app);
     expect(result.nodes[0]?.apps[1]).toBe(changed);
@@ -103,6 +109,7 @@ describe('Home presentation contracts', () => {
       [{ ...node, avatar_href: '/unexpected' }],
       [{ ...node, apps: [{ ...app, name: 'missing' }] }],
       [{ ...node, apps: [{ ...app, players: null }] }],
+      [{ ...node, apps: [{ ...app, start_stop: { ...app.start_stop, action: 'kill' } }] }],
       [{ ...node, updated_at: 'bad' }],
     ]) {
       expect(() => applyHomePatch(snapshot, { nodes })).toThrow();

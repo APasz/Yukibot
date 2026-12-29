@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
+  import PowerButton from '../../PowerButton.svelte';
   import { useNotificationBar } from '../../notifications';
   import UpdateProgress from '../../UpdateProgress.svelte';
   import type { Runtime, WorkspaceSnapshot } from '../model';
@@ -29,7 +30,7 @@
     progress: WorkspaceSnapshot['update'];
     node: string;
     pending: boolean;
-    onstop: () => Promise<void>;
+    onstop?: () => void;
     onback?: () => void;
     onclose: () => void;
   } = $props();
@@ -57,13 +58,17 @@
         <div class="message warning"><Icon name="alert" />{recoveryMessage}</div>
       {/if}
       {#if session.serverBlock}
-        <div class="message warning">
-          <Icon name="alert" /><span>{session.serverBlock}</span>
+        <div class="message warning server-block">
+          <Icon name="alert" /><span class="reason">{session.serverBlock}</span>
           {#if runtime.start_stop?.action === 'stop'}
-            <button
-              disabled={pending || unavailable || runtime.start_stop.disabled || session.submitting}
-              onclick={onstop}>Stop server</button
-            >
+            <PowerButton
+              surface="update"
+              {runtime}
+              action="stop"
+              label="Stop server"
+              disabled={!onstop}
+              onclick={() => onstop?.()}
+            />
           {/if}
         </div>
       {:else if data.blocked}
@@ -276,9 +281,14 @@
     margin: 0;
     border-bottom: 1px solid var(--mod-border);
   }
-  .message button {
+  .server-block :global(button) {
     margin-left: auto;
+    order: 1;
+    min-width: 8.5rem;
     font-size: 0.75rem;
+  }
+  .server-block:has(:global(.stop-warning)) .reason {
+    display: none;
   }
   @media (max-width: 480px) {
     .properties {

@@ -14412,6 +14412,16 @@
             "type": "string",
             "title": "State Label"
           },
+          "start_stop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PowerControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fault": {
             "anyOf": [
               {
@@ -14514,6 +14524,7 @@
           "color",
           "state",
           "state_label",
+          "start_stop",
           "players",
           "capabilities",
           "api_links"

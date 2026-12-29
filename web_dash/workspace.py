@@ -130,7 +130,7 @@ from .workspace_activity import (
 
 _HEARTBEAT_SECONDS = 15.0
 _CONTROL_LEVEL = Power_Level.user
-_START_LEVEL = required_app_mutation_level(NodeAppMutationAction.START)
+START_LEVEL = required_app_mutation_level(NodeAppMutationAction.START)
 _UPDATE_LEVEL = required_app_mutation_level(NodeAppMutationAction.UPDATE)
 # Allow the publisher's 30-second discovery timeout to return a useful error.
 _UPDATE_TIMEOUT_SECONDS = 45.0
@@ -487,21 +487,23 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         stats: NodeAppRuntimeSummary | None,
         user: ModWebUser,
         start_blocked: bool = False,
+        runtime_stale: bool = False,
     ) -> WorkspaceRuntime:
         status = runtime_status(stats) if stats else None
+        player_stats = stats if stats and stats.running and not runtime_stale else None
         activity: list[WorkspaceActivity] = []
         if stats is not None and stats.running:
-            players = player_count_text(stats)
+            players = player_count_text(player_stats)
             if players is not None:
                 activity.append(WorkspaceActivity(id="players", label="Players", value=players))
             for provider in stats.activity_providers:
                 if not provider.enabled or provider.current_value is None:
                     continue
-                if stats.player_count is not None and provider.provider_id.casefold() in {"player", "players"}:
+                if (runtime_stale or players is not None) and provider.provider_id.casefold() in {"player", "players"}:
                     continue
                 activity.append(workspace_activity(provider))
         start_stop = None
-        if self._user_has_level(user, _START_LEVEL):
+        if self._user_has_level(user, START_LEVEL):
             start_stop = start_stop_control(status, start_blocked=start_blocked)
         kill = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
@@ -513,11 +515,11 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             state=status.state if status else None,
             status=status.label if status else "Unknown",
             running=stats.running if stats else None,
-            player_count=stats.player_count if stats and stats.running else None,
+            player_count=player_stats.player_count if player_stats else None,
             tone=status.tone if status else "grey",
             version=stats.version if stats else None,
             version_source=version_tooltip(stats.version_source) if stats else None,
-            players=stats.connected_player_names if stats and stats.running else (),
+            players=player_stats.connected_player_names if player_stats else (),
             console_ready=status is not None and status.state == "running",
             relay=WorkspaceRelay(
                 label=stats.relay_support.display_value.replace("<->", "↔").replace("->", "→"),
@@ -578,10 +580,11 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         self, request: Request, user: ModWebUser, node: ModWebNodeLink, app_name: str, *, progress_events: bool = False,
     ) -> AsyncGenerator[str]:
         level = max(Power_Level.visitor, self._user_level(user))
-        needs_capacity = level >= _START_LEVEL
+        needs_capacity = level >= START_LEVEL
         changed = asyncio.Event()
         stats: NodeAppRuntimeSummary | None = None
         runtime_dirty = False
+        runtime_stale = False
         start_blocked: bool | None = None
         cached_blocked = False
         offline = False
@@ -595,22 +598,28 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
 
         def replay(event: NodeAppStateStreamEvent) -> None:
             # The initial HTTP reads supersede cached state but do not include update progress.
-            nonlocal progress, cached_blocked
+            nonlocal progress, cached_blocked, runtime_stale
+            runtime_stale = event.runtime_changed and event.app_stats is None
             progress = event.update_progress
             if needs_capacity and event.system_summary is not None:
                 cached_blocked = blocks_start(event.system_summary)
 
         def app_changed(event: NodeAppStateStreamEvent) -> None:
-            nonlocal stats, start_blocked, progress, runtime_dirty
+            nonlocal stats, start_blocked, progress, runtime_dirty, runtime_stale
             if event.is_initial or event.update_changed:
                 current = event.update_progress
                 if current != progress:
                     progress = current
                     changed.set()
-            if event.app_stats is not None and event.app_stats != stats:
-                stats = event.app_stats
-                runtime_dirty = True
-                changed.set()
+            if event.runtime_changed or event.app_stats is not None:
+                # A cached zero must never bypass Stop confirmation during a reconnect.
+                stale = event.app_stats is None
+                latest = event.app_stats or stats
+                if stale != runtime_stale or latest != stats:
+                    stats = latest
+                    runtime_stale = stale
+                    runtime_dirty = True
+                    changed.set()
             if needs_capacity and event.system_summary is not None:
                 blocked = blocks_start(event.system_summary)
                 if blocked != start_blocked:
@@ -631,7 +640,9 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 raise RuntimeError("Workspace stream rendered before its initial reads completed.")
             same_state = offline == sent_offline
             if sent_runtime is None or runtime_dirty:
-                runtime = self._workspace_runtime(stats=stats, start_blocked=start_blocked, user=user)
+                runtime = self._workspace_runtime(
+                    stats=stats, start_blocked=start_blocked, user=user, runtime_stale=runtime_stale,
+                )
                 same_state = same_state and runtime == sent_runtime
                 sent_runtime = runtime
                 runtime_dirty = False

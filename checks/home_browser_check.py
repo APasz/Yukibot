@@ -22,7 +22,7 @@ from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from apps._artwork import IconImage
 from apps._install_types import AppInstallProfile
 from checks.browser_layout import browser as browser
-from checks.browser_layout import strip_directions
+from checks.browser_layout import assert_connected, strip_directions
 from checks.home_helpers import (
     ENTRY,
     NODE,
@@ -46,6 +46,7 @@ from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BrowserIdentity
 from web_api.home_models import HOME_HEARTBEAT_SECONDS
 from web_api.home_models import HomeAvailability as RemoteNodeAvailability
+from web_api.workspace_shell import InstanceCommand, PowerAction
 from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
@@ -239,16 +240,17 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             assert features[0]["top"] == features[1]["top"]
             if width <= 390:
                 assert features[0]["width"] == pytest.approx(features[1]["width"], abs=1)
-            geometry = page.locator(".home-app").first.evaluate(
-                "card => {const strip=card.querySelector('.app-state-strip').getBoundingClientRect(), rail=card.querySelector('.home-capabilities').getBoundingClientRect(); return {strip:strip.bottom, rail:rail.bottom, left:rail.left, edge:strip.right};}"
-            )
-            assert abs(geometry["strip"] - geometry["rail"]) < 1
-            assert abs(geometry["left"] - geometry["edge"]) < 1
+            power = card.get_by_role("button", name="Stop Survival")
+            assert_connected(card.locator(".home-art"), power, stacked=True)
+            row = ".home-features" if width <= 390 else ".home-capabilities"
+            assert_connected(power, card.locator(row))
             assert card.evaluate(
                 """card => {
                   const box = selector => card.querySelector(selector).getBoundingClientRect();
                   const icon = box('.app-icon'), identity = box('.home-app-identity');
                   return icon.top === identity.top && icon.bottom === identity.bottom
+                    && icon.left === box('.app-state-strip').right
+                    && box('.app-state-strip').bottom === box('.home-capabilities').bottom
                     && box('.home-app-meta').top >= box('h3').bottom;
                 }"""
             )
@@ -285,6 +287,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         page.mouse.move(0, 0)
         expect(page.locator(".home-summary")).to_contain_text("1 alert")
         expect(first.locator(".home-app")).to_have_attribute("data-stale", "true")
+        expect(card.locator(".power")).to_be_disabled()
         assert strip.evaluate("el => el.getAnimations({subtree: true}).length") == 0
         expect(
             first.get_by_role("heading", name="Survival", exact=True)
@@ -367,6 +370,127 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             assert "next_path=%2Fmod-web" in page.url
 
 
+def test_home_power_uses_workspace_actions_and_live_player_confirmation(
+    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path,
+) -> None:
+    base_url, service = home_server
+    online = replace(
+        SNAPSHOT, availability=RemoteNodeAvailability.ONLINE, app_entries=(replace(ENTRY, player_count=None),)
+    )
+    actions: list[PowerAction] = []
+
+    def respond(route: Route) -> None:
+        action = InstanceCommand.model_validate(route.request.post_data_json).action
+        assert action in ("start", "stop")
+        actions.append(action)
+        route.fulfill(json={"message": f"Requested {action}."})
+
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online) as monitor,
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None) as subscribe,
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        def publish(snapshot: RemoteNodeMonitorSnapshot) -> None:
+            monitor.return_value = snapshot
+            subscribe.call_args.kwargs["on_update"](snapshot)
+
+        page.route(f"**/api/workspace/{NODE.node_name}/{ENTRY.name}/actions", respond)
+        page.clock.install()
+        page.goto(base_url)
+        power = page.locator(".home-app .power")
+        warning = page.locator(".home-app .stop-warning")
+        expect(power).to_have_text("")
+        expect(power).to_have_accessible_name("Stop Survival")
+        expect(page.locator(".home-app .kill")).to_have_count(0)
+        for width in (1024, 320):
+            page.set_viewport_size({"width": width, "height": 720})
+            expect(power).to_be_enabled()
+            bounds = power.bounding_box()
+            power.dblclick()
+            expect(power).to_have_accessible_name("Confirm stop Survival")
+            expect(power).to_have_accessible_description("2 players connected")
+            expect(warning).to_have_text("Confirm stop · 2 players connected")
+            expect(power).to_have_attribute("data-tooltip", "Finch, Moss")
+            assert power.bounding_box() == bounds
+            assert_connected(power, warning)
+            page.locator(".home-app").screenshot(path=str(tmp_path / f"confirm-{width}.png"))
+            page.clock.fast_forward(5_000)
+            expect(warning).to_have_count(0)
+        power.click()
+        page.keyboard.press("Escape")
+        expect(warning).to_have_count(0)
+        expect(power).to_be_focused()
+        power.click()
+        expect(warning).to_be_visible()
+        page.locator("h1").click()
+        expect(warning).to_have_count(0)
+        power.click()
+        expect(warning).to_be_visible()
+        publish(SNAPSHOT)
+        expect(warning).to_have_count(0)
+        expect(power).to_be_disabled()
+        assert not actions
+
+        unnamed = replace(ENTRY, connected_player_names=())
+        publish(replace(online, app_entries=(replace(unnamed, player_count=None),)))
+        expect(power).to_have_accessible_name("Stop Survival")
+        power.click()
+        expect(warning).to_contain_text("Player count unavailable")
+        assert not actions
+        publish(replace(online, app_entries=(unnamed,)))
+        expect(warning).to_contain_text("2 players connected")
+        page.clock.fast_forward(600)
+        power.click()
+        expect(page.locator(".notification-stack")).to_contain_text("Requested stop.")
+        expect(power).to_be_disabled()
+        expect(power).to_have_attribute("aria-busy", "true")
+        stopped = replace(ENTRY, running=False, player_count=0, connected_player_names=())
+        publish(replace(online, app_entries=(stopped,)))
+        expect(power).to_have_accessible_name("Start Survival")
+        # The second half of a double-click on Confirm must not restart a fast shutdown.
+        power.hover()
+        page.mouse.down(click_count=2)
+        page.mouse.up(click_count=2)
+        expect(power).to_have_accessible_name("Start Survival")
+        assert actions == ["stop"]
+        power.click()
+        expect(page.locator(".notification-stack")).to_contain_text("Requested start.")
+        assert actions == ["stop", "start"]
+        assert page.url == base_url + "/"
+
+
+def test_home_power_does_not_reverse_a_click_during_a_live_update(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    empty = replace(ENTRY, player_count=0, connected_player_names=())
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE, app_entries=(empty,))
+    stopped = replace(online, app_entries=(replace(empty, running=False),))
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=stopped) as monitor,
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None) as subscribe,
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        requests: list[Route] = []
+        page.route("**/api/workspace/*/*/actions", lambda route: requests.append(route))
+        page.goto(base_url)
+        power = page.locator(".home-app .power")
+        expect(power).to_be_enabled()
+        expect(power).to_have_accessible_name("Start Survival")
+        power.hover()
+        page.mouse.down()
+        monitor.return_value = online
+        subscribe.call_args.kwargs["on_update"](online)
+        expect(power).to_have_accessible_name("Stop Survival")
+        page.mouse.up()
+        expect(power).to_have_attribute("aria-busy", "false")
+        expect(power).to_have_accessible_name("Stop Survival")
+        power.click()
+        expect(page.locator(".stop-warning")).to_have_text("Confirm stop · 0 players connected")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        assert not requests
+
+
 def test_home_strips_distinguish_transitions_and_inactive_states(
     home_server: tuple[str, ModWebService], browser: Browser
 ) -> None:
@@ -384,6 +508,7 @@ def test_home_strips_distinguish_transitions_and_inactive_states(
         ),
     )
     with (
+        patch("web_dash.home_frontend.workspace_tabs", return_value=()),
         patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
         patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
         browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
@@ -391,8 +516,15 @@ def test_home_strips_distinguish_transitions_and_inactive_states(
         page.goto(base_url)
         strips = page.locator(".app-state-strip")
         expect(strips).to_have_count(4)
+        expect(page.locator(".home-capabilities")).to_have_count(0)
+        assert_connected(page.locator(".home-art").first, page.locator(".power").first, stacked=True)
         for state, direction in (("starting", -1), ("stopping", 1)):
             assert strip_directions(page.locator(f".app-state-strip[data-state='{state}']")) == [direction]
+            power = page.locator(f".home-app[data-state='{state}'] .power")
+            expect(power).to_be_disabled()
+            expect(power).to_have_attribute("aria-busy", "true")
+        expect(page.locator(".home-app[data-state='disabled'] .power")).to_be_disabled()
+        expect(page.locator(".home-app[data-state='crashed'] .power")).to_be_enabled()
         for state, layers in (("disabled", 1), ("crashed", 2)):
             strip = page.locator(f".app-state-strip[data-state='{state}']")
             pattern = cast(str, strip.evaluate("el => getComputedStyle(el, '::before').backgroundImage"))

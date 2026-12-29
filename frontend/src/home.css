@@ -255,7 +255,7 @@ a.home-summary,
       content-visibility: auto;
       contain-intrinsic-block-size: calc(var(--home-tile-size) + var(--home-shortcut-height));
     }
-    .home-app:not(:has(> .home-capabilities)) {
+    .home-app:not(:has(.home-capabilities, .power)) {
       contain-intrinsic-block-size: var(--home-tile-size);
     }
   }
@@ -269,10 +269,13 @@ a.home-summary,
 .home-app + .home-app {
   border-top: 1px solid var(--mod-border-hot);
 }
-.home-app a {
+.home-app :is(a, .power) {
   scroll-margin-block-start: calc(var(--home-heading-height) + 4px);
 }
-.home-app-main,
+.home-app-main {
+  display: grid;
+  grid-template-columns: var(--home-tile-size) minmax(0, 1fr) auto;
+}
 .home-app-identity,
 .home-capabilities {
   display: flex;
@@ -281,7 +284,7 @@ a.home-summary,
 .home-app-identity {
   position: relative;
   isolation: isolate;
-  flex: 1;
+  grid-column: 1 / 3;
   min-height: var(--home-tile-size);
 }
 /* Extend the title link over the strip and artwork, leaving each hint above it. */
@@ -373,6 +376,7 @@ a.home-summary,
   color: var(--mod-text);
 }
 .home-features {
+  grid-column: 3;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
@@ -399,9 +403,34 @@ a.home-summary,
   width: 17px;
   height: 17px;
 }
+.home-app-main > .power {
+  grid-area: 2 / 1;
+  min-height: var(--home-shortcut-height);
+  padding: 0;
+}
+.home-app-main > .stop-warning {
+  grid-area: 2 / 2 / auto / -1;
+  align-content: center;
+  padding-inline: 10px;
+  background: var(--mod-warning-surface);
+  color: var(--mod-warning-text);
+  border-block: 1px solid var(--mod-warning-border);
+  font-weight: 600;
+}
 .home-capabilities {
+  grid-column: 1 / -1;
   flex-wrap: wrap;
   background: var(--mod-bg);
+}
+.power ~ .home-capabilities {
+  grid-column-start: 2;
+}
+/* Keep the second click target fixed, even when the shortcuts wrap. */
+@container home-node (width > 28rem) {
+  .stop-warning ~ .home-capabilities {
+    grid-row: 2;
+    visibility: hidden;
+  }
 }
 .home-capabilities > a {
   flex: 1 1 0;
@@ -494,10 +523,22 @@ a.home-summary,
     padding-inline: 8px;
   }
   .home-app-main {
-    flex-direction: column;
+    grid-template-columns: var(--home-tile-size) minmax(0, 1fr);
   }
   .home-features {
+    grid-column: 1 / -1;
     border-top: var(--home-divider);
+  }
+  .home-app-main:has(> .power) .home-features {
+    grid-column-start: 2;
+  }
+  .home-features ~ .power ~ .home-capabilities {
+    grid-column-start: 1;
+  }
+  .home-app-main:has(> .stop-warning) .home-features,
+  .home-app-main:not(:has(> .home-features)) .stop-warning ~ .home-capabilities {
+    grid-row: 2;
+    visibility: hidden;
   }
   .home-features > a {
     min-width: 0;

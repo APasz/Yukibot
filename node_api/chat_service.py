@@ -143,7 +143,7 @@ class NodeChatService:
         revision = 0
         refresh = False
         pending: list[ChatEvent] = []
-        runtime: NodeAppStateStreamEvent | None = None
+        runtime: NodeAppRuntimeSummary | None = None
 
         def add_chat(update: ChatRoomUpdate) -> None:
             nonlocal revision, refresh
@@ -168,7 +168,9 @@ class NodeChatService:
 
         def add_runtime(update: NodeAppStateStreamEvent) -> None:
             nonlocal runtime
-            runtime = update
+            if update.app_stats is None:
+                return
+            runtime = update.app_stats
             changed.set()
 
         async def wait_for_disconnect() -> None:
@@ -203,13 +205,10 @@ class NodeChatService:
                 if disconnect.done():
                     return
                 changed.clear()
-                update, runtime = runtime, None
-                app_stats = None
-                if update is not None:
-                    app_stats = update.app_stats or await self._build_live_runtime_summary(app)
-                    if app_stats.running != running:
-                        running = app_stats.running
-                        refresh = True
+                app_stats, runtime = runtime, None
+                if app_stats is not None and app_stats.running != running:
+                    running = app_stats.running
+                    refresh = True
 
                 replacement = None
                 if refresh:
@@ -221,7 +220,7 @@ class NodeChatService:
                     continue
                 outgoing = NodeChatStreamEvent(
                     kind=(
-                        NodeChatStreamEventKind.RUNTIME_CHANGED if update is not None
+                        NodeChatStreamEventKind.RUNTIME_CHANGED if app_stats is not None
                         else NodeChatStreamEventKind.CHAT_CHANGED
                     ),
                     room_id=app.name,

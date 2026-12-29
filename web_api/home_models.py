@@ -16,7 +16,7 @@ from node_api.route_contracts import (
 )
 
 from .browser_contracts import BrowserIdentity, Percent
-from .workspace_shell import AppState, WorkspaceTab
+from .workspace_shell import AppState, PowerControl, WorkspaceTab
 
 HOME_HEARTBEAT_SECONDS = 15.0
 type HomeRevision = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -49,6 +49,7 @@ class HomeApp(HomeModel):
     color: str | None
     state: AppState
     state_label: str
+    start_stop: PowerControl | None
     fault: str | None = None
     scope: str | None = None
     scope_label: str | None = None

@@ -428,3 +428,9 @@ class NodeRealtimeServiceTests(unittest.TestCase):
         self.assertTrue(app_event.runtime_changed)
         self.assertTrue(app_event.update_changed)
         self.assertEqual(app_event.app_stats, _runtime_summary())
+        stale = NodeRealtimeService.merge_app_state_stream_events(
+            app_event,
+            NodeAppStateStreamEvent.runtime(app_name=app_event.app_name, app_stats=None),
+        )
+        self.assertTrue(stale.runtime_changed)
+        self.assertIsNone(stale.app_stats)

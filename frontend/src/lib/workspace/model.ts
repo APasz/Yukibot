@@ -7,6 +7,15 @@ export type Runtime = Schemas['WorkspaceRuntime'];
 export type Section = Schemas['WorkspaceSection'];
 export type WorkspaceSnapshot = Schemas['WorkspaceSnapshot'];
 export type Action = Schemas['PowerAction'] | Schemas['KillControl']['action'];
+export type PlayerStatus = Pick<Runtime, 'players'> & Partial<Pick<Runtime, 'player_count'>>;
+export type PowerRuntime = PlayerStatus &
+  Pick<Runtime, 'state' | 'start_stop'> &
+  Partial<Pick<Runtime, 'kill'>>;
+
+/** Names can arrive without a count. Only an explicit zero with no names means empty. */
+export function connectedPlayerCount({ players, player_count }: PlayerStatus): number | null {
+  return players.length ? Math.max(player_count ?? 0, players.length) : (player_count ?? null);
+}
 
 /** A process can be absent while the node is still starting or stopping it. */
 export function offlineChangeBlock(state: Runtime['state']): string | undefined {

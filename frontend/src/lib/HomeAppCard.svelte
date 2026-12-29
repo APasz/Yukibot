@@ -16,15 +16,15 @@
   import AppIcon from './AppIcon.svelte';
   import AppStateStrip from './AppStateStrip.svelte';
   import Icon from './Icon.svelte';
+  import PowerControls from './PowerControls.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import { capabilityGroups, shortcutHref, type HomeApp, type HomeCapability } from './home';
   import { sectionInfo } from './workspace/model';
   import { artworkIcon } from './workspace/api';
 
   let { app, node, stale }: { app: HomeApp; node: string; stale: boolean } = $props();
-  const icon = $derived(
-    app.icon && !stale ? artworkIcon({ node_name: node, app_name: app.name }, app.icon) : undefined,
-  );
+  const path = $derived({ node_name: node, app_name: app.name });
+  const icon = $derived(app.icon && !stale ? artworkIcon(path, app.icon) : undefined);
   const groups = $derived(capabilityGroups(app.capabilities));
   const status = $derived(stale ? `Last known · ${app.state_label}` : app.state_label);
 
@@ -102,6 +102,17 @@
       </div>
     </div>
     {@render shortcuts(groups.featured, 'features')}
+    {#if app.start_stop}
+      <PowerControls
+        {path}
+        title={app.title}
+        runtime={app}
+        unavailable={stale}
+        updating={!!app.update}
+        surface="home"
+      />
+    {/if}
+    {@render shortcuts(groups.secondary, 'capabilities')}
   </div>
   {#if app.update && !stale}<UpdateProgress update={app.update} />{/if}
   {#if app.fault}<p class="home-app-fault">{app.fault}</p>{/if}
@@ -111,5 +122,4 @@
       {#each app.api_links as link (link.id)}<a href={link.href}>{link.label}</a>{/each}
     </nav>
   {/if}
-  {@render shortcuts(groups.secondary, 'capabilities')}
 </article>

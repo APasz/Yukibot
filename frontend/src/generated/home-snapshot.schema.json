@@ -79,6 +79,16 @@
           "title": "State Label",
           "type": "string"
         },
+        "start_stop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerControl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fault": {
           "anyOf": [
             {
@@ -185,6 +195,7 @@
         "color",
         "state",
         "state_label",
+        "start_stop",
         "players",
         "capabilities",
         "api_links"
@@ -523,6 +534,43 @@
       "maximum": 100,
       "minimum": 0,
       "type": "integer"
+    },
+    "PowerAction": {
+      "enum": [
+        "start",
+        "stop"
+      ],
+      "type": "string"
+    },
+    "PowerControl": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "disabled": {
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "disabled",
+        "action"
+      ],
+      "title": "PowerControl",
+      "type": "object"
     },
     "UpdateProgress": {
       "additionalProperties": false,

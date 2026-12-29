@@ -4,12 +4,9 @@
   import { recoveryMessage } from './lib/workspace/update/model';
   import UpdateProgress from './lib/UpdateProgress.svelte';
   import MapTab from './map/MapTab.svelte';
-  import Dialog from './lib/Dialog.svelte';
+  import PowerControls from './lib/PowerControls.svelte';
   import Icon from './lib/Icon.svelte';
   import Tabs from './lib/Tabs.svelte';
-  import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
-  import { notificationsFor, truncateMessage } from './lib/notifications';
-  import { redirectToSignIn } from './lib/signin';
   import ConsoleTab from './lib/workspace/ConsoleTab.svelte';
   import type AppSettings from './lib/workspace/AppSettings.svelte';
   import DeferredPanel from './lib/workspace/DeferredPanel.svelte';
@@ -22,12 +19,11 @@
     selectedSection,
   } from './lib/workspace/sections';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
-  import { workspacePath, validationMessages, type InstancePath } from './lib/workspace/api';
+  import type { InstancePath } from './lib/workspace/api';
   import InstanceInfo from './lib/workspace/InstanceInfo.svelte';
   import Hero from './lib/workspace/Hero.svelte';
   import {
     sectionInfo,
-    type Action,
     type Configuration,
     type Runtime,
     type Section,
@@ -160,95 +156,7 @@
     requested = active;
   });
 
-  let confirmKill = $state(false);
-  type PowerRequest = { action: Action; from: Runtime['state'] };
-  let submitting = $state.raw<PowerRequest>();
-  let submittingKill = $state(false);
-  let accepted = $state.raw<PowerRequest>();
-  const pending = $derived(submitting?.action ?? accepted?.action);
-  const killing = $derived(submittingKill || accepted?.action === 'kill');
-  const liveState = $derived(runtime.state);
-  const liveAction = $derived(
-    runtime.start_stop?.disabled ? undefined : runtime.start_stop?.action,
-  );
-  const canKill = $derived(runtime.kill?.disabled === false);
-
-  // Cover a fallback refresh without locking the button if a short-lived task leaves no event.
-  const actionSyncMs = 3_000;
-  $effect(() => {
-    if (!accepted) return;
-    const stillOffered = accepted.action === 'kill' ? canKill : liveAction === accepted.action;
-    if (unavailable || liveState !== accepted.from || !stillOffered) {
-      accepted = undefined;
-      return;
-    }
-    const timer = setTimeout(() => (accepted = undefined), actionSyncMs);
-    return () => clearTimeout(timer);
-  });
-
-  const powerBusy = 'Wait for the current action to finish.';
-  const powerUnavailable = $derived(
-    unavailable ? 'Node unavailable.' : killing ? powerBusy : undefined,
-  );
-  const powerTransition = $derived.by(() => {
-    // The live snapshot can change before the action request has settled.
-    if (pending && pending !== 'kill') return pending;
-    if (liveState === 'starting') return 'start';
-    if (liveState === 'stopping') return 'stop';
-  });
-  const powerBlock = $derived.by(() => {
-    const control = runtime.start_stop;
-    if (!control) return;
-    if (powerUnavailable) return powerUnavailable;
-    if (update.busy) return 'Wait for the game update to finish.';
-    if (update.recovery && control.action === 'start') return recoveryMessage;
-    if (powerTransition || liveAction) return;
-    if (runtime.enabled === null) return 'App status unavailable.';
-    if (!runtime.enabled) return 'This app is disabled.';
-    return update.recovery ? recoveryMessage : 'Check app requirements and node capacity.';
-  });
-  const killBlock = $derived(
-    powerUnavailable ??
-      (canKill
-        ? undefined
-        : liveState === null
-          ? 'App status unavailable.'
-          : 'No running process.'),
-  );
-  const notifications = $derived(notificationsFor(userId));
-  $effect(() => {
-    if (killBlock) confirmKill = false;
-  });
-
-  async function run(action: Action | null) {
-    if (!action) return;
-    const request = { action, from: liveState };
-    if (action === 'kill') {
-      if (killBlock) return;
-      submittingKill = true;
-    } else {
-      if (action !== liveAction || powerBlock || powerTransition) return;
-      submitting = request;
-    }
-    try {
-      const result = validatedData(
-        await api.POST(`${workspacePath}/actions`, { params: { path }, body: { action } }),
-        validationMessages,
-      );
-      // Kill supersedes an in-flight request, even if that response arrives after the next launch.
-      if (action === 'kill' || submitting === request) {
-        submitting = undefined;
-        accepted = request;
-      }
-      notifications.notify({ message: truncateMessage(result.message), tone: 'positive' });
-    } catch (reason) {
-      if (sessionExpired(reason)) return redirectToSignIn();
-      notifications.notify({ message: truncateMessage(errorMessage(reason)), tone: 'negative' });
-    } finally {
-      if (action === 'kill') submittingKill = false;
-      else if (submitting === request) submitting = undefined;
-    }
-  }
+  let controls = $state<ReturnType<typeof PowerControls>>();
 </script>
 
 {#snippet modsPanel(active: boolean, label: string)}
@@ -423,46 +331,24 @@
   />
   {#if runtime.start_stop || hasProperties || runtime.kill}
     <div class="controls">
-      {#if runtime.start_stop}
-        {@const control = runtime.start_stop}
-        {@const action = powerTransition ?? control.action}
-        {@const busy = !!powerTransition && powerBlock === undefined}
-        <button
-          class="power"
-          data-action={action}
-          aria-busy={busy}
-          disabled={busy || powerBlock !== undefined}
-          data-tooltip={busy ? powerBusy : powerBlock}
-          onclick={() => run(control.action)}
-        >
-          <Icon name={action === 'stop' ? 'stop' : 'power'} />
-          {powerTransition === 'start'
-            ? 'Starting…'
-            : powerTransition === 'stop'
-              ? 'Stopping…'
-              : control.label}
-        </button>
-      {/if}
-      {#if hasProperties}
-        <button
-          class="properties"
-          onpointerenter={prepareProperties}
-          onfocus={prepareProperties}
-          onclick={() => (drawer = 'properties')}><Icon name="settings" />Properties</button
-        >
-      {/if}
-      {#if runtime.kill}
-        <button
-          class="kill"
-          data-action={runtime.kill.action}
-          aria-busy={killing && !unavailable}
-          disabled={killBlock !== undefined}
-          data-tooltip={killBlock ?? 'Stop immediately. Unsaved changes can be lost.'}
-          onclick={() => (confirmKill = true)}
-        >
-          <Icon name="disabled" />{killing ? 'Killing…' : runtime.kill.label}
-        </button>
-      {/if}
+      <PowerControls
+        bind:this={controls}
+        {path}
+        title={config.title}
+        {runtime}
+        {unavailable}
+        updating={update.busy}
+        recovery={update.recovery}
+      >
+        {#if hasProperties}
+          <button
+            class="properties"
+            onpointerenter={prepareProperties}
+            onfocus={prepareProperties}
+            onclick={() => (drawer = 'properties')}><Icon name="settings" />Properties</button
+          >
+        {/if}
+      </PowerControls>
     </div>
   {/if}
   {#if !unavailable && progress}
@@ -537,28 +423,13 @@
           {unavailable}
           {progress}
           node={initial.node}
-          pending={!!pending || killing}
-          onstop={() => run('stop')}
+          pending={controls?.isPending() ?? false}
+          onstop={controls?.stopAction()}
           onclose={closeDrawer}
           onback={drawer === 'update-from-properties' ? () => (drawer = 'properties') : undefined}
         />
       {/snippet}
     </DeferredPanel>
-  {/if}
-  {#if confirmKill && runtime.kill}
-    <Dialog title="Kill {config.title}?" onclose={() => (confirmKill = false)}>
-      <p>This skips a normal shutdown. Unsaved progress could be lost.</p>
-      {#snippet footerActions()}
-        <button onclick={() => (confirmKill = false)}>Cancel</button>
-        <button
-          class="danger"
-          onclick={() => {
-            confirmKill = false;
-            void run('kill');
-          }}>Kill server</button
-        >
-      {/snippet}
-    </Dialog>
   {/if}
 </div>
 
@@ -621,7 +492,7 @@
     border: 1px solid var(--mod-border);
     scroll-margin-top: var(--pinned);
   }
-  .controls button {
+  .controls > :global(button) {
     min-height: 42px;
     min-width: 0;
     font-size: 14px;
@@ -629,93 +500,10 @@
     line-height: 1.25;
     overflow-wrap: anywhere;
   }
-  .power {
-    flex: 1;
-    position: relative;
-    isolation: isolate;
-    overflow: hidden;
-  }
-  [data-action='start'] {
-    --signal: var(--mod-positive);
-    --surface: var(--mod-positive-surface);
-    --hover: var(--mod-positive-dark);
-    --border: var(--mod-positive-border);
-    --label: var(--mod-positive-text);
-  }
-  [data-action='stop'] {
-    --signal: var(--mod-warning);
-    --surface: var(--mod-warning-surface);
-    --hover: var(--mod-warning-dark);
-    --border: var(--mod-warning-border);
-    --label: var(--mod-warning-text);
-    --sweep-direction: reverse;
-  }
-  [data-action='kill'] {
-    --signal: var(--mod-negative);
-    --surface: var(--mod-negative-surface);
-    --hover: var(--mod-negative-dark);
-    --border: var(--mod-negative-border);
-    --label: var(--mod-negative-text);
-  }
-  .controls [data-action]:is(:enabled, [aria-busy='true']) {
-    background-color: var(--surface);
-    border-color: var(--border);
-    color: var(--label);
-    opacity: 1;
-  }
-  .controls [data-action]:is(:enabled, [aria-busy='true']) :global(.icon) {
-    color: var(--signal);
-  }
-  .controls [data-action]:enabled:is(:hover, :focus-visible) {
-    background-color: var(--hover);
-    border-color: var(--signal);
-  }
-  .controls [data-action]:enabled:active {
-    box-shadow: inset 0 0 0 1px var(--signal);
-  }
-  .controls button[aria-busy='false']:disabled {
-    color: var(--mod-muted);
-    border-color: var(--mod-border);
-    opacity: 1;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .controls button[aria-busy] {
-      transition-property: background-color, color, border-color, box-shadow;
-      transition-duration: var(--mod-motion-fast);
-      transition-timing-function: var(--mod-motion-ease);
-    }
-    .power[aria-busy='true']::before,
-    .power[aria-busy='true']::after {
-      content: '';
-      position: absolute;
-      inset: 0 25%;
-      z-index: -1;
-      background: linear-gradient(90deg, transparent, var(--signal), transparent);
-      animation: power-sweep var(--power-sweep-duration, 2.4s) ease-in-out infinite
-        var(--sweep-direction, normal);
-    }
-    .power::before {
-      scale: -1 1;
-    }
-  }
-  @keyframes power-sweep {
-    0% {
-      opacity: 0;
-      transform: translateX(0);
-    }
-    25%,
-    65% {
-      opacity: var(--power-sweep-opacity, 0.12);
-    }
-    100% {
-      opacity: 0;
-      transform: translateX(150%);
-    }
-  }
   .properties {
     width: 148px;
   }
-  .kill {
+  .controls > :global(.kill) {
     width: 96px;
   }
   .sections {
@@ -736,7 +524,7 @@
       padding: 6px;
       gap: 5px;
     }
-    .controls button {
+    .controls > :global(button) {
       min-height: 44px;
       padding-inline: 5px;
       gap: 5px;
@@ -745,10 +533,10 @@
     .properties {
       width: 110px;
     }
-    .kill {
+    .controls > :global(.kill) {
       width: 60px;
     }
-    .kill :global(.icon) {
+    .controls > :global(.kill .icon) {
       display: none;
     }
   }
@@ -777,13 +565,13 @@
     }
   }
   @media (max-width: 380px) {
-    .controls button :global(.icon) {
+    .controls > :global(button .icon) {
       display: none;
     }
     .properties {
       width: 90px;
     }
-    .kill {
+    .controls > :global(.kill) {
       width: 52px;
     }
   }
