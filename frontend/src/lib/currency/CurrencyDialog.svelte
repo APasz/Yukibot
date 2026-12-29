@@ -1,6 +1,6 @@
 <script lang="ts">
   import FieldError from '../FieldError.svelte';
-  import { getAbortSignal } from 'svelte';
+  import { getAbortSignal, onDestroy } from 'svelte';
   import CalculatorDialog, {
     calculatorDebounceMs,
     expressionInput,
@@ -11,7 +11,8 @@
   import { pause } from '../async';
   import { saveSettings } from '../user-settings-api';
   import type { SettingsSaved } from '../user-settings';
-  import { comparisonTargets, togglePin } from '../comparisons';
+  import { comparisonTargets, movePin, togglePin } from '../comparisons';
+  import { trackRowDrag } from '../row-drag';
   import BackupQuote from './BackupQuote.svelte';
   import {
     newDraft,
@@ -36,6 +37,7 @@
   let lengthIssue = $state<string>();
   let pinFailure = $state.raw<unknown>();
   let pinOperation = $state<Currency | 'reload'>();
+  let drag = $state<{ from: number; over?: number; cancel: () => void }>();
   let retries = $state(0);
   const issueId = $props.id();
   const source = $derived(draft?.source);
@@ -50,6 +52,8 @@
     lengthIssue ?? (failure instanceof ApiError && failure.status === 422 ? failure.message : null),
   );
   const pins = $derived(profile?.values.pinned_currencies ?? []);
+  const visiblePins = $derived(pins.filter((code) => code !== source));
+  const pinsDisabled = $derived(busy || !!pinFailure);
   const targets = $derived(
     config && source ? comparisonTargets(config.currencies, source, pins) : [],
   );
@@ -63,12 +67,14 @@
 
   function changeSource(next: Currency | undefined) {
     if (!draft || !next) return;
+    drag?.cancel();
     if (next === draft.target) draft.target = draft.source;
     draft.source = next;
   }
 
   function reset() {
     if (!config) return;
+    drag?.cancel();
     lengthIssue = undefined;
     draft = newDraft(config);
     editor?.focus();
@@ -111,17 +117,14 @@
     void load();
   });
 
-  async function setPin(code: Currency, button: HTMLButtonElement) {
-    if (!profile || busy) return;
+  async function savePins(code: Currency, next: Currency[]) {
+    if (!profile || pinsDisabled || drag) return;
     const { values, revision } = profile;
+    const focus = document.activeElement;
     pinOperation = code;
-    pinFailure = undefined;
     try {
       const saved = await saveSettings(
-        {
-          revision,
-          values: { ...values, pinned_currencies: togglePin(pins, code) },
-        },
+        { revision, values: { ...values, pinned_currencies: next } },
         onSettingsSaved,
       );
       profile = saved.profile;
@@ -130,7 +133,41 @@
     } finally {
       pinOperation = undefined;
     }
-    if (!pinFailure) await restoreFocus(button);
+    if (!pinFailure) await restoreFocus(focus);
+  }
+
+  function reorder(from: number, to: number) {
+    const code = visiblePins[from];
+    if (!code || !visiblePins[to] || from === to) return;
+    void savePins(code, movePin(pins, from, to, source));
+  }
+
+  function startDrag(event: PointerEvent & { currentTarget: HTMLTableRowElement }) {
+    if (drag || !event.isPrimary || event.button !== 0) return;
+    // Keep the pin control clickable and the numeric text selectable.
+    if (event.target instanceof Element && event.target.closest('button, td span')) return;
+    const from = event.currentTarget.sectionRowIndex;
+    const cancel = trackRowDrag(event, {
+      viewport: event.currentTarget.closest('.dialog-body'),
+      count: visiblePins.length,
+      preview: (over) => {
+        if (drag) drag.over = over;
+      },
+      finish: (to) => {
+        drag = undefined;
+        if (to !== undefined) reorder(from, to);
+      },
+    });
+    drag = { from, cancel };
+  }
+
+  onDestroy(() => drag?.cancel());
+
+  function moveWithKeys(event: KeyboardEvent, from: number) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    reorder(from, from + (event.key === 'ArrowUp' ? -1 : 1));
   }
 
   async function retry() {
@@ -223,25 +260,38 @@
           </tr></thead
         >
         <tbody>
-          {#each targets as { code, symbol, name } (code)}
-            {@const pinned = pins.includes(code)}
+          {#each targets as { code, symbol, name }, index (code)}
+            {@const pinned = index < visiblePins.length}
+            {@const movable = pinned && visiblePins.length > 1}
+            {@const draggable = movable && !pinsDisabled}
             {@const label = (pinned ? 'Unpin ' : 'Pin ') + code}
             {@const row = values.get(code)}
-            <tr class:pinned>
+            <tr
+              class:pinned
+              class:draggable
+              class:dragging={drag?.from === index && drag.over !== undefined}
+              class:drop-before={drag?.over === index && index < drag.from}
+              class:drop-after={drag?.over === index && index > drag.from}
+              onpointerdown={draggable ? startDrag : undefined}
+            >
               <th scope="row"
                 ><div class="identity">
                   <span class="symbol" class:long={symbol.length > 2}>{symbol}</span>
                   <strong>{code}</strong><span class="name">{name}</span>
+                  {#if movable}<Icon name="grip" />{/if}
                 </div></th
               >
-              <td class="unit">{sameSource ? (row?.per_unit ?? '—') : '—'}</td>
-              <td class="converted">{current ? (row?.amount ?? '—') : '—'}</td>
+              <td class="unit"><span>{sameSource ? (row?.per_unit ?? '—') : '—'}</span></td>
+              <td class="converted"><span>{current ? (row?.amount ?? '—') : '—'}</span></td>
               <td class="pin">
                 <button
                   aria-label={label}
                   aria-pressed={pinned}
-                  disabled={busy || !!pinFailure}
-                  onclick={(event) => setPin(code, event.currentTarget)}
+                  aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                  data-tooltip={movable ? label + ' · Alt + ↑/↓ to reorder' : undefined}
+                  disabled={pinsDisabled}
+                  onkeydown={movable ? (event) => moveWithKeys(event, index) : undefined}
+                  onclick={() => savePins(code, togglePin(pins, code))}
                 >
                   <Icon
                     name={pinOperation === code ? 'spinner' : 'pin'}
@@ -416,6 +466,38 @@
   }
   .pinned .pin button:enabled :global(svg) {
     fill: var(--mod-accent);
+  }
+  .identity :global(svg) {
+    margin-left: auto;
+    width: 18px;
+    height: 18px;
+    stroke-width: 3;
+    flex: none;
+    color: var(--mod-muted);
+  }
+  .draggable {
+    cursor: grab;
+  }
+  .draggable td span {
+    cursor: text;
+  }
+  .draggable .identity {
+    touch-action: none;
+    user-select: none;
+  }
+  .draggable:active {
+    cursor: grabbing;
+  }
+  .dragging {
+    opacity: 0.5;
+  }
+  .drop-before > *,
+  .drop-before .symbol {
+    box-shadow: inset 0 2px var(--mod-accent);
+  }
+  .drop-after > *,
+  .drop-after .symbol {
+    box-shadow: inset 0 -2px var(--mod-accent);
   }
   tbody tr:hover {
     background: var(--mod-card-2);

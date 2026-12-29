@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from playwright.sync_api import expect
 
 import currency_conversion as conversion
+from checks.browser_layout import touch_at
 from checks.user_settings_helpers import SettingsFixture
 from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
@@ -208,6 +209,86 @@ def test_currency_dialog(calculator: SettingsFixture, width: int, mobile: bool) 
 
 
 @browser_check
+def test_reorder_visible_currency_pins(calculator: SettingsFixture) -> None:
+    _, store, *_ = calculator
+    pins = (Currency.USD, Currency.AUD, Currency.JPY, Currency.GBP)
+    store.set(user_id=42, settings=ModWebUserSettings(country=Country.AUSTRALIA, pinned_currencies=pins))
+    with guest_page(calculator, 760, False) as page:
+        writes: list[str] = []
+        page.on("request", lambda request: writes.append(request.url) if request.method == "PUT" else None)
+        url = "/mod-web/settings?utility=currency"
+        page.goto(url)
+        dialog = page.get_by_role("dialog", name="Currency")
+        rows = dialog.locator("tr.pinned")
+        unpinned = dialog.locator("tbody tr:not(.pinned)").first
+        pinned = rows.locator("strong")
+        expect(pinned).to_have_text(["USD", "JPY", "GBP"])
+        grip = rows.first.locator(".identity svg")
+        rows.first.locator("td.converted span").dblclick()
+        assert page.evaluate("!!window.getSelection()?.toString()")
+        for cancel in ("escape", "blur"):
+            grip.hover()
+            page.mouse.down()
+            rows.last.hover(force=True)
+            expect(rows.last).to_contain_class("drop-after")
+            if cancel == "escape":
+                if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                    dialog.screenshot(path=str(Path(directory) / "currency-drag.png"))
+                page.keyboard.press("Escape")
+            else:
+                page.evaluate("window.dispatchEvent(new Event('blur'))")
+            expect(rows.last).not_to_contain_class("drop-after")
+            page.mouse.up()
+        rows.first.drag_to(unpinned)
+        unpinned.drag_to(rows.first)
+        rows.first.drag_to(rows.first)
+        usd = dialog.get_by_role("button", name="Unpin USD")
+        usd.press("Control+Alt+ArrowDown")
+        expect(pinned).to_have_text(["USD", "JPY", "GBP"])
+        assert not writes
+        grip.drag_to(rows.last)
+        expect(pinned).to_have_text(["JPY", "GBP", "USD"])
+        expect(usd).to_be_focused()
+        assert len(writes) == 1
+        assert store.get(user_id=42).pinned_currencies == (Currency.JPY, Currency.AUD, Currency.GBP, Currency.USD)
+        page.goto(url)
+        expect(pinned).to_have_text(["JPY", "GBP", "USD"])
+        button = dialog.get_by_role("button", name="Unpin GBP")
+        button.press("Alt+ArrowUp")
+        expect(pinned).to_have_text(["GBP", "JPY", "USD"])
+        expect(button).to_be_focused()
+        button.press("Alt+ArrowUp")
+        button.press("Alt+ArrowDown")
+        expect(pinned).to_have_text(["JPY", "GBP", "USD"])
+        assert len(writes) == 3
+
+
+@browser_check
+def test_touch_drag_scrolls_to_offscreen_currency_pins(calculator: SettingsFixture) -> None:
+    _, store, *_ = calculator
+    pins = tuple(code for code in Currency if code not in (Currency.AUD, Currency.USD))
+    store.set(user_id=42, settings=ModWebUserSettings(country=Country.AUSTRALIA, pinned_currencies=pins))
+    with guest_page(calculator, 320, True) as page:
+        page.set_viewport_size({"width": 320, "height": 350})
+        page.goto("/mod-web/settings?utility=currency")
+        dialog = page.get_by_role("dialog", name="Currency")
+        rows = dialog.locator("tr.pinned")
+        start = rows.nth(1).locator(".identity svg").bounding_box()
+        body = dialog.locator(".dialog-body").bounding_box()
+        assert start and body
+        x, y = start["x"] + start["width"] / 2, start["y"] + start["height"] / 2
+        with touch_at(page.context.new_cdp_session(page), x, y) as move:
+            move(0, body["y"] + body["height"] - 8 - y)
+            expect(rows.last).to_contain_class("drop-after")
+            move(0, body["y"] + 8 - y)
+            expect(rows.first).to_contain_class("drop-before")
+            assert store.get(user_id=42).pinned_currencies == pins
+        expected = (pins[1], pins[0], *pins[2:])
+        expect(rows.locator("strong")).to_have_text(list(expected))
+        assert store.get(user_id=42).pinned_currencies == expected
+
+
+@browser_check
 def test_warm_comparison_survives_refresh_failure_and_retry(calculator: SettingsFixture) -> None:
     old = ReferenceRates(snapshot=_stale_snapshot(), checked_for=None)
     with (
@@ -278,8 +359,11 @@ def test_quotes_do_not_replace_reference_amounts_or_run_on_edit(calculator: Sett
 
 
 @browser_check
-def test_conflicting_pin_save_preserves_newer_preferences_and_amount(calculator: SettingsFixture) -> None:
+@pytest.mark.parametrize("reorder", [False, True], ids=["pin", "reorder"])
+def test_conflicting_pin_save_preserves_newer_preferences_and_amount(calculator: SettingsFixture, reorder: bool) -> None:
     _, store, *_ = calculator
+    if reorder:
+        store.set(user_id=42, settings=ModWebUserSettings(pinned_currencies=(Currency.USD, Currency.JPY)))
     with guest_page(calculator, 760, False) as page:
         page.goto("/mod-web/settings?utility=currency")
         dialog = page.get_by_role("dialog", name="Currency")
@@ -288,7 +372,13 @@ def test_conflicting_pin_save_preserves_newer_preferences_and_amount(calculator:
         newer = ModWebUserSettings(country=Country.JAPAN, pinned_currencies=(Currency.GBP,))
         store.set(user_id=42, settings=newer)
         pin = dialog.get_by_role("button", name="Pin USD", exact=True)
-        pin.click()
+        if reorder:
+            rows = dialog.locator("tr.pinned")
+            rows.first.locator("button").focus()
+            rows.first.drag_to(rows.last)
+            expect(rows.locator("strong")).to_have_text(["USD", "JPY"])
+        else:
+            pin.click()
         reload_pins = dialog.get_by_role("button", name="Reload pins")
         expect(reload_pins).to_be_focused()
         reload_pins.press("Enter")

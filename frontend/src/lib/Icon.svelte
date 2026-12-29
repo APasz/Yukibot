@@ -57,6 +57,7 @@
     speed: 'M4 19a10 10 0 1 1 16 0 M12 14l5-7 M7 19h10',
     history: 'M3 4v6h6 M3 10a9 9 0 1 1 1 8 M12 7v5l3 2',
     more: 'M5 12h.01 M12 12h.01 M19 12h.01',
+    grip: 'M8 5h.01 M16 5h.01 M8 12h.01 M16 12h.01 M8 19h.01 M16 19h.01',
     expand: 'M9 3H3v6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6',
     close: 'm6 6 12 12 M6 18 18 6',
     trash: 'M4 7h16 M6 7l1 14h10l1-14 M9 7V4h6v3 M10 11v6 M14 11v6',

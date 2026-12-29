@@ -372,7 +372,11 @@ Authenticated guests can load `GET /api/discord-time/config` for their revisione
 
 ### Currency
 
-Open **Currency** from Utilities or a pinned header action on any Svelte page. The bookmark `/mod-web?utility=currency` opens it over Settings. The dialog starts with one unit of the saved country’s currency, falling back to AUD. Pin a row to move it to the top. Pins start empty and save immediately to your account, newest first. Choosing a pinned currency as the source hides its row until you switch back. **Reset** restores the starting amount and source and keeps your pins.
+Open **Currency** from Utilities or a pinned header action on any Svelte page. The bookmark `/mod-web?utility=currency` opens it over Settings. The dialog starts with one unit of the saved country’s currency, falling back to AUD.
+
+Pin a row to move it to the top. Drag a pinned currency by its name or grip to reorder it. Hold it near the top or bottom of the list to scroll, or press **Esc** to cancel. With the pin button focused, **Alt + ↑** and **Alt + ↓** move the row one place.
+
+The dialog saves the new order to your account immediately. Choosing a pinned currency as the source hides its row and keeps its place. **Reset** restores the starting amount and source and keeps your pins.
 
 The dashboard and `/misc currency` accept one addition, subtraction or percentage adjustment, such as `10+20%`. Discord accepts a currency code or unambiguous symbol before or after the expression. Both decimal conventions work, including `1,234.50`, `1.234,50`, `1 234,50` and `1’234.50`. For ambiguous inputs like `1,234`, enter `1234` for thousands or `1,2340` for a decimal.
 

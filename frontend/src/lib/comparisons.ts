@@ -7,6 +7,24 @@ export function togglePin<Code extends string>(
   return position === 'first' ? [code, ...pins] : [...pins, code];
 }
 
+/** Move between visible row indices, preserving the hidden source's saved position. */
+export function movePin<Code extends string>(
+  pins: readonly Code[],
+  from: number,
+  to: number,
+  source?: Code,
+): Code[] {
+  const next = pins.filter((pin) => pin !== source);
+  if (next[from] === undefined || next[to] === undefined)
+    throw new RangeError('Both rows must be visible pins.');
+  next.splice(to, 0, ...next.splice(from, 1));
+  if (source !== undefined) {
+    const hidden = pins.indexOf(source);
+    if (hidden !== -1) next.splice(hidden, 0, source);
+  }
+  return next;
+}
+
 /** The source keeps its place in the saved order while hidden from the comparison. */
 export function comparisonTargets<T extends { code: string }>(
   options: readonly T[],
