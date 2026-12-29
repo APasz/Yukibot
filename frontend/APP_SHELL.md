@@ -264,6 +264,8 @@ The revision tracks `.yukibot/recipes.json`. Saving also repairs a missing or ou
 
 Open [Names](src/lib/workspace/names/Names.svelte) with `?tab=names`. The tab opens in **Mosaic**. The group rail becomes a picker on smaller screens. A single group opens directly. Each group has its own draft and save action.
 
+Each mosaic page fits as many names as the available space allows. Resizing keeps the first visible name in view. The counter beside the arrows shows the visible range and total.
+
 **Add** appends one name. Select individual occurrences and choose **Remove** to delete them. Filtering, sorting and paging leave the saved order intact. **Remove** includes selected names hidden by a filter or on another page. Repeated names carry extra weight.
 
 **Raw text** accepts one name per line or a comma-separated list. Quote names containing commas and double a quote inside a quoted name. When the editor has at least 680 pixels available, the live mosaic shows each name once with its count. Select a name to locate it in the text. Select it again to find the next occurrence. On narrower screens, switch back to **Mosaic** to check the draft.

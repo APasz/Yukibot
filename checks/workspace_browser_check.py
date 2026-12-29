@@ -984,6 +984,129 @@ def test_names_edit_and_review(workspace_preview: str, page: Page, width: int) -
     assert not errors
 
 
+def _open_mosaic(workspace_preview: str, page: Page, names: tuple[str, ...]) -> Locator:
+    from checks.storage_helpers import name_group
+    from web_api.workspace_shell import WorkspaceNames
+
+    group = name_group("eko:custom", "Zombies and animals", names)
+    data = WorkspaceNames(groups=(group,), can_read=True, can_write=True, download_filename="outdoor-names.zip")
+    page.route("**/outdoor/names", lambda route: route.fulfill(json=data.model_dump(mode="json")))
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=names")
+    return page.locator("#app-names-panel")
+
+
+def test_names_mosaic_fills_available_space(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import ViewportSize, expect
+
+    desktop = ViewportSize(width=1500, height=1320)
+    mobile = ViewportSize(width=390, height=820)
+    page.set_viewport_size(desktop)
+    names = tuple(f"Alex Example {i}" if i % 3 else f"Jo {i}" for i in range(289))
+    panel = _open_mosaic(workspace_preview, page, names)
+    chips = panel.locator(".chip")
+    cloud = panel.locator(".cloud")
+    forward = panel.get_by_role("button", name="Next page")
+    search = panel.get_by_role("searchbox")
+
+    def assert_full_page() -> None:
+        assert cloud.evaluate("""box => {
+            const last = box.lastElementChild.getBoundingClientRect();
+            const free = box.getBoundingClientRect().bottom - last.bottom;
+            const style = getComputedStyle(box);
+            return box.scrollHeight <= box.clientHeight &&
+                free < last.height + parseFloat(style.rowGap) + parseFloat(style.paddingBottom);
+        }""")
+
+    expect(chips.nth(32)).to_be_visible()
+    wide = chips.count()
+    expect(panel.locator(".pager > span")).to_have_text(f"1–{wide} / {len(names)}")
+    expect(forward).to_be_enabled()
+    seen: list[str] = []
+    while forward.is_enabled():
+        assert_full_page()
+        seen.extend(chips.all_inner_texts())
+        assert len(seen) < len(names)
+        forward.click()
+    assert seen + chips.all_inner_texts() == list(names)
+
+    search.fill("Jo")
+    expect(forward).to_have_count(0)
+    page.set_viewport_size(mobile)
+    forward.click()
+    page.set_viewport_size(desktop)
+    expect(forward).to_have_count(0)
+    expect(chips).to_have_text([name for name in names if "Jo" in name])
+    search.clear()
+    expect(chips).to_have_count(wide)
+
+    page.set_viewport_size(mobile)
+    expect(chips.nth(wide - 1)).to_have_count(0)
+    assert_full_page()
+    forward.click()
+    anchor = chips.first.inner_text()
+    page.set_viewport_size(desktop)
+    expect(chips).to_have_text(list(names[:wide]))
+    expect(panel.get_by_role("button", name=anchor, exact=True)).to_be_visible()
+
+    entry = panel.get_by_placeholder("Add a name")
+    entry.fill("Last name")
+    entry.press("Enter")
+    expect(chips.last).to_have_text("Last name")
+    expect(forward).to_be_disabled()
+    anchor = chips.first.inner_text()
+    page.set_viewport_size(mobile)
+    expect(forward).to_be_enabled()
+    expect(chips.first).to_have_text(anchor)
+    assert_full_page()
+    page.set_viewport_size(desktop)
+    expect(chips.last).to_have_text("Last name")
+
+    panel.get_by_role("button", name="Raw text").click()
+    expect(panel.get_by_text("Live mosaic")).to_be_visible()
+    expect(chips.nth(32)).to_be_visible()
+    assert_full_page()
+
+
+def test_names_mosaic_keeps_page_boundaries_when_selection_moves_offscreen(
+    workspace_preview: str, page: Page,
+) -> None:
+    from playwright.sync_api import expect
+
+    # At this width the hidden count used to push the pager onto a new line.
+    page.set_viewport_size({"width": 450, "height": 754})
+    panel = _open_mosaic(workspace_preview, page, tuple(f"Entry {i}" for i in range(304)))
+    chips = panel.locator(".chip")
+    chips.first.click()
+    forward = panel.get_by_role("button", name="Next page")
+    expect(forward).to_be_enabled()
+    first_page = chips.all_inner_texts()
+    forward.click()
+    expect(panel.get_by_text("1 hidden")).to_be_visible()
+    expect(chips.first).to_have_text(f"Entry {len(first_page)}")
+    panel.get_by_role("button", name="Previous page").click()
+    expect(chips).to_have_text(first_page)
+    expect(chips.first).to_have_attribute("aria-pressed", "true")
+
+
+def test_names_oversized_entry_and_literal_unicode_filter(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    long_name = "W" * 2048
+    panel = _open_mosaic(workspace_preview, page, (long_name, "Short", "\ufeffShort"))
+    panel.get_by_role("button", name="Raw text").click()
+    chips = panel.locator(".chip")
+    cloud = panel.locator(".cloud")
+    expect(chips).to_have_text([long_name])
+    assert cloud.evaluate("box => box.scrollHeight > box.clientHeight && box.scrollWidth <= box.clientWidth")
+    panel.get_by_role("button", name="Next page").click()
+    expect(chips).to_have_count(2)
+    panel.get_by_role("button", name="Previous page").click()
+    expect(chips).to_have_text([long_name])
+    panel.get_by_role("searchbox").fill("\ufeffShort")
+    expect(chips).to_have_count(1)
+    expect(chips).to_have_attribute("aria-label", "Locate \ufeffShort in raw text")
+
+
 def test_names_preserve_drafts_across_pages_tabs_and_failed_reads(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -996,14 +1119,20 @@ def test_names_preserve_drafts_across_pages_tabs_and_failed_reads(workspace_prev
     page.goto(f"{workspace_preview}/?app_name=minecraft&tab=names")
     panel = page.locator("#app-names-panel")
     panel.get_by_role("button", name="Name 0", exact=True).click()
-    expect(panel.locator(".chip")).to_have_count(32)
+    chips = panel.locator(".chip")
+    boundary = chips.count()
+    assert 0 < boundary < len(group.names)
     panel.get_by_role("button", name="Next page").click()
     expect(panel.get_by_text("1 selected", exact=True).locator("..")).to_contain_text("1 hidden")
-    panel.get_by_role("button", name="Name 32", exact=True).click()
+    expect(chips.first).to_have_text(group.names[boundary])
+    chips.first.click()
+    panel.get_by_role("button", name="Previous page").click()
+    expect(chips.first).to_have_attribute("aria-pressed", "true")
+    expect(chips.last).to_have_text(group.names[boundary - 1])
     panel.get_by_role("button", name="Remove selected").click()
     panel.get_by_role("button", name="Raw text").click()
     raw = panel.get_by_label("Raw names")
-    expect(raw).to_have_value("\n".join(name for i, name in enumerate(group.names) if i not in {0, 32}))
+    expect(raw).to_have_value("\n".join(name for i, name in enumerate(group.names) if i not in {0, boundary}))
     raw.evaluate("field => { field.setSelectionRange(400, 405); field.scrollTop = 828 }")
     panel.get_by_role("button", name="Mosaic").click()
     panel.get_by_role("button", name="Raw text").click()

@@ -2,9 +2,8 @@
   import ToggleRail from '../../ToggleRail.svelte';
   import FieldError from '../../FieldError.svelte';
   import { tick } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import Icon from '../../Icon.svelte';
-  import { settingsPage } from '../settings-list';
   import { checkNames, orderedIndices, trimName, type Order } from './names';
   import type { Draft } from './draft.svelte';
 
@@ -20,39 +19,120 @@
     located?: number;
   } = $props();
 
-  const pageSize = 32;
   const id = $props.id();
   let input = $state<HTMLInputElement>();
   let cloud: HTMLDivElement;
+  let viewport = $state<DOMRectReadOnly>();
   let entry = $state('');
   const name = $derived(trimName(entry));
   const entryError = $derived(name && checkNames(draft.group, [name]).error);
   let query = $state('');
   let order = $state<Order>('original');
-  let page = $state(0);
+  type PageAnchor = { start: number } | { end: number };
+  let page = $state.raw<PageAnchor>({ start: 0 });
   // Indices identify occurrences only while the underlying list is unchanged.
   const selected = $derived.by(() => {
     if (!locate) void draft.names;
     return new SvelteSet<number>();
   });
   const ordered = $derived(orderedIndices(draft.names, draft.index.positions, order, !!locate));
-  const search = $derived(query.trim().toLowerCase());
+  const search = $derived(trimName(query).toLowerCase());
   const filtered = $derived.by(() => {
     const term = search;
     if (!term) return ordered;
     const names = draft.names;
     return ordered.filter((i) => names[i]!.toLowerCase().includes(term));
   });
-  const { rows, start, limit } = $derived(settingsPage(filtered, pageSize, page));
-  const hidden = $derived(selected.size - rows.filter((index) => selected.has(index)).length);
+  // Keep page boundaries reversible even when neighbouring names wrap differently.
+  const pages = $derived.by(() => {
+    void viewport;
+    void filtered;
+    return { next: new SvelteMap<number, number>(), previous: new Map<number, number>() };
+  });
+  const total = $derived(filtered.length);
+  const backwards = $derived('end' in page || page.start >= total);
+  const boundary = $derived(Math.min(total, 'start' in page ? page.start : page.end));
+  const measuredEnd = $derived(backwards ? undefined : pages.next.get(boundary));
+  // After a resize, try the first page if it might contain the current first name.
+  let tryFirst = $derived(!pages.next.size);
+  let sample = $state(32);
+  const start = $derived.by(() => {
+    if (backwards) return Math.max(0, boundary - sample);
+    return tryFirst && boundary < sample ? 0 : boundary;
+  });
+  const end = $derived(backwards ? boundary : (measuredEnd ?? Math.min(total, start + sample)));
+  const rows = $derived(filtered.slice(start, end));
+  const hidden = $derived.by(() => {
+    if (!selected.size) return 0;
+    let count = selected.size;
+    for (const index of rows) if (selected.has(index)) count--;
+    return count;
+  });
   const match = $derived(
     located === undefined ? undefined : draft.index.positions.get(draft.names[located]!),
   );
 
-  async function navigate(index = 0, bottom = false) {
-    page = Math.floor(index / pageSize);
+  /** The chips stretch to the height of their flex row, so their bottoms are ordered. */
+  function measurePage(height: number) {
+    const chips = cloud.children;
+    const last = chips.length - 1;
+    const bounds = (i: number) => chips[backwards ? last - i : i]!.getBoundingClientRect();
+    const leading = bounds(0);
+    // A tab can be hidden before ResizeObserver delivers its zero-sized box.
+    if (!leading.height) return;
+    const used = bounds(last).bottom - leading.top;
+    if (used <= height) {
+      // Include one extra row to find the break without mounting the whole list.
+      const count = chips.length;
+      const estimate = Math.ceil((count * (height + leading.height)) / used);
+      return { count, nextSample: Math.min(count * 2, estimate) };
+    }
+    let low = 0;
+    let high = last;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (bounds(middle).bottom - leading.top > height) high = middle;
+      else low = middle + 1;
+    }
+    return { count: low, nextSample: low + 1 };
+  }
+
+  $effect(() => {
+    if (!viewport?.height || !rows.length || measuredEnd !== undefined) return;
+    const fit = measurePage(viewport.height);
+    if (!fit) return;
+    const { count, nextSample } = fit;
+    if (!backwards && start < boundary && count <= boundary) {
+      tryFirst = false;
+      return;
+    }
+    if (count === rows.length) {
+      if (backwards ? start > 0 : end < total) {
+        sample = nextSample;
+        return;
+      }
+      // A resize or edit can leave room for names on the other side of the old boundary.
+      if (!pages.next.size && (start || end < total)) {
+        page = backwards ? { start: 0 } : { end: total };
+        return;
+      }
+    } else {
+      sample = nextSample;
+    }
+    // An exceptionally tall name gets a scrollable page of its own.
+    const size = Math.max(1, count);
+    const first = backwards ? end - size : start;
+    const after = first + size;
+    pages.next.set(first, after);
+    pages.previous.set(after, first);
+    if (backwards || first !== boundary) page = { start: first };
+  });
+
+  async function navigate(target: PageAnchor = { start: 0 }) {
+    const previous = 'end' in target ? pages.previous.get(target.end) : undefined;
+    page = previous === undefined ? target : { start: previous };
     await tick();
-    if (cloud) cloud.scrollTop = bottom ? cloud.scrollHeight : 0;
+    if (cloud) cloud.scrollTop = 'end' in target && target.end === total ? cloud.scrollHeight : 0;
   }
 
   function add(event: SubmitEvent) {
@@ -61,7 +141,7 @@
     draft.edit([...draft.names, name]);
     entry = query = '';
     order = 'original';
-    void navigate(draft.names.length - 1, true);
+    void navigate({ end: draft.names.length });
     input?.focus();
   }
 
@@ -124,12 +204,18 @@
   {#if entryError && !locked}
     <FieldError {id} message={entryError} />
   {/if}
-  <div class="cloud" bind:this={cloud}>
-    {#each rows as index (index)}
+  <div
+    class="cloud"
+    class:measuring={measuredEnd === undefined}
+    bind:this={cloud}
+    bind:contentRect={viewport}
+  >
+    {#each rows as index, i (index)}
       {@const name = draft.names[index]!}
       {@const repeats = draft.index.positions.get(name)!.length}
       <button
         class="chip"
+        style:order={backwards ? -i : undefined}
         aria-pressed={locate || locked ? undefined : selected.has(index)}
         disabled={locked && !locate}
         aria-label={locate ? 'Locate ' + name + ' in raw text' : name}
@@ -162,13 +248,16 @@
   <div class="status">
     <span aria-live="polite">
       {#if selected.size}
-        <strong>{selected.size} selected</strong>{hidden ? ' · ' + hidden + ' hidden' : ''}
+        <strong>{selected.size} selected</strong>
+        <span class="counter" data-max="· {selected.size} hidden"
+          >{hidden ? '· ' + hidden + ' hidden' : ''}</span
+        >
       {:else if located !== undefined && match && draft.spans[located]}
         Line {draft.spans[located].line}
         {#if match.length > 1}
           · Match {match.indexOf(located) + 1} of {match.length}{/if}
       {:else if search || order === 'duplicates'}
-        {filtered.length} {filtered.length === 1 ? 'match' : 'matches'}
+        {total} {total === 1 ? 'match' : 'matches'}
       {:else if locate}
         <Icon name="search" />Select a name to find it in the text.
       {:else}
@@ -183,16 +272,20 @@
         >
       </div>
     {/if}
-    {#if filtered.length > limit}
+    {#if start || end < total}
       <div class="pager action-group">
-        <span>{start / limit + 1} / {Math.ceil(filtered.length / limit)}</span>
-        <button aria-label="Previous page" disabled={!start} onclick={() => navigate(start - limit)}
-          ><Icon name="arrow-left" /></button
+        <span class="counter" data-max="{total}–{total} / {total}" aria-live="polite"
+          >{start + 1}–{end} / {total}</span
+        >
+        <button
+          aria-label="Previous page"
+          disabled={!start}
+          onclick={() => navigate({ end: start })}><Icon name="arrow-left" /></button
         >
         <button
           aria-label="Next page"
-          disabled={start + limit >= filtered.length}
-          onclick={() => navigate(start + limit)}><Icon name="arrow-right" /></button
+          disabled={end >= total}
+          onclick={() => navigate({ start: end })}><Icon name="arrow-right" /></button
         >
       </div>
     {/if}
@@ -216,7 +309,7 @@
   label,
   h3,
   .status,
-  .status span {
+  .status > span {
     display: flex;
     min-width: 0;
   }
@@ -269,7 +362,6 @@
   }
   .cloud {
     display: flex;
-    align-items: flex-start;
     align-content: flex-start;
     flex-wrap: wrap;
     gap: 7px;
@@ -277,6 +369,9 @@
     flex: 1;
     overflow: auto;
     min-height: 0;
+  }
+  .measuring {
+    overflow: hidden;
   }
   .chip {
     position: relative;
@@ -338,13 +433,26 @@
     font-size: 0.76rem;
     color: var(--mod-muted);
   }
-  .status span {
+  .status > span,
+  .pager span {
     align-items: center;
     padding: 6px 11px;
-    gap: 6px;
   }
   .status > span {
+    gap: 6px;
     margin-right: auto;
+  }
+  /* Changing the counts must not wrap the footer and invalidate the page just measured. */
+  .counter {
+    display: grid;
+    align-content: center;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .counter::before {
+    content: attr(data-max);
+    visibility: hidden;
+    height: 0;
   }
   .status strong {
     color: var(--mod-text);
