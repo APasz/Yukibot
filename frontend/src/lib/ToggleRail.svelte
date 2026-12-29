@@ -94,8 +94,8 @@
         const checked = position >= 0.5;
         if (left) {
           const selected = checked ? control : left;
-          selected.focus({ preventScroll: true });
-          if (!selected.checked) selected.click();
+          if (selected.checked) selected.focus({ preventScroll: true });
+          else selected.click();
         } else if (checked !== isChecked(control)) {
           // A mouse click will follow on the captured control. Touch drags can omit it.
           if (event.pointerType === 'mouse' && event.target === control) return;

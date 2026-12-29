@@ -22,12 +22,15 @@
   <span {id}>{label}</span>
   {#each options as option, index}
     <label>
+      <!-- The unchecked radio receives every press. Wait for selection before moving focus. -->
       <input
         type="radio"
         name={id}
         value={index === 1}
         bind:group={checked}
         {disabled}
+        onmousedown={(event) => event.preventDefault()}
+        onchange={(event) => event.currentTarget.focus({ preventScroll: true })}
         onkeydown={preventImplicitSubmit}
       />
       <SelectionLabel text={option} checkmark={false} />
@@ -62,11 +65,7 @@
     color: var(--mod-accent-text);
     font-weight: var(--selection-checked-weight);
   }
-  /* Each option owns its half of the title and rail as well as its label. */
-  .latch input {
-    width: 50%;
-  }
-  .latch label + label input {
-    left: 50%;
+  input:checked {
+    pointer-events: none;
   }
 </style>

@@ -394,7 +394,7 @@ For individual and bulk checks, send `POST /batch` with `action: "check_update"`
 Choose the control by what the user decides. A stored boolean can represent either an on/off setting or two modes.
 
 - **On or off** — Use [EdgeLatch](src/lib/EdgeLatch.svelte). Give the checkbox a stable, affirmative label, such as **Remember me**. The centre checkmark means on. Press **Space** to toggle it.
-- **Two named modes** — Use [ChoiceLatch](src/lib/ChoiceLatch.svelte). Name the setting and show both options. For example, **Home Stop colour** offers **Warning** and **Error**. The highlighted half of the diagonal rail shows the selection. Select either side, drag the rail or use the arrow keys. Selecting the active option keeps it selected.
+- **Two named modes** — Use [ChoiceLatch](src/lib/ChoiceLatch.svelte). Name the setting and show both options. For example, **Home Stop colour** offers **Warning** and **Error**. The highlighted half of the diagonal rail shows the selection. Click or tap anywhere on the control to switch modes. Drag to a side or use the arrow keys to select a specific mode.
 - **Three or more options** — Use a dropdown. Also use a dropdown if two labels cannot fit side by side at the smallest supported width.
 
 Both components bind `checked`. For a choice, pass exactly two labels in `options`. The left option maps to `false` and the right option maps to `true`. Keep the order fixed. The native radio buttons share one tab stop.

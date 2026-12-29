@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import Locator, Page, expect
 
-from checks.browser_layout import swipe
+from checks.browser_layout import swipe, touch_at
 from checks.user_settings_helpers import SettingsFixture
 from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
@@ -37,6 +37,11 @@ def calculator_page(settings: SettingsFixture, width: int, mobile: bool) -> Iter
     )
     with guest_page(settings, width, mobile) as page:
         yield page
+
+
+def entry_method(row: Locator) -> tuple[Locator, Locator, Locator]:
+    group = row.get_by_role("radiogroup", name="Entry method")
+    return group, group.get_by_role("radio", name="Standard drinks"), group.get_by_role("radio", name="Volume & ABV")
 
 
 def check_country_table_scrollbar(dialog: Locator, width: int) -> None:
@@ -99,8 +104,7 @@ def test_mixed_rows_drafts_ranges_and_sources(calculator_page: Page, width: int)
     expect(total).to_contain_text("7.89 g")
     dialog.get_by_role("button", name="Add drink").click()
     second = dialog.get_by_role("group", name="Drink 2", exact=True)
-    standard = second.get_by_role("radio", name="Standard drinks")
-    beverage = second.get_by_role("radio", name="Volume & ABV")
+    _, standard, beverage = entry_method(second)
     expect(second.get_by_label("Volume (mL)", exact=True)).to_be_focused()
     standard.check()
     definition = second.get_by_label("Country")
@@ -325,25 +329,50 @@ def test_new_rows_use_the_last_edited_method(calculator_page: Page) -> None:
     expect(third.get_by_role("textbox", name="Count", exact=True)).to_be_focused()
 
 
-@pytest.mark.parametrize(("width", "mobile"), [(760, False)])
-def test_entry_methods_can_be_selected_directly(calculator_page: Page) -> None:
+@pytest.mark.parametrize(("width", "mobile"), [(320, True), (760, False)])
+def test_entry_method_toggles_anywhere(calculator_page: Page, mobile: bool) -> None:
     page = calculator_page
     page.goto("/mod-web/settings?utility=standard_drinks")
     row = page.get_by_role("group", name="Drink 1", exact=True)
-    latch = row.get_by_role("radiogroup", name="Entry method")
-    standard = latch.get_by_role("radio", name="Standard drinks")
-    beverage = latch.get_by_role("radio", name="Volume & ABV")
+    latch, standard, beverage = entry_method(row)
     expect(latch.locator(".toggle-rail.choice")).to_be_visible()
     expect(latch.locator(".mark")).to_have_count(0)
+    expect(latch.get_by_text("Standard drinks", exact=True)).to_be_visible()
+    expect(latch.get_by_text("Volume & ABV", exact=True)).to_be_visible()
     expect(standard).to_be_checked()
-    for method in (beverage, standard):
-        # A small movement within an option must still select it.
-        method.drag_to(method, source_position={"x": 12, "y": 20}, target_position={"x": 22, "y": 20})
-        expect(method).to_be_checked()
-        method.click()
-        expect(method).to_be_checked()
-        expect(latch.get_by_text("Standard drinks", exact=True)).to_be_visible()
-        expect(latch.get_by_text("Volume & ABV", exact=True)).to_be_visible()
+    box = latch.bounding_box()
+    assert box
+    press = latch.tap if mobile else latch.click
+    width, height = box["width"], box["height"]
+    # A native radio's rounded hit area would leave the corners unreachable.
+    for x, y in (
+        (2, 2),
+        (width / 2, 6),
+        (width - 2, 2),
+        (width / 4, height / 2),
+        (width * 3 / 4, height / 2),
+        (2, height - 2),
+        (width - 2, height - 2),
+    ):
+        for method in (beverage, standard):
+            press(position={"x": x, "y": y})
+            expect(method).to_be_checked()
+            expect(method).to_be_focused()
+
+    # Cancellation must leave the arrow keys operating from the selected option.
+    x, y = box["x"] + width / 4, box["y"] + height / 2
+    if mobile:
+        with touch_at(page.context.new_cdp_session(page), x, y, cancel=True) as move:
+            move(width / 2, 0)
+    else:
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + height)
+        page.mouse.up()
+    expect(standard).to_be_checked()
+    expect(standard).to_be_focused()
+    page.keyboard.press("ArrowRight")
+    expect(beverage).to_be_checked()
 
 
 @pytest.mark.parametrize(("width", "mobile"), [(320, True), (760, False)])
@@ -352,9 +381,7 @@ def test_shandy_and_entry_method_drag(calculator_page: Page, width: int, mobile:
     page.goto("/mod-web/settings?utility=standard_drinks")
     dialog = page.get_by_role("dialog", name="Standard drinks")
     row = dialog.get_by_role("group", name="Drink 1", exact=True)
-    method = row.get_by_role("radiogroup", name="Entry method")
-    standard = method.get_by_role("radio", name="Standard drinks")
-    beverage = method.get_by_role("radio", name="Volume & ABV")
+    method, standard, beverage = entry_method(row)
     expect(standard).to_be_checked()
     row.get_by_label("Country").select_option("UK")
     count = row.get_by_role("textbox", name="Count")
@@ -370,21 +397,25 @@ def test_shandy_and_entry_method_drag(calculator_page: Page, width: int, mobile:
     midpoint = box["width"] / 2
     y = box["height"] / 2
 
-    def drag(start: float, end: float) -> None:
+    def drag(start: float, end: float, expected: Locator) -> None:
         if session:
             swipe(session, x=box["x"] + start, y=box["y"] + y, dx=end - start, dy=0)
         else:
             method.drag_to(method, source_position={"x": start, "y": y}, target_position={"x": end, "y": y})
+        expect(expected).to_be_checked()
+        expect(expected).to_be_focused()
 
-    # A long drag within the current option stays put. Crossing the divider selects the other option.
-    drag(8, midpoint - 8)
-    expect(standard).to_be_checked()
-    drag(midpoint - 12, midpoint + 12)
-    expect(beverage).to_be_checked()
+    # A drag selects the side it ends on, even if it never crossed the divider.
+    drag(8, midpoint - 8, standard)
+    drag(12, 22, standard)
+    drag(midpoint + 12, midpoint + 22, beverage)
+    drag(12, 22, standard)
+    drag(midpoint - 12, midpoint + 12, beverage)
     assert method.bounding_box() == pytest.approx(box, abs=0.5)
     expect(method.locator(".toggle-rail")).to_have_css("--rail-position", "1")
     expect(row.get_by_label("ABV (%)")).to_be_visible()
-    beverage.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    expect(standard).to_be_checked()
     expect(standard).to_be_focused()
     expect(method.locator(".toggle-rail")).to_have_css("--rail-position", "0")
     expect(count).to_have_value("2")

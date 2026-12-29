@@ -769,6 +769,8 @@ label.latch {
   padding-inline: 6px;
 }
 .latch input {
+  /* Native radio buttons clip the hit area to an ellipse. */
+  appearance: none;
   position: absolute;
   inset: 0 auto 0 0;
   width: 100%;
