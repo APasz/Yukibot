@@ -6093,6 +6093,16 @@ export interface components {
              */
             pinned_currencies: components["schemas"]["Currency"][];
             /**
+             * Pinned Drink Units
+             * @default [
+             *       "AU",
+             *       "UK",
+             *       "FI",
+             *       "CH"
+             *     ]
+             */
+            pinned_drink_units: string[];
+            /**
              * @default {
              *       "significant_figures": 8,
              *       "categories": []
@@ -6146,6 +6156,16 @@ export interface components {
              * @default []
              */
             pinned_currencies: components["schemas"]["Currency"][];
+            /**
+             * Pinned Drink Units
+             * @default [
+             *       "AU",
+             *       "UK",
+             *       "FI",
+             *       "CH"
+             *     ]
+             */
+            pinned_drink_units: string[];
             /**
              * @default {
              *       "significant_figures": 8,
@@ -8641,6 +8661,9 @@ export interface components {
             equivalents: components["schemas"]["StandardDrinkEquivalent"][];
             /** Rows */
             rows: components["schemas"]["DrinkBreakdown"][];
+            /** Final Volume Millilitres */
+            final_volume_millilitres: string | null;
+            mix_abv_percent: components["schemas"]["AlcoholAmountRange"] | null;
         };
         /**
          * StandardDrinkDefinition
@@ -8698,9 +8721,12 @@ export interface components {
             display_unit: string;
             /** Rows */
             rows: (components["schemas"]["BeverageInput"] | components["schemas"]["StandardDrinkInput"])[];
+            /** Final Volume Millilitres */
+            final_volume_millilitres?: string | null;
         };
         /** StandardDrinksConfiguration */
         StandardDrinksConfiguration: {
+            profile: components["schemas"]["UserSettingsProfile-Output"];
             /** Default Unit */
             default_unit: string;
             /** Definitions */

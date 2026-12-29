@@ -56,6 +56,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
   return (
     left.country === right.country &&
     samePins(left.pinned_currencies, right.pinned_currencies) &&
+    samePins(left.pinned_drink_units, right.pinned_drink_units) &&
     sameUnitSettings(left.unit_converter, right.unit_converter) &&
     sameRecipeGrid(left.recipe_grid, right.recipe_grid) &&
     left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&

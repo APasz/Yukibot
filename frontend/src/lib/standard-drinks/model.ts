@@ -1,4 +1,5 @@
 import type { components } from '../../generated/api';
+import { pinnedFirst } from '../comparisons';
 
 type Schemas = components['schemas'];
 export type Configuration = Schemas['StandardDrinksConfiguration'];
@@ -18,33 +19,36 @@ export function isExpressionField(
     : draft?.kind === 'standard_drinks' && field === 'amount';
 }
 
-export function newDrink(unit: string): Draft {
+export function newDrink(unit: string, kind: Draft['kind'] = 'standard_drinks'): Draft {
   return {
-    kind: 'beverage',
+    kind,
     beverage: { kind: 'beverage', volume_millilitres: '0', alcohol_by_volume_percent: '0' },
     standard_drinks: { kind: 'standard_drinks', from_unit: unit, amount: '0' },
   };
 }
 
 /** Snapshot only the visible fields so hidden edits never enter a calculation. */
-export function drinkRequest(unit: string, drafts: readonly Draft[]): DrinkRequest {
+export function drinkRequest(
+  unit: string,
+  drafts: readonly Draft[],
+  finalVolume = '',
+): DrinkRequest {
   return {
     display_unit: unit,
     rows: drafts.map((draft) => ({ ...draft[draft.kind] })),
+    ...(finalVolume.trim() ? { final_volume_millilitres: finalVolume } : {}),
   };
 }
 
-const compactUnits = ['US', 'UK', 'CH', 'JP', 'NO'];
-const compactLimit = 5;
-
-export function comparisonRows(config: Configuration, unit: string) {
-  const definitions = config.definitions;
-  if (definitions.length <= compactLimit) return definitions;
-  const ordered = new Map(definitions.map((item) => [item.unit, item]));
-  const priority = new Set([unit, config.default_unit, ...compactUnits, ...ordered.keys()]);
-  return Array.from(priority, (code) => ordered.get(code))
-    .filter((item) => item !== undefined)
-    .slice(0, compactLimit);
+export function comparisonRows(
+  config: Configuration,
+  unit: string,
+  pins: readonly string[],
+  showAll: boolean,
+) {
+  const priority = [...new Set([...pins, config.default_unit, unit])];
+  const rows = pinnedFirst(config.definitions, priority, (item) => item.unit);
+  return showAll ? rows : rows.slice(0, priority.length);
 }
 
 const rounding = { maximumFractionDigits: 2, roundingMode: 'halfEven' } as const;

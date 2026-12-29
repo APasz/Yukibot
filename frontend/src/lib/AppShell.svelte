@@ -309,14 +309,16 @@
     </footer>
   {/if}
 </div>
-{#if activeDialog?.dialog}
-  {#await calculators[activeDialog.dialog]() then { default: Calculator }}
-    <Calculator {onSettingsSaved} onclose={() => (activeDialog = undefined)} />
-  {:catch}
-    <Dialog title={activeDialog.label} onclose={() => (activeDialog = undefined)}>
-      <p role="alert">Couldn’t load the calculator. Check your connection and reopen it.</p>
-    </Dialog>
-  {/await}
+{#if activeDialog?.dialog && accountId}
+  {#key accountId}
+    {#await calculators[activeDialog.dialog]() then { default: Calculator }}
+      <Calculator {accountId} {onSettingsSaved} onclose={() => (activeDialog = undefined)} />
+    {:catch}
+      <Dialog title={activeDialog.label} onclose={() => (activeDialog = undefined)}>
+        <p role="alert">Couldn’t load the calculator. Check your connection and reopen it.</p>
+      </Dialog>
+    {/await}
+  {/key}
 {/if}
 {#key center}<NotificationHost
     {center}

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Annotated, Literal, cast
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PlainSerializer, field_validator
 
 from country import Country
 from standard_drink_definitions import (
@@ -89,11 +89,22 @@ class DrinkBreakdown:
     amount: AlcoholAmountRange
 
 
+def _editable_volume(value: Decimal) -> str:
+    """The expression editor accepts decimal notation only."""
+    return format(value, "f")
+
+
 @dataclass(frozen=True, slots=True)
 class StandardDrinkCalculation:
     pure_alcohol_grams: AlcoholAmountRange
     equivalents: tuple[StandardDrinkEquivalent, ...]
     rows: tuple[DrinkBreakdown, ...]
+    final_volume_millilitres: Annotated[Decimal, PlainSerializer(_editable_volume, when_used="json")] | None
+    mix_abv_percent: AlcoholAmountRange | None
+
+
+class InvalidFinalVolume(ValueError):
+    """The supplied volume cannot contain the calculated alcohol."""
 
 
 def default_standard_drink_unit(country: Country | None) -> str:
@@ -179,6 +190,14 @@ DrinkInput = Annotated[BeverageInput | StandardDrinkInput, Field(discriminator="
 class StandardDrinkRequest(BaseModel, extra="forbid", frozen=True, strict=True):
     display_unit: DrinkUnit
     rows: tuple[DrinkInput, ...] = Field(json_schema_extra={"minItems": 1, "maxItems": MAX_DRINK_ROWS})
+    final_volume_millilitres: Annotated[Decimal, _expression("Final volume")] | None = None
+
+    @field_validator("final_volume_millilitres")
+    @classmethod
+    def _positive_final_volume(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value <= 0:
+            raise ValueError("Enter a final volume above 0 mL.")
+        return value
 
     @field_validator("rows", mode="before")
     @classmethod
@@ -198,21 +217,32 @@ def calculate_standard_drinks(request: StandardDrinkRequest) -> StandardDrinkCal
     grams: list[AlcoholAmountRange] = []
     counts: defaultdict[str, Decimal] = defaultdict(Decimal)
     minimum = maximum = Decimal()
+    volume: Decimal | None = Decimal()
     with localcontext(prec=_GRAM_PRECISION):
         for row in request.rows:
             if isinstance(row, StandardDrinkInput):
+                volume = None
                 source = STANDARD_DRINK_DEFINITIONS_BY_UNIT[row.from_unit]
                 contribution = _grams_for_drinks(row.amount, source)
                 counts[source.unit] += row.amount
             else:
+                if volume is not None:
+                    volume += row.volume_millilitres
                 contribution = AlcoholAmountRange.exact(
                     _beverage_grams(row.volume_millilitres, row.alcohol_by_volume_percent)
                 )
             minimum += contribution.minimum
             maximum += contribution.maximum
             grams.append(contribution)
+        if request.final_volume_millilitres is not None:
+            volume = request.final_volume_millilitres
+        # Scale the divisor at full precision so only the final division rounds.
+        grams_per_percent = _beverage_grams(volume, Decimal(1)) if volume else None
+        if grams_per_percent is not None and maximum > grams_per_percent * 100:
+            raise InvalidFinalVolume("Increase the final volume. ABV cannot exceed 100%.")
 
     total = AlcoholAmountRange(minimum, maximum)
+    abv = AlcoholAmountRange(minimum / grams_per_percent, maximum / grams_per_percent) if grams_per_percent else None
 
     def equivalent(target: StandardDrinkDefinition) -> AlcoholAmountRange:
         count = counts.get(target.unit)
@@ -237,7 +267,7 @@ def calculate_standard_drinks(request: StandardDrinkRequest) -> StandardDrinkCal
         )
         for row, contribution in zip(request.rows, grams, strict=True)
     )
-    return StandardDrinkCalculation(total, _equivalents(equivalent), rows)
+    return StandardDrinkCalculation(total, _equivalents(equivalent), rows, volume, abv)
 
 
 def _beverage_grams(volume: Decimal, abv: Decimal) -> Decimal:

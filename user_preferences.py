@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from country import Country
 from currency_definitions import Currency
 from discord_time import RoundingUnit, TimestampStyle
+from standard_drinks import DrinkUnit
 from timezones import require_timezone, timezone_name
 from unit_amounts import DEFAULT_SIGNIFICANT_FIGURES, MAX_SIGNIFICANT_FIGURES
 from unit_definitions import MAX_UNIT_CODE_LENGTH, MAX_UNITS_PER_CATEGORY, UnitCategory, unit_definition
@@ -201,14 +202,15 @@ class ModWebUserSettings(_UserSettingsModel):
     timestamp: ModWebTimestampSettings = ModWebTimestampSettings()
     country: Country | None = None
     pinned_currencies: tuple[Currency, ...] = ()
+    pinned_drink_units: tuple[DrinkUnit, ...] = Field(default=("AU", "UK", "FI", "CH"), validate_default=True)
     unit_converter: UnitConverterSettings = UnitConverterSettings()
     recipe_grid: RecipeGridSettings = RecipeGridSettings()
 
-    @field_validator("pinned_currencies")
+    @field_validator("pinned_currencies", "pinned_drink_units")
     @classmethod
-    def _validate_pinned_currencies(cls, value: tuple[Currency, ...]) -> tuple[Currency, ...]:
+    def _unique_pins[Code: str](cls, value: tuple[Code, ...]) -> tuple[Code, ...]:
         if len(value) != len(set(value)):
-            raise ValueError("Pinned currencies must not contain duplicates.")
+            raise ValueError("Pin each item only once.")
         return value
 
     @field_validator("country")

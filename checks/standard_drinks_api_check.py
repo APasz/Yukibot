@@ -36,9 +36,9 @@ def calculator() -> Iterator[TestClient]:
             raise HTTPException(401, "Sign in required.")
         return ModWebUser(42, "Finch", None, None)
 
-    def settings(*, user_id: int) -> ModWebUserSettings:
+    def settings(*, user_id: int, refresh: bool) -> ModWebUserSettings:
         assert get_ident() != loop_thread
-        assert user_id == 42
+        assert user_id == 42 and refresh
         return ModWebUserSettings(country=Country.SWITZERLAND)
 
     app = FastAPI()
@@ -61,6 +61,7 @@ def test_config_exposes_local_unit_and_definition_metadata(calculator: TestClien
     assert response.headers["cache-control"] == "no-store"
     data = response.json()
     assert data["default_unit"] == "CH"
+    assert data["profile"]["values"]["pinned_drink_units"] == ["AU", "UK", "FI", "CH"]
     assert data["max_rows"] == MAX_DRINK_ROWS
     assert data["max_expression_length"] == MAX_DRINK_EXPRESSION_LENGTH
     definitions = {item["unit"]: item for item in data["definitions"]}
@@ -77,6 +78,8 @@ def test_calculation_returns_unrounded_strings_without_resending_definitions(cal
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     result = response.json()
+    assert result["final_volume_millilitres"] is None
+    assert result["mix_abv_percent"] is None
     assert result["pure_alcohol_grams"] == {"minimum": "20", "maximum": "24"}
     assert result["rows"] == [{"pure_alcohol_grams": result["pure_alcohol_grams"], "amount": {"minimum": "2", "maximum": "2"}}]
     assert all(set(item) == {"unit", "amount"} for item in result["equivalents"])
@@ -95,6 +98,43 @@ def test_mixed_calculation_returns_the_breakdown_in_display_units(calculator: Te
     total = result["pure_alcohol_grams"]
     assert Decimal(total["minimum"]) == Decimal("34.32035")
     assert Decimal(total["maximum"]) == Decimal("38.32035")
+    assert result["final_volume_millilitres"] is None
+
+
+def test_auto_volume_includes_zero_abv_mixers_and_accepts_an_override(calculator: TestClient) -> None:
+    lemonade = {**_DRINK, "volume_millilitres": "170", "alcohol_by_volume_percent": "0"}
+    payload = {"display_unit": "FI", "rows": [_DRINK, lemonade]}
+    result = calculator.post(_CALCULATE, json=payload).json()
+    assert result["final_volume_millilitres"] == "500"
+    assert Decimal(result["mix_abv_percent"]["minimum"]) == Decimal("3.63")
+    diluted = calculator.post(_CALCULATE, json={**payload, "final_volume_millilitres": "2x500"}).json()
+    assert Decimal(diluted["mix_abv_percent"]["maximum"]) == Decimal("1.815")
+    assert result["equivalents"] == diluted["equivalents"]
+    empty = calculator.post(_CALCULATE, json={**payload, "rows": [{**_DRINK, "volume_millilitres": "0"}]}).json()
+    assert empty["mix_abv_percent"] is None
+
+
+@pytest.mark.parametrize("volume", ["0.0000001", "330.0000000000000000000000002"])
+def test_auto_volume_is_editable_and_preserves_abv(calculator: TestClient, volume: str) -> None:
+    drink = {**_DRINK, "volume_millilitres": volume, "alcohol_by_volume_percent": "5.125"}
+    result = calculator.post(_CALCULATE, json={"display_unit": "AU", "rows": [drink]}).json()
+    assert result["final_volume_millilitres"] == volume
+    assert result["mix_abv_percent"] == {"minimum": "5.125", "maximum": "5.125"}
+
+
+def test_mix_abv_uses_both_unrounded_bounds(calculator: TestClient) -> None:
+    result = calculator.post(_CALCULATE, json={**_CALCULATION, "final_volume_millilitres": "330+170"}).json()
+    assert result["mix_abv_percent"] == {
+        "minimum": str(Decimal(2000) / Decimal("394.5")),
+        "maximum": str(Decimal(2400) / Decimal("394.5")),
+    }
+
+
+@pytest.mark.parametrize("volume", ["0", "-1", "10", "30", "500+", "1" * (MAX_DRINK_EXPRESSION_LENGTH + 1)])
+def test_final_volume_errors_identify_the_field(calculator: TestClient, volume: str) -> None:
+    response = calculator.post(_CALCULATE, json={**_CALCULATION, "final_volume_millilitres": volume})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "final_volume_millilitres"]
 
 
 def test_rejects_cross_origin_oversized_and_anonymous_requests(calculator: TestClient) -> None:

@@ -5,11 +5,15 @@
   let {
     name,
     label,
+    checkedLabel,
+    ariaLabel,
     hint,
     checked = $bindable(),
   }: {
     name: string;
     label: string;
+    checkedLabel?: string;
+    ariaLabel?: string;
     hint?: string;
     checked: boolean;
   } = $props();
@@ -54,6 +58,7 @@
 
 <label
   class="latch"
+  class:choice={!!checkedLabel}
   class:dragging={position !== undefined}
   style:--position={position ?? Number(checked)}
 >
@@ -61,10 +66,18 @@
     type="checkbox"
     {name}
     value="true"
+    aria-label={ariaLabel}
     bind:checked
     data-tooltip-id={hint ? id : undefined}
     aria-describedby={hint ? id : undefined}
-    onkeydown={preventImplicitSubmit}
+    onkeydown={(event) => {
+      preventImplicitSubmit(event);
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (checkedLabel && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault();
+        checked = event.key === 'ArrowRight';
+      }
+    }}
     onpointerdown={startDrag}
     onpointermove={moveDrag}
     onpointerup={endDrag}
@@ -74,9 +87,9 @@
       if (suppressClick && event.detail) event.preventDefault();
     }}
   />
-  <span class="latch-label">{label}</span>
+  <span class="latch-label">{checked && checkedLabel ? checkedLabel : label}</span>
   <span class="grip" bind:this={grip}>
-    {#if checked}<Icon name="check" />{/if}
+    {#if checked && !checkedLabel}<Icon name="check" />{/if}
   </span>
 </label>
 {#if hint}
@@ -99,7 +112,8 @@
     font-size: inherit;
     user-select: none;
   }
-  .latch:has(:checked) {
+  .latch:has(:checked),
+  .latch.choice {
     background: var(--mod-accent-dark);
     border-color: var(--mod-accent-text);
     color: var(--mod-text);
@@ -134,13 +148,15 @@
     background: linear-gradient(90deg, var(--mod-border), var(--mod-border-hot));
     box-shadow: inset -1px 0 var(--mod-dim);
   }
-  input:not(:checked) ~ .grip::before {
+  input:not(:checked) ~ .grip::before,
+  .choice .grip::before {
     content: '';
     width: 9px;
     height: 16px;
     background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 4px);
   }
-  input:checked ~ .grip {
+  input:checked ~ .grip,
+  .choice .grip {
     background: linear-gradient(
       100deg,
       var(--mod-accent),
@@ -148,6 +164,9 @@
     );
     color: var(--mod-control-foreground);
     box-shadow: inset 1px 0 var(--mod-accent-text);
+  }
+  .choice input:not(:checked) ~ .grip {
+    box-shadow: inset -1px 0 var(--mod-accent-text);
   }
   .latch:hover {
     color: var(--mod-text);

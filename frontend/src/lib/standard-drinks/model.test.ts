@@ -3,7 +3,7 @@ import { drinkRequest, isExpressionField, newDrink, rangeLabel } from './model';
 
 describe('standard drinks', () => {
   it('only attaches validation messages to visible expression inputs', () => {
-    const draft = newDrink('AU');
+    const draft = newDrink('AU', 'beverage');
     expect(isExpressionField(draft, 'amount')).toBe(false);
     expect(isExpressionField(draft, 'volume_millilitres')).toBe(true);
     draft.kind = 'standard_drinks';
@@ -14,10 +14,10 @@ describe('standard drinks', () => {
   });
 
   it('starts with zeroed local drafts and submits only the selected expression in each row', () => {
-    const first = newDrink('NO');
+    const first = newDrink('NO', 'beverage');
     const second = newDrink('NO');
     first.beverage.volume_millilitres = '150 + 30';
-    second.kind = 'standard_drinks';
+    expect(second.kind).toBe('standard_drinks');
     second.beverage.alcohol_by_volume_percent = 'invalid';
     const request = drinkRequest('CH', [first, second]);
     second.standard_drinks.amount = '2';
@@ -29,6 +29,7 @@ describe('standard drinks', () => {
       ],
     });
     expect(drinkRequest('CH', [second]).rows[0]).toEqual(second.standard_drinks);
+    expect(drinkRequest('CH', [second], '330 + 170').final_volume_millilitres).toBe('330 + 170');
   });
 
   it('distinguishes missing values, exact counts and ranges after rounding', () => {

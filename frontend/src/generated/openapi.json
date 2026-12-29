@@ -19095,6 +19095,21 @@
             "title": "Pinned Currencies",
             "default": []
           },
+          "pinned_drink_units": {
+            "items": {
+              "type": "string",
+              "maxLength": 2,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Pinned Drink Units",
+            "default": [
+              "AU",
+              "UK",
+              "FI",
+              "CH"
+            ]
+          },
           "unit_converter": {
             "$ref": "#/components/schemas/UnitConverterSettings-Input",
             "default": {
@@ -19165,6 +19180,21 @@
             "title": "Pinned Currencies",
             "default": []
           },
+          "pinned_drink_units": {
+            "items": {
+              "type": "string",
+              "maxLength": 2,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Pinned Drink Units",
+            "default": [
+              "AU",
+              "UK",
+              "FI",
+              "CH"
+            ]
+          },
           "unit_converter": {
             "$ref": "#/components/schemas/UnitConverterSettings-Output",
             "default": {
@@ -19186,6 +19216,7 @@
           "timestamp",
           "country",
           "pinned_currencies",
+          "pinned_drink_units",
           "unit_converter",
           "recipe_grid"
         ],
@@ -26823,13 +26854,36 @@
             },
             "type": "array",
             "title": "Rows"
+          },
+          "final_volume_millilitres": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Volume Millilitres"
+          },
+          "mix_abv_percent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlcoholAmountRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
         "required": [
           "pure_alcohol_grams",
           "equivalents",
-          "rows"
+          "rows",
+          "final_volume_millilitres",
+          "mix_abv_percent"
         ],
         "title": "StandardDrinkCalculation"
       },
@@ -26999,6 +27053,18 @@
             "maxItems": 64,
             "minItems": 1,
             "title": "Rows"
+          },
+          "final_volume_millilitres": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Volume Millilitres"
           }
         },
         "additionalProperties": false,
@@ -27011,6 +27077,9 @@
       },
       "StandardDrinksConfiguration": {
         "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/UserSettingsProfile-Output"
+          },
           "default_unit": {
             "type": "string",
             "title": "Default Unit"
@@ -27033,6 +27102,7 @@
         },
         "type": "object",
         "required": [
+          "profile",
           "default_unit",
           "definitions",
           "max_rows",

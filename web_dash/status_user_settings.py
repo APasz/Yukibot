@@ -9,7 +9,6 @@ from fastapi import HTTPException, Request
 import config
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Power_Level
-from country import Country
 from mod_web_auth import ModWebUser
 from timezones import TimezoneSelectionOption, timezone_selection_options
 from user_appearance import APPEARANCE_COLOR_SPECS
@@ -44,10 +43,6 @@ def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsP
 class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
     def authorize_utility(self, request: Request) -> ModWebUser:
         return self._require_http_user(request=request, required_level=Power_Level.guest)
-
-    def utility_country(self, request: Request) -> Country | None:
-        user = self.authorize_utility(request)
-        return self._backend.user_settings_for(user_id=user.discord_id).country
 
     def utility_profile(self, request: Request) -> UserSettingsProfile:
         user = self.authorize_utility(request)

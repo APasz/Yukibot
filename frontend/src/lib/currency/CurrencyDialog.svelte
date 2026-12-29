@@ -1,18 +1,17 @@
 <script lang="ts">
   import FieldError from '../FieldError.svelte';
-  import { getAbortSignal, onDestroy } from 'svelte';
+  import { getAbortSignal } from 'svelte';
   import CalculatorDialog, {
     calculatorDebounceMs,
     expressionInput,
-    restoreFocus,
   } from '../CalculatorDialog.svelte';
   import Icon from '../Icon.svelte';
   import { api, ApiError, readSignal, requireData, validatedData } from '../api';
   import { pause } from '../async';
-  import { saveSettings } from '../user-settings-api';
+  import ComparisonRow from '../ComparisonRow.svelte';
+  import { comparisonPins } from '../comparison-pins.svelte';
   import type { SettingsSaved } from '../user-settings';
-  import { comparisonTargets, movePin, togglePin } from '../comparisons';
-  import { trackRowDrag } from '../row-drag';
+  import { comparisonTargets } from '../comparisons';
   import BackupQuote from './BackupQuote.svelte';
   import {
     newDraft,
@@ -27,7 +26,6 @@
     $props();
 
   let config = $state.raw<Configuration>();
-  let profile = $derived(config?.profile);
   let draft = $state<QuoteRequest>();
   let editor = $state<HTMLInputElement>();
   let selectorWidth = $state(0);
@@ -35,15 +33,11 @@
   let latest = $state.raw<{ input: CurrencyRequest; data: Comparison }>();
   let failure = $state.raw<unknown>();
   let lengthIssue = $state<string>();
-  let pinFailure = $state.raw<unknown>();
-  let pinOperation = $state<Currency | 'reload'>();
-  let drag = $state<{ from: number; over?: number; cancel: () => void }>();
   let retries = $state(0);
   const issueId = $props.id();
   const source = $derived(draft?.source);
   // Keep the quote target out of the daily comparison's reactive dependencies.
   const request = $derived(draft && { source: draft.source, amount: draft.amount });
-  const busy = $derived(pinOperation !== undefined);
   // The provider and unit rates remain valid while a new amount is being entered.
   const rates = $derived(latest?.data);
   const current = $derived(!lengthIssue && latest?.input === request);
@@ -51,11 +45,16 @@
   const invalid = $derived(
     lengthIssue ?? (failure instanceof ApiError && failure.status === 422 ? failure.message : null),
   );
-  const pins = $derived(profile?.values.pinned_currencies ?? []);
-  const visiblePins = $derived(pins.filter((code) => code !== source));
-  const pinsDisabled = $derived(busy || !!pinFailure);
+  const pins = comparisonPins('pinned_currencies', {
+    profile: () => config?.profile,
+    reload: async () => {
+      config = await configuration();
+    },
+    saved: () => onSettingsSaved,
+    source: () => source,
+  });
   const targets = $derived(
-    config && source ? comparisonTargets(config.currencies, source, pins) : [],
+    config && source ? comparisonTargets(config.currencies, source, pins.visible) : [],
   );
   const values = $derived(new Map(rates?.rows.map((row) => [row.code, row])));
   const sameSource = $derived(latest?.input.source === source);
@@ -67,14 +66,14 @@
 
   function changeSource(next: Currency | undefined) {
     if (!draft || !next) return;
-    drag?.cancel();
+    pins.cancel();
     if (next === draft.target) draft.target = draft.source;
     draft.source = next;
   }
 
   function reset() {
     if (!config) return;
-    drag?.cancel();
+    pins.cancel();
     lengthIssue = undefined;
     draft = newDraft(config);
     editor?.focus();
@@ -116,87 +115,21 @@
     }
     void load();
   });
-
-  async function savePins(code: Currency, next: Currency[]) {
-    if (!profile || pinsDisabled || drag) return;
-    const { values, revision } = profile;
-    const focus = document.activeElement;
-    pinOperation = code;
-    try {
-      const saved = await saveSettings(
-        { revision, values: { ...values, pinned_currencies: next } },
-        onSettingsSaved,
-      );
-      profile = saved.profile;
-    } catch (error) {
-      pinFailure = error;
-    } finally {
-      pinOperation = undefined;
-    }
-    if (!pinFailure) await restoreFocus(focus);
-  }
-
-  function reorder(from: number, to: number) {
-    const code = visiblePins[from];
-    if (!code || !visiblePins[to] || from === to) return;
-    void savePins(code, movePin(pins, from, to, source));
-  }
-
-  function startDrag(event: PointerEvent & { currentTarget: HTMLTableRowElement }) {
-    if (drag || !event.isPrimary || event.button !== 0) return;
-    // Keep the pin control clickable and the numeric text selectable.
-    if (event.target instanceof Element && event.target.closest('button, td span')) return;
-    const from = event.currentTarget.sectionRowIndex;
-    const cancel = trackRowDrag(event, {
-      viewport: event.currentTarget.closest('.dialog-body'),
-      count: visiblePins.length,
-      preview: (over) => {
-        if (drag) drag.over = over;
-      },
-      finish: (to) => {
-        drag = undefined;
-        if (to !== undefined) reorder(from, to);
-      },
-    });
-    drag = { from, cancel };
-  }
-
-  onDestroy(() => drag?.cancel());
-
-  function moveWithKeys(event: KeyboardEvent, from: number) {
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-    event.preventDefault();
-    reorder(from, from + (event.key === 'ArrowUp' ? -1 : 1));
-  }
-
-  async function retry() {
-    if (!pinFailure) {
-      retries++;
-      return;
-    }
-    if (busy) return;
-    pinOperation = 'reload';
-    try {
-      config = await configuration();
-      pinFailure = undefined;
-    } catch (error) {
-      pinFailure = error;
-    } finally {
-      pinOperation = undefined;
-    }
-  }
 </script>
 
 <CalculatorDialog
   title="Currency"
   icon="currency_exchange"
   {onclose}
-  {busy}
+  busy={pins.busy}
   reset={config && reset}
-  failure={pinFailure ?? (invalid ? undefined : failure)}
-  {retry}
-  retryLabel={pinFailure ? 'Reload pins' : 'Retry'}
+  failure={pins.failure ?? (invalid ? undefined : failure)}
+  retry={pins.failure
+    ? pins.reload
+    : () => {
+        retries++;
+      }}
+  retryLabel={pins.failure ? 'Reload pins' : 'Retry'}
 >
   {#snippet status()}
     {#if rates}
@@ -261,45 +194,20 @@
         >
         <tbody>
           {#each targets as { code, symbol, name }, index (code)}
-            {@const pinned = index < visiblePins.length}
-            {@const movable = pinned && visiblePins.length > 1}
-            {@const draggable = movable && !pinsDisabled}
-            {@const label = (pinned ? 'Unpin ' : 'Pin ') + code}
             {@const row = values.get(code)}
-            <tr
-              class:pinned
-              class:draggable
-              class:dragging={drag?.from === index && drag.over !== undefined}
-              class:drop-before={drag?.over === index && index < drag.from}
-              class:drop-after={drag?.over === index && index > drag.from}
-              onpointerdown={draggable ? startDrag : undefined}
-            >
-              <th scope="row"
-                ><div class="identity">
-                  <span class="symbol" class:long={symbol.length > 2}>{symbol}</span>
-                  <strong>{code}</strong><span class="name">{name}</span>
-                  {#if movable}<Icon name="grip" />{/if}
-                </div></th
-              >
-              <td class="unit"><span>{sameSource ? (row?.per_unit ?? '—') : '—'}</span></td>
-              <td class="converted"><span>{current ? (row?.amount ?? '—') : '—'}</span></td>
-              <td class="pin">
-                <button
-                  aria-label={label}
-                  aria-pressed={pinned}
-                  aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-                  data-tooltip={movable ? label + ' · Alt + ↑/↓ to reorder' : undefined}
-                  disabled={pinsDisabled}
-                  onkeydown={movable ? (event) => moveWithKeys(event, index) : undefined}
-                  onclick={() => savePins(code, togglePin(pins, code))}
+            <ComparisonRow {pins} {code} {index}>
+              {#snippet children(movable)}
+                <th scope="row"
+                  ><div class="identity">
+                    <span class="symbol" class:long={symbol.length > 2}>{symbol}</span>
+                    <strong>{code}</strong><span class="name">{name}</span>
+                    {#if movable}<Icon name="grip" />{/if}
+                  </div></th
                 >
-                  <Icon
-                    name={pinOperation === code ? 'spinner' : 'pin'}
-                    spin={pinOperation === code}
-                  />
-                </button>
-              </td>
-            </tr>
+                <td class="unit"><span>{sameSource ? (row?.per_unit ?? '—') : '—'}</span></td>
+                <td class="converted"><span>{current ? (row?.amount ?? '—') : '—'}</span></td>
+              {/snippet}
+            </ComparisonRow>
           {/each}
         </tbody>
       </table>
@@ -399,8 +307,7 @@
     text-align: left;
     padding-left: var(--inset);
   }
-  tbody th:first-child,
-  td.pin {
+  tbody th:first-child {
     padding: 0;
   }
   .identity {
@@ -434,38 +341,16 @@
     font-size: 0.94rem;
     font-weight: 700;
   }
-  .pin button {
-    width: 100%;
-    min-height: var(--row-height);
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--mod-muted);
-    vertical-align: middle;
-    --focus-outline-offset: -2px;
-  }
-  .pin button:enabled:hover {
-    color: var(--mod-accent-text);
-    box-shadow: inset 0 2px var(--mod-accent);
-  }
-  .pin :global(svg) {
-    width: 15px;
-    height: 15px;
-  }
-  .pinned {
+  table :global(.pinned) {
     background: var(--mod-accent-wash);
   }
-  .pinned strong,
-  .pinned .converted,
-  .pinned .pin button,
-  .pinned .symbol {
+  :global(.pinned) strong,
+  :global(.pinned) .converted,
+  :global(.pinned) .symbol {
     color: var(--mod-accent-text);
   }
-  .pinned .symbol {
+  :global(.pinned) .symbol {
     background: var(--mod-accent-surface);
-  }
-  .pinned .pin button:enabled :global(svg) {
-    fill: var(--mod-accent);
   }
   .identity :global(svg) {
     margin-left: auto;
@@ -475,31 +360,14 @@
     flex: none;
     color: var(--mod-muted);
   }
-  .draggable {
-    cursor: grab;
-  }
-  .draggable td span {
-    cursor: text;
-  }
-  .draggable .identity {
+  :global(.draggable) .identity {
     touch-action: none;
     user-select: none;
   }
-  .draggable:active {
-    cursor: grabbing;
+  .symbol {
+    box-shadow: var(--drop, none);
   }
-  .dragging {
-    opacity: 0.5;
-  }
-  .drop-before > *,
-  .drop-before .symbol {
-    box-shadow: inset 0 2px var(--mod-accent);
-  }
-  .drop-after > *,
-  .drop-after .symbol {
-    box-shadow: inset 0 -2px var(--mod-accent);
-  }
-  tbody tr:hover {
+  tbody :global(tr:hover) {
     background: var(--mod-card-2);
   }
   @container (max-width:585px) {

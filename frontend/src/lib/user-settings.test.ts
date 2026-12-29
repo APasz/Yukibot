@@ -24,6 +24,7 @@ const defaults: UserSettings = {
   timestamp: { timezone_name: 'UTC', style: 's', starred: [], rounding_unit: 'S' },
   country: null,
   pinned_currencies: [],
+  pinned_drink_units: [],
   unit_converter: { significant_figures: 8, categories: [] },
 };
 
@@ -45,6 +46,7 @@ function editedSettings(): UserSettings {
   };
   values.country = 'AU';
   values.pinned_currencies = ['JPY', 'USD'];
+  values.pinned_drink_units = ['FI', 'CH'];
   values.unit_converter = {
     significant_figures: 10,
     categories: [
@@ -73,6 +75,7 @@ describe('settings drafts', () => {
     });
     expect(regional.country).toBeNull();
     expect(regional.pinned_currencies).toEqual(original.pinned_currencies);
+    expect(regional.pinned_drink_units).toEqual(original.pinned_drink_units);
     expect(regional.unit_converter).toEqual(original.unit_converter);
     expect(regional.web_chat.use_24_hour_time).toBe(true);
     expect(regional.appearance).toEqual(original.appearance);
@@ -113,11 +116,14 @@ describe('settings drafts', () => {
     expect(settingsEqual(values, defaults)).toBe(false);
   });
 
-  it('tracks currency pins and timestamp stars in saved order', () => {
+  it('tracks comparison pins and timestamp stars in saved order', () => {
     const values = editedSettings();
     values.pinned_currencies.reverse();
     expect(settingsEqual(values, editedSettings())).toBe(false);
     values.pinned_currencies.reverse();
+    values.pinned_drink_units.reverse();
+    expect(settingsEqual(values, editedSettings())).toBe(false);
+    values.pinned_drink_units.reverse();
     values.timestamp.starred.reverse();
     expect(settingsEqual(values, editedSettings())).toBe(false);
   });

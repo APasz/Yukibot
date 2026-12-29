@@ -17,10 +17,17 @@ export function trackRowDrag(
 ): () => void {
   const { currentTarget: row, pointerId, clientY: startY } = start;
   const section = row.parentElement;
-  const rows = section instanceof HTMLTableSectionElement ? section.rows : undefined;
-  const first = rows?.[0];
-  const last = rows?.[count - 1];
-  if (!first || !last || row.sectionRowIndex >= count)
+  const indices = new Map<Element, number>();
+  let first: Element | undefined;
+  let last: Element | undefined;
+  for (const child of section?.children ?? []) {
+    if (child.hasAttribute('data-row-detail')) continue;
+    first ??= child;
+    last = child;
+    indices.set(child, indices.size);
+    if (indices.size === count) break;
+  }
+  if (!first || !last || indices.size !== count || !indices.has(row))
     throw new RangeError('Drag must start within the movable rows.');
 
   const listeners = new AbortController();
@@ -35,7 +42,8 @@ export function trackRowDrag(
     dragging = true;
     // Capture routes events to the starting row even outside the table.
     const hit = document.elementFromPoint(clientX, clientY)?.closest('tr');
-    if (hit?.parentElement === section && hit.sectionRowIndex < count) return hit.sectionRowIndex;
+    const targetRow = hit?.hasAttribute('data-row-detail') ? hit.previousElementSibling : hit;
+    return targetRow ? indices.get(targetRow) : undefined;
   }
 
   const update = (time: number) => {

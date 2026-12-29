@@ -35,6 +35,12 @@ from user_preferences import (
 from user_settings_store import ModWebUserSettingsStore
 
 
+@pytest.mark.parametrize("pins", [("AU", "au"), ("ZZ",), ("BE",)])
+def test_drink_pins_require_distinct_convertible_units(pins: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError):
+        ModWebUserSettings(pinned_drink_units=pins)
+
+
 class ModWebUserSettingsStoreTests(unittest.TestCase):
     def test_settings_round_trip_by_discord_user_id(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -69,6 +75,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                 ),
                 country=config.Country.AUSTRALIA,
                 pinned_currencies=(config.Currency.JPY, config.Currency.USD),
+                pinned_drink_units=("FI", "CH"),
                 unit_converter=UnitConverterSettings(
                     significant_figures=12,
                     categories=(UnitCategorySettings(category=UnitCategory.LENGTH, source="ft", pinned=("mi", "km")),),

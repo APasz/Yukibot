@@ -61,6 +61,7 @@
     draft.timestamp.rounding_unit = timestamp.rounding_unit;
     configuration = { ...configuration, profile, identity };
     draft.pinned_currencies = [...profile.values.pinned_currencies];
+    draft.pinned_drink_units = [...profile.values.pinned_drink_units];
     draft.unit_converter = structuredClone(profile.values.unit_converter);
   };
 
