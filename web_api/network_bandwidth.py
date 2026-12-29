@@ -6,8 +6,10 @@ import asyncio
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
+from math import floor
 from typing import Annotated, Final
 from urllib.parse import urlsplit
 
@@ -15,6 +17,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
+
+from _json_data import MAX_SAFE_INTEGER
 
 from .network_models import (
     BANDWIDTH_LIMITS,
@@ -29,8 +33,6 @@ PORTAL_BANDWIDTH_PREFIX: Final[str] = "/api/network/bandwidth/transfers"
 
 _MIN_SESSION_SECONDS: Final[float] = 30.0
 _SESSION_GRACE_SECONDS: Final[float] = 10.0
-_COOLDOWN_SECONDS: Final[float] = 60.0
-_MAX_SESSIONS: Final[int] = 2
 _CHUNK_BYTES: Final[int] = 64 * 1024
 _SLOT_WAIT_RETRIES: Final[int] = 25
 _SLOT_WAIT_SECONDS: Final[float] = 0.01
@@ -40,6 +42,19 @@ _TRANSFER_HEADERS: Final[dict[str, str]] = {
     "X-Accel-Buffering": "no",
     "Referrer-Policy": "no-referrer",
 }
+
+
+def bandwidth_cooldown_error(seconds: int | None) -> HTTPException:
+    headers = (
+        {"Retry-After": str(seconds)} if seconds is not None and seconds > 0 else None
+    )
+    return HTTPException(
+        429, "Wait before you test this server again.", headers=headers
+    )
+
+
+def bandwidth_busy_error() -> HTTPException:
+    return HTTPException(409, "This server has reached its speed test limit.")
 
 
 @dataclass(slots=True)
@@ -60,14 +75,49 @@ class NetworkBandwidthService:
         self,
         *,
         limits: NetworkBandwidthLimits = BANDWIDTH_LIMITS,
+        cooldown_seconds: int = 60,
+        max_sessions: int = 2,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        if (
+            type(cooldown_seconds) is not int
+            or not 1 <= cooldown_seconds <= MAX_SAFE_INTEGER
+        ):
+            raise ValueError(
+                f"The speed test cooldown must be 1 to {MAX_SAFE_INTEGER} whole seconds."
+            )
+        if type(max_sessions) is not int or max_sessions < 1:
+            raise ValueError("The speed test session limit must be a positive integer.")
         self.limits = limits
+        self._cooldown_seconds = cooldown_seconds
+        self._max_sessions = max_sessions
         self._clock = clock
         self._lock = threading.Lock()
         self._sessions: dict[str, _TransferSession] = {}
-        self._cooldowns: dict[str, float] = {}
+        self._last_starts: OrderedDict[str, float] = OrderedDict()
         self._payload = secrets.token_bytes(_CHUNK_BYTES)
+
+    def _check_capacity(self, actor_id: str, now: float) -> None:
+        """Check the user first so a full node cannot hide an active cooldown."""
+        # All cooldowns have the same duration, so the oldest expires first.
+        while self._last_starts:
+            oldest = next(iter(self._last_starts.values()))
+            if now - oldest < self._cooldown_seconds:
+                break
+            self._last_starts.popitem(last=False)
+        if (started := self._last_starts.get(actor_id)) is not None:
+            raise bandwidth_cooldown_error(
+                self._cooldown_seconds - floor(now - started)
+            )
+
+        if len(self._sessions) < self._max_sessions:
+            return
+        for token, session in tuple(self._sessions.items()):
+            if session.expires_at <= now:
+                session.closed = True
+                del self._sessions[token]
+        if len(self._sessions) >= self._max_sessions:
+            raise bandwidth_busy_error()
 
     def issue(
         self,
@@ -111,21 +161,7 @@ class NetworkBandwidthService:
             raise ValueError("A bandwidth test needs an authenticated actor.")
         with self._lock:
             now = self._clock()
-            for token, session in tuple(self._sessions.items()):
-                if session.expires_at <= now:
-                    session.closed = True
-                    del self._sessions[token]
-            self._cooldowns = {
-                actor: deadline
-                for actor, deadline in self._cooldowns.items()
-                if deadline > now
-            }
-            if actor_id in self._cooldowns:
-                raise HTTPException(
-                    429, "Wait a minute before testing this node again."
-                )
-            if len(self._sessions) >= _MAX_SESSIONS:
-                raise HTTPException(409, "This node is already being tested.")
+            self._check_capacity(actor_id, now)
             token = secrets.token_urlsafe(32)
             self._sessions[token] = _TransferSession(
                 origin=origin,
@@ -139,13 +175,17 @@ class NetworkBandwidthService:
                 download_remaining=limits.max_bytes_per_direction,
                 upload_remaining=limits.max_bytes_per_direction,
             )
-            self._cooldowns[actor_id] = now + _COOLDOWN_SECONDS
+            self._last_starts[actor_id] = now
         return NetworkBandwidthGrant(token=token, limits=limits)
 
-    def _resolve(self, request: Request) -> _TransferSession:
+    @staticmethod
+    def _token(request: Request) -> str:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "A bandwidth test credential is required.")
+        return token
+
+    def _resolve(self, token: str, request: Request) -> _TransferSession:
         session = self._sessions.get(token)
         if session is None or session.closed or session.expires_at <= self._clock():
             raise HTTPException(401, "Bandwidth test expired. Start a new test.")
@@ -157,11 +197,17 @@ class NetworkBandwidthService:
     def acquire(
         self, request: Request, *, download_bytes: int = 0, upload_bytes: int = 0
     ) -> tuple[_TransferSession, int]:
+        token = self._token(request)
+        size = max(download_bytes, upload_bytes)
+        if size <= 0 or min(download_bytes, upload_bytes) != 0:
+            raise ValueError(
+                "Reserve a positive byte count for exactly one transfer direction."
+            )
         with self._lock:
-            session = self._resolve(request)
+            session = self._resolve(token, request)
             if session.active_transfers >= session.limits.parallel_requests:
                 raise HTTPException(429, "Too many simultaneous bandwidth transfers.")
-            if max(download_bytes, upload_bytes) > session.limits.max_request_bytes:
+            if size > session.limits.max_request_bytes:
                 raise HTTPException(
                     413, "Bandwidth request exceeds the transfer limit."
                 )
@@ -196,14 +242,11 @@ class NetworkBandwidthService:
             await asyncio.sleep(_SLOT_WAIT_SECONDS)
 
     def finish(self, request: Request) -> None:
+        token = self._token(request)
         with self._lock:
-            session = self._resolve(request)
+            session = self._resolve(token, request)
             session.closed = True
-            self._sessions = {
-                token: item
-                for token, item in self._sessions.items()
-                if item is not session
-            }
+            del self._sessions[token]
 
     def _active(self, session: _TransferSession) -> bool:
         return not session.closed and session.expires_at > self._clock()

@@ -45,7 +45,9 @@ class NetworkBackend(Protocol):
         origin: str,
         size_bytes: NetworkBandwidthSize = DEFAULT_BANDWIDTH_SIZE,
         duration_ms: NetworkBandwidthDuration = DEFAULT_BANDWIDTH_DURATION,
-    ) -> NetworkBandwidthEndpoint: ...
+    ) -> NetworkBandwidthEndpoint:
+        """Authenticate the caller and issue a grant for that user only."""
+        ...
     async def network_context(
         self,
         request: Request,
@@ -118,7 +120,6 @@ def create_network_router(
         target_id: NetworkNodeId,
         payload: NetworkBandwidthSelection | None = None,
     ) -> NetworkBandwidthEndpoint:
-        service().network_identity(request)
         origin = require_same_origin(request)
         selection = NetworkBandwidthSelection() if payload is None else payload
         return await service().network_bandwidth_session(

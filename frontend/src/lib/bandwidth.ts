@@ -2,6 +2,27 @@ import { pause } from './async';
 import { measureProbe } from './probes';
 import type { BandwidthEndpoint, BandwidthPhase, BandwidthTest, Probe, Target } from './types';
 
+const transferOptions = {
+  credentials: 'omit',
+  cache: 'no-store',
+  redirect: 'error',
+  mode: 'cors',
+} as const satisfies RequestInit;
+const finishTimeoutMs = 1_500;
+
+export const bandwidthSessionErrors = {
+  409: 'The server is busy with other speed tests. Try again later.',
+  422: 'The server does not support these test limits. Refresh the page and try again.',
+  429(response: Response): string {
+    const delay = response.headers.get('Retry-After');
+    const seconds = delay && /^\d+$/.test(delay) ? Number(delay) : 0;
+    return Number.isSafeInteger(seconds) && seconds > 0
+      ? `Wait ${seconds} ${seconds === 1 ? 'second' : 'seconds'} before you test this server again.`
+      : 'Wait before you test this server again.';
+  },
+  503: 'Speed test unavailable. Try again later.',
+} as const;
+
 export interface BandwidthProgress {
   phase: BandwidthPhase['phase'] | 'connecting';
   transferred_bytes: number;
@@ -16,6 +37,30 @@ interface TestOptions {
   onProgress: (progress: BandwidthProgress) => void;
 }
 
+function transferConnection(target: Target, endpoint: BandwidthEndpoint) {
+  if (target.id !== endpoint.target_id)
+    throw new Error('The speed test server does not match the selected server.');
+  const base = new URL(`${endpoint.url.replace(/\/$/, '')}/`, window.location.origin);
+  const headers = { Authorization: `Bearer ${endpoint.grant.token}` };
+  async function finish(): Promise<void> {
+    // The transfer may be cancelled. Use a separate deadline and let unreachable grants expire.
+    await fetch(new URL('finish', base), {
+      ...transferOptions,
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(finishTimeoutMs),
+    }).catch(() => {});
+  }
+  return { base, headers, finish };
+}
+
+export async function releaseUnusedGrant(
+  target: Target,
+  endpoint: BandwidthEndpoint,
+): Promise<void> {
+  await transferConnection(target, endpoint).finish();
+}
+
 export async function runBandwidthTest({
   target,
   endpoint,
@@ -24,13 +69,11 @@ export async function runBandwidthTest({
   timeoutMs,
   onProgress,
 }: TestOptions): Promise<BandwidthTest> {
-  if (target.id !== endpoint.target_id)
-    throw new Error('Bandwidth target does not match the node.');
-  const base = new URL(`${endpoint.url.replace(/\/$/, '')}/`, window.location.origin);
+  const { base, headers, finish } = transferConnection(target, endpoint);
   const startedAt = Date.now();
   const clockStart = clock();
   const now = () => Math.max(0, Math.round(clock() - clockStart));
-  const { limits, token } = endpoint.grant;
+  const { limits } = endpoint.grant;
   const visibility = new AbortController();
   const onVisibility = () => {
     if (document.hidden) visibility.abort();
@@ -38,7 +81,6 @@ export async function runBandwidthTest({
   document.addEventListener('visibilitychange', onVisibility);
   onVisibility();
   const external = AbortSignal.any([signal, visibility.signal]);
-  const headers = { Authorization: `Bearer ${token}` };
   const phases: BandwidthPhase[] = [];
   const probes: Probe[] = [];
   const sampling = new AbortController();
@@ -68,7 +110,6 @@ export async function runBandwidthTest({
     const deadline = new AbortController();
     const failed = new AbortController();
     const combined = AbortSignal.any([external, deadline.signal, failed.signal]);
-    const timer = setTimeout(() => deadline.abort(), limits.transfer_duration_ms);
     let reserved = 0;
     let transferred = 0;
     let lastProgress = -Infinity;
@@ -76,8 +117,9 @@ export async function runBandwidthTest({
 
     function progress(count: number): void {
       transferred += count;
-      if (performance.now() - lastProgress >= 100) {
-        lastProgress = performance.now();
+      const timestamp = performance.now();
+      if (timestamp - lastProgress >= 100) {
+        lastProgress = timestamp;
         onProgress({ phase, transferred_bytes: transferred });
       }
     }
@@ -87,34 +129,29 @@ export async function runBandwidthTest({
       url.searchParams.set('size', String(size));
       url.searchParams.set('_diagnostic', crypto.randomUUID());
       const response = await fetch(url, {
+        ...transferOptions,
         headers,
         signal: combined,
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'error',
-        mode: 'cors',
       });
       if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
       const encoding = response.headers.get('Content-Encoding');
       if (encoding !== null && encoding !== 'identity')
         throw new Error('The test response was compressed.');
       if (!response.body) throw new Error('Download stream unavailable.');
-      const expected = response.headers.has('Content-Length')
-        ? Number(response.headers.get('Content-Length'))
-        : size;
-      if (!Number.isSafeInteger(expected) || expected < 1 || expected > size)
-        throw new Error('Invalid download size.');
+      const length = response.headers.get('Content-Length');
+      if (length !== null && Number(length) !== size)
+        throw new Error('The server returned an unexpected download size.');
       const reader = response.body.getReader();
       let received = 0;
       try {
         while (!combined.aborted) {
           const chunk = await reader.read();
-          if (chunk.done) break;
+          if (chunk.done || combined.aborted) break;
           received += chunk.value.byteLength;
-          if (received > expected) throw new Error('Download exceeded its declared size.');
+          if (received > size) throw new Error('Download exceeded the requested size.');
           progress(chunk.value.byteLength);
         }
-        if (!combined.aborted && received !== expected) throw new Error('Download ended early.');
+        if (!combined.aborted && received !== size) throw new Error('Download ended early.');
       } finally {
         await reader.cancel().catch(() => {});
         reader.releaseLock();
@@ -130,14 +167,11 @@ export async function runBandwidthTest({
         payload = bytes;
       }
       const response = await fetch(new URL('upload', base), {
+        ...transferOptions,
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/octet-stream' },
         body: payload.subarray(0, size),
         signal: combined,
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'error',
-        mode: 'cors',
       });
       if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status}).`);
       const receipt: unknown = await response.json();
@@ -163,7 +197,8 @@ export async function runBandwidthTest({
           else await upload(count);
         } catch (error) {
           if (!combined.aborted) {
-            failure = error instanceof Error ? error.message.slice(0, 200) : 'Transfer failed.';
+            const message = error instanceof Error ? error.message.trim() : '';
+            failure = message.slice(0, 200) || 'Transfer failed.';
             failed.abort();
           }
           return;
@@ -176,6 +211,7 @@ export async function runBandwidthTest({
       }
     }
 
+    const timer = setTimeout(() => deadline.abort(), limits.transfer_duration_ms);
     try {
       await Promise.all(Array.from({ length: limits.parallel_requests }, worker));
     } finally {
@@ -212,8 +248,6 @@ export async function runBandwidthTest({
       if (external.aborted || failure) break;
       phases.push(await transfer(phase));
     }
-    sampling.abort();
-    await samples;
     const state = failure ? 'failed' : external.aborted ? 'cancelled' : 'completed';
     const last = phases.at(-1);
     if (last && state !== 'completed') last.ended_by = state === 'failed' ? 'error' : 'cancelled';
@@ -230,16 +264,7 @@ export async function runBandwidthTest({
     };
   } finally {
     sampling.abort();
-    await samples;
     document.removeEventListener('visibilitychange', onVisibility);
-    await fetch(new URL('finish', base), {
-      method: 'POST',
-      headers,
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      mode: 'cors',
-      signal: AbortSignal.timeout(1500),
-    }).catch(() => {});
+    await Promise.all([samples, finish()]);
   }
 }

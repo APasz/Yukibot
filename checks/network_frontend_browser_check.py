@@ -20,6 +20,7 @@ from web_api.network_models import (
     NetworkAppList,
     NetworkBandwidthEndpoint,
     NetworkBandwidthGrant,
+    NetworkBandwidthTest,
     NetworkConfiguration,
     NetworkContext,
     NetworkMarker,
@@ -611,27 +612,41 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
         activity = page.get_by_role(
             "region", name="Speed test progress", exact=True
         )
-        with page.expect_request("**/api/network/bandwidth/erin"):
-            run.click()
+
+        def request_session() -> Route:
+            with page.expect_request("**/api/network/bandwidth/erin"):
+                run.click()
+            return grant_requests.pop()
+
+        def grant_session(route: Route) -> None:
+            route.fulfill(
+                content_type="application/json", body=endpoint.model_dump_json()
+            )
+
+        cancelled = request_session()
         expect(activity).to_have_attribute("data-phase", "connecting")
         expect(activity.get_by_role("status")).to_contain_text(target.label)
         page.get_by_role("button", name="Cancel test", exact=True).click()
         expect(activity).to_have_count(0)
         expect(run).to_be_enabled()
-        grant_requests.clear()
-        with page.expect_request("**/api/network/bandwidth/erin"):
-            run.click()
+        hidden = request_session()
+        with page.expect_request("**/api/test-bandwidth/finish"):
+            grant_session(cancelled)
+        expect(activity).to_have_attribute("data-phase", "connecting")
         page.evaluate("""() => {
                 Object.defineProperty(document, 'hidden', { configurable: true, value: true });
                 document.dispatchEvent(new Event('visibilitychange'));
             }""")
         expect(activity).to_have_count(0, timeout=1500)
         expect(run).to_be_enabled()
+        with page.expect_request("**/api/test-bandwidth/finish"):
+            grant_session(hidden)
+        expect(page.get_by_role("button", name="Export test")).to_have_count(0)
         page.evaluate("""() => {
                 delete document.hidden;
                 document.dispatchEvent(new Event('visibilitychange'));
             }""")
-        grant_requests.clear()
+
         def phase_is(
             phase: Literal["connecting", "idle", "download", "upload"],
         ) -> None:
@@ -645,11 +660,8 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
                     path=str(Path(directory) / f"speed-{phase}-{width}.png"),
                     full_page=True,
                 )
-        with page.expect_request("**/api/network/bandwidth/erin"):
-            run.click()
-        grant_requests.pop().fulfill(
-            content_type="application/json", body=endpoint.model_dump_json()
-        )
+
+        grant_session(request_session())
         phase_is("idle")
         with page.expect_request("**/api/test-bandwidth/download?*"):
             page.clock.fast_forward(endpoint.grant.limits.idle_duration_ms)
@@ -695,14 +707,33 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
                 request.fulfill(json={"received_bytes": len(payload)})
         expect(activity).to_have_count(0)
         expect(page.get_by_text("Complete", exact=True)).to_be_visible()
-        expect(
-            page.get_by_role("button", name="Export test", exact=True)
-        ).to_be_visible()
-        with page.expect_request("**/api/network/bandwidth/erin"):
-            run.click()
-        grant_requests.pop().fulfill(status=503)
+        export_test = page.get_by_role("button", name="Export test", exact=True)
+        expect(export_test).to_be_visible()
+        for status, headers, message in [
+            (429, {"Retry-After": "47"}, "Wait 47 seconds before you test"),
+            (429, {"Retry-After": "1"}, "Wait 1 second before you test"),
+            (429, {}, "Wait before you test this server again."),
+            (409, {}, "The server is busy with other speed tests."),
+            (503, {}, "Speed test unavailable. Try again later."),
+        ]:
+            request_session().fulfill(status=status, headers=headers)
+            expect(activity).to_have_count(0)
+            expect(error_toast(page)).to_contain_text(message)
+            expect(run).to_be_enabled()
+            expect(export_test).to_be_visible()
+        with page.expect_download() as download:
+            export_test.click()
+        saved = NetworkBandwidthTest.model_validate_json(
+            download.value.path().read_bytes()
+        )
+        assert saved.target == target and saved.state == "completed"
+        pending = request_session()
+        expect(export_test).to_be_visible()
+        grant_session(pending)
+        phase_is("idle")
+        expect(export_test).to_have_count(0)
+        page.get_by_role("button", name="Cancel test", exact=True).click()
         expect(activity).to_have_count(0)
-        expect(error_toast(page)).to_contain_text("Speed test unavailable")
         recording_tab.click()
         include_speed = page.get_by_role(
             "checkbox", name="Speed test at start", exact=True

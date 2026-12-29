@@ -22,6 +22,7 @@ import config
 from apps._setting_metadata import SETTING_ISSUES, SettingIssue
 from mod_web_auth import ModWebUser
 from node_api.request_auth import CANONICAL_APP_HEADER
+from node_api.route_contracts import unsigned_header_integer
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 
 from .backend import ModWebDashboardBackend
@@ -66,20 +67,39 @@ class NodeHttpContext(Protocol):
 
 class NodeHttpError(RuntimeError):
     def __init__(
-        self, *, url: str, status_code: int, detail: str, issues: tuple[SettingIssue, ...] = (),
+        self,
+        *,
+        url: str,
+        status_code: int,
+        detail: str,
+        issues: tuple[SettingIssue, ...] = (),
+        retry_after_seconds: int | None = None,
     ) -> None:
         self.issues = issues
         self.url = url
         self.status_code = status_code
         self.detail = detail
+        self.retry_after_seconds = retry_after_seconds
         super().__init__(
             f"Remote node rejected the request: url={url} status={status_code} detail={detail}"
         )
 
     @classmethod
-    async def from_response(cls, url: str, response: aiohttp.ClientResponse) -> NodeHttpError:
+    async def from_response(
+        cls, url: str, response: aiohttp.ClientResponse
+    ) -> NodeHttpError:
         message, issues = await cls.response_error(response)
-        return cls(url=url, status_code=response.status, detail=message, issues=issues)
+        return cls(
+            url=url,
+            status_code=response.status,
+            detail=message,
+            issues=issues,
+            retry_after_seconds=unsigned_header_integer(
+                response.headers.get("Retry-After")
+            )
+            if response.status == 429
+            else None,
+        )
 
     @staticmethod
     async def response_error(response: aiohttp.ClientResponse) -> tuple[str, tuple[SettingIssue, ...]]:

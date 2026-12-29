@@ -19,7 +19,8 @@ export type ValidationIssue = {
   type?: string;
 };
 
-type ErrorMessages = Readonly<Partial<Record<number, string>>>;
+type ErrorMessage = string | ((response: Response) => string);
+type ErrorMessages = Readonly<Partial<Record<number, ErrorMessage>>>;
 const httpMessages: ErrorMessages = {
   401: 'Your session has expired. Sign in again to continue.',
   403: 'You do not have permission for this action.',
@@ -47,12 +48,11 @@ export function requireData<T>(
 ): T {
   const { ok, status } = result.response;
   if (!ok) {
-    throw new ApiError(
-      status,
+    const message =
       messages?.[status] ??
-        httpMessages[status] ??
-        `The server returned HTTP ${status}. Please try again.`,
-    );
+      httpMessages[status] ??
+      `The server returned HTTP ${status}. Please try again.`;
+    throw new ApiError(status, typeof message === 'function' ? message(result.response) : message);
   }
   if (result.data === undefined) throw new Error('The server returned an empty response.');
   return result.data;

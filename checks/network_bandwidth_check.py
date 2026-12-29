@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 import pytest
@@ -11,6 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 from starlette.types import Message, Scope
 
+from _json_data import MAX_SAFE_INTEGER
 from node_api.bandwidth_routes import register_bandwidth_routes
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_auth import NodeApiScope
@@ -111,17 +114,99 @@ def test_invalid_origins_are_rejected(origin: str) -> None:
 
 
 def test_sessions_are_capped_and_finishing_does_not_bypass_cooldown() -> None:
-    service = NetworkBandwidthService()
+    now = 0.0
+    service = NetworkBandwidthService(clock=lambda: now)
     first = service.issue(actor_id="one", origin=ORIGIN)
     service.issue(actor_id="two", origin=ORIGIN)
     with pytest.raises(HTTPException) as full:
         service.issue(actor_id="three", origin=ORIGIN)
     assert full.value.status_code == 409
+    now = 13.0
     service.finish(request(first.token))
     service.issue(actor_id="three", origin=ORIGIN)
+    for now, remaining in [(13.25, 47), (59.99, 1)]:
+        with pytest.raises(HTTPException) as cooldown:
+            service.issue(
+                actor_id="one", origin=ORIGIN, size_bytes=NetworkBandwidthSize.MIB_64
+            )
+        assert cooldown.value.status_code == 429
+        assert cooldown.value.headers == {"Retry-After": str(remaining)}
+    now = 60.0
+    service.issue(actor_id="one", origin=ORIGIN)
+
+
+def test_node_limits_are_independent_and_cooldowns_expire_in_order() -> None:
+    now = 0.0
+    service = NetworkBandwidthService(
+        clock=lambda: now, cooldown_seconds=10, max_sessions=1
+    )
+    first = service.issue(actor_id="one", origin=ORIGIN)
+    other_node = NetworkBandwidthService(clock=lambda: now)
+    other_node.issue(actor_id="one", origin=ORIGIN)
+    with pytest.raises(HTTPException) as busy:
+        service.issue(actor_id="two", origin=ORIGIN)
+    assert busy.value.status_code == 409
+    service.finish(request(first.token))
+
+    now = 3.0
+    second = service.issue(actor_id="two", origin=ORIGIN)
+    service.finish(request(second.token))
+    now = 10.0
+    service.issue(actor_id="one", origin=ORIGIN)
+    with pytest.raises(HTTPException) as cooldown:
+        service.issue(actor_id="two", origin=ORIGIN)
+    assert cooldown.value.status_code == 429
+    assert cooldown.value.headers == {"Retry-After": "3"}
+
+
+def test_invalid_speed_test_limits_fail_at_startup() -> None:
+    with pytest.raises(ValueError, match="cooldown"):
+        NetworkBandwidthService(cooldown_seconds=0)
+    with pytest.raises(ValueError, match="session limit"):
+        NetworkBandwidthService(max_sessions=-1)
+    with pytest.raises(ValueError, match="cooldown"):
+        NetworkBandwidthService(cooldown_seconds=MAX_SAFE_INTEGER + 1)
+
+
+def test_cooldown_preserves_the_full_integer_delay_at_a_fractional_start() -> None:
+    service = NetworkBandwidthService(
+        clock=lambda: 10.25, cooldown_seconds=MAX_SAFE_INTEGER
+    )
+    service.issue(actor_id="one", origin=ORIGIN)
     with pytest.raises(HTTPException) as cooldown:
         service.issue(actor_id="one", origin=ORIGIN)
-    assert cooldown.value.status_code == 429
+    assert cooldown.value.headers == {"Retry-After": str(MAX_SAFE_INTEGER)}
+
+
+def test_concurrent_starts_reserve_only_one_slot_per_user() -> None:
+    service = NetworkBandwidthService(clock=lambda: 0.0)
+    ready = Barrier(4, timeout=5)
+
+    def start() -> int:
+        ready.wait()
+        try:
+            service.issue(actor_id="one", origin=ORIGIN)
+        except HTTPException as error:
+            return error.status_code
+        return 200
+
+    with ThreadPoolExecutor(max_workers=ready.parties) as pool:
+        attempts = [pool.submit(start) for _ in range(ready.parties)]
+        assert sorted(attempt.result() for attempt in attempts) == [200, 429, 429, 429]
+    service.issue(actor_id="two", origin=ORIGIN)
+
+
+@pytest.mark.parametrize("download, upload", [(-1, 0), (0, -1), (1, 1), (0, 0)])
+def test_invalid_transfers_cannot_change_quotas(download: int, upload: int) -> None:
+    service = NetworkBandwidthService()
+    grant = service.issue(actor_id="one", origin=ORIGIN)
+    req = request(grant.token)
+    with pytest.raises(ValueError, match="one transfer direction"):
+        service.acquire(req, download_bytes=download, upload_bytes=upload)
+    session, _ = service.acquire(req, download_bytes=1)
+    assert session.download_remaining == grant.limits.max_bytes_per_direction - 1
+    assert session.upload_remaining == grant.limits.max_bytes_per_direction
+    service.release(session)
 
 
 def test_parallel_requests_reserve_shared_quotas_before_streaming() -> None:

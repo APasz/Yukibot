@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -35,6 +35,7 @@ from web_api.network_models import (
     NetworkContext,
 )
 from web_api.network_reports import NetworkReportStore
+from web_api.network_routes import create_network_router
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -163,7 +164,11 @@ def test_speed_targets_hide_portal_when_a_game_node_shares_its_public_host(
             replace(config.MOD_WEB_SERVER, public_base_url=portal_url),
         ),
         patch.object(service, "_node_links", return_value=nodes),
-        patch.object(service, "network_identity", return_value=identity),
+        patch.object(
+            service,
+            "_require_http_user",
+            return_value=ModWebUser(123, "Player", None, None),
+        ),
         patch.object(service._node_api.bandwidth, "issue") as issue,
     ):
         configuration = service.network_configuration(identity)
@@ -208,8 +213,8 @@ def test_bandwidth_grants_keep_the_actual_user_and_use_direct_public_destination
             "ACTIVE_BOT_PROFILE",
             SimpleNamespace(name=config.BotProfileName.PORTAL),
         ),
-        patch.object(service, "_node_links", return_value=links()),
-        patch.object(service, "_require_http_user", return_value=user),
+        patch.object(service, "_node_links", return_value=links()) as get_links,
+        patch.object(service, "_require_http_user", return_value=user) as get_user,
         patch.object(service._node_api.bandwidth, "issue", return_value=grant) as local,
         patch.object(
             service,
@@ -222,6 +227,8 @@ def test_bandwidth_grants_keep_the_actual_user_and_use_direct_public_destination
                 request, node_name, "https://portal.invalid", size, duration
             )
         )
+    get_links.assert_called_once_with()
+    get_user.assert_called_once_with(request=request, required_level=Power_Level.visitor)
     if node_name == "portal":
         local.assert_called_once_with(
             actor_id="123",
@@ -294,6 +301,69 @@ def test_bandwidth_grants_reject_incompatible_node_limits(
                 )
             )
         assert rejected.value.status_code == 503
+
+
+def test_speed_test_requires_a_user_before_looking_up_nodes() -> None:
+    service = ModWebService()
+    application = FastAPI()
+    application.include_router(create_network_router(service))
+    with (
+        patch.object(
+            service, "_require_http_user", side_effect=HTTPException(401, "Sign in.")
+        ),
+        patch.object(service, "_node_links") as get_links,
+        TestClient(application) as client,
+    ):
+        assert client.post("/api/network/bandwidth/erin").status_code == 401
+        get_links.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("node_status", "retry_after", "expected_status", "expected_delay"),
+    [
+        (429, "47", 429, "47"),
+        (429, None, 429, None),
+        (429, "1.5", 429, None),
+        (429, "0", 429, None),
+        (429, "9007199254740992", 429, None),
+        (429, "9" * 5000, 429, None),
+        (409, "12", 409, None),
+        (404, None, 503, None),
+        (422, None, 503, None),
+        (401, None, 503, None),
+    ],
+)
+def test_portal_reports_remote_bandwidth_limits(
+    node_status: int,
+    retry_after: str | None,
+    expected_status: int,
+    expected_delay: str | None,
+) -> None:
+    service = ModWebService()
+    application = FastAPI()
+    application.include_router(create_network_router(service))
+    user = ModWebUser(123, "Player", None, None)
+    upstream = AsyncMock()
+    upstream.__aenter__.return_value = SimpleNamespace(
+        status=node_status,
+        headers={"Retry-After": retry_after} if retry_after else {},
+        text=AsyncMock(return_value='{"detail":"Node rejected session."}'),
+    )
+    session = Mock()
+    session.request.return_value = upstream
+    with (
+        patch.object(service, "_node_links", return_value=links()),
+        patch.object(service, "_require_http_user", return_value=user) as authenticate,
+        patch.object(service, "_remote_token", return_value="test"),
+        patch.object(service, "_remote_http_client", return_value=session),
+        TestClient(application) as client,
+    ):
+        response = client.post("/api/network/bandwidth/erin")
+    assert response.status_code == expected_status, response.text
+    assert response.headers.get("Retry-After") == expected_delay
+    assert "Node rejected session." not in response.text
+    authenticate.assert_called_once()
+    session.request.assert_called_once()
 
 
 def test_old_or_unreachable_nodes_cannot_break_normal_diagnostics() -> None:

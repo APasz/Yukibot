@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { ApiError, errorMessage, readSignal, validatedData } from './api';
+import { ApiError, errorMessage, readSignal, requireData, validatedData } from './api';
 
 describe('browser API responses', () => {
   const response = new Response(null, { status: 422 });
   const messages = { 422: 'Invalid settings' };
+
+  it('formats only the matching error using the original response', () => {
+    const messages = {
+      422: (result: Response) => `Rejected with ${result.status}`,
+      429: () => {
+        throw new Error('Unexpected rate limit');
+      },
+    };
+    expect(requireData({ response: new Response(), data: true }, messages)).toBe(true);
+    expect(() => requireData({ response }, messages)).toThrow('Rejected with 422');
+  });
 
   it('provides usable feedback when an exception has a blank message', () => {
     expect(errorMessage(new Error('  '))).toBe('An unexpected error occurred.');

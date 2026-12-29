@@ -26,7 +26,7 @@ PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS: float = 15.0
 NODE_LATENCY_TIMEOUT_SECONDS = 4.0
 NODE_LATENCY_WARMUP = True
 NODE_LATENCY_WARNING_MS = 500
-_MAX_LATENCY_DIGITS = len(str(MAX_SAFE_INTEGER))
+_MAX_HEADER_DIGITS = len(str(MAX_SAFE_INTEGER))
 
 
 def node_ping_url(base_url: str) -> str:
@@ -39,12 +39,16 @@ def heartbeat_latency_ms(seconds: float) -> int | None:
     return round(milliseconds) if 0 <= milliseconds <= MAX_SAFE_INTEGER else None
 
 
-def discord_latency_from_headers(headers: Mapping[str, str]) -> int | None:
-    raw = headers.get(NODE_DISCORD_HEARTBEAT_LATENCY_HEADER)
-    if not raw or len(raw) > _MAX_LATENCY_DIGITS or not raw.isascii() or not raw.isdecimal():
+def unsigned_header_integer(raw: str | None) -> int | None:
+    """Read an unsigned decimal header that browsers can represent exactly."""
+    if not raw or len(raw) > _MAX_HEADER_DIGITS or not raw.isascii() or not raw.isdecimal():
         return None
-    milliseconds = int(raw)
-    return milliseconds if milliseconds <= MAX_SAFE_INTEGER else None
+    value = int(raw)
+    return value if value <= MAX_SAFE_INTEGER else None
+
+
+def discord_latency_from_headers(headers: Mapping[str, str]) -> int | None:
+    return unsigned_header_integer(headers.get(NODE_DISCORD_HEARTBEAT_LATENCY_HEADER))
 
 
 def high_node_latency(latency_ms: int | None) -> bool:

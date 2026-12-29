@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runBandwidthTest } from './bandwidth';
+import { bandwidthSessionErrors, runBandwidthTest } from './bandwidth';
 import { bandwidthStatistics } from './metrics';
 import { Recorder } from './recorder';
 import type { BandwidthEndpoint, Limits, Target } from './types';
@@ -48,9 +48,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(['0', '-1', '1.5', '1e3', '9007199254740992', 'invalid'])(
+  'omits the wait time for an invalid Retry-After value of %s',
+  (delay) => {
+    const response = new Response(null, { status: 429, headers: { 'Retry-After': delay } });
+    expect(bandwidthSessionErrors[429](response)).toBe('Wait before you test this server again.');
+  },
+);
+
 function transport(
   options: {
     badReceipt?: boolean;
+    shortDownload?: boolean;
     downloadStatus?: number;
     slowUpload?: boolean;
     stalledTransfers?: boolean;
@@ -70,11 +79,12 @@ function transport(
         () => {
           init.signal?.removeEventListener('abort', abort);
           if (download) {
+            const size = Number(url.searchParams.get('size')) - (options.shortDownload ? 1 : 0);
             resolve(
               options.downloadStatus
                 ? new Response(null, { status: options.downloadStatus })
-                : new Response(new Uint8Array(Number(url.searchParams.get('size'))), {
-                    headers: { 'Content-Encoding': 'identity' },
+                : new Response(new Uint8Array(size), {
+                    headers: { 'Content-Encoding': 'identity', 'Content-Length': String(size) },
                   }),
             );
           } else if (upload) {
@@ -148,6 +158,21 @@ it('skips upload allocation when cancelled and cleans up if payload creation fai
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('keeps a failed transfer exportable when the browser gives no error message', async () => {
+  const fetch = transport();
+  vi.spyOn(crypto, 'randomUUID').mockImplementation(() => {
+    throw new Error('');
+  });
+  const pending = run();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await pending).toMatchObject({
+    state: 'failed',
+    error: 'Transfer failed.',
+    phases: [{ phase: 'idle' }, { phase: 'download', ended_by: 'error' }],
+  });
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/upload'))).toBe(false);
+});
+
 it('caps both directions, records idle and loaded latency, and uses transfer-only credentials directly', async () => {
   const fetch = transport();
   const pending = run();
@@ -207,7 +232,7 @@ it('stops when the tab is hidden and cancels without starting transfers during i
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it.each([{ downloadStatus: 503 }, { badReceipt: true }])(
+it.each([{ downloadStatus: 503 }, { badReceipt: true }, { shortDownload: true }])(
   'reports transfer failures as partial results: %j',
   async (options) => {
     transport(options);
@@ -293,5 +318,16 @@ it('does not run transfers during normal recording, and attaches an explicitly r
   expect(attached!.offset_ms + attached!.test.duration_ms).toBeLessThanOrEqual(
     recorder.recording.duration_ms,
   );
+  const unused = structuredClone(endpoint);
+  unused.grant.token = 'unused-token';
+  const rejected = expect(
+    recorder.measureBandwidth(target, unused, new AbortController().signal, () => {}),
+  ).rejects.toThrow('The recording has stopped.');
+  await vi.advanceTimersByTimeAsync(10);
+  await rejected;
+  const [url, request] = fetch.mock.calls.at(-1)!;
+  expect(String(url)).toBe(`${endpoint.url}/finish`);
+  expect(request?.headers).toMatchObject({ Authorization: 'Bearer unused-token' });
+  expect(recorder.recording.bandwidth_tests).toHaveLength(1);
   expect(vi.getTimerCount()).toBe(0);
 });

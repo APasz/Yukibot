@@ -19,7 +19,12 @@ from node_api.app_state import NodeAppEntry
 from node_api.process import NodeAppProcessSummary
 from node_auth import NodeApiScope
 from web_api.browser import BrowserIdentity, BrowserUtilityLink
-from web_api.network_bandwidth import PORTAL_BANDWIDTH_PREFIX
+from web_api.home_models import HomeAvailability as RemoteNodeAvailability
+from web_api.network_bandwidth import (
+    PORTAL_BANDWIDTH_PREFIX,
+    bandwidth_busy_error,
+    bandwidth_cooldown_error,
+)
 from web_api.network_models import (
     NETWORK_LIMITS,
     DEFAULT_BANDWIDTH_SIZE,
@@ -43,12 +48,13 @@ from user_preferences import ModWebUserSettings
 
 from .browser import browser_deployment
 from .constants import log
-from .remote_node_monitor import RemoteNodeAvailability
+from .node_transport import NodeHttpError
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 from .user_plate import DEV_PREVIEWS_LEVEL, DEV_PREVIEWS_UTILITY, available_user_plate_actions
 
 _APP_TELEMETRY_TIMEOUT_SECONDS: Final[float] = 3.0
+type _BandwidthDestinations = dict[str, tuple[ModWebNodeLink, NetworkTarget]]
 
 
 class ModWebNetworkMixin(ModWebServiceSupport):
@@ -113,8 +119,13 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             css_variables=appearance_css_variables(settings.appearance),
         )
 
-    def network_configuration(self, identity: BrowserIdentity) -> NetworkConfiguration:
+    def _network_targets(self) -> tuple[list[NetworkTarget], _BandwidthDestinations]:
+        """Resolve probes and eligible speed tests from the same node snapshot."""
         targets: list[NetworkTarget] = []
+        destinations: _BandwidthDestinations = {}
+        portal_host = urlsplit(config.MOD_WEB_SERVER.public_base_url).hostname
+        portal_id: str | None = None
+        shared_host = False
         for node in self._node_links():
             is_portal = (
                 node.is_current
@@ -123,28 +134,29 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             url = node.browser_probe_url(is_portal=is_portal)
             if url is None:
                 continue
-            targets.append(
-                NetworkTarget(
-                    id=node.node_name,
-                    label=node.label,
-                    url=url,
-                    kind="portal" if is_portal else "node",
-                )
+            target = NetworkTarget(
+                id=node.node_name,
+                label=node.label,
+                url=url,
+                kind="portal" if is_portal else "node",
             )
-        portal_host = urlsplit(config.MOD_WEB_SERVER.public_base_url).hostname
-        portal_shares_host = portal_host is not None and any(
-            target.kind == "node" and urlsplit(target.url).hostname == portal_host
-            for target in targets
-        )
+            targets.append(target)
+            destinations[target.id] = node, target
+            if is_portal:
+                portal_id = target.id
+            elif portal_host and urlsplit(url).hostname == portal_host:
+                shared_host = True
+        if shared_host and portal_id is not None:
+            del destinations[portal_id]
+        return targets, destinations
+
+    def network_configuration(self, identity: BrowserIdentity) -> NetworkConfiguration:
+        targets, destinations = self._network_targets()
         return NetworkConfiguration(
             identity=identity,
             deployment=browser_deployment(),
             targets=targets,
-            bandwidth_target_ids=[
-                target.id
-                for target in targets
-                if target.kind != "portal" or not portal_shares_host
-            ],
+            bandwidth_target_ids=list(destinations),
             limits=NETWORK_LIMITS,
         )
 
@@ -156,28 +168,17 @@ class ModWebNetworkMixin(ModWebServiceSupport):
         size_bytes: NetworkBandwidthSize = DEFAULT_BANDWIDTH_SIZE,
         duration_ms: NetworkBandwidthDuration = DEFAULT_BANDWIDTH_DURATION,
     ) -> NetworkBandwidthEndpoint:
-        identity = self.network_identity(request)
-        configuration = self.network_configuration(identity)
-        target = next(
-            (
-                item
-                for item in configuration.targets
-                if item.id == target_id
-                and item.id in configuration.bandwidth_target_ids
-            ),
-            None,
-        )
-        node = next(
-            (item for item in self._node_links() if item.node_name == target_id), None
-        )
-        if target is None or node is None:
-            raise HTTPException(404, "Unknown bandwidth target.")
         user = self._require_http_user(
             request=request, required_level=Power_Level.visitor
         )
+        _, destinations = self._network_targets()
+        destination = destinations.get(target_id)
+        if destination is None:
+            raise HTTPException(404, "Unknown bandwidth target.")
+        node, target = destination
         if node.is_current:
             grant = self._node_api.bandwidth.issue(
-                actor_id=identity.user_id,
+                actor_id=str(user.discord_id),
                 origin=origin,
                 size_bytes=size_bytes,
                 duration_ms=duration_ms,
@@ -200,16 +201,22 @@ class ModWebNetworkMixin(ModWebServiceSupport):
                         timeout=_APP_TELEMETRY_TIMEOUT_SECONDS,
                     )
                 grant = NetworkBandwidthGrant.model_validate(payload)
-            except HTTPException as error:
+            except (NodeHttpError, HTTPException) as error:
                 if error.status_code in {404, 422}:
                     raise HTTPException(
-                        503, "Update this node to enable bandwidth tests."
+                        503, "This server does not support the selected speed test."
                     ) from error
-                raise
-            except (OSError, TimeoutError, ValueError, RuntimeError) as error:
+                if isinstance(error, HTTPException):
+                    raise
+                if error.status_code == 429:
+                    raise bandwidth_cooldown_error(error.retry_after_seconds) from error
+                if error.status_code == 409:
+                    raise bandwidth_busy_error() from error
                 raise HTTPException(
-                    503, "Bandwidth test unavailable on this node."
+                    503, "The server rejected the speed test."
                 ) from error
+            except (OSError, ValueError, RuntimeError) as error:
+                raise HTTPException(503, "The speed test is unavailable.") from error
         if (
             grant.limits.max_bytes_per_direction != size_bytes.value
             or grant.limits.transfer_duration_ms != duration_ms.value

@@ -11,7 +11,7 @@ import type {
 } from './types';
 import { pause } from './async';
 import { measureProbe, type ProbeTiming } from './probes';
-import { runBandwidthTest, type BandwidthProgress } from './bandwidth';
+import { releaseUnusedGrant, runBandwidthTest, type BandwidthProgress } from './bandwidth';
 export { measureProbe } from './probes';
 export class Recorder {
   private readonly abort = new AbortController();
@@ -61,17 +61,22 @@ export class Recorder {
     if (this.signal.aborted) throw new Error('The recording has stopped.');
     if (this.bandwidthActive) throw new Error('A speed test is already running.');
     if ((this.recording.bandwidth_tests?.length ?? 0) >= limits.max_tests_per_recording) {
-      throw new Error('Bandwidth test limit reached for this recording.');
+      throw new Error('This recording has reached its speed test limit.');
     }
   }
 
-  measureBandwidth(
+  async measureBandwidth(
     target: Target,
     endpoint: BandwidthEndpoint,
     signal: AbortSignal,
     onProgress: (progress: BandwidthProgress) => void,
   ): Promise<BandwidthTest> {
-    this.requireBandwidthCapacity(endpoint.grant.limits);
+    try {
+      this.requireBandwidthCapacity(endpoint.grant.limits);
+    } catch (error) {
+      await releaseUnusedGrant(target, endpoint);
+      throw error;
+    }
     const tests = (this.recording.bandwidth_tests ??= []);
     this.bandwidthActive = true;
     const offset = this.elapsed();

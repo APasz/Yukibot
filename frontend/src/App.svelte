@@ -13,7 +13,12 @@
   import Tabs from './lib/Tabs.svelte';
   import Icon from './lib/Icon.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
-  import { runBandwidthTest, type BandwidthProgress } from './lib/bandwidth';
+  import {
+    bandwidthSessionErrors,
+    releaseUnusedGrant,
+    runBandwidthTest,
+    type BandwidthProgress,
+  } from './lib/bandwidth';
   import { api, errorMessage, requireData, sessionExpired } from './lib/api';
   import { notificationsFor, retryNotices } from './lib/notifications';
   import { readDraft, writeDraft } from './lib/drafts';
@@ -367,25 +372,30 @@
       controller.signal,
       ...(activeRecorder ? [activeRecorder.signal] : []),
     ]);
+    function clearProgress(): void {
+      if (bandwidthAbort !== controller) return;
+      bandwidthProgress = null;
+      bandwidthAbort = null;
+    }
+
+    // A cancelled POST can still allocate a slot. Let it return the token we need to release it.
+    signal.addEventListener('abort', clearProgress, { once: true });
     bandwidthProgress = { phase: 'connecting', transferred_bytes: 0 };
-    bandwidthResult = null;
     bandwidthError = null;
     try {
-      const endpoint = requireData(
-        await api.POST('/api/network/bandwidth/{target_id}', {
-          params: { path: { target_id: target.id } },
-          body: { size_bytes: bandwidthSize, duration_ms: bandwidthDuration },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-        }),
-        {
-          409: 'This server is already being tested.',
-          429: 'Wait a minute before testing this server again.',
-          503: 'Speed test unavailable. This server may need updating.',
-          422: 'Unsupported test limits. Refresh this page and try again.',
-        },
-      );
-      signal.throwIfAborted();
+      const session = await api.POST('/api/network/bandwidth/{target_id}', {
+        params: { path: { target_id: target.id } },
+        body: { size_bytes: bandwidthSize, duration_ms: bandwidthDuration },
+        signal: AbortSignal.timeout(10_000),
+      });
+      signal.removeEventListener('abort', clearProgress);
+      const endpoint = requireData(session, bandwidthSessionErrors);
+      if (signal.aborted) {
+        await releaseUnusedGrant(target, endpoint);
+        return;
+      }
       const onProgress = (progress: BandwidthProgress) => {
+        if (progress.phase === 'idle') bandwidthResult = null;
         bandwidthProgress = progress;
       };
       const result = activeRecorder
@@ -407,8 +417,8 @@
         else bandwidthError = errorMessage(error);
       }
     } finally {
-      bandwidthProgress = null;
-      bandwidthAbort = null;
+      signal.removeEventListener('abort', clearProgress);
+      clearProgress();
     }
   }
 
