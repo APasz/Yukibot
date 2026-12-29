@@ -1,5 +1,6 @@
 <script lang="ts">
   import Dialog from './Dialog.svelte';
+  import HomeTraining from './HomeTraining.svelte';
   import Icon from './Icon.svelte';
   import { konamiCode } from './konami';
   import { NotificationCenter, NotificationHost } from './notifications';
@@ -9,22 +10,15 @@
   const videoTitle = 'Mandatory training';
   let feedback = $state.raw<NotificationCenter>();
   let panel = $state<'closed' | 'video' | 'fallback'>('closed');
+  const showingNotice = $derived(!!$feedback?.visible.length);
 
   function closePanel(): void {
     panel = 'closed';
   }
 
-  function releaseOnClose(video: HTMLVideoElement): () => void {
-    return () => {
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
-    };
-  }
-
   function interrupt(): void {
     code.reset();
-    if ($feedback?.visible.length) {
+    if (showingNotice) {
       closePanel();
       feedback?.dismissAll();
     }
@@ -33,8 +27,7 @@
   function keydown(event: KeyboardEvent): void {
     if (event.repeat) {
       // The submitting key can still be down when Close receives focus.
-      if (event.key === 'Enter' && (panel !== 'closed' || $feedback?.visible.length))
-        event.preventDefault();
+      if (event.key === 'Enter' && (panel !== 'closed' || showingNotice)) event.preventDefault();
       return;
     }
     if (event.key === 'Shift') return;
@@ -74,16 +67,23 @@
 
 <svelte:window onkeydown={keydown} onblur={interrupt} onfocusin={interrupt} />
 
-{#if feedback && $feedback?.visible.length}
+{#if feedback && showingNotice}
   <!-- A hover pause would also pause the reveal. -->
   <NotificationHost center={feedback} style="--notification-pointer-events: none" />
-{:else if panel !== 'closed'}
+{/if}
+{#if panel !== 'closed'}
   <Dialog
     title="Administrator Control Panel"
+    deferOpen={showingNotice}
     flush={panel === 'video'}
     reserveNotifications
     onclose={closePanel}
   >
+    {#snippet headerActions()}
+      {#if panel === 'video'}
+        <span class="node"><Icon name="server" />Yuki</span>
+      {/if}
+    {/snippet}
     {#if panel === 'fallback'}
       <div class="induction">
         <Icon name="crown" />
@@ -93,16 +93,11 @@
         </div>
       </div>
     {:else}
-      <!-- svelte-ignore a11y_media_has_caption: The local MP4 has no caption track. -->
-      <video
-        src="/api/home/training.mp4"
-        aria-label={videoTitle}
-        autoplay
-        playsinline
-        controls
-        onerror={() => (panel = 'fallback')}
-        {@attach releaseOnClose}
-      ></video>
+      <HomeTraining
+        title={videoTitle}
+        visible={!showingNotice}
+        onunavailable={() => (panel = 'fallback')}
+      />
     {/if}
     {#snippet footerActions()}
       {#if panel === 'fallback'}
@@ -123,12 +118,20 @@
 {/if}
 
 <style>
-  video {
-    display: block;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    max-height: 65dvh;
-    background: black;
+  .node {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline: 12px;
+    font:
+      0.825rem ui-monospace,
+      monospace;
+    color: var(--mod-accent-text);
+  }
+  @container modal (max-width: 440px) {
+    .node {
+      display: none;
+    }
   }
   .induction {
     display: flex;

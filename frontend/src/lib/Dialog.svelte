@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import type { Snippet } from 'svelte';
   import { dismissOnBackdrop } from './dialog';
   import Icon from './Icon.svelte';
 
@@ -7,6 +7,7 @@
     title,
     titlePrefix,
     busy = false,
+    deferOpen = false,
     layout = 'modal',
     expandable = false,
     reserveNotifications = false,
@@ -24,6 +25,7 @@
     title: string;
     titlePrefix?: string;
     busy?: boolean;
+    deferOpen?: boolean;
     layout?: 'modal' | 'drawer';
     expandable?: boolean;
     reserveNotifications?: boolean;
@@ -38,10 +40,9 @@
     onclose: () => void;
     children: Snippet;
   } = $props();
-  let dialog: HTMLDialogElement;
   const titleId = $props.id();
 
-  onMount(() => {
+  function showModal(dialog: HTMLDialogElement): () => void {
     const root = dialog.getRootNode();
     const opener = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
     dialog.showModal();
@@ -55,11 +56,11 @@
       )
         opener.focus({ preventScroll: true });
     };
-  });
+  }
 </script>
 
 <dialog
-  bind:this={dialog}
+  {@attach deferOpen ? undefined : showModal}
   {@attach (node) => dismissOnBackdrop(node, onclose)}
   class:drawer={layout === 'drawer'}
   class:flush

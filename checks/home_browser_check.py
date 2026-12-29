@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast, get_args
 from unittest.mock import patch
 
 import pytest
@@ -56,6 +56,9 @@ pytestmark = pytest.mark.skipif(
     not os.environ.get("YUKIBOT_HOME_BROWSER"), reason="Opt-in browser checks."
 )
 APP_URL = f"/mod-web/nodes/{NODE.node_name}/mods/{ENTRY.name}"
+TRAINING_URL = f"**{TRAINING_ROUTE}"
+KONAMI_NOTICE_MS = 1_500
+KONAMI_INTRO_MS = 2_500
 
 
 def _serve_avatar(route: Route) -> None:
@@ -396,12 +399,11 @@ def test_home_konami_code(
         page.clock.install()
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route(f"**{TRAINING_ROUTE}", unavailable)
+        page.route(TRAINING_URL, unavailable)
         page.goto(base_url)
         expect(page.locator(".home-summary")).to_be_visible()
         panel = page.get_by_role("dialog", name="Administrator Control Panel")
         notice = page.locator(".notification-card .message")
-        notice_ms = 1_500
 
         page.evaluate("document.body.appendChild(document.createElement('input')).focus()")
         _enter_code(page)
@@ -411,19 +413,14 @@ def test_home_konami_code(
 
         _enter_code(page, "ab")
         expect(notice).to_have_text("Access attempt denied")
-        page.clock.fast_forward(notice_ms)
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
         expect(notice).to_have_count(0)
         expect(panel).to_have_count(0)
         assert video_requests == 0
 
-        _enter_code(page)
-        page.keyboard.press("Escape")
-        page.clock.fast_forward(notice_ms)
-        expect(panel).to_have_count(0)
-        assert video_requests == 0
-
         _enter_code(page, "bx")
-        _enter_code(page, "BA", hold_enter=True)
+        with page.expect_response(TRAINING_URL):
+            _enter_code(page, "BA", hold_enter=True)
         expect(notice).to_have_text("Administrator mode unlocked")
         expect(page.locator(".notification-card .occurrences")).to_have_count(0)
         expect(panel).to_have_count(0)
@@ -431,7 +428,7 @@ def test_home_konami_code(
         box = notice.bounding_box()
         assert box is not None
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        page.clock.fast_forward(notice_ms)
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
         expect(panel).to_be_visible()
         link = panel.get_by_role("link", name="Watch on YouTube")
         expect(link).to_be_visible()
@@ -451,7 +448,7 @@ def test_home_konami_code(
 
         page.set_viewport_size({"width": 320, "height": 640})
         _enter_code(page)
-        page.clock.fast_forward(notice_ms)
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
         expect(link).to_be_visible()
         assert video_requests == 2
         assert panel.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth")
@@ -465,37 +462,128 @@ def test_home_konami_code(
         _enter_code(page)
         expect(notice).to_have_count(0)
         page.keyboard.press("Escape")
-        page.clock.fast_forward(notice_ms)
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
         expect(panel).to_have_count(0)
         assert errors == []
 
 
-@pytest.mark.skipif(not TRAINING_VIDEO.is_file(), reason="Local training video not installed.")
-def test_home_konami_video_playback(
-    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path
+def _unlock_training(page: Page, url: str) -> Locator:
+    """Hold the unlock notice while the optional intro and video load independently."""
+    page.clock.install(time=UPDATED)
+    page.clock.pause_at(UPDATED + timedelta(seconds=1))
+    page.goto(url)
+    expect(page.locator(".home-summary")).to_be_visible()
+    with page.expect_request(TRAINING_URL):
+        _enter_code(page)
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    return page.get_by_label("Mandatory training")
+
+
+def _training_intro(page: Page) -> Locator:
+    session = page.get_by_role(
+        "img", name="Yukibot on Yuki. Admin access? Training first.", include_hidden=True
+    )
+    expect(session).to_be_attached()
+    return session
+
+
+@pytest.mark.parametrize("during_intro", [False, True])
+def test_home_konami_cancels_pending_video(
+    home_server: tuple[str, ModWebService], browser: Browser, during_intro: bool,
 ) -> None:
-    with browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page:
+    with browser.new_page(
+        extra_http_headers={"x-test-auth": "yes"}, reduced_motion="no-preference"
+    ) as page:
+        page.route(TRAINING_URL, lambda route: None)
+        video = _unlock_training(page, home_server[0]).element_handle()
+        if during_intro:
+            session = _training_intro(page)
+            page.clock.fast_forward(KONAMI_NOTICE_MS)
+            expect(session).to_be_visible()
+            expect(session).to_contain_text("root@yukibot")
+            expect(session).to_contain_text("2:yukibot")
+        assert video.evaluate("v => v.paused && v.inert && !v.controls")
+        page.keyboard.press("Escape")
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        assert video.evaluate("v => !v.isConnected && v.paused && !v.hasAttribute('src')")
+
+
+IntroInterruption = Literal["late", "disabled", "cancelled", "paused"]
+
+
+@pytest.mark.parametrize("interruption", get_args(IntroInterruption))
+def test_home_konami_interrupted_intro_keeps_manual_playback(
+    home_server: tuple[str, ModWebService], browser: Browser, interruption: IntroInterruption,
+) -> None:
+    with browser.new_page(
+        extra_http_headers={"x-test-auth": "yes"}, reduced_motion="no-preference"
+    ) as page:
+        pending: list[Route] = []
+        page.route(TRAINING_URL, lambda route: pending.append(route))
+        page.add_init_script("""HTMLMediaElement.prototype.play = async function () {
+            throw new DOMException("Autoplay blocked", "NotAllowedError");
+        }""")
+        if interruption == "late":
+            page.route("**/assets/HomeTrainingIntro-*.js", lambda route: None)
+        player = _unlock_training(page, home_server[0])
+        if interruption != "late":
+            _training_intro(page)
+        if interruption == "disabled":
+            page.add_style_tag(content="dialog video { animation: none !important }")
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
+        if interruption == "cancelled":
+            player.evaluate("v => v.getAnimations()[0].cancel()")
+        elif interruption == "paused":
+            player.evaluate("v => v.getAnimations()[0].pause()")
+            page.clock.fast_forward(KONAMI_INTRO_MS)
+        expect(player).to_have_js_property("controls", True)
+        assert player.evaluate("v => v.paused && !v.inert")
+        assert len(pending) == 1
+        pending[0].fulfill(status=404)
+        expect(page.get_by_role("link", name="Watch on YouTube")).to_be_visible()
+
+
+@pytest.mark.skipif(not TRAINING_VIDEO.is_file(), reason="Local training video not installed.")
+@pytest.mark.parametrize("reduced_motion", [False, True])
+def test_home_konami_video_playback(
+    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path, reduced_motion: bool
+) -> None:
+    with browser.new_page(
+        extra_http_headers={"x-test-auth": "yes"},
+        reduced_motion="reduce" if reduced_motion else "no-preference",
+    ) as page:
         if not page.evaluate("""document.createElement('video').canPlayType(
             'video/mp4; codecs="avc1.4D401F, mp4a.40.2"')"""):
             pytest.skip("Browser lacks H.264/AAC support.")
-        page.goto(f"{home_server[0]}/mod-web")
-        expect(page.locator(".home-summary")).to_be_visible()
-        _enter_code(page)
+        player = _unlock_training(page, f"{home_server[0]}/mod-web")
         panel = page.get_by_role("dialog", name="Administrator Control Panel")
-        player = panel.locator("video")
-        expect(player).to_be_visible()
         video = player.element_handle()
+        page.wait_for_function("v => v.readyState >= v.HAVE_CURRENT_DATA", arg=video, timeout=5_000)
+        expect(panel).to_have_count(0)
+        assert video.evaluate("v => v.paused && v.currentTime === 0")
+        if not reduced_motion:
+            _training_intro(page)
+        page.clock.fast_forward(KONAMI_NOTICE_MS)
+        page.clock.resume()
+        expect(player).to_be_visible()
+        if reduced_motion:
+            assert video.evaluate("v => !v.inert && v.controls && !v.getAnimations().length")
+        else:
+            assert video.evaluate("v => v.getAnimations()[0].effect.getTiming().duration") == KONAMI_INTRO_MS
         page.wait_for_function(
             "v => !v.paused && !v.muted && v.volume > 0 && v.currentTime > 0 && v.videoWidth > 0",
             arg=video, timeout=5_000,
         )
-        assert video.evaluate("v => v.controls && v.playsInline")
+        assert video.evaluate("v => !v.inert && v.controls && v.playsInline")
         panel.screenshot(path=str(tmp_path / "training.png"))
         video.evaluate("v => { v.currentTime = v.duration / 2; }")
         page.wait_for_function("v => !v.seeking && v.currentTime >= v.duration / 2", arg=video)
         page.set_viewport_size({"width": 320, "height": 640})
         assert panel.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth")
         panel.screenshot(path=str(tmp_path / "training-narrow.png"))
+        page.set_viewport_size({"width": 568, "height": 320})
+        assert panel.locator(".dialog-body").evaluate("body => body.scrollHeight <= body.clientHeight")
         page.keyboard.press("Escape")
         expect(panel).to_have_count(0)
         assert video.evaluate("v => v.paused && !v.hasAttribute('src')")
