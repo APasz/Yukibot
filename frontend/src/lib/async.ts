@@ -1,5 +1,8 @@
+export const readTimeoutMs = 30_000;
+export const maxTimerMs = 2 ** 31 - 1;
+
 /** Bound a read without treating an expired deadline as a cancelled view. */
-export function readSignal(lifetime?: AbortSignal, timeoutMs = 30_000): AbortSignal {
+export function readSignal(lifetime?: AbortSignal, timeoutMs = readTimeoutMs): AbortSignal {
   const deadline = AbortSignal.timeout(timeoutMs);
   return lifetime ? AbortSignal.any([lifetime, deadline]) : deadline;
 }

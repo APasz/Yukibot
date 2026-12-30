@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { waitForVisible } from './async';
+import { readSignal, waitForVisible } from './async';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('allows a full 30 seconds for configuration reads while honouring cancellation', () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const lifetime = new AbortController();
+  const signal = readSignal(lifetime.signal);
+  expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+  expect(signal.aborted).toBe(false);
+  lifetime.abort();
+  expect(signal.aborted).toBe(true);
+});
 
 describe('waiting for a visible tab', () => {
   it('does not wait when the document is visible', async () => {

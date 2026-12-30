@@ -44,12 +44,28 @@
   });
 
   onMount(() => {
+    let heartbeatSeconds: number | undefined;
+    function clearConfiguration() {
+      heartbeatSeconds = undefined;
+      streamUrl.searchParams.delete('resume');
+      streamUrl.searchParams.delete('revision');
+      identity = null;
+      snapshot = null;
+      settings = null;
+    }
+    function setRevision(name: 'resume' | 'revision', revision: string | undefined) {
+      if (revision) streamUrl.searchParams.set(name, revision);
+      else streamUrl.searchParams.delete(name);
+    }
     const live = watchLive({
       ...recovery.stream('Dashboard'),
       url: streamUrl,
       events: ['snapshot', 'patch', 'usage'],
       denied: accessDenied,
-      async prepare(signal) {
+      onReconfigure: clearConfiguration,
+      async prepare(signal, requireSnapshot) {
+        if (heartbeatSeconds !== undefined && !requireSnapshot && navigator.onLine)
+          return heartbeatSeconds;
         const data = requireData(await api.GET('/api/home/config', { params: { query }, signal }), {
           403: accessDenied,
           422: 'The dev_api query parameter is invalid.',
@@ -58,23 +74,28 @@
         validateProbeSettings(data);
         snapshot = checkedHomeSnapshot(data.snapshot);
         now = Date.now();
-        if (data.snapshot_revision) streamUrl.searchParams.set('revision', data.snapshot_revision);
-        else streamUrl.searchParams.delete('revision');
+        // The session can change between the configuration read and the very first stream.
+        setRevision('resume', data.configuration_revision);
+        setRevision('revision', data.snapshot_revision);
         settings = {
           probe_interval_ms: data.probe_interval_ms,
           probe_timeout_ms: data.probe_timeout_ms,
           probe_warmup: data.probe_warmup,
         };
         identity = data.identity;
+        heartbeatSeconds = data.configuration_revision ? data.heartbeat_seconds : undefined;
         return data.heartbeat_seconds;
       },
-      receive(value, event) {
+      receive(value, event, lastEventId) {
         if (!snapshot) throw new Error('Missing dashboard configuration.');
+        if (event === 'patch' && !connected) throw new Error('Missing initial dashboard update.');
         if (event === 'usage') {
           snapshot = { nodes: snapshot.nodes, usage: checkedHomeUsage(value) };
         } else {
           snapshot =
             event === 'patch' ? applyHomePatch(snapshot, value) : checkedHomeSnapshot(value);
+          // Patches invalidate the previous full list, even if EventSource retains its ID.
+          setRevision('revision', event === 'snapshot' ? lastEventId : undefined);
           now = Date.now();
         }
         connected = true;
@@ -83,9 +104,7 @@
         connected = false;
       },
       onStop(message) {
-        identity = null;
-        snapshot = null;
-        settings = null;
+        clearConfiguration();
         stopReason = message;
       },
     });

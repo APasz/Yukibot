@@ -13,7 +13,7 @@ import pytest
 if TYPE_CHECKING:
     from typing import Literal, Protocol
 
-    from playwright.sync_api import Browser, BrowserType, Locator, Page
+    from playwright.sync_api import Browser, BrowserType, Locator, Page, Route
 
     class TouchSession(Protocol):
         def send(
@@ -58,6 +58,13 @@ def browser() -> Iterator[Browser]:
 def page(browser: Browser) -> Iterator[Page]:
     with browser.new_page() as page:
         yield page
+
+
+def mock_preview_api(page: Page, pattern: str, handler: Callable[[Route], None]) -> None:
+    """Keep standalone Vite checks isolated from the configured Portal's transfer APIs."""
+    page.route(pattern, handler)
+    for path in ("/api/transfers/events", "/api/transfers"):
+        page.route(f"**{path}", lambda route: route.fulfill(status=404))
 
 
 @contextmanager

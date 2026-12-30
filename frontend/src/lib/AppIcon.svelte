@@ -6,6 +6,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { appIconSource } from './app-icons';
+  import { imageSource } from './image-source.svelte';
   import type { InstallProfile } from './installer';
 
   let {
@@ -21,10 +22,10 @@
     size?: AppIconSize;
     loading?: 'eager' | 'lazy';
   } = $props();
-  const fallback = $derived(scope ? appIconSource(scope, profile) : null);
-  const source = $derived(override?.src ?? fallback);
-  // Keep a failed image hidden across recipe refreshes until its URL changes.
-  let visibleSource = $derived(source);
+  const image = imageSource(
+    () => override?.src,
+    () => (scope ? appIconSource(scope, profile) : null),
+  );
   const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
 </script>
 
@@ -34,20 +35,17 @@
   style:--app-icon-size={pixels === undefined ? '100%' : `${pixels}px`}
   aria-hidden="true"
 >
-  {#key source}
-    {#if visibleSource}
+  {#key image.src}
+    {#if image.src}
       <img
         {loading}
-        src={visibleSource}
-        style:opacity={visibleSource === override?.src ? override.opacity : undefined}
+        src={image.src}
+        style:opacity={image.src === override?.src ? override.opacity : undefined}
         alt=""
         width={pixels}
         height={pixels}
         decoding="async"
-        onerror={(event) => {
-          if (event.currentTarget.getAttribute('src') === visibleSource)
-            visibleSource = visibleSource === override?.src ? fallback : null;
-        }}
+        onerror={image.failed}
       />
     {:else}
       <Icon name="gamepad" />

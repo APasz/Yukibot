@@ -1,11 +1,29 @@
 import { ApiError, errorMessage, sessionExpired } from './api';
+import { maxTimerMs, readSignal, readTimeoutMs } from './async';
 import { redirectToSignIn } from './signin';
+
+const initialDelayMs = 2_000;
+const maximumDelayMs = 30_000;
+const missedHeartbeatLimit = 3;
+const reconnectSpacingMs = 150;
+// Reserve staggered starts only for automatic retries in this document.
+const reconnects = new Map<() => void, number>();
+
+function heartbeatInterval(seconds: number): number {
+  const ms = seconds * 1000;
+  if (!Number.isFinite(seconds) || ms < 1 || ms * missedHeartbeatLimit > maxTimerMs)
+    throw new Error('Invalid live update interval.');
+  return ms;
+}
 
 type LiveOptions = {
   url: URL;
-  prepare: (signal: AbortSignal) => Promise<number>;
-  receive: (value: unknown, event: string) => void;
+  // A stream that supplies its own initial snapshot can return null and
+  // establish its heartbeat on the first frame. Failed openings force a read.
+  prepare: (signal: AbortSignal, requireSnapshot: boolean) => Promise<number | null>;
+  receive: (value: unknown, event: string, lastEventId: string) => void | number;
   events?: string[];
+  onReconfigure?: () => void;
   onDisconnect: () => void;
   onFailure?: (message: string, retry: () => Promise<void>, status?: number) => void;
   onClearFailure?: () => void;
@@ -15,14 +33,16 @@ type LiveOptions = {
   denied: string;
 };
 
-/** Own one visible-tab stream. Every retry bootstraps a fresh, authorised snapshot. */
+/** Own one visible-tab stream, including its bootstrap, deadlines and retry lifetime. */
 export function watchLive(options: LiveOptions) {
   let stopped = false;
   let paused = options.initiallyPaused ?? false;
   let source: EventSource | undefined;
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let failures = 0;
+  let retryDelayMs = initialDelayMs;
+  let interrupted = false;
+  let requireSnapshot = false;
   let resolveRetry: (() => void) | undefined;
 
   function finishRetry() {
@@ -31,12 +51,13 @@ export function watchLive(options: LiveOptions) {
   }
 
   function clearFailure() {
-    if (!failures) return;
-    failures = 0;
+    if (!interrupted) return;
+    interrupted = false;
     options.onClearFailure?.();
   }
 
   function disconnect() {
+    reconnects.delete(reconnect);
     finishRetry();
     clearTimeout(timer);
     source?.close();
@@ -50,6 +71,8 @@ export function watchLive(options: LiveOptions) {
     if (stopped) return;
     stopped = true;
     document.removeEventListener('visibilitychange', visibility);
+    window.removeEventListener('online', connectivity);
+    window.removeEventListener('offline', connectivity);
     disconnect();
     clearFailure();
   }
@@ -64,12 +87,27 @@ export function watchLive(options: LiveOptions) {
     (options.onSignOut ?? redirectToSignIn)();
   }
 
+  function reconnect() {
+    if (stopped || paused || document.hidden || request || source) return;
+    clearTimeout(timer);
+    const now = performance.now();
+    let start = now;
+    for (const [other, reserved] of reconnects) {
+      if (other !== reconnect) start = Math.max(start, reserved + reconnectSpacingMs);
+    }
+    reconnects.set(reconnect, start);
+    if (start > now) timer = setTimeout(() => void connect(), start - now);
+    else void connect();
+  }
+
   function failed(message: string, status?: number) {
     disconnect();
     if (stopped || paused || document.hidden) return;
-    const delay = Math.min(30_000, 2_000 * 2 ** failures);
-    if (delay < 30_000) failures++;
-    timer = setTimeout(connect, delay);
+    interrupted = true;
+    // A local Portal can remain reachable even when the browser reports no internet.
+    const online = navigator.onLine;
+    timer = setTimeout(reconnect, online ? retryDelayMs : maximumDelayMs);
+    if (online) retryDelayMs = Math.min(maximumDelayMs, retryDelayMs * 2);
     options.onFailure?.(message, retry, status);
   }
 
@@ -85,55 +123,100 @@ export function watchLive(options: LiveOptions) {
     failed(errorMessage(error), status);
   }
 
+  function listen(stream: EventSource, intervalMs: number | undefined) {
+    let firstUpdateAt: number | undefined;
+    const lost = () => {
+      if (source !== stream) return;
+      requireSnapshot = firstUpdateAt === undefined;
+      failed('The connection to live updates was interrupted.');
+    };
+    // High-frequency progress updates extend a deadline without allocating a timer per frame.
+    let deadline = 0;
+    const checkDeadline = () => {
+      if (source !== stream) return;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) lost();
+      else timer = setTimeout(checkDeadline, Math.ceil(remaining));
+    };
+    const expectUpdate = (now: number, waitMs: number) => {
+      const next = now + waitMs;
+      if (!deadline || next < deadline) {
+        clearTimeout(timer);
+        timer = setTimeout(checkDeadline, Math.ceil(waitMs));
+      }
+      deadline = next;
+    };
+    const heartbeat = () => {
+      if (source !== stream || intervalMs === undefined) return;
+      const now = performance.now();
+      // A feed that repeatedly drops just after its first frame still needs backoff.
+      if (firstUpdateAt !== undefined && now - firstUpdateAt >= intervalMs)
+        retryDelayMs = initialDelayMs;
+      expectUpdate(now, intervalMs * missedHeartbeatLimit);
+    };
+    // Allow for connection setup and a large initial snapshot on short-interval feeds.
+    expectUpdate(
+      performance.now(),
+      Math.max(readTimeoutMs, (intervalMs ?? 0) * missedHeartbeatLimit),
+    );
+    const { onReconfigure } = options;
+    if (onReconfigure) {
+      stream.addEventListener('reconfigure', () => {
+        if (source !== stream) return;
+        onReconfigure();
+        if (requireSnapshot) return failed('The live configuration changed.');
+        // Drop a stale account immediately. Bound repeated rejections by the usual backoff.
+        requireSnapshot = true;
+        disconnect();
+        void connect();
+      });
+    }
+    stream.addEventListener('signed-out', () => {
+      if (source === stream) signOut();
+    });
+    stream.addEventListener('forbidden', () => {
+      if (source === stream) stop(options.denied, 403);
+    });
+    stream.onerror = lost;
+    for (const name of options.events ?? ['snapshot']) {
+      stream.addEventListener(name, (event) => {
+        if (source !== stream || !(event instanceof MessageEvent)) return;
+        try {
+          const reported = options.receive(JSON.parse(event.data), name, event.lastEventId);
+          if (reported !== undefined) intervalMs = heartbeatInterval(reported);
+          if (intervalMs === undefined) throw new Error('Missing live update interval.');
+          // Heartbeats alone must never keep an empty view loading indefinitely.
+          if (firstUpdateAt === undefined) {
+            requireSnapshot = false;
+            reconnects.delete(reconnect);
+            stream.addEventListener('heartbeat', heartbeat);
+            firstUpdateAt = performance.now();
+            finishRetry();
+          }
+          clearFailure();
+          heartbeat();
+        } catch (error) {
+          requireSnapshot = true;
+          handleFailure(error);
+        }
+      });
+    }
+  }
+
   async function connect(manual = false) {
     if (stopped || paused || document.hidden || request) return;
-    disconnect();
+    if (manual) disconnect();
     const controller = new AbortController();
     request = controller;
     try {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-      const seconds = await options.prepare(signal);
+      const signal = readSignal(controller.signal);
+      const seconds = await options.prepare(signal, requireSnapshot || manual);
       signal.throwIfAborted();
-      if (!Number.isFinite(seconds) || seconds <= 0)
-        throw new Error('Invalid live update interval.');
+      const intervalMs = seconds === null ? undefined : heartbeatInterval(seconds);
       request = undefined;
       const stream = new EventSource(options.url);
       source = stream;
-      const lost = () => {
-        if (source === stream) failed('The connection to live updates was interrupted.');
-      };
-      const heartbeat = () => {
-        if (source !== stream) return;
-        clearTimeout(timer);
-        timer = setTimeout(lost, seconds * 3000);
-      };
-      heartbeat();
-      stream.addEventListener('signed-out', () => {
-        if (source === stream) signOut();
-      });
-      stream.addEventListener('forbidden', () => {
-        if (source === stream) stop(options.denied, 403);
-      });
-      stream.onerror = lost;
-      let received = false;
-      for (const name of options.events ?? ['snapshot']) {
-        stream.addEventListener(name, (event) => {
-          if (source !== stream || !(event instanceof MessageEvent)) return;
-          try {
-            options.receive(JSON.parse(event.data), name);
-            // Heartbeats alone must never keep an empty view loading indefinitely.
-            if (!received) {
-              stream.addEventListener('heartbeat', heartbeat);
-              received = true;
-              finishRetry();
-            }
-            clearFailure();
-            heartbeat();
-          } catch (error) {
-            handleFailure(error);
-          }
-        });
-      }
+      listen(stream, intervalMs);
       // Opening EventSource doesn't guarantee the first update will be usable.
       if (manual) {
         return new Promise<void>((resolve) => {
@@ -142,15 +225,26 @@ export function watchLive(options: LiveOptions) {
       }
     } catch (error) {
       if (controller.signal.aborted) return;
+      requireSnapshot = true;
       handleFailure(error);
     }
   }
 
   function visibility() {
-    if (document.hidden) disconnect();
-    else void connect();
+    // A restored tab may still hold an EventSource from before it was suspended.
+    if (document.hidden || source) disconnect();
+    if (!document.hidden) reconnect();
   }
+
+  function connectivity() {
+    if (paused || stopped || document.hidden) return;
+    if (!navigator.onLine) failed('The browser is offline.');
+    else if (!source && !reconnects.has(reconnect)) reconnect();
+  }
+
   document.addEventListener('visibilitychange', visibility);
+  window.addEventListener('offline', connectivity);
+  window.addEventListener('online', connectivity);
   void connect();
   return {
     retry,
@@ -160,6 +254,7 @@ export function watchLive(options: LiveOptions) {
       if (paused || stopped) return;
       paused = true;
       disconnect();
+      retryDelayMs = initialDelayMs;
       clearFailure();
     },
     resume() {

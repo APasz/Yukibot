@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import base64
-from functools import lru_cache
+from functools import cache, lru_cache
+from hashlib import sha256
 from html import escape
+from io import BytesIO
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+
+from PIL import Image, ImageOps
 
 from _security import Power_Level
+from apps._artwork import RASTER_FORMATS, RasterFormat, webp_pixels
 
-_DISCORD_AVATAR_SIZE_PIXELS = 128
+FALLBACK_AVATAR_PATH = "/mod-web/assets/avatars/{level}/{revision}.svg"
+_AVATAR_SIZE_PIXELS = 128
 
 _USER_AVATAR_ICON_DIRECTORY: Path = Path(__file__).resolve().parent.parent / "resources" / "icon"
 _USER_AVATAR_SVG_TEMPLATE_PATH: Path = (
@@ -30,44 +36,6 @@ _USER_AVATAR_SVG_ACCENT_BY_LEVEL: dict[Power_Level, str] = {
     Power_Level.sudo: "#dc2626",
     Power_Level.root: "#f59e0b",
 }
-_USER_AVATAR_SVG_BADGE_MARKUP_BY_LEVEL: dict[Power_Level, str] = {
-    Power_Level.guest: (
-        '<path d="M45 45.5c0-1.9 1.3-3.5 3-4.1 1.6-.7 2.7-2.2 2.7-4 0-2.5-2.1-4.4-4.7-4.2-2.2.1-4 1.8-4.3 4" '
-        'fill="none" stroke="{accent}" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="round"/>'
-        '<circle cx="48" cy="50.8" r="1.5" fill="{accent}"/>'
-    ),
-    Power_Level.visitor: (
-        '<path d="M39.5 48c2.4-4 5.8-6 8.5-6s6.1 2 8.5 6c-2.4 4-5.8 6-8.5 6s-6.1-2-8.5-6Z" '
-        'fill="none" stroke="{accent}" stroke-width="2.1" stroke-linejoin="round"/>'
-        '<circle cx="48" cy="48" r="2.2" fill="{accent}"/>'
-    ),
-    Power_Level.user: (
-        '<path d="m42 48 4 4 8-8" fill="none" stroke="{accent}" stroke-width="2.4" '
-        'stroke-linecap="square" stroke-linejoin="round"/>'
-    ),
-    Power_Level.admin: (
-        '<path d="M48 40.5 54 43v4.5c0 4.1-2.6 7-6 8.8-3.4-1.8-6-4.7-6-8.8V43l6-2.5Z" '
-        'fill="none" stroke="{accent}" stroke-width="2.2" stroke-linejoin="round"/>'
-    ),
-    Power_Level.sudo: (
-        '<circle cx="45.5" cy="47.5" r="3.1" fill="none" stroke="{accent}" stroke-width="2.1"/>'
-        '<path d="M48.5 47.5H56m-2 0v2.3m-2.4-2.3v2.3" fill="none" stroke="{accent}" stroke-width="2.1" '
-        'stroke-linecap="square" stroke-linejoin="round"/>'
-    ),
-    Power_Level.root: (
-        '<path d="m40.5 52 1.9-9.2 5.6 4.6 5.6-4.6L55.5 52Z" fill="none" stroke="{accent}" '
-        'stroke-width="2.1" stroke-linejoin="round"/>'
-        '<path d="M42.4 44.8 39.8 42m8.2 2-1.7-4.1m7.3 4.1 1.7-4.1" fill="none" stroke="{accent}" '
-        'stroke-width="2.1" stroke-linecap="square"/>'
-    ),
-}
-_USER_AVATAR_MIME_TYPE_BY_SUFFIX: dict[str, str] = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".svg": "image/svg+xml",
-    ".webp": "image/webp",
-}
 
 
 def _discord_avatar_uri(*, user_id: int, avatar_hash: str | None) -> str | None:
@@ -79,62 +47,88 @@ def _discord_avatar_uri(*, user_id: int, avatar_hash: str | None) -> str | None:
     safe_avatar_hash = quote(normalised_avatar_hash, safe="")
     return (
         f"https://cdn.discordapp.com/avatars/{user_id}/{safe_avatar_hash}.png"
-        f"?size={_DISCORD_AVATAR_SIZE_PIXELS}"
+        f"?size={_AVATAR_SIZE_PIXELS}"
     )
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=128)
+def _node_avatar_uri(uri: str) -> str:
+    """Limit Discord's full-size display avatars from both live users and node metadata."""
+    url = urlsplit(uri)
+    if url.netloc != "cdn.discordapp.com" or "/avatars/" not in url.path or url.path.startswith("/embed/"):
+        return uri
+    options = dict(parse_qsl(url.query, keep_blank_values=True))
+    options["size"] = str(_AVATAR_SIZE_PIXELS)
+    return url._replace(query=urlencode(options)).geturl()
+
+
+def _avatar_thumbnail(data: bytes, image_format: RasterFormat) -> bytes | None:
+    """Use a static WebP thumbnail only when it saves bandwidth."""
+    with Image.open(BytesIO(data), formats=(image_format,)) as source:
+        if max(source.size) <= _AVATAR_SIZE_PIXELS or getattr(source, "is_animated", False):
+            return None
+        # Resolve PNG colour keys before resampling blends the keyed pixels.
+        image = webp_pixels(source)
+        image.thumbnail((_AVATAR_SIZE_PIXELS, _AVATAR_SIZE_PIXELS), Image.Resampling.LANCZOS)
+        ImageOps.exif_transpose(image, in_place=True)
+        output = BytesIO()
+        image.save(output, "WEBP")
+        return output.getvalue() if output.tell() < len(data) else None
+
+
+@cache
 def _user_avatar_icon_data_uri(level: Power_Level) -> str | None:
+    """Cache a display-sized fallback, which can occur once per node in a snapshot."""
     icon_path: Path = _USER_AVATAR_ICON_PATH_BY_LEVEL[level]
-    mime_type: str | None = _USER_AVATAR_MIME_TYPE_BY_SUFFIX.get(icon_path.suffix.casefold())
-    if mime_type is None:
+    suffix = icon_path.suffix.casefold()
+    image_format = RASTER_FORMATS.get(suffix)
+    if image_format is None and suffix != ".svg":
         return None
     try:
-        icon_bytes: bytes = icon_path.read_bytes()
-    except OSError:
+        icon_bytes = icon_path.read_bytes()
+        if image_format and (thumbnail := _avatar_thumbnail(icon_bytes, image_format)):
+            icon_bytes = thumbnail
+            image_format = "WEBP"
+    except (Image.DecompressionBombError, OSError, EOFError, SyntaxError, ValueError):
         return None
-    encoded_icon: str = base64.b64encode(icon_bytes).decode("ascii")
-    return f"data:{mime_type};base64,{encoded_icon}"
+    subtype = image_format.lower() if image_format else "svg+xml"
+    return f"data:image/{subtype};base64,{base64.b64encode(icon_bytes).decode('ascii')}"
 
 
-def _user_avatar_fallback_svg_markup(level: Power_Level) -> str:
-    accent_color_hex: str = _USER_AVATAR_SVG_ACCENT_BY_LEVEL[level]
-    badge_markup: str = _USER_AVATAR_SVG_BADGE_MARKUP_BY_LEVEL[level].format(accent=accent_color_hex)
-    aria_label: str = escape(f"{level.name.title()} avatar fallback", quote=True)
-    return _user_avatar_fallback_svg_template().format(
-        aria_label=aria_label,
-        accent_color_hex=accent_color_hex,
-        badge_markup=badge_markup,
-    )
-
-
-@lru_cache(maxsize=None)
-def _user_avatar_fallback_svg_data_uri(level: Power_Level) -> str:
-    svg_markup: str = _user_avatar_fallback_svg_markup(level)
-    encoded_svg: str = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
-    return f"data:image/svg+xml;base64,{encoded_svg}"
-
-
-def _user_avatar_data_uri(level: Power_Level) -> str:
-    return _user_avatar_icon_data_uri(level) or _user_avatar_fallback_svg_data_uri(level)
-
-
-@lru_cache(maxsize=1)
+@cache
 def _user_avatar_fallback_svg_template() -> str:
     return _USER_AVATAR_SVG_TEMPLATE_PATH.read_text(encoding="utf-8").strip()
 
 
+@cache
+def fallback_avatar_svg(level: Power_Level) -> bytes:
+    """Render only bundled artwork for the public asset route."""
+    return _user_avatar_fallback_svg_template().format(
+        aria_label=escape(f"{level.name.title()} avatar fallback", quote=True),
+        accent_color_hex=_USER_AVATAR_SVG_ACCENT_BY_LEVEL[level],
+    ).encode("utf-8")
+
+
+@cache
+def fallback_avatar_revision(level: Power_Level) -> str:
+    return sha256(fallback_avatar_svg(level)).hexdigest()
+
+
+@cache
+def fallback_avatar_uri(level: Power_Level) -> str:
+    return FALLBACK_AVATAR_PATH.format(level=level.name, revision=fallback_avatar_revision(level))
+
+
+def _local_avatar_uri(level: Power_Level) -> str:
+    return _user_avatar_icon_data_uri(level) or fallback_avatar_uri(level)
+
+
 __all__: tuple[str, ...] = (
-    "_DISCORD_AVATAR_SIZE_PIXELS",
-    "_USER_AVATAR_ICON_DIRECTORY",
-    "_USER_AVATAR_ICON_PATH_BY_LEVEL",
-    "_USER_AVATAR_MIME_TYPE_BY_SUFFIX",
-    "_USER_AVATAR_SVG_ACCENT_BY_LEVEL",
-    "_USER_AVATAR_SVG_BADGE_MARKUP_BY_LEVEL",
+    "FALLBACK_AVATAR_PATH",
+    "fallback_avatar_revision",
+    "fallback_avatar_svg",
+    "fallback_avatar_uri",
     "_discord_avatar_uri",
-    "_user_avatar_fallback_svg_template",
-    "_user_avatar_fallback_svg_data_uri",
-    "_user_avatar_fallback_svg_markup",
-    "_user_avatar_data_uri",
-    "_user_avatar_icon_data_uri",
+    "_local_avatar_uri",
+    "_node_avatar_uri",
 )

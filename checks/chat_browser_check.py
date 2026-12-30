@@ -145,6 +145,25 @@ def test_chat_refreshes_invalid_send_confirmation_without_resending(
     assert len(posts) == 1
 
 
+def test_chat_offline_retries_preserve_unsent_draft(chat_page: Page) -> None:
+    page = chat_page
+    page.emulate_media(reduced_motion="reduce")
+    composer = page.get_by_label("Message", exact=True)
+    composer.fill("Unsent draft")
+    page.context.set_offline(True)
+    toast = page.get_by_role("article", name="Connection interrupted")
+    retry = toast.get_by_role("button", name="Retry", exact=True)
+    for _ in range(3):
+        with page.expect_request(f"**{CHAT_API}/config"):
+            retry.click()
+        expect(retry).to_be_enabled()
+        expect(toast).not_to_contain_text("will reload")
+    page.context.set_offline(False)
+    expect(page.get_by_text("Live", exact=True)).to_be_visible()
+    expect(toast).to_have_count(0)
+    expect(composer).to_have_value("Unsent draft")
+
+
 def test_chat_retry_reloads_only_after_two_matching_manual_failures(chat_page: Page) -> None:
     page = chat_page
     page.emulate_media(reduced_motion="reduce")

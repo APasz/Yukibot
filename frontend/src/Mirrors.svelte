@@ -6,7 +6,7 @@
   import Dialog from './lib/Dialog.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import MirrorFields from './lib/MirrorFields.svelte';
-  import { api, ApiError, errorMessage, sessionExpired } from './lib/api';
+  import { api, ApiError, errorMessage, readSignal, sessionExpired } from './lib/api';
   import { redirectToSignIn } from './lib/signin';
   import { notificationsFor, retryNotices, truncateMessage } from './lib/notifications';
   import {
@@ -412,9 +412,7 @@
     const version = projectsVersion;
     try {
       const result = mirrorData(
-        await api.GET('/api/mirrors/config', {
-          signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]),
-        }),
+        await api.GET('/api/mirrors/config', { signal: readSignal(signal) }),
       );
       if (!alive || signal.aborted || version !== projectsVersion) return;
       configuration = result;

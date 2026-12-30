@@ -1,19 +1,19 @@
 <script lang="ts">
   import type { Component } from 'svelte';
-  import FrontendFailure from './FrontendFailure.svelte';
 
   let {
     content,
     boot,
-    onfatal,
+    onfailure,
   }: {
     content: { kind: 'page'; page: Component } | { kind: 'failure'; details: string };
     boot: FrontendBootController;
-    onfatal: () => void;
+    onfailure: () => void;
   } = $props();
-  let details = $state('');
+  let details = $state<string | null>(null);
   let fatal = false;
   function fail(cause: unknown): void {
+    onfailure();
     details = boot.fail(cause);
     console.error('The page could not be rendered.', cause);
   }
@@ -21,8 +21,17 @@
   function terminalFailure(cause: unknown): void {
     fatal = true;
     boot.fail(cause);
-    onfatal();
+    onfailure();
     console.error('The frontend recovery view could not render.', cause);
+  }
+
+  async function loadRecovery() {
+    try {
+      return (await import('./FrontendFailure.svelte')).default;
+    } catch (cause) {
+      console.error('The enhanced recovery view could not load.', cause);
+      return null;
+    }
   }
 
   function ready(): void {
@@ -30,16 +39,21 @@
   }
 </script>
 
-<svelte:boundary onerror={terminalFailure}>
+{#if content.kind === 'page' && details === null}
   <svelte:boundary onerror={fail}>
-    {#if content.kind === 'page'}
-      {@const Page = content.page}
-      <Page />
-    {:else}
-      <FrontendFailure details={content.details} onready={ready} />
-    {/if}
-    {#snippet failed()}
-      <FrontendFailure {details} onready={ready} />
-    {/snippet}
+    {@const Page = content.page}
+    <Page />
   </svelte:boundary>
-</svelte:boundary>
+{:else}
+  <!-- Keep the inline HTML usable until the enhanced recovery view mounts. -->
+  {#await loadRecovery() then FrontendFailure}
+    {#if FrontendFailure}
+      <svelte:boundary onerror={terminalFailure}>
+        <FrontendFailure
+          details={content.kind === 'failure' ? content.details : (details ?? '')}
+          onready={ready}
+        />
+      </svelte:boundary>
+    {/if}
+  {/await}
+{/if}

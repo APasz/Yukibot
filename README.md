@@ -149,7 +149,13 @@ Select anywhere in the app's main row, from its colour strip through the space b
 
 At User level or higher, use the button below an app’s icon to start or stop it. On Home, select **Stop**, then select the checkmark within five seconds. The workspace and Game Update skip confirmation only if the server reports zero players and lists no names.
 
-Home shares one upstream connection per app node through the Portal's monitors. The Portal itself appears as a link. Hidden tabs close their SSE stream and reconnect on return. Temporary failures back off, and session and ACL checks continue during streaming. Last-known apps and point budgets remain visible during outages. Private, atomic snapshots under `.cache/mod_web_nodes` are bound to node identity and API origin, saved at most every ten seconds and flushed on clean shutdown. Invalid caches are logged and replaced by fresh node data. Existing `?utility=` links, including bookmarks under `/mod-web/legacy-utilities`, redirect to the corresponding Svelte page or dialog. Build first, then run `BOT_PROFILE=yuki YUKIBOT_HOME_BROWSER=1 uv run pytest checks/home_frontend_check.py checks/home_browser_check.py checks/monitor_check.py -q` for API, recovery and compiled-browser checks.
+Home shares one upstream connection per app node through the Portal's monitors. The Portal itself appears as a link. Last-known apps and point budgets remain visible during outages. Portal keeps local icons private and caches smaller thumbnails of large static images. Missing icons use the bundled SVG, which browsers can cache by content hash. Private, atomic snapshots under `.cache/mod_web_nodes` are bound to node identity and API origin, saved at most every ten seconds and flushed on clean shutdown. Invalid caches are logged and replaced by fresh node data.
+
+Live feeds close in hidden tabs and reconnect when visible. If the browser reports no internet, disconnected feeds check every 30 seconds while visible because a local Portal may still be reachable. **Retry** works immediately and keeps the page open while offline. When connectivity returns, feeds start reconnecting straight away, spaced 150 ms apart. Configuration reads allow 30 seconds. Repeated online failures back off from 2 to 30 seconds, even if each connection delivers one update before dropping.
+
+Home checks access and the viewer's configuration on every stream connection, including the first. If the app list still matches, only usage readings need refreshing. If the stream cannot deliver its first update, Home refreshes the read-only snapshot on each retry. Power controls stay disabled until live updates resume. Transfer progress normally starts from the stream's first snapshot and falls back to a separate read if the stream fails to open.
+
+Existing `?utility=` links, including bookmarks under `/mod-web/legacy-utilities`, redirect to the corresponding Svelte page or dialog. Build first, then run `BOT_PROFILE=yuki YUKIBOT_HOME_BROWSER=1 uv run pytest checks/home_frontend_check.py checks/home_browser_check.py checks/monitor_check.py -q` for API, recovery and compiled-browser checks.
 
 Monitoring opens on one hour of CPU, RAM and storage history. Chart controls reset on a new visit. Each node keeps 24 hours of readings, sampled every ten seconds for the most recent hour, then averaged by minute to six hours and by five minutes thereafter. History is written atomically under `.yukibot/monitoring` every minute and on clean shutdown. During outages the page retains the latest available readings, disables changes and reconnects automatically.
 
@@ -165,6 +171,17 @@ Build the browser assets with Node.js 22 and pnpm:
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend build
 ```
+
+Two optional environment variables control the production build. Rebuild after changing either setting.
+
+| Variable | Default | Other values |
+| --- | --- | --- |
+| `YUKIBOT_ASSET_COMPRESSION` | `both` builds Brotli and gzip variants of JavaScript and CSS when smaller | `gzip` builds only gzip variants. `none` serves the originals. |
+| `YUKIBOT_PRELOAD` | `all` hints at the page's static dependencies and initial configuration read | `assets` skips the configuration hint. `none` disables page-specific hints. |
+
+Deploy `frontend/dist/asset-manifest.json` with the build, even when both options are disabled. Portal uses it to ignore stale files left by partial updates. If the manifest is missing or invalid, Portal serves the original files without page-specific hints.
+
+Run `BOT_PROFILE=yuki YUKIBOT_PERFORMANCE_BROWSER=1 uv run pytest -qs checks/dashboard_performance_check.py` after a default build to verify compressed files and measure cold and warm Home loads in Chromium at 64 KiB/s with 200 ms and 600 ms latency.
 
 The build regenerates TypeScript API types and the browser-draft validation schema from `web_api`'s Python contracts. `rupdater.py` checks for pnpm, Node.js, and uv, then installs locked frontend dependencies and builds locally before any deployment. Compiled assets in `frontend/dist` are ignored by Git. Releases bundle the complete local build alongside source files from the committed revision; regular and `--all-tracked` updates also transfer the complete compiled frontend. Build failures stop before committing or contacting a remote. `--check` and `--dry` use existing assets without building. Production serves the static assets and does not need Node.js or pnpm. Missing builds produce a clear 503 page without preventing the rest of the dashboard from starting.
 

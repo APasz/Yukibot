@@ -17,6 +17,7 @@ from .browser import (
     frontend_page,
     require_same_origin,
 )
+from .frontend_assets import PageAssets
 from .user_settings_models import (
     UserSettingsConfiguration,
     UserSettingsProfile,
@@ -39,6 +40,8 @@ def create_user_settings_router(
 ) -> APIRouter:
     router = APIRouter(tags=["user-settings"], route_class=BrowserFormRoute)
 
+    assets = PageAssets("Settings", "/api/user-settings/config")
+
     def service() -> UserSettingsBackend:
         if backend is None:
             raise RuntimeError("User settings backend is not configured.")
@@ -51,10 +54,11 @@ def create_user_settings_router(
             request,
             authorize=service().authorize_utility,
             title="Settings",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
-    @router.get("/api/user-settings/config", operation_id="user_settings_configuration")
+    @router.get(assets.config, operation_id="user_settings_configuration")
     async def configuration(request: Request) -> UserSettingsConfiguration:
         return await run_blocking(service().user_settings_configuration, request)
 

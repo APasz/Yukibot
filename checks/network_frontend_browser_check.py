@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 from urllib.parse import parse_qs, urlsplit
@@ -11,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 
-from checks.browser_layout import assert_connected, assert_flush_toggle, background_colour, error_toast
+from checks.browser_layout import assert_connected, assert_flush_toggle, background_colour, error_toast, mock_preview_api
 from checks.browser_layout import browser as browser
 from node_api.route_contracts import BANDWIDTH_COOLDOWN_HEADER
 from user_preferences import ModWebUserPlateAction
@@ -40,13 +39,7 @@ from web_api.network_models import (
 )
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, Page, Route
-
-
-def _mock_network(page: Page, handler: Callable[[Route], None]) -> None:
-    """The standalone fixture serves diagnostics without an account transfer stream."""
-    page.route("**/api/**", handler)
-    page.route("**/api/transfers", lambda route: route.fulfill(status=404))
+    from playwright.sync_api import Browser, Route
 
 
 @pytest.mark.skipif(
@@ -220,7 +213,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(browser: Browse
                 )
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        _mock_network(page, api_route)
+        mock_preview_api(page, "**/api/**", api_route)
         if width == 320:
             page.route("**/api/network/apps", lambda route: route.fulfill(status=503), times=1)
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
@@ -644,7 +637,7 @@ def test_speed_test_activity_tracks_real_progress_and_cleans_up(browser: Browser
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        _mock_network(page, api_route)
+        mock_preview_api(page, "**/api/**", api_route)
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
         expect(
             page.get_by_role("heading", name="Ready when you are")

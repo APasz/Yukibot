@@ -18,6 +18,7 @@ from .browser import (
     no_browser_cache,
     safe_next_path,
 )
+from .frontend_assets import PageAssets
 
 
 class SignInAdministrator(BaseModel):
@@ -78,6 +79,12 @@ def create_signin_router(
 ) -> APIRouter:
     router = APIRouter(tags=["sign-in"], dependencies=[Depends(no_browser_cache)])
 
+    def config_query(request: Request) -> str | None:
+        # Keep user-supplied return destinations out of preload headers.
+        return None if "next_path" in request.query_params else "next_path=%2F"
+
+    assets = PageAssets("Signin", "/api/signin/config", config_query)
+
     @router.get(SIGN_IN_PATH, response_model=None, include_in_schema=False)
     def page(
         request: Request, next_path: str = "/"
@@ -91,16 +98,16 @@ def create_signin_router(
                 headers=BROWSER_NO_STORE_HEADERS,
             )
         return frontend_page(
-            request, authorize=None, title="Sign-in", frontend_root=frontend_root
+            request, authorize=None, title="Sign-in", assets=assets, frontend_root=frontend_root
         )
 
     @router.get("/auth/error", response_model=None, include_in_schema=False)
     def error_page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
         return frontend_page(
-            request, authorize=None, title="Sign-in", frontend_root=frontend_root
+            request, authorize=None, title="Sign-in", assets=assets, frontend_root=frontend_root
         )
 
-    @router.get("/api/signin/config", operation_id="sign_in_configuration")
+    @router.get(assets.config, operation_id="sign_in_configuration")
     def config(next_path: str = "/") -> SignInConfiguration:
         if configuration is None:
             raise RuntimeError("Sign-in configuration is not configured.")

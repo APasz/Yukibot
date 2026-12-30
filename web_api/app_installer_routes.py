@@ -28,6 +28,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
+from .frontend_assets import PageAssets
 
 
 class InstallerModel(BaseModel):
@@ -122,6 +123,8 @@ def create_app_installer_router(
         route_class=_InstallerRoute,
     )
 
+    assets = PageAssets("AppInstaller", "/api/app-installer/config")
+
     def service() -> AppInstallerBackend:
         if backend is None:
             raise RuntimeError("App installer backend is not configured.")
@@ -134,10 +137,11 @@ def create_app_installer_router(
             request,
             authorize=service().authorize_installer,
             title="App Installer",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
-    @router.get("/api/app-installer/config", operation_id="installer_configuration")
+    @router.get(assets.config, operation_id="installer_configuration")
     async def configuration(request: Request) -> InstallerConfiguration:
         return service().installer_configuration(request)
 

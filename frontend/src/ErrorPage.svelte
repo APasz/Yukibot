@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import StatusPage from './lib/StatusPage.svelte';
-  import { readStatusDocument, monitorRecovery, type RecoveryState } from './lib/status';
+  import { readStatusDocument } from './lib/page-failure';
+  import { monitorRecovery, type RecoveryState } from './lib/status';
   import { signInHref } from './lib/signin';
 
   const configuration = readStatusDocument(document);

@@ -21,6 +21,7 @@ from node_api.system import NodeSystemSummary
 from web_api.browser import BrowserIdentity
 from web_api.home_routes import create_home_router
 from web_api.monitor_routes import create_monitor_router
+from web_api.transfer_routes import create_transfer_router
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -107,6 +108,7 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
         application = FastAPI()
         application.include_router(create_home_router(service, frontend_root=assets))
         application.include_router(create_monitor_router(service, frontend_root=assets))
+        application.include_router(create_transfer_router(service._backend.transfers, service.authorize_utility))
         with (
             patch.object(service, "_require_http_user", side_effect=viewer),
             patch.object(service, "_node_links", return_value=(NODE,)),

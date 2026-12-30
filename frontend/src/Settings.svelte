@@ -47,7 +47,7 @@
   import { hiddenValueStyles } from './lib/hidden-glyphs';
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
-  import { api, ApiError, errorMessage, sessionExpired } from './lib/api';
+  import { api, ApiError, errorMessage, readSignal, sessionExpired } from './lib/api';
   import { saveSettings, settingsData } from './lib/user-settings-api';
   import { provideRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
@@ -114,9 +114,7 @@
     error = null;
     try {
       configuration = settingsData(
-        await api.GET('/api/user-settings/config', {
-          signal: AbortSignal.timeout(15000),
-        }),
+        await api.GET('/api/user-settings/config', { signal: readSignal() }),
       );
       draft = structuredClone(configuration.profile.values);
       loadNotice.clear();

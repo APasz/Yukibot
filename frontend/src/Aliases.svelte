@@ -15,7 +15,7 @@
     type AliasNotice,
     type AliasProfile,
   } from './lib/aliases';
-  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { api, ApiError, errorMessage, readSignal, requireData, sessionExpired } from './lib/api';
   import type { AliasesPreview } from './lib/notice-previews';
   import { notificationsFor, retryNotices } from './lib/notifications';
   import { redirectToSignIn } from './lib/signin';
@@ -191,9 +191,7 @@
     loading = true;
     notice = null;
     try {
-      configuration = aliasData(
-        await api.GET('/api/aliases/config', { signal: AbortSignal.timeout(15000) }),
-      );
+      configuration = aliasData(await api.GET('/api/aliases/config', { signal: readSignal() }));
       let restored: ReturnType<typeof restoreAliasDrafts> = null;
       try {
         restored = restoreAliasDrafts(configuration.identity.user_id);

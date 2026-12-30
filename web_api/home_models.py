@@ -118,3 +118,4 @@ class DashboardConfiguration(HomeModel):
 class HomeConfiguration(DashboardConfiguration):
     snapshot: HomeSnapshot
     snapshot_revision: HomeRevision
+    configuration_revision: HomeRevision

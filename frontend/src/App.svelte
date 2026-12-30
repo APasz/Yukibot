@@ -21,7 +21,7 @@
     runBandwidthTest,
     type BandwidthProgress,
   } from './lib/bandwidth';
-  import { api, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { api, errorMessage, readSignal, requireData, sessionExpired } from './lib/api';
   import { notificationsFor, retryNotices, type Countdown } from './lib/notifications';
   import { readDraft, writeDraft } from './lib/drafts';
   import { bandwidthSpeedGuide, dataSize, duration, milliseconds, probeLabel } from './lib/metrics';
@@ -247,9 +247,7 @@
   async function initialize(): Promise<void> {
     loading = true;
     try {
-      const config = requireData(
-        await api.GET('/api/network/config', { signal: AbortSignal.timeout(15000) }),
-      );
+      const config = requireData(await api.GET('/api/network/config', { signal: readSignal() }));
       if (destroyed) return;
       configuration = config;
       feedback.clear('config');

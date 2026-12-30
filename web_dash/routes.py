@@ -55,6 +55,7 @@ from web_api.chat_routes import create_chat_router
 from web_api.config_routes import create_config_router
 from web_api.currency_routes import create_currency_router
 from web_api.discord_time_routes import create_discord_time_router
+from web_api.frontend_assets import ASSET_PREFIX, IMMUTABLE_CACHE_CONTROL
 from web_api.generation_routes import create_generation_router
 from web_api.home_routes import create_home_router
 from web_api.map_routes import create_map_router
@@ -89,6 +90,7 @@ from .app_mods import ModWebModsMixin
 from .app_names import ModWebNamesMixin
 from .app_properties import ModWebPropertiesMixin, node_request
 from .app_saves import ModWebSavesMixin
+from .avatars import FALLBACK_AVATAR_PATH, fallback_avatar_revision, fallback_avatar_svg
 from .chat import ModWebChatMixin
 from .constants import (
     _PORTAL_HEALTH_PATH,
@@ -144,6 +146,7 @@ class _ModWebConnectionReport(BaseModel):
 class _ModWebGZipMiddleware(GZipMiddleware):
     _EXCLUDED_PATH_PREFIXES: tuple[str, ...] = (
         "/mod-web/assets/fonts/",
+        ASSET_PREFIX,
     )
     _EXCLUDED_API_SUFFIXES = ("/download", "/mods/archive", "/logs/archive", RECIPES_ROUTE + ITEM_ICON_SUFFIX)
 
@@ -388,6 +391,20 @@ class ModWebRoutesMixin(
                 },
             }
 
+        @app.api_route(FALLBACK_AVATAR_PATH, methods=["GET", "HEAD"], include_in_schema=False)
+        def _fallback_avatar(level: str, revision: str) -> StarletteResponse:
+            role = Power_Level.__members__.get(level)
+            if role is None or revision != fallback_avatar_revision(role):
+                raise _http_exception(404, "Avatar not found.")
+            return StarletteResponse(
+                fallback_avatar_svg(role),
+                media_type="image/svg+xml",
+                headers={
+                    "Cache-Control": IMMUTABLE_CACHE_CONTROL,
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                },
+            )
+
         @app.get("/mod-web/assets/fonts/{asset_path:path}")
         def _font_asset(asset_path: str) -> FileResponse:
             requested_path = font_assets.fonts_root / asset_path
@@ -405,7 +422,7 @@ class ModWebRoutesMixin(
             return FileResponse(
                 path=resolved_path,
                 filename=resolved_path.name,
-                headers={"Cache-Control": "public, max-age=31536000, immutable"},
+                headers={"Cache-Control": IMMUTABLE_CACHE_CONTROL},
             )
 
         def login_destination(next_path: str | None, show_api_actions: bool | None) -> str:
@@ -527,7 +544,7 @@ class ModWebRoutesMixin(
                     raise _http_exception(404, "Mirror project was not found.") from xcp
                 if file_path is None:
                     raise _http_exception(404, "Mirror file was not found.")
-                cache_control = "public, max-age=31536000, immutable" if revision is not None else "no-cache"
+                cache_control = IMMUTABLE_CACHE_CONTROL if revision is not None else "no-cache"
                 return FileResponse(
                     path=file_path,
                     media_type="application/octet-stream",

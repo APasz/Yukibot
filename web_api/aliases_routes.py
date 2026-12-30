@@ -15,6 +15,7 @@ from .aliases_models import (
     alias_user_id,
 )
 from .browser import FRONTEND_ROOT, BrowserIdentity, frontend_page, no_browser_cache, require_same_origin
+from .frontend_assets import PageAssets
 
 
 class AliasesBackend(Protocol):
@@ -28,6 +29,8 @@ class AliasesBackend(Protocol):
 
 def create_aliases_router(backend: AliasesBackend | None = None, *, frontend_root: Path = FRONTEND_ROOT) -> APIRouter:
     router = APIRouter(tags=["aliases"], dependencies=[Depends(no_browser_cache)])
+
+    assets = PageAssets("Aliases", "/api/aliases/config")
 
     def service() -> AliasesBackend:
         if backend is None:
@@ -44,10 +47,10 @@ def create_aliases_router(backend: AliasesBackend | None = None, *, frontend_roo
     @router.get("/mod-web/aliases", response_model=None, include_in_schema=False)
     async def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
         return frontend_page(
-            request, authorize=service().browser_identity, title="Aliases", frontend_root=frontend_root
+            request, authorize=service().browser_identity, title="Aliases", assets=assets, frontend_root=frontend_root
         )
 
-    @router.get("/api/aliases/config", operation_id="alias_configuration")
+    @router.get(assets.config, operation_id="alias_configuration")
     async def configuration(request: Request) -> AliasConfiguration:
         return await service().alias_configuration(request)
 

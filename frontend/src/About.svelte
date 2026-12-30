@@ -7,7 +7,7 @@
   import AppShell from './lib/AppShell.svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import Icon from './lib/Icon.svelte';
-  import { api, errorMessage, requireData } from './lib/api';
+  import { api, errorMessage, readSignal, requireData } from './lib/api';
   import { notificationsFor, retryNotices } from './lib/notifications';
   import type { AboutPreview } from './lib/notice-previews';
 
@@ -23,9 +23,7 @@
   async function load(): Promise<void> {
     loading = true;
     try {
-      configuration = requireData(
-        await api.GET('/api/about/config', { signal: AbortSignal.timeout(15_000) }),
-      );
+      configuration = requireData(await api.GET('/api/about/config', { signal: readSignal() }));
       feedback.clear('config');
     } catch (cause) {
       feedback.show('config', errorMessage(cause), load, {

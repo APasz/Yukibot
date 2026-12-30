@@ -6,6 +6,7 @@ import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from typing import Literal
@@ -36,6 +37,7 @@ from node_api.service import PortalNodeLatencyProbe
 from web_api.browser import BROWSER_UTILITY_DIALOGS, safe_next_path, sign_in_url
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
+from web_dash import avatars
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -305,6 +307,29 @@ def test_node_status_refreshes_monitors_after_latency_lookup(
             response = client.get("/api/signin/nodes")
     assert response.status_code == 200
     assert response.json()[0]["state"] == expected
+
+
+def test_public_node_fallback_only_serves_versioned_bundled_artwork(dashboard: SignInFixture) -> None:
+    client, service = dashboard
+    current = ModWebNodeLink("yuki", "Yuki", "/", "http://private", "/api/node", True)
+    with (
+        patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.YUKI]),
+        patch.object(service, "_node_links", return_value=(current,)),
+        patch.object(avatars, "_user_avatar_icon_data_uri", side_effect=AssertionError("private icon read")),
+    ):
+        nodes = client.get("/api/signin/nodes")
+        assert nodes.status_code == 200
+        uri = avatars.fallback_avatar_uri(Power_Level.user)
+        assert nodes.json()[0]["avatar_uri"] == uri
+        response = client.get(uri)
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/svg+xml"
+        assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+        assert 'aria-label="User avatar fallback"' in response.text
+        assert uri == f"/mod-web/assets/avatars/user/{sha256(response.content).hexdigest()}.svg"
+        assert client.head(uri).status_code == 200
+        assert client.get(uri.replace("/user/", "/admin/")).status_code == 404
+        assert client.get(uri.replace("/user/", "/invalid/")).status_code == 404
 
 
 def test_portal_only_status_skips_latency_probes(signin: SignInFixture) -> None:

@@ -31,7 +31,7 @@ from .browser_contracts import (
     BrowserUtilityIcon as BrowserUtilityIcon,
     BrowserUtilityLink as BrowserUtilityLink,
 )
-
+from .frontend_assets import PageAssets, preload_links
 from .status_content import http_error_configuration, status_svg_markup
 from .status_models import StatusPageConfiguration, StatusPageDocument, StatusPageLink
 from .status_pages import status_page_response
@@ -267,6 +267,7 @@ def frontend_page(
     *,
     authorize: Callable[[Request], object] | None,
     title: str,
+    assets: PageAssets | None = None,
     frontend_root: Path = FRONTEND_ROOT,
 ) -> HTMLResponse | FileResponse | RedirectResponse:
     if authorize is not None:
@@ -289,7 +290,10 @@ def frontend_page(
             )),
             status_code=503, frontend_root=frontend_root,
         )
-    return FileResponse(index, headers=BROWSER_NO_STORE_HEADERS)
+    response = FileResponse(index, headers=BROWSER_NO_STORE_HEADERS)
+    if assets and (links := preload_links(frontend_root, assets, request)):
+        response.headers["Link"] = links
+    return response
 
 
 def require_same_origin(request: Request) -> str:

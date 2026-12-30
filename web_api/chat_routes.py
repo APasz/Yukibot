@@ -15,6 +15,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
+from .frontend_assets import PageAssets
 from .chat_models import ChatConfiguration, ChatMessage, ChatSend
 
 if TYPE_CHECKING:
@@ -27,6 +28,9 @@ def create_chat_router(
     frontend_root: Path = FRONTEND_ROOT,
 ) -> APIRouter:
     router = APIRouter(tags=["chat"], dependencies=[Depends(no_browser_cache)])
+
+    prefix = "/api/chat/{node_name}/{app_name}"
+    assets = PageAssets("Chat", prefix + "/config")
 
     def service() -> "ModWebChatMixin":
         if backend is None:
@@ -51,12 +55,11 @@ def create_chat_router(
             request,
             authorize=service().browser_chat_authorize,
             title="Chat",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
-    prefix = "/api/chat/{node_name}/{app_name}"
-
-    @router.get(prefix + "/config", operation_id="chat_configuration")
+    @router.get(assets.config, operation_id="chat_configuration")
     async def configuration(request: Request, node_name: str, app_name: str) -> ChatConfiguration:
         return await service().browser_chat_configuration(request, node_name, app_name)
 

@@ -1,8 +1,6 @@
 import type { components } from '../generated/api';
-import { validateStatusDocument } from '../generated/status-validator';
 import { pause, waitForVisible } from './async';
 
-import { STATUS_DOCUMENT_ID } from './pages';
 export type StatusDocument = components['schemas']['StatusPageDocument'];
 export type RecoveryState = 'waiting' | 'checking' | 'paused' | 'recovered';
 export type RecoveryResult = 'waiting' | 'ready' | 'expired' | 'forbidden';
@@ -56,20 +54,6 @@ function recordRecoveryAttempt(): boolean {
   } catch {
     return false;
   }
-}
-
-export function readStatusDocument(root: Document): StatusDocument {
-  const element = root.getElementById(STATUS_DOCUMENT_ID);
-  if (!element?.textContent) throw new Error('The error page content is missing.');
-  const value: unknown = JSON.parse(element.textContent);
-  if (!validateStatusDocument(value)) throw new Error('The error page content is invalid.');
-  const retryUrl = value.page.retry_url;
-  return retryUrl == null
-    ? value
-    : {
-        ...value,
-        page: { ...value.page, retry_url: window.yukibotBoot?.retryUrl(retryUrl) ?? retryUrl },
-      };
 }
 
 export async function monitorRecovery(options: {

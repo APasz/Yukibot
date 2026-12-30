@@ -2,10 +2,11 @@
   import { onMount, untrack } from 'svelte';
   import type { components } from './generated/api';
   import AppShell from './lib/AppShell.svelte';
+  import Avatar from './lib/Avatar.svelte';
   import BuildChip from './lib/BuildChip.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import SigninForm from './lib/SigninForm.svelte';
-  import { api, requireData } from './lib/api';
+  import { api, readSignal, requireData } from './lib/api';
   import { pause, waitForVisible } from './lib/async';
   import { signInHref } from './lib/signin';
   import { perch } from './lib/resident';
@@ -21,7 +22,7 @@
   const preview = untrack(() => initialPreview);
   type Configuration = components['schemas']['SignInConfiguration'];
   type Node = components['schemas']['SignInNode'];
-  const REQUEST_TIMEOUT_MS = 10_000;
+  const NODE_TIMEOUT_MS = 10_000;
   const NODE_REFRESH_MS = 15_000;
   const NODE_BACKOFF_LIMIT_MS = 60_000;
   const nodePresentation: Readonly<Record<Node['state'], { label: string; icon: IconName }>> = {
@@ -80,7 +81,7 @@
       const result = requireData(
         await api.GET('/api/signin/config', {
           params: { query: { next_path: nextPath } },
-          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+          signal: readSignal(lifetime.signal),
         }),
       );
       if (!lifetime.signal.aborted) {
@@ -114,7 +115,7 @@
         try {
           const result = requireData(
             await api.GET('/api/signin/nodes', {
-              signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+              signal: readSignal(signal, NODE_TIMEOUT_MS),
             }),
           );
           if (signal.aborted) break;
@@ -147,10 +148,6 @@
 <svelte:head>
   <title>{oauthFailure ? 'Discord sign-in failed' : 'Sign in'} · Yukibot</title>
 </svelte:head>
-
-{#snippet badgeAvatar(uri: string)}
-  <img src={uri} alt="" width="34" height="34" loading="lazy" referrerpolicy="no-referrer" />
-{/snippet}
 
 <AppShell
   identity={null}
@@ -204,9 +201,7 @@
               <dd>
                 {#each group.administrators as administrator}
                   <span class="signin-badge">
-                    {#if administrator.avatar_uri}
-                      {@render badgeAvatar(administrator.avatar_uri)}
-                    {/if}
+                    <Avatar src={administrator.avatar_uri} loading="lazy" />
                     <span class="badge-label">{administrator.display_name}</span>
                   </span>
                 {:else}
@@ -245,7 +240,7 @@
                   aria-describedby={tooltipId}
                   data-tooltip-id={tooltipId}
                 >
-                  {@render badgeAvatar(node.avatar_uri)}
+                  <Avatar src={node.avatar_uri} loading="lazy" />
                   <span class="badge-label">{node.label}</span>
                   <span class="node-status-icon"><Icon name={status.icon} /></span>
                 </button>
@@ -420,7 +415,7 @@
     min-width: 0;
     padding: 4px 8px;
   }
-  .signin-badge img {
+  .signin-badge :global(img) {
     width: 34px;
     height: 34px;
     align-self: center;

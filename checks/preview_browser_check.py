@@ -139,6 +139,7 @@ def test_all_notice_scenarios_reset_and_never_call_live_apis(
         page.goto(base_url + "/mod-web/dev/inline-previews")
         page_picker = page.get_by_role("combobox", name="Page", exact=True)
         scenario_picker = page.get_by_role("combobox", name="Scenario", exact=True)
+        expect(page_picker).to_be_visible()
         pages: list[str] = page_picker.locator("option").evaluate_all("options => options.map(option => option.value)")
         toast_messages = {
             "aliases-fallback": "The requested user is unavailable. Showing your profile.",

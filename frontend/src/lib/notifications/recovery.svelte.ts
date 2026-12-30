@@ -1,4 +1,5 @@
 import { createContext, onDestroy } from 'svelte';
+import { on } from 'svelte/events';
 import { fromStore } from 'svelte/store';
 import { ApiError, errorMessage } from '../api';
 import { truncateMessage } from './contracts';
@@ -35,7 +36,18 @@ function recoveryNotices(owner: () => string | null) {
 
   $effect(() => {
     center;
+    const unsubscribe = on(window, 'offline', () => {
+      let changed = false;
+      for (const item of pending.values()) {
+        if (item.retryFailed) {
+          item.retryFailed = false;
+          changed = true;
+        }
+      }
+      if (changed) update();
+    });
     return () => {
+      unsubscribe();
       pending.clear();
       notices.clearAll();
     };
@@ -43,7 +55,10 @@ function recoveryNotices(owner: () => string | null) {
 
   async function retry() {
     let reloading = false;
+    const startedOnline = navigator.onLine;
     function repeated(item: Failure) {
+      // Offline retries can reach a local Portal, but reloading could strand a draft.
+      if (!startedOnline || !navigator.onLine) return;
       if (!item.retryFailed) {
         item.retryFailed = true;
         update();

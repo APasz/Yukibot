@@ -26,6 +26,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
+from .frontend_assets import PageAssets
 from .monitor_models import (
     MonitorAction,
     MonitorConfig,
@@ -47,8 +48,10 @@ def create_monitor_router(
     frontend_root: Path = FRONTEND_ROOT,
 ) -> APIRouter:
     router = APIRouter(tags=["monitor"], dependencies=[Depends(no_browser_cache)])
-    prefix = "/api/monitor/{node_name}"
     writes = [Depends(require_same_origin)]
+
+    prefix = "/api/monitor/{node_name}"
+    assets = PageAssets("Monitor", prefix + "/config")
 
     def service() -> "ModWebMonitoringMixin":
         if backend is None:
@@ -67,10 +70,11 @@ def create_monitor_router(
             request,
             authorize=lambda req: service().monitor_access(req, node_name),
             title="Node monitoring",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
-    @router.get(prefix + "/config", operation_id="monitor_config")
+    @router.get(assets.config, operation_id="monitor_config")
     async def configuration(request: Request, node_name: str) -> MonitorConfig:
         return await service().monitor_config(request, node_name)
 

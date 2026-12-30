@@ -140,7 +140,7 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
                 InstallerNode(
                     node_name=node.node_name,
                     label=node.label,
-                    avatar_uri=self._node_bot_avatar_uri(node_name=node.node_name),
+                    avatar_uri=self._node_bot_avatar_uri(node_name=node.node_name, allow_local_icon=True),
                     color_hex=self._node_role_color_hex(node_name=node.node_name),
                 )
                 for node in self._node_links()

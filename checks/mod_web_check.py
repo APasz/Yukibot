@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ import aiohttp
 import requests
 from aiohttp.client_reqrep import RequestInfo
 from multidict import CIMultiDict, CIMultiDictProxy
+from PIL import Image
 from starlette.responses import Response
 from starlette.types import Message
 from yarl import URL
@@ -569,6 +571,16 @@ class ModWebTests(unittest.TestCase):
 
         with patch.object(ModWebService, "_known_bot_snapshots", return_value=(remote_snapshot,)):
             self.assertEqual(service._node_role_color_hex(node_name="erin"), "#dc2626")
+
+    def test_dashboard_sizes_discord_node_avatars_only(self) -> None:
+        cdn = "https://cdn.discordapp.com"
+        for path in ("avatars/42/abc.png", "guilds/1/users/42/avatars/abc.gif"):
+            self.assertEqual(
+                avatars._node_avatar_uri(f"{cdn}/{path}?size=4096&quality=lossless"),
+                f"{cdn}/{path}?size=128&quality=lossless",
+            )
+        for uri in (f"{cdn}/embed/avatars/1.png", "https://example.org/avatars/icon.png?size=24"):
+            self.assertEqual(avatars._node_avatar_uri(uri), uri)
 
     def test_node_bot_avatar_uri_falls_back_to_snapshot_presentation(self) -> None:
         service: ModWebService = ModWebService()
@@ -1235,16 +1247,53 @@ class ModWebTests(unittest.TestCase):
             service = ModWebService()
             service.set_acl(Access_Control(pointer))
             icon = Path(tmp) / "sudo.png"
-            icon.write_bytes(b"test icon")
+            Image.new("RGBA", (32, 32), "purple").save(icon)
+            original = icon.read_bytes()
             user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
             with patch.dict(avatars._USER_AVATAR_ICON_PATH_BY_LEVEL, {Power_Level.sudo: icon}):
                 avatar_uri = service._user_avatar_uri(user)
 
-        self.assertEqual(avatar_uri, "data:image/png;base64," + base64.b64encode(b"test icon").decode("ascii"))
+        self.assertEqual(avatar_uri, "data:image/png;base64," + base64.b64encode(original).decode("ascii"))
 
-    def test_user_avatar_uri_falls_back_to_inline_svg_when_level_icon_is_missing(
-        self,
-    ) -> None:
+    def test_large_node_avatar_is_downsized_once_without_changing_the_source(self) -> None:
+        avatars._user_avatar_icon_data_uri.cache_clear()
+        self.addCleanup(avatars._user_avatar_icon_data_uri.cache_clear)
+        with TemporaryDirectory[str]() as tmp:
+            icon = Path(tmp) / "user.png"
+            Image.new("RGBA", (512, 256), (32, 64, 128, 128)).save(icon)
+            original = icon.read_bytes()
+            service = ModWebService()
+            with (
+                patch.dict(avatars._USER_AVATAR_ICON_PATH_BY_LEVEL, {Power_Level.user: icon}),
+                patch.object(service, "_known_bot_snapshot_for_node", return_value=None),
+            ):
+                uri = service._node_bot_avatar_uri(node_name="erin", allow_local_icon=True)
+                self.assertIs(uri, service._node_bot_avatar_uri(node_name="erin", allow_local_icon=True))
+            self.assertEqual(icon.read_bytes(), original)
+        self.assertTrue(uri.startswith("data:image/webp;base64,"))
+        thumbnail = base64.b64decode(uri.split(",", 1)[1])
+        self.assertLess(len(thumbnail), len(original))
+        with Image.open(BytesIO(thumbnail)) as image:
+            self.assertEqual(image.size, (128, 64))
+            self.assertEqual(image.getchannel("A").getpixel((0, 0)), 128)
+
+    def test_avatar_thumbnail_preserves_png_transparency_and_greyscale(self) -> None:
+        for mode, colour, key in (("RGB", "green", (255, 0, 0)), ("I;16", 32768, 65535)):
+            with self.subTest(mode=mode):
+                image = Image.new(mode, (512, 512), colour)
+                image.paste(key, (0, 0, 256, 512))
+                data = BytesIO()
+                image.save(data, "PNG", transparency=key)
+                thumbnail = avatars._avatar_thumbnail(data.getvalue(), "PNG")
+                assert thumbnail is not None
+                with Image.open(BytesIO(thumbnail)) as result:
+                    self.assertEqual(result.getchannel("A").getextrema(), (0, 255))
+                    if mode == "I;16":
+                        grey = result.getchannel("R").getpixel((100, 0))
+                        assert isinstance(grey, int)
+                        self.assertAlmostEqual(grey, 128, delta=2)
+
+    def test_missing_local_icon_uses_public_versioned_bundled_svg(self) -> None:
         with TemporaryDirectory[str]() as tmp:
             pointer = Path(tmp) / "users.json"
             pointer.write_text('{"admin": [42]}')
@@ -1253,16 +1302,10 @@ class ModWebTests(unittest.TestCase):
 
         user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
 
-        original_uri = service._user_avatar_uri(user)
-        with patch("web_dash.avatars._user_avatar_icon_data_uri", return_value=None):
-            avatar_uri = service._user_avatar_uri(user)
+        with patch.object(avatars, "_user_avatar_icon_data_uri", return_value=None):
+            uri = service._user_avatar_uri(user)
 
-        self.assertEqual(service._user_avatar_uri(user), original_uri)
-        self.assertTrue(avatar_uri.startswith("data:image/svg+xml;base64,"))
-        encoded_svg = avatar_uri.removeprefix("data:image/svg+xml;base64,")
-        svg_markup = base64.b64decode(encoded_svg).decode("utf-8")
-        self.assertIn("<svg", svg_markup)
-        self.assertIn('aria-label="Admin avatar fallback"', svg_markup)
+        self.assertEqual(uri, avatars.fallback_avatar_uri(Power_Level.admin))
 
     def test_page_unavailable_icon_markup_loads_svg_resource(self) -> None:
         svg_markup = ModWebService._page_unavailable_icon_markup()

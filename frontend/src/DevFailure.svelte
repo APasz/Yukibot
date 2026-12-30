@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { readFrontendFailurePreview } from './lib/frontend-failure';
+  import { readFrontendFailurePreview } from './lib/frontend-preview';
   import AppShell from './lib/AppShell.svelte';
 
   const phase = readFrontendFailurePreview()?.phase;

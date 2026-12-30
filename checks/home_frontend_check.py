@@ -641,6 +641,37 @@ def test_home_bootstrap_ignores_only_independent_readings_and_live_timestamps(
     asyncio.run(exercise())
 
 
+def test_home_resume_checks_access_and_identity_before_reusing_a_view(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+    request = _stream_request()
+
+    async def exercise() -> None:
+        with (
+            patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
+            patch.object(service, "_remote_node_monitor_snapshot", return_value=SNAPSHOT),
+        ):
+            config = await service.home_configuration(request)
+
+            async def opening(revision: str | None = config.snapshot_revision) -> str:
+                async with aclosing(service.home_events(
+                    request, revision=revision, resume=config.configuration_revision,
+                )) as stream:
+                    return await anext(stream)
+
+            assert (await opening()).startswith("event: usage\n")
+            assert (await opening(None)).startswith(f"id: {config.snapshot_revision}\nevent: snapshot\n")
+            other = config.identity.model_copy(update={"user_id": "1234"})
+            with patch.object(service, "browser_identity_for", return_value=other):
+                assert await opening() == "event: reconfigure\ndata: {}\n\n"
+            for status, event in ((401, "signed-out"), (403, "forbidden")):
+                with patch.object(service, "authorize_home", side_effect=HTTPException(status)):
+                    assert await opening() == f"event: {event}\ndata: {{}}\n\n"
+
+    asyncio.run(exercise())
+
+
 def test_dashboard_stream_sends_only_changed_cards_and_replaces_reordered_lists(
     home: tuple[TestClient, ModWebService],
 ) -> None:

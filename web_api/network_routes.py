@@ -33,6 +33,7 @@ from .network_models import (
 from .network_reports import NetworkReportStore
 
 from .browser import FRONTEND_ROOT, BrowserIdentity, frontend_page, no_browser_cache, require_same_origin
+from .frontend_assets import ASSET_PREFIX, PageAssets, frontend_asset
 
 
 class NetworkBackend(Protocol):
@@ -69,6 +70,8 @@ def create_network_router(
 ) -> APIRouter:
     router = APIRouter(tags=["network-diagnostics"], dependencies=[Depends(no_browser_cache)])
 
+    assets = PageAssets("App", "/api/network/config")
+
     def service() -> NetworkBackend:
         if backend is None:
             raise RuntimeError("Network diagnostics backend is not configured.")
@@ -77,20 +80,14 @@ def create_network_router(
     @router.get("/mod-web/network", response_model=None, include_in_schema=False)
     async def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
         return frontend_page(
-            request, authorize=service().network_identity, title="Diagnostics", frontend_root=frontend_root
+            request, authorize=service().network_identity, title="Diagnostics", assets=assets, frontend_root=frontend_root
         )
 
-    @router.get("/mod-web/frontend/assets/{asset_path:path}", include_in_schema=False)
-    async def asset(asset_path: str) -> FileResponse:
-        root = (frontend_root / "assets").resolve()
-        target = (root / asset_path).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            raise HTTPException(404, "Frontend asset not found.")
-        return FileResponse(
-            target, headers={"Cache-Control": "public, max-age=31536000, immutable"}
-        )
+    @router.api_route(ASSET_PREFIX + "{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    def asset(request: Request, asset_path: str) -> FileResponse:
+        return frontend_asset(request, frontend_root, asset_path)
 
-    @router.get("/api/network/config", operation_id="network_configuration")
+    @router.get(assets.config, operation_id="network_configuration")
     async def configuration(request: Request) -> NetworkConfiguration:
         return service().network_configuration(service().network_identity(request))
 

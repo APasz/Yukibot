@@ -7,6 +7,7 @@
   import TooltipControl from './lib/TooltipControl.svelte';
   import Tabs from './lib/Tabs.svelte';
   import { api } from './lib/api';
+  import { imageSource } from './lib/image-source.svelte';
   import { watchLive } from './lib/live';
   import { nodeStates, uptimeRows, validateProbeSettings } from './lib/node-status';
   import { provideRecovery } from './lib/notifications';
@@ -36,7 +37,7 @@
   let config = $state.raw<Config | null>(null);
   const recovery = provideRecovery(() => config?.identity.user_id ?? null);
   const clock = $derived(config && monitorClock(config.use_24_hour_time));
-  let avatar = $derived(config?.avatar);
+  const avatar = imageSource(() => config?.avatar);
   let snapshot = $state.raw<Snapshot | null>(null);
   let connected = $state(false);
   let stopReason = $state<string | null>(null);
@@ -146,11 +147,11 @@
     {#if config && snapshot && clock}
       <header class="node-heading" data-healthy={status === 'online'}>
         <div class="node-id">
-          {#if avatar}
-            <img alt="" src={avatar} referrerpolicy="no-referrer" onerror={() => (avatar = null)} />
+          {#if avatar.src}
+            <img alt="" src={avatar.src} referrerpolicy="no-referrer" onerror={avatar.failed} />
           {/if}
           <div class="node-details">
-            {#if !avatar}<Icon name="server" />{/if}
+            {#if !avatar.src}<Icon name="server" />{/if}
             <h2 style:color={config.color}>{config.label}</h2>
             <span class="state" role="status">
               {#if presentation.icon}<Icon name={online ? presentation.icon : 'history'} />{/if}

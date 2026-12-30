@@ -16,7 +16,7 @@ from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInsta
 from apps.beammp import APP_REGISTRATION as BEAMMP_REGISTRATION
 from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
 from checks.browser_layout import browser as browser
-from checks.browser_layout import error_toast
+from checks.browser_layout import error_toast, mock_preview_api
 from checks.installer_helpers import RECIPE, STATUS
 from node_api.app_install_models import (
     NodeAppInstallBranch,
@@ -103,7 +103,7 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
             route.fulfill(json=recipe.to_mapping())
 
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(
             os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
@@ -200,7 +200,7 @@ def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
         route.fulfill(json=replies[endpoint])
 
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
-        page.route("**/api/app-installer/**", respond)
+        mock_preview_api(page, "**/api/app-installer/**", respond)
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
         page.get_by_role("button", name="Erin", exact=True).click()
         page.route("**/apps/beammp", lambda route: route.fulfill(status=503, json={"detail": "Offline"}), times=1)
@@ -324,7 +324,7 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
         page.get_by_role("button", name="Erin", exact=True).click()
         page.get_by_role("button", name="Factorio", exact=True).click()
@@ -527,7 +527,7 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
         requests: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("request", lambda request: requests.append(request.url))
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(
             os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
@@ -662,7 +662,7 @@ def test_switching_nodes_ignores_late_catalog_and_availability(browser: Browser)
             raise AssertionError(path)
 
     with browser.new_page() as page:
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(
             os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
@@ -741,7 +741,7 @@ def test_branch_order_indicators_and_compact_status(browser: Browser, scope: str
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(
             os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         )
@@ -900,7 +900,7 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
 
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
         page.clock.install()
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(
             os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
             + "/?page=installer&node=erin&job=job-1"
@@ -990,7 +990,7 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(browser: Browser, out
         page.clock.install(time=datetime(2026, 12, 17, tzinfo=timezone.utc))
         # UI and network waits must not advance the exact backoff boundary.
         page.clock.pause_at(datetime(2026, 12, 17, 0, 0, 1, tzinfo=timezone.utc))
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         page.goto(
             os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
             + "/?page=installer&node=erin&job=job-1"
@@ -1095,7 +1095,7 @@ def test_busy_installer_hides_setup_and_restores_the_draft(
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.clock.install()
-        page.route("**/api/app-installer/**", route_api)
+        mock_preview_api(page, "**/api/app-installer/**", route_api)
         installer_url = os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
         page.goto(installer_url)
         page.get_by_role("button", name="Erin", exact=True).click()

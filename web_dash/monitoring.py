@@ -219,7 +219,7 @@ class ModWebMonitoringMixin(ModWebServiceSupport):
                 use_24_hour_time=settings.web_chat.use_24_hour_time,
                 name=node.node_name,
                 label=node.label,
-                avatar=self._node_bot_avatar_uri(node_name=node.node_name),
+                avatar=self._node_bot_avatar_uri(node_name=node.node_name, allow_local_icon=True),
                 color=self._node_role_color_hex(node_name=node.node_name),
                 portal=access.portal,
                 operator=access.operator,

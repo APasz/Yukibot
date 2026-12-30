@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { failurePage } from './page-failure';
-import {
-  clearRecoveryAttempt,
-  monitorRecovery,
-  readStatusDocument,
-  type RecoveryResult,
-} from './status';
+import { failurePage, readStatusDocument } from './page-failure';
+import { clearRecoveryAttempt, monitorRecovery, type RecoveryResult } from './status';
 
 beforeEach(() => {
   vi.useFakeTimers();

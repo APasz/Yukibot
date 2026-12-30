@@ -16,14 +16,15 @@ from unittest.mock import patch
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from fastapi.testclient import TestClient
-from starlette.routing import Mount
+from starlette.routing import Route
 
 import config
 from _security import Power_Level
 from mod_web_auth import ModWebAuthService, ModWebUser
 from user_settings_store import ModWebUserSettingsStore
+from web_api.frontend_assets import ASSET_MANIFEST, ASSET_PREFIX, frontend_asset
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.client_pack_drafts import ClientPackDraftStore
 from web_dash.service import ModWebService
@@ -120,10 +121,19 @@ def serve_frontend(client: TestClient, frontend_root: Path) -> Generator[str]:
     assert isinstance(client.app, FastAPI)
     index = frontend_root / "index.html"
     placeholder = index.read_bytes()
-    assets = Mount("/mod-web/frontend/assets", StaticFiles(directory=FRONTEND_DIST / "assets"))
+
+    def asset(request: Request) -> FileResponse:
+        return frontend_asset(request, FRONTEND_DIST, request.path_params["asset_path"])
+
+    assets = Route(ASSET_PREFIX + "{asset_path:path}", asset)
+    manifest = frontend_root / ASSET_MANIFEST
+    source = FRONTEND_DIST / ASSET_MANIFEST
+    install_manifest = source.exists() and not manifest.exists()
     client.app.routes.append(assets)
     try:
         shutil.copyfile(FRONTEND_DIST / "index.html", index)
+        if install_manifest:
+            shutil.copyfile(source, manifest)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             base_url = f"http://127.0.0.1:{listener.getsockname()[1]}"
@@ -132,3 +142,5 @@ def serve_frontend(client: TestClient, frontend_root: Path) -> Generator[str]:
     finally:
         client.app.routes.remove(assets)
         index.write_bytes(placeholder)
+        if install_manifest:
+            manifest.unlink(missing_ok=True)

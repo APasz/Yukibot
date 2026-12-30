@@ -6,6 +6,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import type { Deployment, Identity } from './types';
   import type { SettingsSaved } from './user-settings';
+  import Avatar from './Avatar.svelte';
   import BuildChip from './BuildChip.svelte';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
@@ -70,7 +71,6 @@
     onSettingsSaved?: SettingsSaved;
   } = $props();
   const notificationBar = $derived(actionBars.get(null) ?? actionBar);
-  let avatarUri = $derived(identity?.avatar_uri);
   const accountId = $derived(identity?.user_id ?? null);
   const center = $derived(notificationCenter ?? notificationsFor(accountId));
   provideNotificationCenter(() => center);
@@ -246,17 +246,9 @@
               ? `Discord · ${discord}\nAlias · ${alias}`
               : discord}
           >
-            {#if avatarUri}
-              <img
-                class="account-avatar"
-                src={avatarUri}
-                alt=""
-                referrerpolicy="no-referrer"
-                onerror={() => (avatarUri = null)}
-              />
-            {:else}
+            <Avatar class="account-avatar" src={identity.avatar_uri}>
               <Icon name="badge" />
-            {/if}
+            </Avatar>
             {#if identity.level_label}
               <span class={`badge level-badge tone-${identity.level_tone}`}
                 >{identity.level_label}</span

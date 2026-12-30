@@ -23,7 +23,7 @@ from node_api.system import NodeSystemActionHandler
 from restart_targets import RestartTarget
 
 from .actions import ModWebActionsMixin
-from .avatars import _discord_avatar_uri, _user_avatar_data_uri
+from .avatars import _discord_avatar_uri, _local_avatar_uri
 from .backend import ModWebDashboardBackend
 from .constants import _MOD_WEB_STARTUP_TIMEOUT_SECONDS, log
 from .home import ModWebHomeMixin
@@ -105,7 +105,7 @@ class ModWebService(
         if discord_avatar_uri is not None:
             return discord_avatar_uri
         level = self._user_level(user)
-        return _user_avatar_data_uri(level)
+        return _local_avatar_uri(level)
 
     def app_url(self, app_name: str) -> str:
         return f"{config.MOD_WEB_SERVER.public_base_url}{self.app_path(app_name)}"

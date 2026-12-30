@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Access_Control, Power_Level
-from checks.browser_layout import assert_connected, chromium_session
+from checks.browser_layout import assert_connected, chromium_session, mock_preview_api
 from checks.browser_server import PORTAL_AUTH, portal_service, stub_frontend
 from checks.identity_helpers import isolated_name_cache
 from deployment_metadata import DeploymentMetadata
@@ -176,7 +176,7 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             requests: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("request", lambda request: requests.append(request.url))
-            page.route("**/api/about/config", lambda route: route.fulfill(json=configuration))
+            mock_preview_api(page, "**/api/about/config", lambda route: route.fulfill(json=configuration))
 
             def screenshot(state: str) -> None:
                 if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):

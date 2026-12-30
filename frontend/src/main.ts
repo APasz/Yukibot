@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import Application from './Application.svelte';
 import { resolvePage, STATUS_DOCUMENT_ID } from './lib/pages';
-import { readFrontendFailurePreview } from './lib/frontend-failure';
+import { readFrontendFailurePreview } from './lib/frontend-preview';
 import { clearRecoveryAttempt } from './lib/status';
 import './style.css';
 
@@ -27,9 +27,9 @@ const pageLoaders = {
 async function start(): Promise<void> {
   const boot = window.yukibotBoot;
   let application: ReturnType<typeof mount> | undefined;
-  let fatal = false;
-  const onfatal = (): void => {
-    fatal = true;
+  let recovering = false;
+  const onfailure = (): void => {
+    recovering = true;
   };
   try {
     if (!boot) throw new Error('The frontend startup guard is missing.');
@@ -52,10 +52,11 @@ async function start(): Promise<void> {
     target.replaceChildren();
     application = mount(Application, {
       target,
-      props: { content: { kind: 'page', page: Page }, boot, onfatal },
+      props: { content: { kind: 'page', page: Page }, boot, onfailure },
     });
     await tick();
-    if (!fatal && boot.ready()) {
+    if (recovering) return;
+    if (boot.ready()) {
       if (!statusPage) clearRecoveryAttempt();
     } else await unmount(application);
   } catch (cause) {
@@ -67,13 +68,10 @@ async function start(): Promise<void> {
         if (application) await unmount(application);
         application = undefined;
         target.replaceChildren();
-        fatal = false;
-        application = mount(Application, {
+        mount(Application, {
           target,
-          props: { content: { kind: 'failure', details }, boot, onfatal },
+          props: { content: { kind: 'failure', details }, boot, onfailure },
         });
-        await tick();
-        if (fatal || !boot.ready()) await unmount(application);
       } catch (fallbackError) {
         boot.fail(fallbackError);
         console.error('The frontend recovery view could not render.', fallbackError);

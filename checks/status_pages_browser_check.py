@@ -119,7 +119,7 @@ def test_connected_errors_and_collapsed_details(browser: Browser, browser_server
                     }"""), "The illustration should yield space before the title splits a word"
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             api_paths = {urlsplit(url).path for url in requests if "/api/" in url}
-            assert api_paths == ({"/api/transfers"} if path == "/signed-in-error" else set())
+            assert api_paths == ({"/api/transfers/events"} if path == "/signed-in-error" else set())
             assert not any("_nicegui" in url or "socket.io" in url for url in requests)
         account = page.get_by_role("button", name="Account · User", exact=True)
         expect(account).to_have_accessible_description("APasz")

@@ -2,6 +2,7 @@ import { defineConfig, transformWithEsbuild, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { frontendAssets } from './tools/assets';
 
 const backend = process.env.YUKIBOT_BACKEND_URL ?? 'http://127.0.0.1:3180';
 
@@ -33,7 +34,7 @@ function startupRecovery(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), startupRecovery()],
+  plugins: [svelte(), startupRecovery(), frontendAssets()],
   base: '/mod-web/frontend/',
   server: {
     proxy: {
@@ -44,5 +45,10 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    reportCompressedSize: false,
+    // Let lazy images fetch only the games in view, even for small built-in icons.
+    assetsInlineLimit: (path) => (path.includes('/resources/app-icons/') ? false : undefined),
+    // Group small shared modules to reduce round trips on high-latency connections.
+    rollupOptions: { output: { experimentalMinChunkSize: 8 * 1024 } },
   },
 });

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { frontendFailurePage, readFrontendFailurePreview } from './frontend-failure';
+import { frontendFailurePage } from './frontend-failure';
+import { readFrontendFailurePreview } from './frontend-preview';
 
 afterEach(() => {
   document.body.replaceChildren();

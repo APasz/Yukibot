@@ -137,11 +137,11 @@ def _check_slot(slot: ArtworkSlot, canvas: ykart.Canvas) -> ykart.Canvas:
 
 
 type RasterFormat = Literal["JPEG", "PNG", "WEBP"]
-_RASTER_FORMATS: Final[dict[str, RasterFormat]] = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
-ARTWORK_EXTENSIONS: Final = (".ykart", ".svg", *_RASTER_FORMATS)
+RASTER_FORMATS: Final[dict[str, RasterFormat]] = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+ARTWORK_EXTENSIONS: Final = (".ykart", ".svg", *RASTER_FORMATS)
 
 
-def _webp_pixels(source: Image.Image) -> Image.Image:
+def webp_pixels(source: Image.Image) -> Image.Image:
     """Preserve PNG transparency and map 16-bit greyscale to WebP's 8-bit range."""
     if source.mode == "I;16":
         # A direct RGB conversion clips every sample above 255 to white.
@@ -155,7 +155,7 @@ def _webp_pixels(source: Image.Image) -> Image.Image:
             alpha[key] = 0
             grey.putalpha(source.convert("I").point(alpha, "L"))
         return grey
-    if source.mode == "RGB" and "transparency" in source.info:
+    if source.mode in ("RGB", "L", "P") and source.has_transparency_data:
         return source.convert("RGBA")
     return source
 
@@ -176,7 +176,7 @@ def _raster(slot: ArtworkSlot, data: bytes, image_format: RasterFormat) -> ykart
                 source.load()
             else:
                 output = BytesIO()
-                _webp_pixels(source).save(output, "WEBP", lossless=slot is ArtworkSlot.ICON, quality=_WEBP_QUALITY)
+                webp_pixels(source).save(output, "WEBP", lossless=slot is ArtworkSlot.ICON, quality=_WEBP_QUALITY)
                 data = output.getvalue()
             return ykart.Canvas.from_validated_layer("webp", source.size, data)
     except (Image.DecompressionBombError, OSError, EOFError, SyntaxError) as error:
@@ -193,7 +193,7 @@ def prepare_artwork(slot: ArtworkSlot, filename: str, data: bytes) -> ArtworkUpl
     if suffix == ".svg":
         canvas = _check_slot(slot, ykart.from_svg(data))
         layer = data
-    elif image_format := _RASTER_FORMATS.get(suffix):
+    elif image_format := RASTER_FORMATS.get(suffix):
         canvas = _raster(slot, data, image_format)
         layer, = canvas.images
     else:

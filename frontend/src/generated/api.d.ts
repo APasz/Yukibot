@@ -4595,6 +4595,7 @@ export interface components {
             probe_warmup: boolean;
             snapshot: components["schemas"]["HomeSnapshot"];
             snapshot_revision: components["schemas"]["HomeRevision"];
+            configuration_revision: components["schemas"]["HomeRevision"];
         };
         /** HomeMetrics */
         HomeMetrics: {

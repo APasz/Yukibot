@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import patch
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
@@ -77,15 +77,6 @@ def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
                 node=node, availability=RemoteNodeAvailability.ONLINE
             )
 
-        def avatar(*, node_name: str) -> str:
-            svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34">'
-                '<rect width="34" height="34" fill="#3b164d"/>'
-                f'<text x="17" y="23" text-anchor="middle" fill="white">{node_name[0].upper()}</text>'
-                "</svg>"
-            )
-            return f"data:image/svg+xml,{quote(svg, safe='')}"
-
         with (
             patch.object(
                 config,
@@ -96,7 +87,6 @@ def browser_server(dashboard: SignInFixture) -> Iterator[BrowserFixture]:
             patch.object(
                 service, "_remote_node_monitor_snapshot", side_effect=snapshot
             ),
-            patch.object(service, "_node_bot_avatar_uri", side_effect=avatar),
             patch.object(
                 service._node_api, "portal_node_latency_probes_async", return_value={}
             ),
@@ -164,6 +154,8 @@ def test_layout_and_native_signin(
             expect(avatar).to_be_visible()
             expect(avatar).to_have_js_property("complete", True)
             assert avatar.evaluate("image => image.complete && image.naturalWidth > 0")
+        # Both bots use the same bundled fallback when Discord artwork is unavailable.
+        assert sum("/mod-web/assets/avatars/" in url for url in requests) == 1
         badges = page.get_by_role("group", name="Node status", exact=True).locator(
             ".node-status"
         )

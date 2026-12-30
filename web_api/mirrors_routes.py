@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from mirror_models import GitReferenceOption, MirrorError
 from .browser import FRONTEND_ROOT, frontend_page, no_browser_cache, require_same_origin
+from .frontend_assets import PageAssets
 from .mirrors_models import (
     GitMirrorRequest,
     MirrorAction,
@@ -55,6 +56,8 @@ class MirrorsBackend(Protocol):
 def create_mirrors_router(
     backend: MirrorsBackend | None = None, *, frontend_root: Path = FRONTEND_ROOT
 ) -> APIRouter:
+    assets = PageAssets("Mirrors", "/api/mirrors/config")
+
     def service() -> MirrorsBackend:
         if backend is None:
             raise RuntimeError("Mirrors backend is not configured.")
@@ -104,10 +107,11 @@ def create_mirrors_router(
             request,
             authorize=service().authorize_mirrors,
             title="Mirrors",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
-    @router.get("/api/mirrors/config", operation_id="mirrors_configuration")
+    @router.get(assets.config, operation_id="mirrors_configuration")
     async def configuration(request: Request) -> MirrorsConfiguration:
         return await service().mirrors_configuration(request)
 

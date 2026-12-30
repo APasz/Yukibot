@@ -1,4 +1,5 @@
 import type { components } from '../generated/api';
+import { maxTimerMs } from './async';
 import type { IconName } from './Icon.svelte';
 import type { Probe } from './types';
 
@@ -42,7 +43,6 @@ export type ProbeSettings = Pick<
 export function validateProbeSettings(settings: ProbeSettings): void {
   if (typeof settings.probe_warmup !== 'boolean')
     throw new TypeError('Invalid browser probe setting: probe_warmup');
-  const maxTimerMs = 2 ** 31 - 1;
   for (const key of probeDelays) {
     const delay = settings[key];
     if (!Number.isInteger(delay) || delay <= 0 || delay > maxTimerMs)

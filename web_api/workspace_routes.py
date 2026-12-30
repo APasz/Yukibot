@@ -26,6 +26,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
+from .frontend_assets import PageAssets
 from .workspace_shell import (
     AppSettings,
     ConsoleCommand,
@@ -47,6 +48,9 @@ def create_workspace_router(
     router = APIRouter(
         tags=["workspace"], route_class=BrowserFormRoute, dependencies=[Depends(no_browser_cache)]
     )
+
+    prefix = "/api/workspace/{node_name}/{app_name}"
+    assets = PageAssets("Workspace", prefix + "/config")
 
     def service() -> "ModWebWorkspaceMixin":
         if backend is None:
@@ -78,18 +82,17 @@ def create_workspace_router(
             request,
             authorize=service().authorize_workspace,
             title="App",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
     @router.get("/mod-web/nodes/{node_name}/artwork/{app_name}", include_in_schema=False, response_model=None)
     def artwork_page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
         return frontend_page(
-            request, authorize=service().authorize_artwork, title="Artwork", frontend_root=frontend_root,
+            request, authorize=service().authorize_artwork, title="Artwork", assets=assets, frontend_root=frontend_root,
         )
 
-    prefix = "/api/workspace/{node_name}/{app_name}"
-
-    @router.get(prefix + "/config", operation_id="workspace_configuration")
+    @router.get(assets.config, operation_id="workspace_configuration")
     async def configuration(request: Request, node_name: str, app_name: str) -> WorkspaceShell:
         return await service().workspace_configuration(request, node_name, app_name)
 

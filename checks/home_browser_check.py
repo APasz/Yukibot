@@ -375,6 +375,145 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             assert "next_path=%2Fmod-web" in page.url
 
 
+def test_home_keeps_cards_offline_and_reconnects_once_when_online(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online) as state,
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        config_url = f"{base_url}/api/home/config"
+        requests: list[str] = []
+        page.on("request", lambda request: requests.append(request.url))
+        page.set_default_timeout(5_000)
+        page.clock.install(time=UPDATED)
+        page.clock.pause_at(UPDATED + timedelta(seconds=1))
+        page.route("**/assets/minecraft-*.png", lambda route: route.abort(), times=1)
+        page.route("**/avatar.png", _serve_avatar)
+        page.route("**/avatar.png", lambda route: route.abort(), times=1)
+        page.goto(base_url)
+        card = page.locator(".home-app")
+        expect(card).to_have_attribute("data-stale", "false")
+        expect(card.locator(".power")).to_be_enabled()
+        expect(card.locator(".app-icon svg")).to_be_visible()
+        avatar = page.locator(".home-node-title img")
+        expect(avatar).to_have_count(0)
+
+        page.context.set_offline(True)
+        expect(card).to_have_attribute("data-stale", "true")
+        expect(card.locator("h3")).to_have_text(ENTRY.friendly)
+        expect(card.locator(".power")).to_be_disabled()
+        retry = page.get_by_role("button", name="Retry", exact=True)
+        expect(retry).to_be_visible()
+        page.clock.fast_forward(29_999)
+        assert requests.count(config_url) == 1
+        with page.expect_event("requestfailed", predicate=lambda request: request.url == config_url):
+            page.clock.fast_forward(1)
+
+        state.return_value = replace(online, app_entries=(replace(ENTRY, friendly="After reconnect"),))
+        page.context.set_offline(False)
+        # Let both the transfer feed and Home take their staggered reconnect slots.
+        page.clock.run_for(500)
+        expect(card.locator("h3")).to_have_text("After reconnect")
+        expect(card).to_have_attribute("data-stale", "false")
+        expect(card.locator(".power")).to_be_enabled()
+        expect(retry).to_have_count(0)
+        expect(card.locator(".app-icon img")).not_to_have_js_property("naturalWidth", 0)
+        expect(avatar).to_be_visible()
+        assert requests.count(config_url) == 3
+        assert requests.count(f"{base_url}/") == 1
+
+
+def test_home_refreshes_read_only_cards_when_stream_is_blocked(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online) as state,
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        page.set_default_timeout(5_000)
+        page.clock.install(time=UPDATED)
+        page.clock.pause_at(UPDATED + timedelta(seconds=1))
+        page.route("**/api/home/events?*", lambda route: route.abort(), times=2)
+        page.goto(base_url)
+        card = page.locator(".home-app")
+        retry = page.get_by_role("button", name="Retry", exact=True)
+        expect(retry).to_be_visible()
+        expect(card).to_have_attribute("data-stale", "true")
+        state.return_value = replace(online, app_entries=(replace(ENTRY, friendly="Refreshed"),))
+        with page.expect_event("requestfailed", predicate=lambda req: "/api/home/events" in req.url):
+            page.clock.fast_forward(2_000)
+        expect(card.locator("h3")).to_have_text("Refreshed")
+        expect(card.locator(".power")).to_be_disabled()
+        expect(retry).to_be_visible()
+        page.clock.fast_forward(4_000)
+        expect(card).to_have_attribute("data-stale", "false")
+        expect(card.locator(".power")).to_be_enabled()
+        expect(retry).to_have_count(0)
+
+
+def test_home_resumes_without_another_config_read(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online) as state,
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        requests: list[str] = []
+        page.on("request", lambda req: requests.append(req.url))
+        page.goto(base_url)
+        card = page.locator(".home-app")
+        expect(card).to_have_attribute("data-stale", "false")
+        page.context.set_offline(True)
+        expect(card).to_have_attribute("data-stale", "true")
+        state.return_value = replace(online, app_entries=(replace(ENTRY, friendly="Resumed"),))
+        page.context.set_offline(False)
+        expect(card.locator("h3")).to_have_text("Resumed")
+        expect(card).to_have_attribute("data-stale", "false")
+        page.context.set_offline(True)
+        expect(card).to_have_attribute("data-stale", "true")
+        page.context.set_offline(False)
+        expect(card).to_have_attribute("data-stale", "false")
+        assert requests.count(f"{base_url}/api/home/config") == 1
+        streams = [url for url in requests if "/api/home/events" in url]
+        assert len(streams) == 3
+        assert all("resume=" in url and "revision=" in url for url in streams)
+        assert streams[0] == streams[1] != streams[2]
+        assert f"{base_url}/api/transfers" not in requests
+
+
+def test_home_rechecks_viewer_between_initial_read_and_first_stream(
+    home_server: tuple[str, ModWebService], browser: Browser,
+) -> None:
+    base_url, service = home_server
+    first = BrowserIdentity(user_id="42", display_name="Finch", is_admin=True, level_label="Admin")
+    changed = BrowserIdentity(user_id="43", display_name="Moss", is_admin=False, level_label="Visitor")
+    with (
+        patch.object(service, "browser_identity_for", side_effect=[first, changed, changed, changed]),
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=replace(
+            SNAPSHOT, availability=RemoteNodeAvailability.ONLINE,
+        )),
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+        browser.new_page(extra_http_headers={"x-test-auth": "yes"}) as page,
+    ):
+        requests: list[str] = []
+        page.on("request", lambda req: requests.append(req.url))
+        page.goto(base_url)
+        expect(page.locator(".account-identity .level-badge")).to_have_text("Visitor")
+        expect(page.locator(".home-app")).to_have_attribute("data-stale", "false")
+        assert requests.count(f"{base_url}/api/home/config") == 2
+        assert requests.count(f"{base_url}/") == 1
+
+
 def _enter_code(page: Page, letters: str = "ba", *, hold_enter: bool = False) -> None:
     for direction in ("Up", "Up", "Down", "Down", "Left", "Right", "Left", "Right"):
         page.keyboard.press(f"Arrow{direction}")
@@ -862,7 +1001,7 @@ def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
         expect(images).to_have_count(2)
         expect(page.locator(".home-art")).to_have_text(["7 Days to Die", "Undead Legacy"])
         expect(images.nth(1)).to_have_attribute("src", re.compile("undead_legacy"))
-        expect(images.first).not_to_have_attribute("src", re.compile("undead_legacy"))
+        expect(images.first).to_have_attribute("src", re.compile(r"/assets/sevendays-.*\.jpg$"))
         expect(images.nth(1)).to_have_js_property("naturalWidth", 64)
         title = page.get_by_role("link", name="Beta", exact=True)
         expect(title).to_have_attribute("href", f"/mod-web/nodes/{NODE.node_name}/mods/{overhaul.name}")

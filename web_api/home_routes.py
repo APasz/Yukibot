@@ -4,6 +4,7 @@ import stat
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Annotated, Protocol
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import (
@@ -27,12 +28,23 @@ from .browser import (
     no_browser_cache,
     sign_in_url,
 )
+from .frontend_assets import PageAssets
 from .home_models import HomeConfiguration, HomeRevision
 
 LEGACY_UTILITIES_PATH = "/mod-web/legacy-utilities"
 TRAINING_ROUTE = "/api/home/training.mp4"
 TRAINING_VIDEO = Path(__file__).resolve().parents[1] / TRAINING_VIDEO_RELATIVE_PATH
-type DeveloperApiQuery = Annotated[str | None, Query(max_length=16)]
+_MAX_DEV_API_LENGTH = 16
+type DeveloperApiQuery = Annotated[str | None, Query(max_length=_MAX_DEV_API_LENGTH)]
+
+
+def _config_query(request: Request) -> str | None:
+    value = request.query_params.get("dev_api")
+    if value is None:
+        return ""
+    if len(value) > _MAX_DEV_API_LENGTH:
+        return None
+    return "dev_api=" + quote(value, safe="")
 
 
 class HomeBackend(Protocol):
@@ -40,7 +52,7 @@ class HomeBackend(Protocol):
     def authorize_home(self, request: Request) -> object: ...
     async def home_configuration(self, request: Request) -> HomeConfiguration: ...
     def home_events(
-        self, request: Request, *, revision: HomeRevision | None = None
+        self, request: Request, *, revision: HomeRevision | None = None, resume: HomeRevision | None = None
     ) -> AsyncGenerator[str]: ...
 
 
@@ -58,6 +70,8 @@ def create_home_router(
     backend: HomeBackend | None = None, *, frontend_root: Path = FRONTEND_ROOT
 ) -> APIRouter:
     router = APIRouter(tags=["home"], dependencies=[Depends(no_browser_cache)])
+
+    assets = PageAssets("Home", "/api/home/config", _config_query)
 
     def service() -> HomeBackend:
         if backend is None:
@@ -83,10 +97,11 @@ def create_home_router(
             request,
             authorize=service().authorize_home,
             title="Dashboard",
+            assets=assets,
             frontend_root=frontend_root,
         )
 
-    @router.get("/api/home/config", operation_id="home_configuration")
+    @router.get(assets.config, operation_id="home_configuration")
     async def configuration(
         request: Request, dev_api: DeveloperApiQuery = None
     ) -> HomeConfiguration:
@@ -108,9 +123,12 @@ def create_home_router(
     @router.get("/api/home/events", include_in_schema=False)
     async def events(
         request: Request, dev_api: DeveloperApiQuery = None,
-        revision: HomeRevision | None = None,
+        revision: HomeRevision | None = None, resume: HomeRevision | None = None,
     ) -> EventStream:
-        await run_blocking(service().authorize_home, request)
-        return EventStream(request, service().home_events(request, revision=revision))
+        # A native EventSource cannot read HTTP error codes. Resumes report access
+        # loss through the same signed-out/forbidden events as established feeds.
+        if resume is None:
+            await run_blocking(service().authorize_home, request)
+        return EventStream(request, service().home_events(request, revision=revision, resume=resume))
 
     return router

@@ -142,10 +142,13 @@ export function transferFeed(center: NotificationCenter) {
 
 export function watchTransfers(center: NotificationCenter) {
   const reconcile = transferFeed(center);
+  let initialized = false;
   function receive(value: unknown, event = 'snapshot') {
+    if (event === 'active' && !initialized) throw new Error('Missing initial transfer snapshot.');
     if ((event !== 'active' && event !== 'snapshot') || !validateTransferSnapshot(value))
       throw new Error('Invalid transfer snapshot.');
     reconcile(value, event);
+    initialized = true;
     return value.heartbeat_seconds;
   }
   const unregister = center.registerAction(cancelCommand, async ({ notification }) => {
@@ -160,13 +163,18 @@ export function watchTransfers(center: NotificationCenter) {
     url: new URL('/api/transfers/events', location.origin),
     events: ['snapshot', 'active'],
     denied: 'Transfer access changed.',
-    async prepare(signal) {
+    async prepare(signal, requireSnapshot) {
+      // Subscribing already emits the full account snapshot. A failed stream
+      // falls back to HTTP for progress and explicit authorization errors.
+      if (!requireSnapshot) return null;
       const snapshot = validatedData(await api.GET('/api/transfers', { signal }));
       signal.throwIfAborted();
       return receive(snapshot);
     },
     receive,
-    onDisconnect() {},
+    onDisconnect() {
+      initialized = false;
+    },
     // The page owns sign-in recovery. Redirecting here would discard unsaved editor drafts.
     onSignOut() {},
     onStop() {

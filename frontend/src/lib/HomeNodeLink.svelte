@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Avatar from './Avatar.svelte';
   import HomePing from './HomePing.svelte';
   import Icon from './Icon.svelte';
   import LatencyBars from './LatencyBars.svelte';
@@ -72,16 +73,7 @@
       ><Icon name="server" />{node.label} {@render status()}</span
     >
   {:else}
-    {#if node.avatar_href}
-      <img
-        src={node.avatar_href}
-        alt=""
-        loading="lazy"
-        referrerpolicy="no-referrer"
-        onload={(event) => event.currentTarget.removeAttribute('hidden')}
-        onerror={(event) => event.currentTarget.setAttribute('hidden', '')}
-      />
-    {/if}
+    <Avatar src={node.avatar_href} loading="lazy" />
     <span class="home-node-details">
       <span class="home-node-label" id={headingId} style:color={node.color_hex ?? undefined}
         >{node.label}</span

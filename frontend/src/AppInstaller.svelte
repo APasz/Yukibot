@@ -3,10 +3,11 @@
   import { onMount, tick, untrack } from 'svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import AppShell from './lib/AppShell.svelte';
+  import Avatar from './lib/Avatar.svelte';
   import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
   import { orderedBranches } from './lib/releases';
   import Icon, { type IconName } from './lib/Icon.svelte';
-  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { api, ApiError, errorMessage, readSignal, requireData, sessionExpired } from './lib/api';
   import {
     changeFactorioAccess,
     changeAuthenticationSource,
@@ -676,7 +677,7 @@
     notice = null;
     try {
       configuration = installerData(
-        await api.GET('/api/app-installer/config', { signal: requestSignal() }),
+        await api.GET('/api/app-installer/config', { signal: readSignal(requests.signal) }),
       );
       feedback.clear('config');
       accessError = null;
@@ -923,7 +924,7 @@
                 aria-pressed={available.node_name === nodeName}
                 onclick={() => chooseNode(available.node_name)}
                 >{#if available.avatar_uri}<span class="choice-artwork"
-                    ><img src={available.avatar_uri} alt="" referrerpolicy="no-referrer" /></span
+                    ><Avatar src={available.avatar_uri} /></span
                   >{/if}<span class="choice-label">
                   <strong style:color={available.color_hex ?? undefined}>{available.label}</strong>
                   {#if available.label.toLowerCase() !== available.node_name.toLowerCase()}<span
@@ -1654,7 +1655,7 @@
     align-items: center;
     gap: var(--wizard-gap);
   }
-  .node-choice img {
+  .node-choice :global(img) {
     position: absolute;
     inset: 0;
     width: 100%;

@@ -14575,6 +14575,9 @@
           },
           "snapshot_revision": {
             "$ref": "#/components/schemas/HomeRevision"
+          },
+          "configuration_revision": {
+            "$ref": "#/components/schemas/HomeRevision"
           }
         },
         "additionalProperties": false,
@@ -14586,7 +14589,8 @@
           "probe_timeout_ms",
           "probe_warmup",
           "snapshot",
-          "snapshot_revision"
+          "snapshot_revision",
+          "configuration_revision"
         ],
         "title": "HomeConfiguration"
       },

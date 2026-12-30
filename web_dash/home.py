@@ -10,31 +10,11 @@ import config
 from _discord import cached_member_role_color, color_int_to_hex
 from _security import Power_Level
 
-from .avatars import _user_avatar_data_uri
+from .avatars import _local_avatar_uri, _node_avatar_uri, fallback_avatar_uri
 from .service_base import ModWebServiceSupport
 
 
 class ModWebHomeMixin(ModWebServiceSupport):
-    @staticmethod
-    def _bot_avatar_uri_fallback() -> str:
-        return _user_avatar_data_uri(Power_Level.user)
-
-    @staticmethod
-    def _avatar_url_text(candidate: object | None) -> str | None:
-        if candidate is None:
-            return None
-        for method_name in ("make_guild_avatar_url", "make_avatar_url"):
-            avatar_factory = getattr(candidate, method_name, None)
-            if not callable(avatar_factory):
-                continue
-            avatar_url = avatar_factory()
-            if avatar_url is not None:
-                return str(avatar_url)
-        display_avatar_url = getattr(candidate, "display_avatar_url", None)
-        if display_avatar_url is None:
-            return None
-        return str(display_avatar_url)
-
     def _node_role_color_hex(self, *, node_name: str) -> str | None:
         bot: GatewayBot | None = self._mod_web_bot()
         if bot is not None:
@@ -59,26 +39,22 @@ class ModWebHomeMixin(ModWebServiceSupport):
             return int(hikari.Snowflake(snapshot.profile.id))
         return None
 
-    def _node_bot_avatar_uri(self, *, node_name: str) -> str:
+    def _node_bot_avatar_uri(self, *, node_name: str, allow_local_icon: bool = False) -> str:
+        """Keep private role icons out of the public sign-in node list."""
         bot = self._mod_web_bot()
         if bot is not None:
-            target_user_id: int | None = self._node_bot_user_id(node_name=node_name, bot=bot)
-            if target_user_id is not None:
-                if node_name.casefold() == config.MOD_WEB_SERVER.node_name.casefold():
-                    avatar_uri = self._avatar_url_text(bot.get_me())
-                    if avatar_uri is not None:
-                        return avatar_uri
-                cached_user = bot.cache.get_user(target_user_id)
-                avatar_uri = self._avatar_url_text(cached_user)
-                if avatar_uri is not None:
-                    return avatar_uri
-                cached_member = bot.cache.get_member(config.DISCORD_GUILD, target_user_id)
-                avatar_uri = self._avatar_url_text(cached_member)
-                if avatar_uri is not None:
-                    return avatar_uri
+            if node_name.casefold() == config.MOD_WEB_SERVER.node_name.casefold():
+                if me := bot.get_me():
+                    return _node_avatar_uri(str(me.display_avatar_url))
+            elif (user_id := self._node_bot_user_id(node_name=node_name, bot=bot)) is not None:
+                user = bot.cache.get_user(user_id) or bot.cache.get_member(config.DISCORD_GUILD, user_id)
+                if user is not None:
+                    return _node_avatar_uri(str(user.display_avatar_url))
         snapshot = self._known_bot_snapshot_for_node(node_name=node_name)
         if snapshot is not None and snapshot.features.presentation is not None:
             avatar_uri = snapshot.features.presentation.avatar_uri
             if avatar_uri is not None:
-                return avatar_uri
-        return self._bot_avatar_uri_fallback()
+                return _node_avatar_uri(avatar_uri)
+        if allow_local_icon:
+            return _local_avatar_uri(Power_Level.user)
+        return fallback_avatar_uri(Power_Level.user)

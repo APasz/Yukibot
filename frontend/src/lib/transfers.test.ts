@@ -2,10 +2,13 @@
 import { get } from 'svelte/store';
 import { expect, it, vi } from 'vitest';
 import { validateTransferSnapshot } from '../generated/transfer-validator';
-import { api, ApiError } from './api';
+import { api } from './api';
 import { NotificationCenter } from './notifications/center';
 import * as signin from './signin';
+import { stubEventSources } from './test-stream';
 import { transferFeed, transferNotice, watchTransfers, type Transfer } from './transfers';
+
+const streams = stubEventSources();
 
 const download: Transfer = {
   id: 'a',
@@ -29,23 +32,51 @@ it('identifies the file once and names the current transfer stage', () => {
   );
 });
 
+it('recovers from a missing opening snapshot with an HTTP read and then resumes streaming', async () => {
+  vi.useFakeTimers();
+  const center = new NotificationCenter({ ownerId: '42' });
+  const read = vi.fn(() => Response.json(snapshot(download)));
+  const middleware = { onRequest: read };
+  api.use(middleware);
+  const close = watchTransfers(center);
+  try {
+    await Promise.resolve();
+    streams[0]!.dispatchEvent(
+      new MessageEvent('active', { data: JSON.stringify(snapshot(upload)) }),
+    );
+    expect(get(center).active).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ schemaPath: '/api/transfers' }));
+    expect(center.isActive('transfer:a')).toBe(true);
+    streams[1]!.snapshot(JSON.stringify(snapshot(download, upload)));
+    expect(center.isActive('transfer:b')).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+  } finally {
+    api.eject(middleware);
+    close();
+  }
+});
+
 it('leaves sign-in recovery to the page when transfer access expires', async () => {
   const center = new NotificationCenter({ ownerId: '42' });
   const other = center.operation({ message: 'Checking settings' });
   transferFeed(center)(snapshot(download));
   const redirect = vi.spyOn(signin, 'redirectToSignIn').mockImplementation(() => {});
-  vi.spyOn(api, 'GET').mockRejectedValueOnce(new ApiError(401, 'Expired'));
+  const getSnapshot = vi.spyOn(api, 'GET');
   const close = watchTransfers(center);
   try {
     expect(center.canInvoke('transfer.cancel')).toBe(true);
-    await vi.waitFor(() => expect(center.canInvoke('transfer.cancel')).toBe(false));
+    await Promise.resolve();
+    streams[0]!.snapshot(JSON.stringify(snapshot(download)));
+    expect(getSnapshot).not.toHaveBeenCalled();
+    streams[0]!.dispatchEvent(new Event('signed-out'));
+    expect(center.canInvoke('transfer.cancel')).toBe(false);
     expect(redirect).not.toHaveBeenCalled();
     expect(get(center).active.map((entry) => entry.id)).toEqual([other.id]);
     transferFeed(center)(snapshot(download));
     expect(center.isActive('transfer:a')).toBe(true);
   } finally {
     close();
-    vi.restoreAllMocks();
   }
 });
 

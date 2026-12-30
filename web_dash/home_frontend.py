@@ -18,8 +18,10 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.route_contracts import high_node_latency
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
+from web_api.browser_contracts import BrowserIdentity
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
+    DashboardConfiguration,
     HomeApp,
     HomeAvailability,
     HomeCapability,
@@ -156,6 +158,11 @@ def _comparable_node(node: HomeNode, previous: HomeNode | None = None) -> HomeNo
     return node
 
 
+def _configuration_revision(identity: BrowserIdentity) -> HomeRevision:
+    """Match the current viewer and dashboard settings independently of node changes."""
+    return sha256(DashboardConfiguration(identity=identity).model_dump_json().encode()).hexdigest()
+
+
 def _snapshot_revision(snapshot: HomeSnapshot) -> HomeRevision:
     """The opening event always refreshes usage, so only compare the authorised node list."""
     nodes = tuple(_comparable_node(node) for node in snapshot.nodes)
@@ -188,20 +195,24 @@ def _node_changes(previous: HomeSnapshot, current: HomeSnapshot) -> tuple[HomeNo
 
 
 def _home_event(
-    previous: HomeSnapshot | None, current: HomeSnapshot, revision: HomeRevision | None
+    previous: HomeSnapshot | None, current: HomeSnapshot, revision: HomeRevision | None,
+    *, resuming: bool = False,
 ) -> str | None:
-    """Only clients that supply their initial revision understand patches."""
+    """Only revision-aware clients can apply patches and resume from a full list."""
+    current_revision = None
     if previous is None:
-        same_view = revision is not None and revision == _snapshot_revision(current)
-        changes = () if same_view else None
+        if revision is not None:
+            current_revision = _snapshot_revision(current)
+        changes = () if current_revision is not None and revision == current_revision else None
     else:
         changes = _node_changes(previous, current)
-    if changes is None or (changes and revision is None):
-        return f"event: snapshot\ndata: {current.model_dump_json()}\n\n"
+    if changes is None or (changes and revision is None and not resuming):
+        event_id = f"id: {current_revision or _snapshot_revision(current)}\n" if resuming else ""
+        return f"{event_id}event: snapshot\ndata: {current.model_dump_json()}\n\n"
     same_usage = previous is not None and previous.usage == current.usage
     if changes:
         patch = HomeSnapshot(nodes=changes, usage=current.usage)
-        # Fallback avatars can be large inline images. They only travel with full lists.
+        # A changed avatar already forces a full snapshot.
         exclude: dict[str, bool | dict[str, set[str]]] = {"nodes": {"__all__": {"avatar_href"}}}
         if same_usage:
             exclude["usage"] = True
@@ -360,7 +371,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                 headers.append(
                     _NodeHeader(
                         link,
-                        self._node_bot_avatar_uri(node_name=link.node_name),
+                        self._node_bot_avatar_uri(node_name=link.node_name, allow_local_icon=True),
                         self._node_role_color_hex(node_name=link.node_name),
                     )
                 )
@@ -467,10 +478,11 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             identity=identity,
             snapshot=snapshot,
             snapshot_revision=revision,
+            configuration_revision=_configuration_revision(identity),
         )
 
     async def home_events(
-        self, request: Request, *, revision: HomeRevision | None = None
+        self, request: Request, *, revision: HomeRevision | None = None, resume: HomeRevision | None = None
     ) -> AsyncGenerator[str]:
         """Coalesce monitor changes and recheck access before publishing each update."""
         loop = asyncio.get_running_loop()
@@ -488,6 +500,13 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         def updated(_: RemoteNodeMonitorSnapshot) -> None:
             loop.call_soon_threadsafe(changed.set)
 
+        def viewer() -> ModWebUser | None:
+            user = self.authorize_home(request)
+            if previous is None and resume is not None:
+                if resume != _configuration_revision(self.browser_identity_for(user)):
+                    return None
+            return user
+
         def render(
             user: ModWebUser, states: _NodeStates,
             latencies: Mapping[str, PortalNodeLatencyProbe],
@@ -495,7 +514,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             snapshot = self._home_snapshot(
                 user, api=api, states=states, portal=portal, latencies=latencies, cards=cards
             )
-            return snapshot, _home_event(previous, snapshot, revision)
+            return snapshot, _home_event(previous, snapshot, revision, resuming=resume is not None)
 
         try:
             while True:
@@ -507,7 +526,10 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     except TimeoutError:
                         pass
                 try:
-                    user = await run_blocking(self.authorize_home, request)
+                    user = await run_blocking(viewer)
+                    if user is None:
+                        yield "event: reconfigure\ndata: {}\n\n"
+                        return
                 except HTTPException as error:
                     if error.status_code not in {401, 403}:
                         raise
