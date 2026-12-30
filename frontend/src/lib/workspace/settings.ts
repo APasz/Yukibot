@@ -97,8 +97,19 @@ export function submittedValue(setting: Setting, value: Value): string {
     : valueForLabel(setting, text);
 }
 
+export type Privacy = 'Hidden' | 'Secret';
+export type RevealResult =
+  { status: 'revealed'; value: string } | { status: 'failed'; message: string };
+export type Reveal = { status: 'loading' } | RevealResult;
+export type RevealSetting = (key: string, signal: AbortSignal) => Promise<RevealResult | undefined>;
+
+export function settingPrivacy(item: Setting): Privacy | undefined {
+  if (item.is_sensitive) return 'Secret';
+  if (item.value_is_hidden) return 'Hidden';
+}
+
 export function initialValue(setting: Setting, input = setting.current_input_value): Value {
-  if (setting.value_is_hidden) return '';
+  if (settingPrivacy(setting)) return '';
   if (setting.hints.reference) return input;
   const raw = valueForLabel(setting, input);
   // Optional game booleans remain unset until the user explicitly picks a value.
@@ -107,7 +118,7 @@ export function initialValue(setting: Setting, input = setting.current_input_val
 
 export function defaultValue(item: Setting): Value | undefined {
   const raw = item.default_input_value;
-  if (raw == null || item.is_sensitive || item.value_is_hidden || !item.can_edit) return;
+  if (raw == null || settingPrivacy(item) || !item.can_edit) return;
   // The node serialises numeric defaults independently of the preset's spelling.
   const numeric = item.type_name === 'int' || item.type_name === 'float';
   const choice = numeric && item.choices.length ? item.choices[sliderIndex(item, raw)] : undefined;
@@ -116,7 +127,8 @@ export function defaultValue(item: Setting): Value | undefined {
 }
 
 export function displayValue(item: Setting, value: Value) {
-  if (item.is_sensitive || item.value_is_hidden) return 'Hidden';
+  const privacy = settingPrivacy(item);
+  if (privacy) return privacy;
   if (typeof value === 'boolean')
     return booleanChoice(item, value)?.label ?? (value ? 'Enabled' : 'Disabled');
   const choice = item.choices.find((option) => option.raw_value === value);
@@ -193,7 +205,7 @@ export function validationError(
 ): string | undefined {
   if (typeof value === 'boolean') return;
   const raw = submittedValue(setting, value);
-  if (setting.value_is_hidden && setting.allows_blank_input && value && !raw)
+  if (settingPrivacy(setting) && setting.allows_blank_input && value && !raw)
     return 'Use Clear on save to remove this value.';
   if (!raw.trim()) return setting.allows_blank_input ? undefined : 'Value required.';
   if (setting.strict_choice) {
@@ -412,7 +424,7 @@ export function restoredFields(
 export function dependencyNotices(settings: ReadonlyMap<string, Setting>, edits: EditValues) {
   const notices: string[] = [];
   for (const source of settings.values()) {
-    if (source.value_is_hidden || source.is_sensitive) continue;
+    if (settingPrivacy(source)) continue;
     for (const rule of source.forced_states) {
       if (edits.get(source.key) === undefined && edits.get(rule.setting_key) === undefined)
         continue;
@@ -420,8 +432,7 @@ export function dependencyNotices(settings: ReadonlyMap<string, Setting>, edits:
       const target = settings.get(rule.setting_key);
       if (
         !target ||
-        target.value_is_hidden ||
-        target.is_sensitive ||
+        settingPrivacy(target) ||
         sameInput(target, currentInput(target, edits), rule.value)
       )
         continue;
@@ -442,14 +453,7 @@ export function adjustedLabels(
   const labels: string[] = [];
   for (const item of saved) {
     const before = previous.get(item.key);
-    if (
-      !before ||
-      before.is_sensitive ||
-      before.value_is_hidden ||
-      item.is_sensitive ||
-      item.value_is_hidden
-    )
-      continue;
+    if (!before || settingPrivacy(before) || settingPrivacy(item)) continue;
     const edit = edits.get(item.key);
     if (edit === undefined && item.current_input_value === before.current_input_value) continue;
     const intended = submittedValue(before, edit ?? initialValue(before));

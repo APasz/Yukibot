@@ -16,8 +16,8 @@ from _security import LOG_ACCESS, Access_Control, Power_Level
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_metadata import SettingValidationError
 from apps._setting_models import (
-    SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingsEdit, StructuredSetting, StructuredSettings,
-    supports_edit,
+    RevealedSetting, SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingReveal, SettingsEdit,
+    StructuredSetting, StructuredSettings, supports_edit,
 )
 from apps._app import App
 from apps._config import App_Config
@@ -29,8 +29,8 @@ from apps._console import (
 )
 from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, LogSource, instance_logs
 from apps._settings import (
-    DraftState, FloatSettingSpec, IntSettingSpec, Setting, Settings_Manager, SettingsConflictError, SettingsSnapshot,
-    StringSettingSpec,
+    DraftState, FloatSettingSpec, IntSettingSpec, PrivacyKind, Setting, Settings_Manager, SettingsConflictError,
+    SettingsSnapshot, StringSettingSpec,
 )
 from apps.sevendays import SevenDays
 from apps.sevendays.sandbox import SANDBOX_CODE_KEY
@@ -45,6 +45,9 @@ from .console import (
     NodeConsoleStdoutSnapshot,
 )
 from .settings import (
+    HIDDEN_MASK,
+    RESTRICTED_MASKS,
+    SECRET_MASK,
     NodeSettingChoice,
     NodeSettingEntry,
     NodeSettingForcedState,
@@ -135,9 +138,13 @@ class NodeAppOperationsService:
     ) -> SettingsSnapshot:
         with self._settings_conflicts():
             snapshot = await run_blocking(manager.snapshot, actor)
-        if revision is not None and revision != snapshot.revision:
-            raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
+        if revision is not None:
+            self._check_settings_revision(snapshot, revision)
         return snapshot
+
+    def _check_settings_revision(self, snapshot: SettingsSnapshot, revision: str) -> None:
+        if revision != snapshot.revision:
+            raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
 
     async def sandbox_code(
         self, app: SevenDays, actor: int, edit: SandboxCodeEdit | None = None,
@@ -164,6 +171,18 @@ class NodeAppOperationsService:
         settings_manager = self.require_settings_manager(app)
         with self._settings_conflicts(), settings_manager.read_snapshot(actor_user_id) as snapshot:
             return self._setting_list(app, actor_user_id, settings_manager, snapshot)
+
+    def reveal_setting(self, *, app: App, actor_user_id: int, reveal: SettingReveal) -> RevealedSetting:
+        manager = self.require_settings_manager(app)
+        with self._settings_conflicts(), manager.read_snapshot(actor_user_id) as snapshot:
+            self._check_settings_revision(snapshot, reveal.revision)
+            setting = next((item for item in snapshot.options if item.key == reveal.key), None)
+            if setting is None or not setting.can_reveal(self._require_acl(), actor_user_id):
+                raise self._http_exception(403, "You cannot reveal this setting.")
+            return RevealedSetting(
+                app_name=app.name, key=setting.key, revision=snapshot.revision,
+                value=setting.spec.label_text(snapshot.loaded_value_for(setting)),
+            )
 
     def _setting_list(
         self, app: App, actor_user_id: int, settings_manager: Settings_Manager, snapshot: SettingsSnapshot,
@@ -580,21 +599,6 @@ class NodeAppOperationsService:
             raise self._http_exception(409, warning)
         return settings_manager
 
-    @staticmethod
-    def _setting_value_text(
-        setting: Setting[object],
-        *,
-        can_reveal: bool,
-        snapshot: SettingsSnapshot,
-    ) -> str:
-        if setting.do_hide is None:
-            return setting.spec.label_text(snapshot.value_for(setting))
-        if setting.is_sensitive:
-            return "REDACTED"
-        if can_reveal:
-            return "Hidden"
-        return f"Hidden (requires {setting.do_hide.name.title()})"
-
     @classmethod
     def _setting_entry(
         cls,
@@ -609,12 +613,19 @@ class NodeAppOperationsService:
         description = setting.desc
         if setting.edit_block_reason:
             description = f"{setting.edit_block_reason} {description}" if description else setting.edit_block_reason
-        reveal_level = setting.do_hide
-        can_reveal = reveal_level is not None and acl.can(actor_user_id, reveal_level)
-        hidden = reveal_level is not None
+        privacy = setting.privacy
+        can_reveal = setting.can_reveal(acl, actor_user_id)
+        hidden = setting.redact_value
+        secret = privacy is not None and privacy.kind is PrivacyKind.SECRET
         value = snapshot.value_for(setting)
-        pending = setting.key in snapshot.pending_keys
+        pending = setting.key in snapshot.pending_originals
         spec = setting.spec
+        if privacy is None:
+            value_text = spec.label_text(value)
+        elif secret:
+            value_text = SECRET_MASK
+        else:
+            value_text = HIDDEN_MASK if can_reveal else RESTRICTED_MASKS[privacy.reveal_level]
         input_text = spec.serialise_value if spec.hints.reference else spec.input_text
         current_input = "" if hidden else input_text(value)
         restricted_id = current_input if spec.hints.reference and not can_edit else None
@@ -635,20 +646,13 @@ class NodeAppOperationsService:
             permission_level=setting.power_level.name.title(),
             permission_level_name=setting.power_level.name,
             default_text="" if hidden else spec.label_text(setting.default),
-            default_input_value=(
-                spec.serialise_value(setting.default) if can_edit and not setting.redact_value else None
-            ),
+            default_input_value=spec.serialise_value(setting.default) if can_edit and not hidden else None,
             description=description,
             paragraph=setting.paragraph,
-            is_sensitive=setting.is_sensitive,
-            value_text=cls._setting_value_text(
-                setting,
-                can_reveal=can_reveal,
-                snapshot=snapshot,
-            ),
-            revealed_value_text=spec.label_text(value) if can_reveal else "",
+            is_sensitive=secret,
+            value_text=value_text,
             current_input_value=current_input,
-            loaded_input_value=input_text(snapshot.loaded_value_for(setting)) if pending and not setting.redact_value else None,
+            loaded_input_value=input_text(snapshot.loaded_value_for(setting)) if pending and not hidden else None,
             has_pending_value=pending,
             can_edit=can_edit,
             value_is_hidden=hidden,

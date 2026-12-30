@@ -14314,6 +14314,15 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HiddenValueStyle": {
+        "type": "string",
+        "enum": [
+          "single_stroke",
+          "spliced_type",
+          "segments"
+        ],
+        "title": "HiddenValueStyle"
+      },
       "HomeApp": {
         "properties": {
           "icon": {
@@ -18736,6 +18745,10 @@
             "$ref": "#/components/schemas/AppSettingsPageSize",
             "default": 32
           },
+          "hidden_value_style": {
+            "$ref": "#/components/schemas/HiddenValueStyle",
+            "default": "segments"
+          },
           "power_buttons": {
             "$ref": "#/components/schemas/PowerButtonSettings-Input",
             "default": {
@@ -18825,6 +18838,10 @@
             "$ref": "#/components/schemas/AppSettingsPageSize",
             "default": 32
           },
+          "hidden_value_style": {
+            "$ref": "#/components/schemas/HiddenValueStyle",
+            "default": "segments"
+          },
           "power_buttons": {
             "$ref": "#/components/schemas/PowerButtonSettings-Output",
             "default": {
@@ -18904,6 +18921,7 @@
         "required": [
           "workspace_mode",
           "app_settings_page_size",
+          "hidden_value_style",
           "power_buttons",
           "color_scheme",
           "tooltip_above_on_touch_device",
@@ -19118,6 +19136,7 @@
             "default": {
               "workspace_mode": "auto",
               "app_settings_page_size": 32,
+              "hidden_value_style": "segments",
               "power_buttons": {
                 "app_kill": "classic",
                 "app_start_stop": "classic",
@@ -19209,6 +19228,7 @@
             "default": {
               "workspace_mode": "auto",
               "app_settings_page_size": 32,
+              "hidden_value_style": "segments",
               "power_buttons": {
                 "app_kill": "classic",
                 "app_start_stop": "classic",
@@ -25892,10 +25912,12 @@
         "properties": {
           "revision": {
             "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
             "title": "Revision"
           },
           "key": {
             "type": "string",
+            "minLength": 1,
             "title": "Key"
           }
         },
@@ -29384,6 +29406,9 @@
           "app_settings_page_size": {
             "$ref": "#/components/schemas/AppSettingsPageSize"
           },
+          "hidden_value_style": {
+            "$ref": "#/components/schemas/HiddenValueStyle"
+          },
           "recipe_grid": {
             "$ref": "#/components/schemas/RecipeGridSettings-Output"
           },
@@ -29530,6 +29555,7 @@
           "identity",
           "mode",
           "app_settings_page_size",
+          "hidden_value_style",
           "recipe_grid",
           "title",
           "scope",

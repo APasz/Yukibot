@@ -97,7 +97,17 @@ test('defaults retain raw IDs and never expose hidden values', () => {
   expect(defaultValue({ ...item, default_input_value: 'missing' })).toBeUndefined();
   expect(defaultValue({ ...item, default_input_value: null })).toBeUndefined();
   expect(defaultValue({ ...item, value_is_hidden: true })).toBeUndefined();
-  expect(displayValue({ ...item, is_sensitive: true }, 'secret')).toBe('Hidden');
+});
+
+test.each([
+  { is_sensitive: false, value_is_hidden: true, label: 'Hidden' },
+  { is_sensitive: true, value_is_hidden: true, label: 'Secret' },
+  { is_sensitive: true, value_is_hidden: false, label: 'Secret' },
+])('protects $label settings in the editor', ({ is_sensitive, value_is_hidden, label }) => {
+  const item = { ...slider, is_sensitive, value_is_hidden, current_input_value: 'private' };
+  expect(displayValue(item, 'private')).toBe(label);
+  expect(initialValue(item)).toBe('');
+  expect(defaultValue(item)).toBeUndefined();
 });
 
 test('reset uses the original numeric choice for a serialised default', () => {
@@ -631,6 +641,9 @@ test('a blank masked field only clears a saved value on explicit request', () =>
   change(fields, edits, password, 'replacement');
   expect(draft.error).toBeUndefined();
   expect(draft.value).toBe('replacement');
+  expect(submittedValue({ ...password, is_sensitive: true }, '  new password  ')).toBe(
+    'new password',
+  );
 });
 
 test('numeric constraints support exact decimal steps, precision and out-of-range presets', () => {

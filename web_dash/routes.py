@@ -646,8 +646,7 @@ class ModWebRoutesMixin(
 
         @router.get("/{app_name}/settings")
         async def _proxy_settings(node_name: str, app_name: str, request: Request) -> dict[str, object]:
-            user, node = await self.workspace_access(request, node_name, level=Power_Level.user)
-            settings = await self._remote_setting_list_async(node, app_name, user)
+            _, settings = await self._workspace_setting_list(request, node_name, app_name)
             return settings.to_mapping()
 
         @router.put("/{app_name}/settings/{setting_key}")
@@ -664,6 +663,8 @@ class ModWebRoutesMixin(
             except ValidationError:
                 raise _http_exception(400, "Setting value is invalid.") from None
             updated = await self._remote_setting_write_async(node, app_name, setting_key, change.value, user)
+            if updated.app_name != app_name or updated.setting_key.casefold() != setting_key.casefold():
+                raise ValueError("The node returned a different setting.")
             return updated.to_mapping()
 
         @router.post("/{app_name}/settings/save")

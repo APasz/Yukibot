@@ -4,10 +4,18 @@
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import Icon from '../Icon.svelte';
   import Dialog from '../Dialog.svelte';
-  import { api, ApiError, errorMessage, readSignal, sessionExpired, validatedData } from '../api';
+  import {
+    api,
+    ApiError,
+    errorMessage,
+    readSignal,
+    requireData,
+    sessionExpired,
+    validatedData,
+  } from '../api';
   import { signInHref } from '../signin';
   import { useNotificationBar } from '../notifications';
-  import type { AppSettingsPageSize } from '../user-settings';
+  import type { AppSettingsPageSize, HiddenValueStyle } from '../user-settings';
   import SettingsToolbar from './SettingsToolbar.svelte';
   import SettingsPages from './SettingsPages.svelte';
   import { settingsPage } from './settings-list';
@@ -34,6 +42,7 @@
     type Order,
     type Condition,
     type Filter,
+    type RevealResult,
     type Setting,
     type Settings,
     type StructuredSetting,
@@ -44,11 +53,13 @@
     active,
     disabledReason,
     defaultPageSize,
+    hiddenValueStyle,
   }: {
     path: InstancePath;
     active: boolean;
     disabledReason?: string;
     defaultPageSize: AppSettingsPageSize;
+    hiddenValueStyle: HiddenValueStyle;
   } = $props();
   const notificationBar = useNotificationBar();
   let config = $state.raw<Settings>();
@@ -234,14 +245,51 @@
       if (!nested.some((field) => field.key === key)) openEditors.delete(key);
   }
 
+  function staleRevision(reason: unknown) {
+    return reason instanceof ApiError && reason.status === 412;
+  }
+
   function failed(reason: unknown) {
-    stale ||= reason instanceof ApiError && reason.status === 412;
+    stale ||= staleRevision(reason);
     expired = sessionExpired(reason);
     if (config && pending === 'save' && reason instanceof ApiError && reason.issues.length) {
       rejected = fieldProblems(config, reason.issues, nestedEdits);
       if (rejected.size === reason.issues.length) return;
     }
     error = errorMessage(reason);
+  }
+
+  async function reveal(key: string, signal: AbortSignal): Promise<RevealResult | undefined> {
+    if (!config) return;
+    try {
+      // Never display a response body or a parser diagnostic as a reveal error.
+      const value = requireData(
+        await api.POST(`${settingsPath}/reveal`, {
+          params: { path },
+          body: { revision: config.revision, key },
+          signal: readSignal(signal),
+        }),
+        { 412: 'Settings changed elsewhere. Load the latest settings before continuing.' },
+      );
+      if (signal.aborted) return;
+      if (typeof value !== 'string') throw new Error('Invalid reveal response.');
+      if (expired) {
+        expired = false;
+        error = '';
+      }
+      return { status: 'revealed', value };
+    } catch (reason) {
+      if (signal.aborted) return;
+      // Only failures that require editor-wide recovery belong in the save bar.
+      if (sessionExpired(reason) || staleRevision(reason)) {
+        failed(reason);
+        return;
+      }
+      return {
+        status: 'failed',
+        message: reason instanceof ApiError ? reason.message : 'Unable to reveal the saved value.',
+      };
+    }
   }
 
   async function load() {
@@ -560,7 +608,8 @@
           {@const edit = drafts.get(item.key)?.value}
           <SettingField
             item={field}
-            {path}
+            reveal={stale ? undefined : reveal}
+            {hiddenValueStyle}
             active={active && !unavailable && !pending && !restriction}
             dependency={restriction}
             revision={config.revision}
@@ -713,8 +762,11 @@
     --row-pad: 10px;
     --row-gap: 12px;
     --indent: calc(var(--row-pad) + 24px);
-    --columns: minmax(150px, 1fr) minmax(80px, 0.59fr) minmax(280px, 1.86fr)
+    --columns: minmax(150px, 1fr) minmax(var(--saved-min, 80px), 0.59fr) minmax(280px, 1.86fr)
       var(--undo-width, var(--control-height));
+  }
+  fieldset:has(:global(.line.masked)) {
+    --saved-min: 126px;
   }
   .heading span:first-child {
     padding-left: 24px;

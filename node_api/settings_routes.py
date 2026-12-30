@@ -10,7 +10,7 @@ from fastapi import APIRouter, FastAPI, Request
 from _api_forms import PrivateFormRoute
 from _async_utils import run_blocking
 from apps._setting_metadata import SettingsBadRequest
-from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
+from apps._setting_models import RevealedSetting, SettingReferencePage, SettingReferenceQuery, SettingReveal, SettingsEdit
 from apps._app import App
 from .app_operations import NodeAppOperationsService
 from .route_contracts import NodeAuthenticatedRouteService
@@ -47,6 +47,16 @@ def register_settings_routes(
             return operations.build_setting_list(app=app, actor_user_id=actor_user_id).to_mapping()
 
         return await run_blocking(listing)
+
+    @router.post("/reveal")
+    async def _reveal_setting(
+        app_name: str, payload: SettingReveal, request: Request, access_token: str | None = None,
+    ) -> RevealedSetting:
+        context = auth.require_access(
+            request, access_token, app_name=app_name, scopes=(NodeApiScope.SETTINGS_READ,),
+        )
+        actor = auth.require_actor(context).require_actor_user_id()
+        return await run_blocking(operations.reveal_setting, app=resolve_app(app_name), actor_user_id=actor, reveal=payload)
 
     @router.post("/references")
     async def _setting_references(

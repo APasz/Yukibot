@@ -1,10 +1,7 @@
 <script lang="ts">
   import EdgeLatch from '../EdgeLatch.svelte';
-  import { getAbortSignal } from 'svelte';
-  import Icon from '../Icon.svelte';
-  import { api, readSignal, validatedData, errorMessage } from '../api';
+  import type { HiddenValueStyle } from '../user-settings';
   import { endpointLabels, type PresetDirection } from '../slider';
-  import { settingsPath, validationMessages, type InstancePath } from './api';
   import {
     adjacentPreset,
     codePointLength,
@@ -14,9 +11,11 @@
     withUnit,
     durationLabel,
     initialValue,
+    settingPrivacy,
     sliderIndex,
     validationError,
     type ScalarField,
+    type RevealSetting,
     type Dependency,
   } from './settings';
   import {
@@ -30,6 +29,7 @@
     type Endpoints,
     type ScalarEdit,
   } from './ranges';
+  import SettingMask from './SettingMask.svelte';
   import SettingRow from './SettingRow.svelte';
   import FieldError from '../FieldError.svelte';
   import Slider from '../Slider.svelte';
@@ -41,18 +41,20 @@
     dependency,
     error,
     update,
-    path,
+    reveal,
     revision,
     active,
+    hiddenValueStyle,
   }: {
     item: ScalarField;
     edit?: ScalarEdit;
     dependency?: Dependency;
     error?: string;
     update: (value: ScalarEdit | undefined, clear?: boolean) => void;
-    path: InstancePath;
+    reveal?: RevealSetting;
     revision: string;
     active: boolean;
+    hiddenValueStyle: HiddenValueStyle;
   } = $props();
   const id = $props.id();
   const errorId = id + '-error';
@@ -61,8 +63,8 @@
   let original: Endpoints<string> | undefined;
   const value = $derived(edit ?? initial);
   const text = $derived(typeof value === 'object' ? '' : String(value));
-  const hidden = $derived(item.value_is_hidden);
-  const duration = $derived(!hidden && item.hints.editor === 'duration');
+  const privacy = $derived(settingPrivacy(item));
+  const duration = $derived(!privacy && item.hints.editor === 'duration');
   const disabled = $derived(!item.can_edit || !!dependency);
   const preset = $derived(item.uses_slider && !item.extra);
   // One named stop enables captions for every stop, including ordinary values with units.
@@ -119,11 +121,6 @@
         ? 'decimal'
         : 'text',
   );
-  let expanded = $state(false);
-  let showing = $state(false);
-  let revealed = $state<string>();
-  let failure = $state('');
-
   function numberPosition(raw: string) {
     return raw.trim() ? Number(raw) : NaN;
   }
@@ -150,42 +147,22 @@
     const next = adjacentPreset(item, text, direction);
     if (next !== undefined) update(next);
   }
-
-  $effect(() => {
-    revealed = undefined;
-    failure = '';
-    if (!active || !expanded || !showing || !item.can_reveal_hidden_text) {
-      showing = false;
-      return;
-    }
-    const signal = getAbortSignal();
-    void reveal(signal, revision, item.key);
-  });
-
-  async function reveal(signal: AbortSignal, revision: string, key: string) {
-    try {
-      const result = validatedData(
-        await api.POST(`${settingsPath}/reveal`, {
-          params: { path },
-          body: { revision, key },
-          signal: readSignal(signal),
-        }),
-        validationMessages,
-      );
-      if (!signal.aborted) revealed = result;
-    } catch (reason) {
-      if (!signal.aborted) failure = errorMessage(reason);
-    }
-  }
 </script>
+
+{#snippet mask()}
+  {#if privacy}
+    {#key revision}
+      <SettingMask {item} {privacy} {reveal} {active} {hiddenValueStyle} />
+    {/key}
+  {/if}
+{/snippet}
 
 <SettingRow
   {item}
-  {saved}
+  saved={privacy ? mask : saved}
   {reset}
   {error}
   {dependency}
-  bind:expanded
   changed={edit !== undefined}
   undo={() => update(item.extra ? undefined : initial)}
 >
@@ -243,7 +220,7 @@
       {update}
     />
     {#if duration}<small class="value-caption">{caption}</small>{/if}
-  {:else if item.paragraph && !hidden}
+  {:else if item.paragraph && !privacy}
     <textarea
       {id}
       {disabled}
@@ -254,7 +231,7 @@
       aria-describedby={error ? errorId : undefined}
       oninput={(event) => update(event.currentTarget.value)}
     ></textarea>
-  {:else if !hidden && !item.is_sensitive && (item.type_name === 'int' || item.type_name === 'float')}
+  {:else if !privacy && (item.type_name === 'int' || item.type_name === 'float')}
     <div class="numeric">
       {#if !preset && item.choices.length}
         <SettingChoices {item} {text} {active} {disabled} {update} />
@@ -287,10 +264,10 @@
       <input
         {id}
         {disabled}
-        type={hidden ? 'password' : 'text'}
+        type={privacy ? 'password' : 'text'}
         aria-label={item.label}
-        placeholder={hidden ? (edit === '' ? 'Will clear on save' : 'Hidden') : undefined}
-        autocomplete={hidden ? 'new-password' : 'off'}
+        placeholder={privacy ? (edit === '' ? 'Will clear on save' : privacy) : undefined}
+        autocomplete={privacy ? 'new-password' : 'off'}
         {value}
         aria-invalid={!!error}
         aria-describedby={error ? errorId : undefined}
@@ -303,7 +280,7 @@
   {/if}
   {#if error && typeof value !== 'object'}<FieldError id={errorId} message={error} />{/if}
   {#if unitId}<span id={unitId} hidden>{item.input_unit}</span>{/if}
-  {#if item.max_length !== null && !hidden && !item.is_sensitive}
+  {#if item.max_length !== null && !privacy}
     <small class="counter">{codePointLength(text)} / {item.max_length}</small>
   {/if}
 
@@ -313,27 +290,13 @@
         {#if value.spread !== undefined}Base {value.values[0]} + extra {value.spread}{/if}
       </span>
     {/if}
-    {#if hidden}
-      <div class="action-group">
-        {#if item.can_reveal_hidden_text}
-          <button
-            type="button"
-            disabled={!active}
-            aria-pressed={showing}
-            onclick={() => (showing = !showing)}
-          >
-            <Icon name={showing ? 'eye-off' : 'eye'} />{showing ? 'Hide' : 'Reveal current value'}
-          </button>
-        {/if}
-        {#if item.allows_blank_input && !disabled}
+    {#if privacy}
+      {#if item.allows_blank_input && !disabled}
+        <div class="action-group">
           <button type="button" onclick={() => update('', true)}>Clear on save</button>
-        {/if}
-      </div>
-      {#if showing}
-        {#if failure}<p role="alert">{failure}</p>
-        {:else}<code>{revealed === undefined ? 'Loading…' : revealed || 'Blank'}</code>{/if}
+        </div>
       {/if}
-    {:else if !item.extra && !item.is_sensitive && item.can_edit && item.recent_inputs.length}
+    {:else if !item.extra && item.can_edit && item.recent_inputs.length}
       <select
         aria-label={item.label + ' recent inputs'}
         {disabled}
@@ -408,9 +371,6 @@
   .math {
     font-size: 0.76rem;
     color: var(--mod-accent-text);
-  }
-  [role='alert'] {
-    color: var(--mod-negative-text);
   }
   @container settings (max-width:800px) {
     .numeric,

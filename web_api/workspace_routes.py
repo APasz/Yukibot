@@ -14,7 +14,7 @@ from apps._logs import LogListing, LogPreview
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from node_api.logs import LogArchive, LogId
 from apps._setting_metadata import SettingsBadRequest
-from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
+from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingReveal, SettingsEdit
 
 from .browser import (
     BROWSER_NO_STORE_HEADERS,
@@ -31,7 +31,6 @@ from .workspace_shell import (
     ConsoleCommand,
     ConsoleConfiguration,
     ConsoleResult,
-    SettingReveal,
     WorkspaceSandbox,
     WorkspaceShell,
 )

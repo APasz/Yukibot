@@ -20,6 +20,7 @@ from apps._settings import (
     FloatSettingSpec,
     ForcedSettingState,
     IntSettingSpec,
+    Privacy,
     Setting,
     SettingStateForceRule,
     StringSettingSpec,
@@ -195,7 +196,7 @@ def settings_fixture() -> tuple[NodeApiService, NodeAppStub]:
             [
                 _setting(str, "Server name", "name", value="Alpha"),
                 _setting(
-                    str, "Password", "password", value="sample-secret", is_sensitive=True, do_hide=Power_Level.user
+                    str, "Password", "password", value="sample-secret", privacy=Privacy.secret(Power_Level.user)
                 ),
                 _setting(int, "Max players", "max", value="8"),
                 _setting(str, "Admin only", "admin", value="Locked", power_level=Power_Level.root),

@@ -4755,7 +4755,7 @@ class ModWebTests(unittest.TestCase):
             choices=(NodeSettingChoice("Half", "0.50"), NodeSettingChoice("Double", "2.00")),
             uses_slider=True, permission_level="Admin", permission_level_name="admin",
             description=None, paragraph=False, is_sensitive=False, value_text="Half", default_text="",
-            revealed_value_text="", has_pending_value=False, can_edit=True, value_is_hidden=False,
+            has_pending_value=False, can_edit=True, value_is_hidden=False,
             can_reveal_hidden_text=False, allows_text_input=True, allows_blank_input=False,
             strict_choice=False, recent_inputs=(),
         )

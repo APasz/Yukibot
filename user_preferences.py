@@ -53,6 +53,12 @@ class WorkspaceMode(StrEnum):
     COMPACT = "compact"
 
 
+class HiddenValueStyle(StrEnum):
+    SINGLE_STROKE = "single_stroke"
+    SPLICED_TYPE = "spliced_type"
+    SEGMENTS = "segments"
+
+
 class PowerButtonStyle(StrEnum):
     CLASSIC = "classic"
     MUTED_FILL = "muted_fill"
@@ -76,6 +82,7 @@ class ModWebAppearanceSettings(_UserSettingsModel):
 
     workspace_mode: WorkspaceMode = WorkspaceMode.AUTO
     app_settings_page_size: AppSettingsPageSize = 32
+    hidden_value_style: HiddenValueStyle = HiddenValueStyle.SEGMENTS
     power_buttons: PowerButtonSettings = PowerButtonSettings()
     color_scheme: ModWebColorScheme = ModWebColorScheme.CURRENT
     tooltip_above_on_touch_device: bool = True

@@ -97,6 +97,22 @@ class SettingCondition(BaseModel):
 SettingsRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class SettingReveal(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    revision: SettingsRevision
+    key: str = Field(min_length=1)
+
+
+class RevealedSetting(SettingReveal):
+    """Bind the response to one saved setting on the requested instance."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    app_name: str
+    value: str = Field(repr=False)
+
+
 class SettingsEdit(BaseModel):
     """Save changed inputs together, or explicitly reload the caller's settings from disk."""
 

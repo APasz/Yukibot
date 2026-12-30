@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
 from pydantic.config import ConfigDict
 
 from _security import Access_Control, Power_Level
@@ -12,7 +12,7 @@ from apps._instances import as_json_mapping
 from apps._setting_metadata import DEFAULT_HINTS, SETTING_SOURCE_LABEL, SettingHints, numeric_bounds, validate_input_unit
 from apps._setting_models import NodeSettingChoice as NodeSettingChoice, NodeSettingForcedState as NodeSettingForcedState
 from apps._setting_models import SettingCondition, StructuredSettings
-from apps._settings import is_signed_int_text, validate_slider_choices
+from apps._settings import is_signed_int_text, setting_update_message, validate_slider_choices
 from apps._node_api import (
     optional_int as _optional_int,
     optional_string as _optional_string,
@@ -25,6 +25,9 @@ from apps._node_api import (
 
 
 _CONDITIONS = TypeAdapter(tuple[SettingCondition, ...])
+SECRET_MASK = "REDACTED"
+HIDDEN_MASK = "Hidden"
+RESTRICTED_MASKS = {level: f"{HIDDEN_MASK} (requires {level.name.title()})" for level in Power_Level}
 
 
 def settings_scopes(*, write: bool) -> tuple[NodeApiScope, ...]:
@@ -33,9 +36,9 @@ def settings_scopes(*, write: bool) -> tuple[NodeApiScope, ...]:
 
 
 class NodeSettingWriteRequest(BaseModel):
-    value: str
+    value: str = Field(repr=False)
 
-    model_config = ConfigDict(str_strip_whitespace=False)
+    model_config = ConfigDict(str_strip_whitespace=False, hide_input_in_errors=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +53,6 @@ class NodeSettingEntry:
     paragraph: bool
     is_sensitive: bool
     value_text: str
-    revealed_value_text: str
     current_input_value: str
     has_pending_value: bool
     can_edit: bool
@@ -78,10 +80,21 @@ class NodeSettingEntry:
 
     def __post_init__(self) -> None:
         self.hints.check_kind(self.type_name)
-        if self.default_input_value is not None and (self.value_is_hidden or self.is_sensitive or not self.can_edit):
+        if (self.is_sensitive or self.can_reveal_hidden_text) and not self.value_is_hidden:
+            raise ValueError("Secret and revealable settings must be masked.")
+        if self.default_input_value is not None and (self.value_is_hidden or not self.can_edit):
             raise ValueError("Reset values require a visible, non-sensitive editable setting.")
-        if self.loaded_input_value is not None and (self.value_is_hidden or self.is_sensitive or not self.has_pending_value):
+        if self.loaded_input_value is not None and (self.value_is_hidden or not self.has_pending_value):
             raise ValueError("Loaded inputs require a visible, non-sensitive pending value.")
+        if self.value_is_hidden:
+            if self.current_input_value or self.default_text or self.recent_inputs or self.forced_states:
+                raise ValueError("Masked settings cannot expose inputs, defaults, history or forced states.")
+            if self.is_sensitive or self.can_reveal_hidden_text:
+                valid_mask = self.value_text == (SECRET_MASK if self.is_sensitive else HIDDEN_MASK)
+            else:
+                valid_mask = self.value_text in RESTRICTED_MASKS.values()
+            if not valid_mask:
+                raise ValueError("Masked settings require a matching display label.")
         if (self.group_id is None) != (self.group_label is None):
             raise ValueError("Node setting group id and label must either both be set or both be absent.")
         if self.source_label is not None:
@@ -94,7 +107,7 @@ class NodeSettingEntry:
         numeric_bounds(self.type_name, self.min_value, self.max_value)
         if self.uses_slider and (
             self.type_name not in {"int", "float"}
-            or self.value_is_hidden or self.is_sensitive or self.paragraph
+            or self.value_is_hidden or self.paragraph
         ):
             raise ValueError("Node setting sliders require visible numeric choices.")
         if self.uses_slider:
@@ -113,7 +126,7 @@ class NodeSettingEntry:
             or extra.source_label != self.source_label or extra.input_unit != self.input_unit
             or extra.permission_level != self.permission_level or extra.min_value != "0"
             or any(
-                item.type_name != "int" or item.is_sensitive or item.value_is_hidden
+                item.type_name != "int" or item.value_is_hidden
                 or item.strict_choice or not item.allows_text_input or item.allows_blank_input
                 or item.hints.special_values or item.hints.max_value_key or item.swap_group
                 or (item.choices and not item.uses_slider)
@@ -199,7 +212,6 @@ class NodeSettingEntry:
             paragraph=_required_bool(payload, "paragraph"),
             is_sensitive=_required_bool(payload, "is_sensitive"),
             value_text=_required_text(payload, "value_text"),
-            revealed_value_text=_required_text(payload, "revealed_value_text"),
             current_input_value=_required_text(payload, "current_input_value"),
             loaded_input_value=_optional_text(payload, "loaded_input_value"),
             has_pending_value=has_pending_value,
@@ -236,7 +248,6 @@ class NodeSettingEntry:
             "paragraph": self.paragraph,
             "is_sensitive": self.is_sensitive,
             "value_text": self.value_text,
-            "revealed_value_text": self.revealed_value_text,
             "current_input_value": self.current_input_value,
             "has_pending_value": self.has_pending_value,
             "can_edit": self.can_edit,
@@ -295,7 +306,7 @@ class NodeSettingList:
                 source = by_key.get(maximum_key)
                 if (
                     source is None or source is setting or source.type_name != "int"
-                    or source.is_sensitive or source.value_is_hidden
+                    or source.value_is_hidden
                 ):
                     raise ValueError(f"Invalid maximum source for {setting.key}: {maximum_key}.")
             if extra_key := setting.hints.random_extra_key:
@@ -310,7 +321,7 @@ class NodeSettingList:
                     raise ValueError(f"Invalid setting dependency: {setting.key} -> {state.setting_key}.")
         if self.conditions:
             keys = set(by_key)
-            sources = {item.key for item in self.settings if not item.is_sensitive and not item.value_is_hidden}
+            sources = {item.key for item in self.settings if not item.value_is_hidden}
             if self.structured:
                 keys.update(field.key for field in self.structured.fields)
             targets: set[str] = set()
@@ -387,6 +398,12 @@ class NodeSettingMutationResult:
     setting_key: str
     message: str
     setting: NodeSettingEntry
+
+    def __post_init__(self) -> None:
+        if self.setting_key != self.setting.key:
+            raise ValueError("Setting update returned an inconsistent key.")
+        if self.setting.value_is_hidden and self.message != setting_update_message(self.app_friendly, self.setting.label):
+            raise ValueError("Masked settings require a redacted update message.")
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingMutationResult:

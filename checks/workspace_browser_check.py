@@ -6657,6 +6657,130 @@ def _settings_from_sample(page: Page, key: str, fields: Callable[[AppSetting], t
     page.route("**/settings", respond, times=1)
 
 
+def _masked_settings(password: AppSetting) -> tuple[AppSetting, ...]:
+    return (
+        password.model_copy(update={"key": "username", "label": "Factorio Username", "is_sensitive": False}),
+        password,
+        password.model_copy(update={"key": "token", "label": "Token", "can_reveal_hidden_text": False}),
+    )
+
+
+@pytest.mark.parametrize("style, layers", [("single_stroke", 1), ("spliced_type", 2)])
+def test_settings_mask_uses_account_style_on_mobile(
+    workspace_preview: str, page: Page, style: str, layers: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    _settings_from_sample(page, "password", _masked_settings)
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&hidden_value_style={style}")
+    mask = page.locator('[data-setting="username"] .mask')
+    expect(mask.locator(".digits > g")).to_have_count(8)
+    expect(mask.locator(".digits text")).to_have_count(8 * layers)
+    expect(mask.locator(".beam")).to_have_count(0)
+    expect(page.locator('[data-setting="password"] .current')).to_have_text("REDACTED")
+
+
+def test_settings_mask_reveals_only_on_request(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _settings_from_sample(page, "password", _masked_settings)
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url) if request.url.endswith("/settings/reveal") else None)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    username = editor.locator('[data-setting="username"]')
+    password = editor.locator('[data-setting="password"]')
+    secret = editor.get_by_text("sample-secret", exact=True)
+    expect(username.locator("input")).to_have_attribute("placeholder", "Hidden")
+    expect(password.locator("input")).to_have_attribute("placeholder", "Secret")
+    expect(editor.locator('[data-setting="token"] .mask')).to_be_disabled()
+    expect(password.locator(".current")).to_have_text("REDACTED")
+    expect(username.locator(".current path")).to_have_count(8)
+    button = password.locator(".mask")
+    button.hover()
+    expect(button.locator(".beam")).to_be_attached()
+    button.focus()
+    expect(secret).to_have_count(0)
+    assert not requests
+    button.press("Enter")
+    expect(secret).to_be_visible()
+    expect(password.locator(".entry")).to_have_attribute("aria-expanded", "false")
+    expect(password.locator("input")).to_have_value("")
+    button.press("Escape")
+    expect(secret).to_have_count(0)
+    page.emulate_media(reduced_motion="reduce")
+    expect(editor.locator(".beam")).to_have_count(0)
+    button.click()
+    expect(secret).to_be_visible()
+    expect(secret).to_have_count(0, timeout=6500)
+    assert len(requests) == 2
+
+
+def test_settings_mask_ignores_late_reveals_and_wraps_tokens(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=password")
+    row = page.locator('[data-setting="password"]')
+    button = row.locator(".mask")
+    endpoint = "**/settings/reveal"
+    pending = _hold_request(page, endpoint, button.click)
+    expect(button).to_contain_text("Loading")
+    button.press("Escape")
+    pending.fulfill(json="late-reply")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    token = "abcdefgh1234" * 8
+    page.route(endpoint, lambda route: route.fulfill(json=token), times=1)
+    button.click()
+    expect(button.locator("code")).to_have_text(token)
+    assert button.evaluate("button => button.scrollWidth <= button.clientWidth")
+    row.locator("input").focus()
+    expect(row.get_by_text(token)).to_have_count(0)
+    expect(row.get_by_text("late-reply")).to_have_count(0)
+
+
+@pytest.mark.parametrize("status", [401, 412])
+def test_settings_mask_offers_recovery_without_losing_edits(
+    workspace_preview: str, page: Page, status: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=password")
+    row = page.locator('[data-setting="password"]')
+    draft = row.locator("input")
+    mask = row.locator(".mask")
+    draft.fill("local-draft")
+    page.route("**/settings/reveal", lambda route: route.fulfill(status=status, json={"detail": "private-error"}), times=1)
+    mask.click()
+    expect(mask).to_have_attribute("aria-pressed", "false")
+    expect(draft).to_have_value("local-draft")
+    if status == 401:
+        expect(page.get_by_role("link", name="Sign in", exact=True)).to_have_attribute("target", "_blank")
+    else:
+        expect(page.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+        expect(mask).to_be_disabled()
+        page.get_by_role("button", name="Discard & load latest").click()
+        expect(draft).to_have_value("")
+    expect(page.get_by_text("private-error")).to_have_count(0)
+    mask.click()
+    expect(mask.locator("code")).to_have_text("sample-secret")
+
+
+def test_settings_mask_rejects_malformed_replies(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings&search=password")
+    mask = page.locator('[data-setting="password"] .mask')
+    for body in ('["private-value"]', 'private-value'):
+        page.route("**/settings/reveal", lambda route: route.fulfill(body=body, content_type="application/json"), times=1)
+        mask.click()
+        expect(mask.locator(".failed")).to_have_text("Unable to reveal the saved value.")
+        expect(mask.locator("code")).to_have_count(0)
+        mask.press("Escape")
+
+
 def test_settings_read_only_picker_renders_only_the_selected_option(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -7350,7 +7474,7 @@ def test_app_settings_edits_and_permissions(
     expect(password.locator(".facts").get_by_role("button")).to_have_text([
         "password", "General", "Base game", "Guest to edit", "On restart",
     ])
-    editor.get_by_role("button", name="Reveal current value").click()
+    editor.get_by_role("button", name="Reveal saved value").click()
     expect(editor.get_by_text("sample-secret")).to_be_visible()
     name.fill("Beta")
     page.get_by_role("tab", name="Console").click()
@@ -7518,7 +7642,7 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
     editor.get_by_label("Welcome recent inputs").select_option(index=1)
     expect(welcome).to_have_value(message)
     editor.get_by_role("button", name="Password details").click()
-    editor.get_by_role("button", name="Reveal current value").click()
+    editor.get_by_role("button", name="Reveal saved value").click()
     expect(editor.get_by_text("sample-secret")).to_be_visible()
     editor.get_by_role("button", name="Clear on save").click()
     assert _submit_settings(page, save).values == {"password": ""}
@@ -8725,7 +8849,7 @@ def _serve_preview(port: int) -> None:
     from apps._launcher_models import LauncherMetadataMatchReason, ModPageMatchConfidence
     from apps._mod_models import ModType
     from apps._profile_models import ProfileMigrationRequest
-    from apps._setting_models import SettingsEdit
+    from apps._setting_models import SettingReveal, SettingsEdit
     from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
     from checks.app_settings_helpers import minecraft_fixture, settings_fixture
     from checks.factorio_portal_helpers import Lab
@@ -9135,6 +9259,11 @@ def _serve_preview(port: int) -> None:
                 if response.is_error:
                     raise NodeHttpError(url=path, status_code=response.status_code, detail=str(data["detail"]))
                 return dict(data)
+        if path.endswith("/settings/reveal"):
+            result = settings_node._app_operations.reveal_setting(
+                app=settings_app, actor_user_id=user.discord_id, reveal=SettingReveal.model_validate(json_payload),
+            )
+            return {**result.model_dump(), "app_name": app_name}
         if path.endswith("/settings"):
             if json_payload is None:
                 listing = settings_node.build_setting_list(app=settings_app, actor_user_id=user.discord_id)
@@ -9334,6 +9463,7 @@ def _serve_preview(port: int) -> None:
                 appearance=ModWebAppearanceSettings.model_validate({
                     "workspace_mode": request.query_params.get("mode", defaults.workspace_mode),
                     "app_settings_page_size": rows,
+                    "hidden_value_style": request.query_params.get("hidden_value_style", defaults.hidden_value_style),
                 })
             )
         )

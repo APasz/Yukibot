@@ -24,6 +24,7 @@ from checks.user_settings_helpers import SettingsFixture, settings_server
 from checks.user_settings_helpers import settings as settings
 from discord_time import RoundingUnit, TimestampStyle
 from user_preferences import (
+    HiddenValueStyle,
     ModWebTimestampSettings,
     ModWebUserPlateAction,
     ModWebUserSettings,
@@ -113,8 +114,12 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     client, store, _, _ = settings
     profile = configuration(settings).profile
     assert profile.values.appearance.app_settings_page_size == 32
+    assert profile.values.appearance.hidden_value_style is HiddenValueStyle.SEGMENTS
     payload = profile.model_dump(mode="json")
+    del payload["values"]["appearance"]["hidden_value_style"]
+    assert UserSettingsProfile.model_validate(payload) == profile
     payload["values"]["appearance"]["app_settings_page_size"] = "all"
+    payload["values"]["appearance"]["hidden_value_style"] = "spliced_type"
     payload["values"]["appearance"]["primary_color_hex"] = "#22c55e"
     payload["values"]["appearance"]["tooltip_above_on_touch_device"] = False
     payload["values"]["country"] = "AU"
@@ -127,6 +132,8 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     saved = store.get(user_id=42)
     assert saved.appearance.primary_color_hex == "#22C55E"
     assert saved.appearance.app_settings_page_size == "all"
+    assert saved.appearance.hidden_value_style is HiddenValueStyle.SPLICED_TYPE
+    assert store.get(user_id=7).appearance.hidden_value_style is HiddenValueStyle.SEGMENTS
     assert not saved.appearance.tooltip_above_on_touch_device and not saved.web_chat.use_24_hour_time
     assert saved.country is config.Country.AUSTRALIA
     assert saved.user_plate.icon_only
@@ -207,10 +214,11 @@ def test_stale_save_and_invalid_forms_do_not_write_partial_settings(
         response = client.put("/api/user-settings", headers=AUTH, json=payload)
         assert response.status_code == 422
         assert store.get(user_id=42) == original.values
-    payload = original.model_dump(mode="json")
-    payload["values"]["appearance"]["app_settings_page_size"] = 17
-    assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
-    assert store.get(user_id=42) == original.values
+    for field, value in [("app_settings_page_size", 17), ("hidden_value_style", "unknown")]:
+        payload = original.model_dump(mode="json")
+        payload["values"]["appearance"][field] = value
+        assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+        assert store.get(user_id=42) == original.values
     payload = original.model_dump(mode="json")
     payload["values"]["user_plate"]["visible_actions"] = ["settings", "settings"]
     assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
@@ -884,6 +892,53 @@ def test_power_button_previews_play_independently_without_sending_commands(setti
         expect(save).to_be_disabled()
         expect(page.get_by_role("dialog")).to_have_count(0)
         assert not writes
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_hidden_value_style_previews_and_saves_per_account(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
+        page.goto("/mod-web/settings")
+        style = page.get_by_label("Hidden value style", exact=True)
+        preview = page.get_by_role("button", name="Preview hidden value style")
+        current = preview.locator(".current")
+        save = page.get_by_role("button", name="Save changes")
+        expect(style).to_have_value("segments")
+        expect(style.locator("option")).to_have_text(["Single Stroke", "Spliced Type", "Segments"])
+        expect(current.locator("path")).to_have_count(8)
+        preview.click()
+        expect(preview.locator(".beam")).to_be_attached()
+        expect(preview.locator(".next path")).to_have_count(2)
+        expect(save).to_be_disabled()
+        page.set_viewport_size({"width": 1280, "height": 420})
+        page.get_by_role("heading", name="Regional").scroll_into_view_if_needed()
+        expect(preview).not_to_be_in_viewport()
+        expect(preview.locator(".beam")).to_have_count(0, timeout=1500)
+        preview.click()
+        expect(preview.locator(".beam")).to_be_attached()
+        page.emulate_media(reduced_motion="reduce")
+        expect(preview.locator(".beam")).to_have_count(0)
+        style.select_option(label="Single Stroke")
+        expect(current.locator("text")).to_have_count(8)
+        previous = current.text_content()
+        preview.click()
+        assert current.text_content() != previous
+        expect(preview.locator(".beam")).to_have_count(0)
+        page.get_by_role("button", name="Discard changes").click()
+        expect(style).to_have_value("segments")
+        style.select_option(label="Spliced Type")
+        expect(current.locator("text.top")).to_have_count(8)
+        expect(current.locator("text.bottom")).to_have_count(8)
+        save.click()
+        expect(save).to_be_disabled()
+        page.reload()
+        expect(style).to_have_value("spliced_type")
+        page.get_by_role("button", name="Reset appearance").click()
+        expect(style).to_have_value("segments")
+        expect(current.locator("path")).to_have_count(8)
+        expect(save).to_be_enabled()
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")

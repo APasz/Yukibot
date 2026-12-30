@@ -50,6 +50,7 @@ from apps._settings import (
     App_Settings,
     BoolSettingSpec,
     IntSettingSpec,
+    Privacy,
     Setting,
     Setting_Group,
     Setting_Label,
@@ -1142,8 +1143,7 @@ class ScsTruckSimulatorSettings(App_Settings):
         password = StringSettingSpec(
             max_length=_SCS_SHORT_TEXT_MAX_LENGTH,
             allow_blank=True,
-            is_sensitive=True,
-            do_hide=Power_Level.user,
+            privacy=Privacy.secret(Power_Level.user),
         )
         ai_vehicle_stops = (0, 25, 50, 100, 200, 300)
         boolean = BoolSettingSpec()
@@ -1326,8 +1326,8 @@ class ScsTruckSimulatorSettings(App_Settings):
                     value_text = _parse_scs_server_config_string(value_text)
                 setting.load_value(value_text)
             except (IndexError, ValueError) as xcp:
-                if setting.is_sensitive:
-                    raise ValueError(f"Invalid stored value for {setting.label}.") from xcp
+                if setting.redact_value:
+                    raise ValueError(f"Invalid stored value for {setting.label}.") from None
                 raise ValueError(
                     f"Invalid {self.profile.abbreviation} server config value for {setting.key}: {xcp}"
                 ) from xcp

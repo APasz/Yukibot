@@ -22,7 +22,7 @@ from _async_utils import run_blocking_owned
 from _audit import audit_log
 from _errors import require_type
 from _file import FileStamp, atomic_write_files, file_stamp, optional_file_stamp
-from _security import Power_Level
+from _security import Access_Control, Power_Level
 from apps._config import App_Config, AppVersion, normalise_app_version
 from apps._save_transactions import RECOVERY_REQUIRED, pending_import
 from apps._setting_metadata import (
@@ -33,7 +33,6 @@ from apps._setting_models import SettingCondition, StructuredSetting, validate_c
 from apps._structured_settings import SettingChange
 
 log: Logger = logging.getLogger(__name__)
-HideRevealLevel: TypeAlias = Power_Level | None
 DraftSettingValue: TypeAlias = object | hikari.UndefinedType
 type DraftState = tuple[int, tuple[tuple[str, DraftSettingValue], ...]]
 SettingStateValue: TypeAlias = str | bool | int | float
@@ -45,6 +44,31 @@ def _setting_flag(value: object, name: str) -> bool:
     if not isinstance(value, bool):
         raise TypeError(f"Setting {name} must be a bool.")
     return value
+
+
+class PrivacyKind(StrEnum):
+    HIDDEN = "hidden"
+    SECRET = "secret"
+
+
+@dataclass(frozen=True, slots=True)
+class Privacy:
+    """Mask a setting and control who may reveal it independently of edit access."""
+
+    kind: PrivacyKind
+    reveal_level: Power_Level
+
+    def __post_init__(self) -> None:
+        require_type(self.kind, PrivacyKind, "Invalid setting privacy kind.")
+        require_type(self.reveal_level, Power_Level, "Privacy requires a reveal level.")
+
+    @classmethod
+    def hidden(cls, level: Power_Level) -> "Privacy":
+        return cls(PrivacyKind.HIDDEN, level)
+
+    @classmethod
+    def secret(cls, level: Power_Level) -> "Privacy":
+        return cls(PrivacyKind.SECRET, level)
 
 
 def _validate_reference_source(source: str, provider: object) -> None:
@@ -272,19 +296,19 @@ class SettingSpec(Generic[T]):
         *,
         hints: SettingHints = DEFAULT_HINTS,
         allow_blank: bool = False,
-        is_sensitive: bool = False,
-        do_hide: HideRevealLevel = None,
+        privacy: Privacy | None = None,
         raw_validator: Callable[[str], bool] | None = None,
         slider: bool = False,
         input_unit: str | None = None,
     ) -> None:
         self.python_type: type[T] = python_type
         self.allow_blank: bool = allow_blank
-        self.is_sensitive: bool = is_sensitive
-        self.do_hide: HideRevealLevel = do_hide
+        if privacy is not None:
+            require_type(privacy, Privacy, "Invalid setting privacy policy.")
+        self.privacy = privacy
         hints.check_kind(self.type_name)
         self.hints = hints
-        if hints.reference is not None and (is_sensitive or do_hide is not None):
+        if hints.reference is not None and privacy is not None:
             raise ValueError("Confidential settings cannot expose reference catalogues.")
         if hints.special_values:
             if choice_spec and choice_spec.raw_values() & hints.special_values.keys():
@@ -299,7 +323,7 @@ class SettingSpec(Generic[T]):
         self.slider = _setting_flag(slider, "slider")
         validate_input_unit(input_unit)
         self.input_unit: str | None = input_unit
-        if slider and (python_type not in {int, float} or is_sensitive or do_hide is not None):
+        if slider and (python_type not in {int, float} or privacy is not None):
             raise ValueError("Sliders require a visible numeric setting.")
 
     def _checked_choices(self, choices: ChoiceSpec | None) -> ChoiceSpec | None:
@@ -323,7 +347,7 @@ class SettingSpec(Generic[T]):
 
     @property
     def supports_recent_inputs(self) -> bool:
-        return self.python_type in {str, int} and not self.strict_choice and not (
+        return self.privacy is None and self.python_type in {str, int} and not self.strict_choice and not (
             self.hints.reference and self.hints.reference.strict
         )
 
@@ -446,8 +470,7 @@ class StringSettingSpec(SettingSpec[str]):
         discover_choices: Callable[[], ChoiceSpec] | None = None,
         allow_blank: bool = False,
         max_length: int | None = None,
-        is_sensitive: bool = False,
-        do_hide: HideRevealLevel = None,
+        privacy: Privacy | None = None,
         raw_validator: Callable[[str], bool] | None = None,
     ) -> None:
         super().__init__(
@@ -455,8 +478,7 @@ class StringSettingSpec(SettingSpec[str]):
             choice_spec,
             allow_blank=allow_blank,
             hints=hints,
-            is_sensitive=is_sensitive,
-            do_hide=do_hide,
+            privacy=privacy,
             raw_validator=raw_validator,
         )
         if max_length is not None and max_length <= 0:
@@ -497,16 +519,14 @@ class BoolSettingSpec(SettingSpec[bool]):
         choice_spec: ChoiceSpec | None = None,
         *,
         hints: SettingHints = DEFAULT_HINTS,
-        is_sensitive: bool = False,
-        do_hide: HideRevealLevel = None,
+        privacy: Privacy | None = None,
         raw_validator: Callable[[str], bool] | None = None,
     ) -> None:
         super().__init__(
             bool,
             choice_spec or _DEFAULT_BOOL_CHOICE_SPEC,
             hints=hints,
-            is_sensitive=is_sensitive,
-            do_hide=do_hide,
+            privacy=privacy,
             raw_validator=raw_validator,
         )
 
@@ -557,8 +577,7 @@ class IntSettingSpec(SettingSpec[int]):
         min_value: int | None = None,
         max_value: int | None = None,
         allow_negative: bool = False,
-        is_sensitive: bool = False,
-        do_hide: HideRevealLevel = None,
+        privacy: Privacy | None = None,
         raw_validator: Callable[[str], bool] | None = None,
         slider: bool = False,
         input_unit: str | None = None,
@@ -571,8 +590,7 @@ class IntSettingSpec(SettingSpec[int]):
             int,
             choice_spec,
             hints=hints,
-            is_sensitive=is_sensitive,
-            do_hide=do_hide,
+            privacy=privacy,
             raw_validator=_compose_raw_validator(builtin_validator, raw_validator),
             slider=slider,
             input_unit=input_unit,
@@ -603,8 +621,7 @@ class FloatSettingSpec(SettingSpec[float]):
         hints: SettingHints = DEFAULT_HINTS,
         min_value: float | None = None,
         max_value: float | None = None,
-        is_sensitive: bool = False,
-        do_hide: HideRevealLevel = None,
+        privacy: Privacy | None = None,
         raw_validator: Callable[[str], bool] | None = None,
         slider: bool = False,
         input_unit: str | None = None,
@@ -613,8 +630,7 @@ class FloatSettingSpec(SettingSpec[float]):
             float,
             choice_spec,
             hints=hints,
-            is_sensitive=is_sensitive,
-            do_hide=do_hide,
+            privacy=privacy,
             raw_validator=raw_validator,
             slider=slider,
             input_unit=input_unit,
@@ -636,6 +652,11 @@ class _SettingRegistration(Protocol):
     """Register heterogeneous settings without making mutable Setting[T] covariant."""
 
     def _as_option(self) -> "Setting[object]": ...
+
+
+def setting_update_message(app_name: str, label: str, display_value: str | None = None) -> str:
+    detail = "" if display_value is None else f": {display_value}"
+    return f"{app_name} setting `{label}` updated{detail}. Use Save Settings to apply your changes."
 
 
 class Setting(Generic[T]):
@@ -789,31 +810,28 @@ class Setting(Generic[T]):
 
     @property
     def supports_recent_inputs(self) -> bool:
-        return self.spec.supports_recent_inputs and not self.redact_value
+        return self.spec.supports_recent_inputs
+
+    def can_reveal(self, acl: Access_Control, actor_user_id: int) -> bool:
+        privacy = self.privacy
+        return self.show_in_settings and privacy is not None and acl.can(actor_user_id, privacy.reveal_level)
 
     @property
     def redact_value(self) -> bool:
         """Exclude confidential values from messages and history regardless of reveal access."""
-        return self.is_sensitive or self.do_hide is not None
+        return self.privacy is not None
 
     def update_message(self, app_name: str, value: T | hikari.UndefinedType) -> str:
-        detail = "" if self.redact_value else f": {self.spec.display_value(value)}"
-        return (
-            f"{app_name} setting `{self.label}` updated{detail}. "
-            "Use Save Settings to apply your changes."
-        )
+        display_value = None if self.redact_value else self.spec.display_value(value)
+        return setting_update_message(app_name, self.label, display_value)
 
     @property
     def allows_blank_input(self) -> bool:
         return self.spec.allow_blank
 
     @property
-    def is_sensitive(self) -> bool:
-        return self.spec.is_sensitive
-
-    @property
-    def do_hide(self) -> HideRevealLevel:
-        return self.spec.do_hide
+    def privacy(self) -> Privacy | None:
+        return self.spec.privacy
 
     @property
     def strict_choice(self) -> bool:
@@ -1382,8 +1400,8 @@ class App_Settings:
 class SettingsSnapshot:
     """An actor's effective values and pending changes from one dependency resolution."""
 
-    values: Mapping[str, DraftSettingValue]
-    pending_originals: Mapping[str, DraftSettingValue]
+    values: Mapping[str, DraftSettingValue] = field(repr=False)
+    pending_originals: Mapping[str, DraftSettingValue] = field(repr=False)
     required_level: Power_Level
     revision: str
     options: tuple[Setting[object], ...]

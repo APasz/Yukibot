@@ -80,11 +80,15 @@ def test_horde_range_keys_survive_transport_and_require_compatible_settings(ul_r
     assert by_key["ChuckAbundance"].source_label == "Spawn Abundance"
     with pytest.raises(ValidationError, match="string_pattern_mismatch"):
         replace(base, source_label=" ")
+    masked = replace(
+        extra, is_sensitive=True, value_is_hidden=True, uses_slider=False, default_input_value=None,
+        default_text="", current_input_value="", value_text="REDACTED",
+    )
     with pytest.raises(ValueError, match="Reset values"):
-        replace(extra, is_sensitive=True, uses_slider=False)
+        replace(masked, default_input_value="1")
     for pair in (
         (base,), (base, replace(extra, input_unit="minutes")), (base, replace(extra, min_value="1")),
-        (base, replace(extra, is_sensitive=True, uses_slider=False, default_input_value=None)),
+        (base, masked),
         (base, replace(extra, source_label="Other mod")),
         (base, replace(extra, group_label="Other group")),
         (base, extra, replace(base, key="duplicate")),

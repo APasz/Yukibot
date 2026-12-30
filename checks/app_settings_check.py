@@ -16,12 +16,13 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from _security import Power_Level
 from apps._setting_metadata import SETTING_ISSUES, ApplyTiming, SettingHints, SettingValidationError
-from apps._setting_models import SettingCondition, SettingsEdit, StructuredSettings, supports_edit
+from apps._setting_models import RevealedSetting, SettingCondition, SettingsEdit, StructuredSettings, supports_edit
 from apps._settings import (
     BoolSettingSpec,
     FloatSettingSpec,
     ForcedSettingState,
     IntSettingSpec,
+    Privacy,
     Setting,
     SettingsConflictError,
     SettingSpec,
@@ -429,21 +430,18 @@ def test_unknown_renderer_uses_generic_form_but_malformed_known_fields_fail() ->
             StructuredSettings.model_validate({"version": 1, "fields": [dict(raw, renderer=malformed)]})
 
 
-@pytest.mark.parametrize(("sensitive", "hidden"), [(True, False), (False, True), (True, True), (False, False)])
-def test_setting_notifications_respect_both_privacy_flags(sensitive: bool, hidden: bool) -> None:
+@pytest.mark.parametrize("privacy", [None, Privacy.hidden(Power_Level.user), Privacy.secret(Power_Level.user)])
+def test_setting_notifications_respect_privacy(privacy: Privacy | None) -> None:
     node, app = settings_fixture()
-    item = _setting(
-        str, "Example", "example", value="original", is_sensitive=sensitive,
-        do_hide=Power_Level.user if hidden else None,
-    )
+    item = _setting(str, "Example", "example", value="original", privacy=privacy)
     _attach_settings(app, SettingsAppStub(Path(__file__), [item]))
     actor = USER.discord_id
     result = asyncio.run(node.update_setting(app=app, actor_user_id=actor, setting_key=item.key, value="submitted"))
-    private = sensitive or hidden
+    private = privacy is not None
     assert item.label in result.message
     assert ("submitted" in result.message) is not private
     assert result.setting.recent_inputs == (() if private else ("submitted",))
-    assert result.setting.current_input_value == ("" if hidden else "submitted")
+    assert result.setting.current_input_value == ("" if private else "submitted")
     assert result.setting.loaded_input_value == (None if private else "original")
     assert ("loaded_input_value" in result.setting.to_mapping()) is not private
     assert ("default_input_value" in result.setting.to_mapping()) is not private
@@ -479,11 +477,11 @@ def test_nested_setting_distinguishes_missing_and_malformed_sections() -> None:
     assert data["server"] == {"limits": "invalid"}
 
 
-@pytest.mark.parametrize("sensitive", [True, False])
-def test_hidden_input_and_load_errors_do_not_echo_values(sensitive: bool, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("privacy", [Privacy.hidden(Power_Level.root), Privacy.secret(Power_Level.root)])
+def test_hidden_input_and_load_errors_do_not_echo_values(privacy: Privacy, caplog: pytest.LogCaptureFixture) -> None:
     item = Setting(
         StringSettingSpec(
-            raw_validator=lambda text: not text, is_sensitive=sensitive, do_hide=None if sensitive else Power_Level.root,
+            raw_validator=lambda text: not text, privacy=privacy,
         ),
         "Password", "password", [], default="",
     )
@@ -717,11 +715,81 @@ def test_direct_node_routes_never_return_submitted_values_on_bad_requests() -> N
         assert "no-store" in bad.headers["cache-control"]
 
 
+def test_masked_settings_reject_unprotected_node_fields() -> None:
+    node, app = settings_fixture()
+    listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
+    password = next(item for item in listing.settings if item.key == "password").to_mapping()
+    for malformed in (
+        {"value_is_hidden": False},
+        {"value_text": "exposed"},
+        {"is_sensitive": False, "value_text": "exposed"},
+        {"is_sensitive": False, "can_reveal_hidden_text": False, "value_text": "Hidden (requires exposed)"},
+        {"current_input_value": "exposed"},
+        {"default_text": "exposed"},
+        {"recent_inputs": ["exposed"]},
+        {"forced_states": [{"when_value": "exposed", "setting_key": "other", "value": "1"}]},
+    ):
+        with pytest.raises(ValueError, match="masked|Masked") as raised:
+            NodeSettingEntry.from_mapping(password | malformed)
+        assert "exposed" not in str(raised.value)
+    legacy = NodeSettingEntry.from_mapping(password | {"revealed_value_text": "legacy-secret"})
+    assert "legacy-secret" not in repr(legacy) and "revealed_value_text" not in legacy.to_mapping()
+
+
+def test_node_reveals_only_the_requested_saved_value_at_the_checked_revision() -> None:
+    node, app = settings_fixture()
+    private = Setting(
+        StringSettingSpec(privacy=Privacy.secret(Power_Level.user)),
+        "Internal", "internal", [], default="internal-value", show_in_settings=False,
+    )
+    _attach_settings(app, SettingsAppStub(Path(__file__), [
+        private,
+        _setting(str, "Name", "name", value="ordinary"),
+        _setting(
+            str, "User", "user", value="private-user", privacy=Privacy.hidden(Power_Level.user),
+            power_level=Power_Level.admin,
+        ),
+        _setting(str, "Password", "password", value="saved-password", privacy=Privacy.secret(Power_Level.user)),
+        _setting(str, "Token", "token", value="private-token", privacy=Privacy.secret(Power_Level.admin)),
+        _setting(str, "Account", "account", value="private-account", privacy=Privacy.hidden(Power_Level.admin)),
+    ]))
+    url = "/api/apps/example/settings"
+    with TestClient(_settings_api(node, app)) as client:
+        listing = client.get(url)
+        edit = client.put(url + "/password", json={"value": "  pending-password  "})
+        pending = client.get(url)
+        assert app.settings
+        snapshot = app.settings.snapshot(USER.discord_id)
+        assert snapshot.values["password"] == "pending-password"
+        assert "pending-password" not in repr(snapshot) and "saved-password" not in repr(snapshot)
+        for response in (listing, edit, pending):
+            assert response.status_code == 200
+            assert "revealed_value_text" not in response.text
+            for value in ("private-user", "saved-password", "pending-password", "private-token", "private-account"):
+                assert value not in response.text
+        labels = {item["key"]: item["value_text"] for item in pending.json()["settings"]}
+        assert labels["account"] == "Hidden (requires Admin)" and labels["user"] == "Hidden"
+        reveal = {"key": "password", "revision": pending.json()["revision"]}
+        endpoint = url + "/reveal"
+        stale = client.post(endpoint, json=reveal | {"revision": listing.json()["revision"]})
+        assert stale.status_code == 412
+        for key in ("name", "token", "account", "absent", "PASSWORD", "internal"):
+            denied = client.post(endpoint, json=reveal | {"key": key})
+            assert denied.status_code == 403 and "no-store" in denied.headers["cache-control"]
+        for key, expected in (("password", "saved-password"), ("user", "private-user")):
+            response = client.post(endpoint, json=reveal | {"key": key})
+            assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+            result = RevealedSetting.model_validate_json(response.content)
+            assert result.key == key and result.value == expected
+            assert expected not in repr(result)
+
+
 def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
     node, app = settings_fixture()
     service = ModWebService()
     portal = FastAPI()
     portal.include_router(create_workspace_router(service))
+    portal.include_router(service._node_proxy_router())
     url = BASE + "/settings"
     listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
     payload = listing.to_mapping() | {"app_name": APP_NAME}
@@ -759,12 +827,47 @@ def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
         assert fields["welcome"].max_length == 63
         assert "no-store" in response.headers["cache-control"]
         assert auth.call_args.kwargs["required_level"] == Power_Level.user
+        proxy = f"/api/node-proxy/{NODE.node_name}/apps/{APP_NAME}/settings"
+        response = client.get(proxy)
+        assert response.status_code == 200 and "sample-secret" not in response.text
+        updated = asyncio.run(node.update_setting(
+            app=app, actor_user_id=USER.discord_id, setting_key="password", value="private-draft",
+        ))
+        mutation = updated.to_mapping() | {"app_name": APP_NAME}
+        remote.return_value = mutation
+        response = client.put(proxy + "/password", json={"value": "private-draft"})
+        assert response.status_code == 200
+        assert "private-draft" not in response.text and "sample-secret" not in response.text
+        for invalid_update in (
+            {"setting": updated.setting.to_mapping() | {"value_text": "private-draft"}},
+            {"message": "Password updated: private-draft"},
+            {"setting_key": "other"},
+            {"app_name": "other"},
+        ):
+            remote.return_value = mutation | invalid_update
+            response = client.put(proxy + "/password", json={"value": "private-draft"})
+            assert response.status_code == 502 and "private-draft" not in response.text
         reveal = {"key": "password", "revision": listing.revision}
+        answer = {**reveal, "value": "sample-secret", "app_name": APP_NAME}
+        remote.return_value = answer
+        assert client.post(url + "/reveal", json=reveal, headers={"Origin": "https://foreign.test"}).status_code == 403
         response = client.post(url + "/reveal", json=reveal)
         assert response.json() == "sample-secret"
         assert "no-store" in response.headers["cache-control"]
-        assert client.post(url + "/reveal", json=reveal | {"key": "name"}).status_code == 403
-        assert client.post(url + "/reveal", json=reveal | {"revision": "old"}).status_code == 412
+        assert remote.call_args.kwargs["path"] == f"/apps/{APP_NAME}/settings/reveal"
+        assert remote.call_args.kwargs["scopes"] == (NodeApiScope.SETTINGS_READ,)
+        assert remote.call_args.kwargs["json_payload"] == reveal
+        for mismatch in ({"app_name": "other"}, {"revision": "0" * 64}, {"key": "other"}):
+            remote.return_value = answer | mismatch
+            response = client.post(url + "/reveal", json=reveal)
+            assert response.status_code == 502 and "sample-secret" not in response.text
+        for status in (403, 412, 500):
+            remote.side_effect = NodeHttpError(url=url, status_code=status, detail="Cannot reveal sample-secret.")
+            response = client.post(url + "/reveal", json=reveal)
+            assert response.status_code == status and "sample-secret" not in response.text
+            assert "no-store" in response.headers["cache-control"]
+        remote.side_effect = None
+        remote.return_value = payload
         save = {"action": "save", "revision": listing.revision, "values": {"max": "10"}}
         assert client.post(url, json=save, headers={"Origin": "https://foreign.test"}).status_code == 403
         invalid = client.post(url, json=save | {"action": "reload", "values": {"password": "private-input"}})

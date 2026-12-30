@@ -224,6 +224,7 @@
         bind:this={settings}
         {path}
         {active}
+        hiddenValueStyle={initial.hidden_value_style}
         disabledReason={unavailable
           ? 'Node unavailable'
           : (selectionPending ?? configPending ?? sandboxPending)}

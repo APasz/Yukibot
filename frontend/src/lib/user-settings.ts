@@ -16,6 +16,7 @@ export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
 export type UserSettingsTimezoneOption = Schemas['TimezoneSelectionOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';
 export type AppSettingsPageSize = Schemas['AppSettingsPageSize'];
+export type HiddenValueStyle = Schemas['HiddenValueStyle'];
 
 export const pageSizeOptions = appSettingsPageSizes.map((size) => ({
   size,

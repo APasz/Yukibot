@@ -423,7 +423,15 @@ Override `--slider-grip-width`, `--slider-rail-height` and `--slider-borders` on
 
 The Portal requests settings directly from the node, which checks the instance ID and settings access. Search, filtering and paging use the returned snapshot. The browser loads the nested form and outdoor pool editors separately on first use, including when **Review invalid settings** opens one for you.
 
-Click the setting name, saved value or space around the controls to open details. **Reset to** stages the adapter default as a draft. The row’s Undo restores the value from before local edits. The connected cells along the bottom show the key, group, source, edit permission and when the change applies. Hover, focus or tap a cell for its label. A separate request checks permission before revealing a hidden value. Switching tabs hides revealed values.
+Click the setting name, an ordinary saved value or space around the controls to open details. **Reset to** stages the adapter default as a draft. The row’s Undo restores the value from before local edits. The connected cells along the bottom show the key, group, source, edit permission and when the change applies. Hover, focus or tap a cell for its label.
+
+Adapters set `privacy=Privacy.hidden(Power_Level.admin)` for values such as the Factorio username or `privacy=Privacy.secret(Power_Level.user)` for a join password. The level controls reveal access independently of editing. **Saved** shows two groups of four decorative glyphs for hidden values and **REDACTED** for secrets. Hover or focus shows the tracking frame. Reduced motion disables scanning.
+
+Under **Settings → Appearance → Hidden value style**, each account can preview and save **Single Stroke**, **Spliced Type** or **Segments** (the default). The glyphs are independent of the saved value and its length. Each scan changes one glyph per group, visiting every position over four scans.
+
+Activate the mask or eye to request the saved value. The node checks reveal access and the settings revision against one snapshot. Pending edits stay separate. The value disappears after five seconds, on Escape, when focus leaves the control or when you switch tabs.
+
+Settings list and edit responses omit `revealed_value_text`, including on the node and browser proxy. Direct node clients can POST the setting `key` and list `revision` to `/apps/{app_name}/settings/reveal` under the node API prefix with the settings read scope and an authorised actor. The response contains `app_name`, `key`, `revision` and `value`.
 
 Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, **Spawning** brings together the base game’s population limits, Undead Legacy’s Heat Map Screamers and the Spawn Abundance sliders and outdoor pools. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.
 

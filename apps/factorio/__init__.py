@@ -89,6 +89,7 @@ from apps._settings import (
     ChoiceSpec,
     ForcedSettingState,
     IntSettingSpec,
+    Privacy,
     Setting,
     Setting_Group,
     Setting_Label,
@@ -895,8 +896,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         StringSettingSpec(
             allow_blank=True,
-            is_sensitive=True,
-            do_hide=Power_Level.user,
+            privacy=Privacy.secret(Power_Level.user),
         ),
         "",
         group=FactorioSettingGroup.SERVER_ACCESS,
@@ -1016,7 +1016,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         StringSettingSpec(
             allow_blank=True,
-            do_hide=Power_Level.admin,
+            privacy=Privacy.hidden(Power_Level.admin),
         ),
         "",
         group=FactorioSettingGroup.FACTORIO_ACCOUNT,
@@ -1030,8 +1030,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         StringSettingSpec(
             allow_blank=True,
-            is_sensitive=True,
-            do_hide=Power_Level.root,
+            privacy=Privacy.secret(Power_Level.root),
         ),
         "",
         group=FactorioSettingGroup.FACTORIO_ACCOUNT,
@@ -1046,8 +1045,7 @@ _FACTORIO_SETTING_DEFINITIONS: tuple[_FactorioSettingDefinitionItem, ...] = (
         (),
         StringSettingSpec(
             allow_blank=True,
-            is_sensitive=True,
-            do_hide=Power_Level.root,
+            privacy=Privacy.secret(Power_Level.root),
         ),
         "",
         group=FactorioSettingGroup.FACTORIO_ACCOUNT,

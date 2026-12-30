@@ -21,6 +21,7 @@ from apps._settings import (
     BoolSettingSpec,
     ChoiceSpec,
     IntSettingSpec,
+    Privacy,
     Setting,
     Settings_Manager,
     SettingSpec,
@@ -113,8 +114,7 @@ def _setting(
     value: str,
     choice_spec: ChoiceSpec | None = None,
     power_level: Power_Level = Power_Level.guest,
-    is_sensitive: bool = False,
-    do_hide: Power_Level | None = None,
+    privacy: Privacy | None = None,
 ) -> Setting[str] | Setting[bool] | Setting[int]:
     def build[T](spec: SettingSpec[T]) -> Setting[T]:
         setting = Setting(spec, label, key, (), default=spec.parse_input(value), power_level=power_level)
@@ -122,9 +122,9 @@ def _setting(
         return setting
 
     if value_type is str:
-        return build(StringSettingSpec(choice_spec, allow_blank=True, is_sensitive=is_sensitive, do_hide=do_hide))
+        return build(StringSettingSpec(choice_spec, allow_blank=True, privacy=privacy))
     if value_type is bool:
-        return build(BoolSettingSpec(choice_spec, do_hide=do_hide))
+        return build(BoolSettingSpec(choice_spec, privacy=privacy))
     if value_type is int:
-        return build(IntSettingSpec(choice_spec, do_hide=do_hide))
+        return build(IntSettingSpec(choice_spec, privacy=privacy))
     raise TypeError(f"Unsupported test setting value type: {value_type!r}")

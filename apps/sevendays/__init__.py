@@ -82,6 +82,7 @@ from apps._settings import (
     DraftSettingValue,
     ForcedSettingState,
     IntSettingSpec,
+    Privacy,
     Setting,
     Setting_Label,
     SettingsConflictError,
@@ -1937,8 +1938,7 @@ class SevenDays_Settings(App_Settings):
             Setting[str](
                 StringSettingSpec(
                     allow_blank=True,
-                    is_sensitive=True,
-                    do_hide=Power_Level.user,
+                    privacy=Privacy.secret(Power_Level.user),
                 ),
                 Setting_Label.password,
                 "ServerPassword",

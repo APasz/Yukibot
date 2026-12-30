@@ -7,7 +7,7 @@
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import ConsoleSearch from './ConsoleSearch.svelte';
-  import type { Setting } from './settings';
+  import { settingPrivacy, type Setting } from './settings';
 
   let {
     id,
@@ -29,7 +29,7 @@
 
   const label = $derived(item.allows_text_input ? item.label + ' presets' : item.label);
   const prompt = $derived(
-    item.allows_text_input ? 'Presets' : item.value_is_hidden ? 'Hidden' : text || 'Unset',
+    item.allows_text_input ? 'Presets' : (settingPrivacy(item) ?? (text || 'Unset')),
   );
   const selected = $derived(item.choices.find((choice) => choice.raw_value === text));
   let picking = $state(false);

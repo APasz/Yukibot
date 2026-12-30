@@ -12,6 +12,7 @@ const defaults: UserSettings = {
   appearance: {
     workspace_mode: 'auto',
     app_settings_page_size: 32,
+    hidden_value_style: 'segments',
     color_scheme: 'current',
     tooltip_above_on_touch_device: true,
     power_buttons: { ...defaultPowerButtons },
@@ -35,6 +36,7 @@ function editedSettings(): UserSettings {
   values.appearance.color_scheme = 'dark';
   values.appearance.workspace_mode = 'compact';
   values.appearance.app_settings_page_size = 'all';
+  values.appearance.hidden_value_style = 'single_stroke';
   values.appearance.primary_color_hex = '#22C55E';
   values.appearance.tooltip_above_on_touch_device = false;
   values.user_plate.visible_actions = ['about', 'settings'];
@@ -83,6 +85,7 @@ describe('settings drafts', () => {
     expect(appearance.appearance.primary_color_hex).toBeNull();
     expect(appearance.appearance.workspace_mode).toBe('auto');
     expect(appearance.appearance.app_settings_page_size).toBe(32);
+    expect(appearance.appearance.hidden_value_style).toBe('segments');
     expect(appearance.appearance.color_scheme).toBe('dark');
     expect(appearance.country).toBe('AU');
     const regional = resetSettingsSection(original, defaults, 'regional');

@@ -29,6 +29,7 @@ from apps._settings import (
     ChoiceSpec,
     ForcedSettingState,
     IntSettingSpec,
+    Privacy,
     Setting,
     SettingStateForceRule,
     StringSettingSpec,
@@ -78,7 +79,7 @@ def test_reference_bindings_reject_ambiguous_or_confidential_shapes() -> None:
     with pytest.raises(ValueError, match="string"):
         IntSettingSpec(hints=hints)
     with pytest.raises(ValueError, match="Confidential"):
-        StringSettingSpec(hints=hints, is_sensitive=True)
+        StringSettingSpec(hints=hints, privacy=Privacy.secret(Power_Level.root))
     choices = ChoiceSpec(ChoiceOption("one"), strict=False)
     with pytest.raises(ValueError, match="reference policy"):
         StringSettingSpec(choices, hints=hints)

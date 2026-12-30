@@ -98,6 +98,7 @@ from apps._settings import (
     ChoiceOption,
     ChoiceSpec,
     ForcedSettingState,
+    Privacy,
     Setting,
     Settings_Manager,
     SettingStateForceRule,
@@ -1881,7 +1882,6 @@ class NodeApiTests(unittest.TestCase):
             paragraph=True,
             is_sensitive=False,
             value_text="",
-            revealed_value_text="",
             current_input_value="",
             has_pending_value=False,
             can_edit=True,
@@ -1962,8 +1962,7 @@ class NodeApiTests(unittest.TestCase):
                         "admin_password",
                         value="secret",
                         power_level=Power_Level.sudo,
-                        is_sensitive=True,
-                        do_hide=Power_Level.sudo,
+                        privacy=Privacy.secret(Power_Level.sudo),
                     ),
                 ],
             )
@@ -1989,7 +1988,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(result.settings[0].can_reveal_hidden_text)
         self.assertEqual(result.settings[0].default_text, "")
         self.assertEqual(result.settings[0].value_text, "REDACTED")
-        self.assertEqual(result.settings[0].revealed_value_text, "")
+        self.assertNotIn("revealed_value_text", result.settings[0].to_mapping())
         self.assertEqual(result.settings[0].current_input_value, "")
         self.assertTrue(result.settings[0].allows_blank_input)
         self.assertTrue(result.settings[1].allows_blank_input)
@@ -2028,7 +2027,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(tuple(setting.key for setting in result.settings), ("startup_map",))
         self.assertEqual(raised.exception.status_code, 404)
 
-    def test_build_setting_list_shows_restricted_values_when_hide_policy_is_disabled(
+    def test_build_setting_list_keeps_ordinary_read_only_values_visible(
         self,
     ) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -2041,11 +2040,10 @@ class NodeApiTests(unittest.TestCase):
                 [
                     _setting(
                         str,
-                        "Admin Password",
-                        "admin_password",
-                        value="secret",
+                        "Server name",
+                        "name",
+                        value="Alpha",
                         power_level=Power_Level.sudo,
-                        is_sensitive=True,
                     ),
                 ],
             )
@@ -2061,10 +2059,9 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(result.settings[0].can_edit)
         self.assertFalse(result.settings[0].value_is_hidden)
         self.assertFalse(result.settings[0].can_reveal_hidden_text)
-        self.assertEqual(result.settings[0].value_text, "secret")
-        self.assertEqual(result.settings[0].default_text, "secret")
-        self.assertEqual(result.settings[0].revealed_value_text, "")
-        self.assertEqual(result.settings[0].current_input_value, "secret")
+        self.assertEqual(result.settings[0].value_text, "Alpha")
+        self.assertEqual(result.settings[0].default_text, "Alpha")
+        self.assertEqual(result.settings[0].current_input_value, "Alpha")
 
     def test_build_setting_list_keeps_hidden_values_obfuscated_for_privileged_users(
         self,
@@ -2083,8 +2080,7 @@ class NodeApiTests(unittest.TestCase):
                         "admin_password",
                         value="secret",
                         power_level=Power_Level.user,
-                        is_sensitive=True,
-                        do_hide=Power_Level.user,
+                        privacy=Privacy.secret(Power_Level.user),
                     ),
                 ],
             )
@@ -2101,7 +2097,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(result.settings[0].value_is_hidden)
         self.assertTrue(result.settings[0].can_reveal_hidden_text)
         self.assertEqual(result.settings[0].value_text, "REDACTED")
-        self.assertEqual(result.settings[0].revealed_value_text, "secret")
+        self.assertNotIn("secret", json.dumps(result.to_mapping()))
         self.assertEqual(result.settings[0].default_text, "")
         self.assertEqual(result.settings[0].current_input_value, "")
 
@@ -2122,7 +2118,7 @@ class NodeApiTests(unittest.TestCase):
                         "world_seed",
                         value="alpha-seed",
                         power_level=Power_Level.sudo,
-                        do_hide=Power_Level.user,
+                        privacy=Privacy.hidden(Power_Level.user),
                     ),
                 ],
             )
@@ -2139,7 +2135,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(result.settings[0].value_is_hidden)
         self.assertTrue(result.settings[0].can_reveal_hidden_text)
         self.assertEqual(result.settings[0].value_text, "Hidden")
-        self.assertEqual(result.settings[0].revealed_value_text, "alpha-seed")
+        self.assertNotIn("alpha-seed", json.dumps(result.to_mapping()))
         self.assertEqual(result.settings[0].current_input_value, "")
 
     def test_build_setting_list_prefers_choice_labels_for_value_and_default_text(

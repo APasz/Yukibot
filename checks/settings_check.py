@@ -22,6 +22,7 @@ from apps._settings import (
     FloatSettingSpec,
     ForcedSettingState,
     IntSettingSpec,
+    Privacy,
     Setting,
     Setting_Group,
     Setting_Label,
@@ -102,7 +103,7 @@ class SettingTests(unittest.TestCase):
                 IntSettingSpec(choices, slider=True, max_value=10)
         choices = ChoiceSpec(ChoiceOption("1"), ChoiceOption("2"))
         with self.assertRaisesRegex(ValueError, "visible numeric"):
-            IntSettingSpec(choices, slider=True, do_hide=Power_Level.admin)
+            IntSettingSpec(choices, slider=True, privacy=Privacy.hidden(Power_Level.admin))
         with self.assertRaisesRegex(ValueError, "paragraph"):
             Setting(IntSettingSpec(choices, slider=True), "Count", "count", [], default=1, paragraph=True)
 
@@ -145,7 +146,7 @@ class SettingTests(unittest.TestCase):
             self.assertEqual(setting.value, "Loaded")
 
     def test_invalid_setting_logs_identify_the_key_without_exposing_the_value(self) -> None:
-        setting = Setting(IntSettingSpec(is_sensitive=True), "Secret", "secret", [], default=0)
+        setting = Setting(IntSettingSpec(privacy=Privacy.secret(Power_Level.root)), "Secret", "secret", [], default=0)
         for parse in (setting.update, setting.load_value):
             with self.subTest(parse=parse), self.assertLogs("apps._settings", level="WARNING") as captured:
                 with self.assertRaises(ValueError):
@@ -368,36 +369,18 @@ class SettingTests(unittest.TestCase):
             ["ungrouped", "http-alpha", "http-zulu", "proxy-alpha"],
         )
 
-    def test_spec_based_setting_exposes_sensitive_and_blank_metadata(self) -> None:
-        setting: Setting[str] = Setting[str](
-            StringSettingSpec(allow_blank=True, is_sensitive=True),
-            "Admin Password",
-            "admin-password",
-            [],
-            default="",
-        )
-
-        self.assertTrue(setting.allows_blank_input)
-        self.assertTrue(setting.is_sensitive)
-        self.assertIsNone(setting.do_hide)
-        setting.update("")
-        self.assertEqual(setting.value, "")
-
-    def test_setting_can_opt_into_hidden_value_policy_separately_from_sensitivity(self) -> None:
-        setting: Setting[str] = Setting[str](
-            StringSettingSpec(
-                allow_blank=True,
-                is_sensitive=True,
-                do_hide=Power_Level.sudo,
-            ),
-            "Admin Password",
-            "admin-password",
-            [],
-            default="",
-        )
-
-        self.assertTrue(setting.is_sensitive)
-        self.assertEqual(setting.do_hide, Power_Level.sudo)
+    def test_setting_privacy_requires_a_reveal_level(self) -> None:
+        self.assertIsNone(StringSettingSpec().privacy)
+        for factory in (Privacy.hidden, Privacy.secret):
+            with self.subTest(factory=factory), self.assertRaisesRegex(TypeError, "reveal level"):
+                factory(None)  # pyright: ignore[reportArgumentType]
+            policy = factory(Power_Level.guest)
+            setting = Setting(StringSettingSpec(allow_blank=True, privacy=policy), "Value", "value", [], default="")
+            self.assertEqual(setting.privacy, policy)
+            self.assertTrue(setting.redact_value)
+            self.assertTrue(setting.allows_blank_input)
+            setting.update("")
+            self.assertEqual(setting.value, "")
 
     def test_spec_based_bool_setting_supports_custom_choice_labels(self) -> None:
         setting: Setting[bool] = Setting[bool](
@@ -433,7 +416,7 @@ class SettingTests(unittest.TestCase):
 
     def test_hidden_settings_do_not_track_recent_inputs(self) -> None:
         setting = Setting(
-            StringSettingSpec(allow_blank=True, do_hide=Power_Level.admin),
+            StringSettingSpec(allow_blank=True, privacy=Privacy.hidden(Power_Level.admin)),
             "Admin Token",
             "admin-token",
             [],

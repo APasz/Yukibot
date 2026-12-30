@@ -19,25 +19,24 @@
     error,
     undo,
     reset,
-    expanded = $bindable(false),
     children,
     details,
     editor,
   }: {
     item: Field;
-    saved: string;
+    saved: string | Snippet;
     changed: boolean;
     dependency?: Dependency;
     error?: string;
     undo: () => void;
     reset?: { label: string; disabled: boolean; apply: () => void };
-    expanded?: boolean;
     children: Snippet;
     details?: Snippet;
     editor?: Snippet;
   } = $props();
 
   const id = $props.id();
+  let expanded = $state(false);
   const hints = $derived('shape' in item ? item.shape : item.hints);
   const extra = $derived('extra' in item ? item.extra : undefined);
   const description = $derived(item.description || extra?.description);
@@ -62,22 +61,30 @@
   data-editor={hints.editor}
   data-invalid={error ? '' : undefined}
 >
-  <div class="line">
+  <div class="line" class:masked={typeof saved !== 'string'}>
     <button
       type="button"
       class="entry"
       aria-expanded={expanded}
       aria-controls={expanded ? id : undefined}
-      aria-describedby={id + '-saved'}
+      aria-describedby={typeof saved === 'string' ? id + '-saved' : undefined}
       aria-label={item.label + ' details'}
       onclick={() => (expanded = !expanded)}
     >
       <span class="name"><Icon name="chevron-down" />{item.label}</span>
-      <span id={id + '-saved'} class="saved">
-        <span data-tooltip={saved}>{saved}</span>
-        {#if pending}<small>Pending</small>{/if}
-      </span>
+      {#if typeof saved === 'string'}
+        <span id={id + '-saved'} class="saved">
+          <span data-tooltip={saved}>{saved}</span>
+          {#if pending}<small>Pending</small>{/if}
+        </span>
+      {/if}
     </button>
+    {#if typeof saved !== 'string'}
+      <div class="saved">
+        {@render saved()}
+        {#if pending}<small>Pending</small>{/if}
+      </div>
+    {/if}
     <div data-draft class="control">{@render children()}</div>
     {#if changed}
       <button
@@ -179,6 +186,13 @@
     grid-column: 1 / 3;
     gap: inherit;
     text-align: left;
+  }
+  .masked .entry {
+    grid-column: 1;
+  }
+  .masked > .saved {
+    position: relative;
+    container: privacy / inline-size;
   }
   /* Stretch the native disclosure button across the gaps, behind the interactive controls. */
   .entry::before {
@@ -401,6 +415,13 @@
     }
   }
   @container settings (max-width: 640px) {
+    .line.masked {
+      grid-template-columns: minmax(0, 1fr) min(46%, 180px) var(--control-height);
+      column-gap: 4px;
+    }
+    .masked .name {
+      gap: 4px;
+    }
     .line {
       --row-control-border: 1px;
     }
@@ -413,7 +434,7 @@
       font-size: 0.75rem;
       text-align: right;
     }
-    .saved > span::before {
+    .entry .saved > span::before {
       content: 'Saved ';
     }
     .control,

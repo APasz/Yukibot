@@ -16,7 +16,7 @@ from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, Sett
 from apps._update_models import UpdateProgress
 from apps._sandbox_models import SevenDaysSandboxOptionsSnapshot
 from web_api.theme import BadgeTone
-from user_preferences import AppSettingsPageSize, RecipeGridSettings, WorkspaceMode
+from user_preferences import AppSettingsPageSize, HiddenValueStyle, RecipeGridSettings, WorkspaceMode
 
 from .browser_contracts import BrowserIdentity
 
@@ -114,6 +114,7 @@ class WorkspaceShell(WorkspaceModel):
     identity: BrowserIdentity
     mode: WorkspaceMode
     app_settings_page_size: AppSettingsPageSize
+    hidden_value_style: HiddenValueStyle
     recipe_grid: RecipeGridSettings
     title: str
     scope: str
@@ -187,11 +188,6 @@ class AppSettings(WorkspaceModel):
     can_save: bool
     can_reload: bool
     conditions: tuple[SettingCondition, ...] = ()
-
-
-class SettingReveal(WorkspaceModel):
-    revision: str
-    key: str
 
 
 class ConsoleChoice(WorkspaceModel):

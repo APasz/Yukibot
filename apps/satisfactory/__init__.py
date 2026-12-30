@@ -63,6 +63,7 @@ from apps._settings import (
     ChoiceOption,
     ChoiceSpec,
     IntSettingSpec,
+    Privacy,
     Setting,
     Setting_Group,
     StringSettingSpec,
@@ -1257,7 +1258,7 @@ class SatisfactorySettings(App_Settings):
             power_level=Power_Level.sudo,
         )
         self._admin_password: Setting[str] = Setting[str](
-            StringSettingSpec(is_sensitive=True, do_hide=Power_Level.sudo),
+            StringSettingSpec(privacy=Privacy.secret(Power_Level.sudo)),
             "Admin Password",
             "admin_password",
             [],

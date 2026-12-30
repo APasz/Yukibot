@@ -4508,6 +4508,11 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * HiddenValueStyle
+         * @enum {string}
+         */
+        HiddenValueStyle: "single_stroke" | "spliced_type" | "segments";
         /** HomeApp */
         HomeApp: {
             icon?: components["schemas"]["IconImage"] | null;
@@ -5902,6 +5907,8 @@ export interface components {
             workspace_mode: components["schemas"]["WorkspaceMode"];
             /** @default 32 */
             app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
+            /** @default segments */
+            hidden_value_style: components["schemas"]["HiddenValueStyle"];
             /**
              * @default {
              *       "home_start_stop": "classic",
@@ -5938,6 +5945,8 @@ export interface components {
             workspace_mode: components["schemas"]["WorkspaceMode"];
             /** @default 32 */
             app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
+            /** @default segments */
+            hidden_value_style: components["schemas"]["HiddenValueStyle"];
             /**
              * @default {
              *       "home_start_stop": "classic",
@@ -6090,6 +6099,7 @@ export interface components {
              * @default {
              *       "workspace_mode": "auto",
              *       "app_settings_page_size": 32,
+             *       "hidden_value_style": "segments",
              *       "power_buttons": {
              *         "app_kill": "classic",
              *         "app_start_stop": "classic",
@@ -6160,6 +6170,7 @@ export interface components {
              * @default {
              *       "workspace_mode": "auto",
              *       "app_settings_page_size": 32,
+             *       "hidden_value_style": "segments",
              *       "power_buttons": {
              *         "app_kill": "classic",
              *         "app_start_stop": "classic",
@@ -9479,6 +9490,7 @@ export interface components {
             identity: components["schemas"]["BrowserIdentity"];
             mode: components["schemas"]["WorkspaceMode"];
             app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
+            hidden_value_style: components["schemas"]["HiddenValueStyle"];
             recipe_grid: components["schemas"]["RecipeGridSettings-Output"];
             /** Title */
             title: string;

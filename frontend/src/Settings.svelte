@@ -43,6 +43,8 @@
   import AppShell from './lib/AppShell.svelte';
   import ColorPicker from './lib/ColorPicker.svelte';
   import Icon from './lib/Icon.svelte';
+  import MaskArt from './lib/MaskArt.svelte';
+  import { hiddenValueStyles } from './lib/hidden-glyphs';
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
   import { api, ApiError, errorMessage, sessionExpired } from './lib/api';
@@ -77,6 +79,7 @@
   let saveBarHeight = $state(0);
   let actionBar = $state<HTMLDivElement>();
   let appearanceResetRevision = $state(0);
+  let maskPreview = $state<ReturnType<typeof MaskArt>>();
   let suggestionsUnavailable = $state(false);
   const expiredSessionMessage = 'Sign in in another tab to save. Your draft is kept.';
   const dirty = $derived(
@@ -268,6 +271,28 @@
                   {/each}
                 </select>
               </label>
+              <div class="colour-field workspace-preference preview-preference">
+                <label for="settings-hidden-value-style">Hidden value style</label>
+                <button
+                  type="button"
+                  class="mask-preview"
+                  aria-label="Preview hidden value style"
+                  onclick={() => maskPreview?.preview()}
+                >
+                  <MaskArt
+                    bind:this={maskPreview}
+                    glyphStyle={draft.appearance.hidden_value_style}
+                  />
+                </button>
+                <select
+                  id="settings-hidden-value-style"
+                  bind:value={draft.appearance.hidden_value_style}
+                >
+                  {#each Object.entries(hiddenValueStyles) as [value, label]}
+                    <option {value}>{label}</option>
+                  {/each}
+                </select>
+              </div>
               <div
                 data-power-preview
                 style:--mod-positive={draft.appearance.positive_color_hex}
@@ -276,7 +301,7 @@
               >
                 {#each powerFields as { target, location, actions }}
                   {@const design = buttons[target]}
-                  <div class="colour-field workspace-preference power-preference">
+                  <div class="colour-field workspace-preference preview-preference">
                     <label for={`settings-${target}`}
                       >{location}
                       {actions.map((action) => actionLabels[action]).join('/')} style</label
@@ -517,9 +542,16 @@
   [data-power-preview] {
     display: contents;
   }
-  .power-preference {
+  .preview-preference {
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 190px);
     padding-left: 0;
+  }
+  .mask-preview {
+    width: 156px;
+    height: 36px;
+    padding: 0;
+    background: transparent;
+    border: 0;
   }
   .power-samples {
     display: flex;
@@ -584,10 +616,10 @@
     }
   }
   @media (max-width: 480px) {
-    .power-preference {
+    .preview-preference {
       grid-template-columns: 1fr auto;
     }
-    .power-preference select {
+    .preview-preference select {
       grid-column: 1 / -1;
     }
     .action-grid {

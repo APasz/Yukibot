@@ -64,20 +64,20 @@ _CAPABILITY_FIELDS = frozenset(
 
 
 @contextmanager
-def node_request(*, token: bool = False) -> Generator[None]:
-    """Separate upstream failures from invalid browser input. Token errors must not echo secrets."""
+def node_request(*, private_error: str | None = None) -> Generator[None]:
+    """Keep the node's status but replace its diagnostics for requests involving credentials."""
     try:
         yield
     except NodeHttpError as error:
-        if error.issues and not token:
+        if private_error is not None:
+            raise HTTPException(error.status_code, private_error) from None
+        if error.issues:
             raise HTTPException(error.status_code, [issue.model_dump(mode="json") for issue in error.issues]) from None
-        detail = "Steam token update failed." if token else error.detail
-        raise HTTPException(error.status_code, detail) from None
+        raise HTTPException(error.status_code, error.detail) from None
     except RemoteNodeCircuitOpenError:
         raise HTTPException(503, "This node is temporarily unavailable. Please try again shortly.") from None
     except RuntimeError, ValueError:
-        detail = "Steam token update failed." if token else "Invalid or missing node response."
-        raise HTTPException(502, detail) from None
+        raise HTTPException(502, private_error or "Invalid or missing node response.") from None
 
 
 def title_font_style(*, app_name: str, title_font_preset: str, app_scope: str | None = None) -> str | None:
@@ -237,7 +237,7 @@ class ModWebPropertiesMixin(ModWebServiceSupport):
                 mutation = NodeAppActionRequest.model_validate({"action": command.action})
         except ValidationError:
             raise HTTPException(422, "Invalid Steam token." if token else "Invalid instance action.") from None
-        with node_request(token=token):
+        with node_request(private_error="Steam token update failed." if token else None):
             result = await self._remote_app_mutation_async(node, entry.name, mutation, user)
         return PropertyResult(message="Steam token updated." if token else result.message)
 

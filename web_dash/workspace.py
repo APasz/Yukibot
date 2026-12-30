@@ -55,8 +55,10 @@ from apps._recipe_models import (
 )
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_models import (
+    RevealedSetting,
     SettingReferencePage,
     SettingReferenceQuery,
+    SettingReveal,
     SettingsEdit,
 )
 from apps._update_models import (
@@ -94,7 +96,6 @@ from web_api.workspace_shell import (
     ConsoleOutput,
     ConsoleResult,
     KillControl,
-    SettingReveal,
     WorkspaceActivity,
     WorkspacePoints,
     WorkspaceRelay,
@@ -444,6 +445,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             identity=self.browser_identity_for(user, settings=settings),
             mode=settings.appearance.workspace_mode,
             app_settings_page_size=settings.appearance.app_settings_page_size,
+            hidden_value_style=settings.appearance.hidden_value_style,
             recipe_grid=settings.recipe_grid,
             scope=scope,
             game=_app_display_name(scope, entry.install_profile),
@@ -809,13 +811,17 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     async def reveal_app_setting(
         self, request: Request, node_name: str, app_name: str, reveal: SettingReveal,
     ) -> str:
-        _, listing = await self._workspace_setting_list(request, node_name, app_name)
-        if listing.revision != reveal.revision:
-            raise HTTPException(412, "Settings changed elsewhere. Load the latest settings before revealing a value.")
-        for setting in listing.settings:
-            if setting.key == reveal.key and setting.value_is_hidden and setting.can_reveal_hidden_text:
-                return setting.revealed_value_text
-        raise HTTPException(403, "You cannot reveal this setting.")
+        user, node = await self.workspace_access(request, node_name, level=_CONTROL_LEVEL)
+        with node_request(private_error="Unable to reveal the saved value."):
+            payload = await self._remote_json_async(
+                node=node, user=user, app_name=app_name, method="POST",
+                path=f"/apps/{quote(app_name, safe='')}/settings/reveal",
+                scopes=(NodeApiScope.SETTINGS_READ,), json_payload=reveal.model_dump(),
+            )
+            result = RevealedSetting.model_validate(payload)
+            if (result.app_name, result.key, result.revision) != (app_name, reveal.key, reveal.revision):
+                raise ValueError("The node returned a different setting or revision.")
+            return result.value
 
     async def console_access(
         self, request: Request, node_name: str, app_name: str
