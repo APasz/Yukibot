@@ -485,6 +485,9 @@ class BeamMP(App[App_Config]):
                 kind=AppConfigFileKind.GAME,
                 mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".toml"}),
+                # The raw file includes General.AuthKey, which Settings omits.
+                read_power_level_override=Power_Level.root,
+                write_power_level_override=Power_Level.root,
             ),
         )
 

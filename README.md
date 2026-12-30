@@ -298,7 +298,7 @@ Enter an AuthKey from [Keymaster](https://keymaster.beammp.com/) or copy one fro
 
 New servers are private. They use BeamMP defaults and the name and port you select. Copying an AuthKey does not copy other settings. To list the server, turn off **Private** in Settings.
 
-The installer masks the key. Users with read access to `ServerConfig.toml` in Configs can see the key. Users with write access can replace it.
+The installer masks the AuthKey. Only Root can read or edit `ServerConfig.toml` in Configs because it contains the key.
 
 **Factorio**
 
