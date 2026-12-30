@@ -1,8 +1,9 @@
 """Typed installation contracts shared by adapters, installers and user interfaces."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from apps._install_types import AppInstallInput as AppInstallInput
 from apps._config import AppVersion, FactorioUpdateConfig, SteamUpdateConfig
@@ -95,6 +96,40 @@ class AppSteamInstallRecipe(AppInstallRecipe):
     post_steam_install: AppSteamInstallPostProcessor | None = None
 
 
+type NativeInstallProgress = Callable[[str, float], None]
+
+
+class NativeInstallRelease(Protocol):
+    """One publisher release, resolved on the node and installed into staging."""
+
+    @property
+    def branch_id(self) -> str: ...
+
+    @property
+    def label(self) -> str: ...
+
+    async def prepare_install(
+        self, directory: Path, request: AppInstanceCreateRequest,
+        inputs: Mapping[AppInstallInput, str], report: NativeInstallProgress,
+    ) -> AppVersion: ...
+
+
+type NativeReleaseDiscovery = Callable[[], Awaitable[tuple[NativeInstallRelease, ...]]]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AppNativeInstallRecipe(AppInstallRecipe):
+    discover: NativeReleaseDiscovery
+    releases: tuple[NativeInstallRelease, ...] = ()
+
+    def release(self, branch_id: str) -> NativeInstallRelease:
+        """Require the exact release selected during setup."""
+        for release in self.releases:
+            if release.branch_id == branch_id:
+                return release
+        raise ValueError("The selected release is unavailable. Refresh the release list.")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AppFactorioInstallRecipe(AppInstallRecipe):
     factorio_update: FactorioUpdateConfig
@@ -114,6 +149,7 @@ class AppInstanceCreationPlan:
     friendly_name: str
     subfolder: Path
     directory: Path
+    join_port: int | None
     server_log_file: str | None
     admin_password: str | None = field(repr=False)
     steam_branch: str | None
@@ -144,10 +180,12 @@ class AppInstanceTemplate:
     steam_update: SteamUpdateConfig | None = None
     steam_update_factory: Callable[[], SteamUpdateConfig] | None = None
     factorio_update: FactorioUpdateConfig | None = None
+    native_releases: NativeReleaseDiscovery | None = None
     post_steam_install: AppSteamInstallPostProcessor | None = None
 
     first_install_subfolder: str | None = None
     validate_install_request: Callable[[AppInstanceCreateRequest], None] | None = None
+    inherit_instance_settings: bool = True
 
     def validate_request(self, request: AppInstanceCreateRequest) -> None:
         """Enforce declared inputs and the adapter's additional installation rules."""
@@ -166,13 +204,14 @@ class AppInstanceTemplate:
             self.validate_install_request(request)
 
     def __post_init__(self) -> None:
+        if type(self.inherit_instance_settings) is not bool:
+            raise TypeError("inherit_instance_settings must be a boolean.")
         if self.steam_update is not None and self.steam_update_factory is not None:
             raise ValueError(
                 "App instance templates may define either a Steam config or a Steam config factory."
             )
-        if self.factorio_update is not None and (
-            self.steam_update is not None or self.steam_update_factory is not None
-        ):
+        sources = (self.factorio_update, self.native_releases, self.steam_update, self.steam_update_factory)
+        if sum(source is not None for source in sources) > 1:
             raise ValueError("App instance templates must define only one installation source.")
         _validate_install_inputs(
             install_inputs=self.install_inputs,

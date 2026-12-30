@@ -26,8 +26,8 @@ from .app_install_models import (
     NodeAppInstallPreflight as NodeAppInstallPreflight,
     NodeAppInstallRequest as NodeAppInstallRequest,
     InstallAvailability,
-    NodeFactorioCredentialSource,
-    NodeFactorioCredentialSources,
+    NodeCredentialSource,
+    NodeCredentialSources,
     STANDARD_INSTALL_PROFILES,
     _required_text,
     _mapping_sequence,
@@ -44,8 +44,9 @@ from _manager import (
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Access_Control, Power_Level
 from apps._config import AppInstallProfile, FactorioUpdateBranch, FactorioUpdateConfig, SteamUpdateConfig
-from apps._installation_models import AppFactorioInstallRecipe
-from apps._install_types import FactorioCredentialKind
+from apps._installation_models import AppFactorioInstallRecipe, AppNativeInstallRecipe
+from apps._install_types import CredentialScope, InstallCredentialKind
+from apps.beammp.configuration import BeamMPAuthKey, read_beammp_credentials, validate_auth_key
 from apps.factorio import factorio_server_settings_path
 from apps.factorio.installation import FactorioInstallCredentials, factorio_install_credentials, prepare_factorio_install, read_factorio_install_credentials
 from apps.sevendays.installation import (
@@ -189,8 +190,6 @@ class NodeAppInstallerManager(Protocol):
     @property
     def apps(self) -> Mapping[str, ManagedApp]: ...
 
-    def get(self, name: str) -> ManagedApp: ...
-
     def list_install_recipes(self) -> tuple[AppInstallRecipe, ...]: ...
 
     def suggest_instance_install_defaults(self, *, scope: str) -> AppInstanceInstallDefaults: ...
@@ -268,9 +267,9 @@ class NodeAppInstallerService:
         scope: str,
         manager: NodeAppInstallerManager | None = None,
     ) -> NodeAppInstallRecipe:
-        """Return one app's install recipe, discovering Steam releases when needed.
+        """Return one app's install recipe, discovering publisher releases when needed.
 
-        The main catalogue intentionally avoids SteamCMD app-info discovery so
+        The main catalogue intentionally avoids network discovery so
         choosing an app remains responsive. Release discovery happens only
         after the user has selected a specific app.
         """
@@ -299,6 +298,7 @@ class NodeAppInstallerService:
         validated = await self._validated_install_request(
             manager=resolved_manager,
             request=request,
+            preflight=True,
         )
         return NodeAppInstallPreflight(
             node=self._node_name(),
@@ -379,66 +379,79 @@ class NodeAppInstallerService:
             job.status = replace(job.status, state=NodeAppInstallState.CANCEL_REQUESTED, summary="Cancellation requested.")
             job.interrupt()
 
-    async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources:
-        """Describe saved authentication without disclosing either secret."""
+    @staticmethod
+    def _read_credentials(scope: CredentialScope, directory: Path) -> tuple[FactorioInstallCredentials | BeamMPAuthKey, ...]:
+        match scope:
+            case CredentialScope.BEAMMP:
+                return read_beammp_credentials(directory)
+            case CredentialScope.FACTORIO:
+                return read_factorio_install_credentials(factorio_server_settings_path(directory))
+
+    async def credential_sources(self, *, actor_user_id: int, scope: CredentialScope) -> NodeCredentialSources:
+        """Describe saved authentication without disclosing secrets."""
         self._ensure_available()
         acl = self._resolve_acl(None)
         await acl.perm_check(actor_user_id, Power_Level.sudo)
         apps = tuple(
-            (app, acl.can(actor_user_id, self._factorio_credential_copy_level(app)))
-            for app in self._resolve_manager(None).apps.values() if app.scope == "factorio"
+            (app, acl.can(actor_user_id, self._credential_copy_level(app, scope)))
+            for app in self._resolve_manager(None).apps.values() if app.scope == scope
         )
 
-        def describe() -> NodeFactorioCredentialSources:
-            sources: list[NodeFactorioCredentialSource] = []
+        def describe() -> NodeCredentialSources:
+            sources: list[NodeCredentialSource] = []
             for app, can_read in sorted(apps, key=lambda entry: entry[0].name.casefold()):
+                credentials: tuple[FactorioInstallCredentials | BeamMPAuthKey, ...] = ()
                 if not can_read:
-                    credentials = ()
                     reason = "Server settings read access is required to copy authentication."
                 else:
                     try:
-                        credentials = read_factorio_install_credentials(factorio_server_settings_path(app.directory))
-                        reason = None if credentials else "No saved username and token or password."
+                        credentials = self._read_credentials(scope, app.directory)
+                        reason = None if credentials else f"No saved {scope.label} authentication."
                     except (OSError, ValueError):
-                        credentials = ()
-                        reason = "Saved Factorio authentication could not be read."
-                sources.append(NodeFactorioCredentialSource(
+                        reason = f"Saved {scope.label} authentication could not be read."
+                sources.append(NodeCredentialSource(
                     app_name=app.name,
                     label=app.friendly,
                     username=credentials[0].username if credentials else None,
                     credential_kinds=tuple(credential.kind for credential in credentials),
                     unavailable_reason=reason,
                 ))
-            return NodeFactorioCredentialSources(node=self._node_name(), sources=tuple(sources))
+            return NodeCredentialSources(node=self._node_name(), sources=tuple(sources))
 
         return await run_blocking(describe)
 
-    async def factorio_credentials(
-        self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
-    ) -> FactorioInstallCredentials:
+    async def install_credentials(
+        self, *, actor_user_id: int, app_name: str, kind: InstallCredentialKind,
+    ) -> FactorioInstallCredentials | BeamMPAuthKey:
         """Resolve a fresh credential snapshot for an authenticated node-to-node copy."""
         self._ensure_available()
         acl = self._resolve_acl(None)
         await acl.perm_check(actor_user_id, Power_Level.sudo)
+        scope = CredentialScope.for_kind(kind)
+        # A saved reference must not follow an alias to a different instance.
+        app = self._resolve_manager(None).apps.get(app_name)
+        if app is None:
+            raise LookupError(f"The source {scope.label} instance was not found.")
+        if app.scope != scope:
+            raise ValueError(f"Credential source must be a {scope.label} instance.")
+        await acl.perm_check(actor_user_id, self._credential_copy_level(app, scope))
         try:
-            app = self._resolve_manager(None).get(app_name)
-        except ValueError:
-            raise LookupError("The source Factorio instance was not found.") from None
-        if app.scope != "factorio":
-            raise ValueError("Credential source must be a Factorio instance.")
-        await acl.perm_check(actor_user_id, self._factorio_credential_copy_level(app))
-        try:
-            credentials = await run_blocking(read_factorio_install_credentials, factorio_server_settings_path(app.directory))
+            credentials = await run_blocking(self._read_credentials, scope, app.directory)
         except (OSError, ValueError):
-            raise ValueError("Saved Factorio authentication could not be read.") from None
+            raise ValueError(f"Saved {scope.label} authentication could not be read.") from None
         for credential in credentials:
             if credential.kind == kind:
                 return credential
-        raise ValueError("The selected Factorio username and authentication type are no longer available.")
+        raise ValueError(f"The selected {scope.label} authentication is no longer available.")
 
     @staticmethod
-    def _factorio_credential_copy_level(app: ManagedApp) -> Power_Level:
-        if config.FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY:
+    def _credential_copy_level(app: ManagedApp, scope: CredentialScope) -> Power_Level:
+        match scope:
+            case CredentialScope.BEAMMP:
+                allow_sudo = config.BEAMMP_ALLOW_SUDO_CREDENTIAL_COPY
+            case CredentialScope.FACTORIO:
+                allow_sudo = config.FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY
+        if allow_sudo:
             return Power_Level.sudo
         return app.config_file_read_level_for_root("server")
 
@@ -493,6 +506,7 @@ class NodeAppInstallerService:
             staging_directory.parent.mkdir(parents=True, exist_ok=True)
             staging_directory.mkdir()
             staged = True
+            version = None
             if isinstance(recipe, AppSteamInstallRecipe):
                 steam_update = recipe.steam_update.with_selected_branch(request.branch_id, add_if_missing=True)
                 await self._install_steam_app(
@@ -507,15 +521,21 @@ class NodeAppInstallerService:
                         archive_source=install.archive_source,
                         report=lambda message: self._record_progress(job, message, summary=message),
                     )
+            elif isinstance(recipe, AppNativeInstallRecipe):
+                version = await recipe.release(request.branch_id).prepare_install(
+                    staging_directory, create_request, request.inputs,
+                    lambda message, percent: self._record_progress(job, message, summary=message, percent=percent),
+                )
             elif isinstance(recipe, AppFactorioInstallRecipe):
                 version = await prepare_factorio_install(
                     staging_directory, branch=FactorioUpdateBranch(request.branch_id),
                     friendly_name=plan.friendly_name, credentials=install.factorio_credentials,
                     report=lambda message: self._record_progress(job, message, summary=message),
                 )
-                create_request = replace(create_request, initial_version=version, clear_template_version=False)
             else:
                 raise TypeError("Unsupported app installation recipe.")
+            if version is not None:
+                create_request = replace(create_request, initial_version=version, clear_template_version=False)
 
             self._check_cancelled(job)
             job.status = replace(
@@ -633,6 +653,11 @@ class NodeAppInstallerService:
                 NodeAppInstallBranch(branch_id=branch.branch_id, label=branch.display_label)
                 for branch in recipe.steam_update.branches
             )
+        elif isinstance(recipe, AppNativeInstallRecipe):
+            branches = tuple(
+                NodeAppInstallBranch(branch_id=release.branch_id, label=release.label) for release in recipe.releases
+            )
+            selected_branch = branches[0].branch_id if branches else None
         elif isinstance(recipe, AppFactorioInstallRecipe):
             selected_branch = recipe.factorio_update.selected_branch.value
             branches = tuple(NodeAppInstallBranch(branch_id=branch.value, label=branch.display_label) for branch in FactorioUpdateBranch)
@@ -658,11 +683,7 @@ class NodeAppInstallerService:
                         if install_input is AppInstallInput.GAME_SERVER_LOGIN_TOKEN
                         else None
                     ),
-                    kind=(
-                        NodeAppInstallInputKind.PASSWORD
-                        if install_input.is_secret
-                        else NodeAppInstallInputKind.TEXT
-                    ),
+                    kind=NodeAppInstallInputKind.for_input(install_input),
                     required=install_input.required,
                 )
                 for install_input in recipe.inputs
@@ -688,7 +709,7 @@ class NodeAppInstallerService:
             job.status = replace(status, summary=summary, detail=detail, progress_percent=percent, log_lines=lines)
 
     def _available_recipes(self, *, manager: NodeAppInstallerManager) -> tuple[AppInstallRecipe, ...]:
-        """Return recipes allowed by the node policy without SteamCMD discovery."""
+        """Apply the node policy before requesting releases."""
 
         recipes = manager.list_install_recipes()
         policy = self._scope_policy()
@@ -699,8 +720,18 @@ class NodeAppInstallerService:
     ) -> AppInstallRecipe:
         scope_key = scope.strip().casefold()
         for recipe in self._available_recipes(manager=manager):
-            if recipe.scope.casefold() == scope_key:
-                return await self._with_discovered_branches(recipe) if discover_branches and isinstance(recipe, AppSteamInstallRecipe) else recipe
+            if recipe.scope.casefold() != scope_key:
+                continue
+            if not discover_branches:
+                return recipe
+            if isinstance(recipe, AppSteamInstallRecipe):
+                return await self._with_discovered_branches(recipe)
+            if isinstance(recipe, AppNativeInstallRecipe):
+                releases = await recipe.discover()
+                if not releases:
+                    raise ValueError(f"No {recipe.label} releases are available.")
+                return replace(recipe, releases=releases)
+            return recipe
         raise ValueError("That app is not available for installation.")
 
     async def _validated_install_request(
@@ -708,6 +739,7 @@ class NodeAppInstallerService:
         *,
         manager: NodeAppInstallerManager,
         request: NodeAppInstallRequest,
+        preflight: bool = False,
     ) -> _ValidatedInstallRequest:
         """Resolve and validate all non-mutating install inputs once."""
 
@@ -730,12 +762,15 @@ class NodeAppInstallerService:
             update={"scope": recipe.scope, "branch_id": branch_id}
         )
         self._validate_recipe_inputs(recipe=recipe, inputs=normalised_request.inputs)
+        key = normalised_request.inputs.get(AppInstallInput.BEAMMP_AUTH_KEY)
+        if key is not None:
+            validate_auth_key(key, preflight=preflight)
         credentials = None
         if isinstance(recipe, AppFactorioInstallRecipe):
             credentials = factorio_install_credentials(public_listing=request.public_listing, inputs=request.inputs)
         elif request.public_listing:
             raise ValueError("Public listing setup is only supported by Factorio.")
-        create_request = self._create_request(normalised_request)
+        create_request = self._create_request(normalised_request, recipe)
         plan = manager.prepare_instance_creation(create_request)
         if plan.directory.exists():
             raise ValueError("Install folder already exists.")
@@ -774,6 +809,8 @@ class NodeAppInstallerService:
 
     @staticmethod
     def _recipe_branch(*, recipe: AppInstallRecipe, branch_id: str) -> str:
+        if isinstance(recipe, AppNativeInstallRecipe):
+            return recipe.release(branch_id).branch_id
         try:
             if isinstance(recipe, AppSteamInstallRecipe):
                 return recipe.steam_update.branch(branch_id).branch_id
@@ -784,8 +821,8 @@ class NodeAppInstallerService:
             raise ValueError("That release channel is not available.") from xcp
 
     @staticmethod
-    def _create_request(request: NodeAppInstallRequest) -> AppInstanceCreateRequest:
-        factorio_branch = FactorioUpdateBranch(request.branch_id) if request.scope == "factorio" else None
+    def _create_request(request: NodeAppInstallRequest, recipe: AppInstallRecipe) -> AppInstanceCreateRequest:
+        factorio_branch = FactorioUpdateBranch(request.branch_id) if isinstance(recipe, AppFactorioInstallRecipe) else None
         return AppInstanceCreateRequest(
             scope=request.scope,
             instance_key=request.instance_key,
@@ -794,7 +831,7 @@ class NodeAppInstallerService:
             port=request.port,
             admin_password=request.inputs.get(AppInstallInput.ADMIN_PASSWORD),
             steam_game_server_login_token=request.inputs.get(AppInstallInput.GAME_SERVER_LOGIN_TOKEN),
-            steam_branch=request.branch_id if factorio_branch is None else None,
+            steam_branch=request.branch_id if isinstance(recipe, AppSteamInstallRecipe) else None,
             factorio_update=(
                 FactorioUpdateConfig(selected_branch=factorio_branch, installed_branch=factorio_branch)
                 if factorio_branch is not None else None

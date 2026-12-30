@@ -3,6 +3,7 @@
 import enum
 from typing import Final, Literal
 
+INSTALL_PREFLIGHT_SECRET: Final = "preflight-secret"
 DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
 FACTORIO_DEFAULT_SAVE_FILE: Final[str] = "New World.zip"
 STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = (
@@ -42,12 +43,15 @@ class AppInstallInput(enum.StrEnum):
 
     ADMIN_PASSWORD = "admin_password"
     GAME_SERVER_LOGIN_TOKEN = "steam_game_server_login_token"
+    BEAMMP_AUTH_KEY = "beammp_auth_key"
     FACTORIO_USERNAME = "factorio_username"
     FACTORIO_TOKEN = "factorio_token"
     FACTORIO_PASSWORD = "factorio_password"
 
     @property
     def label(self) -> str:
+        if self is AppInstallInput.BEAMMP_AUTH_KEY:
+            return "BeamMP AuthKey"
         if self is AppInstallInput.ADMIN_PASSWORD:
             return "Admin password"
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
@@ -62,6 +66,8 @@ class AppInstallInput(enum.StrEnum):
 
     @property
     def help_text(self) -> str:
+        if self is AppInstallInput.BEAMMP_AUTH_KEY:
+            return "Create an AuthKey in Keymaster. Use the key on only one running server at a time."
         if self is AppInstallInput.ADMIN_PASSWORD:
             return "For a new Satisfactory server, use this password when claiming it in the game client."
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
@@ -78,6 +84,8 @@ class AppInstallInput(enum.StrEnum):
     def action_label(self) -> str | None:
         """Optional external action that helps satisfy this requirement."""
 
+        if self is AppInstallInput.BEAMMP_AUTH_KEY:
+            return "Open BeamMP Keymaster"
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
             return "Manage tokens on Steam"
         if self is AppInstallInput.FACTORIO_TOKEN:
@@ -88,6 +96,8 @@ class AppInstallInput(enum.StrEnum):
     def action_url(self) -> str | None:
         """Optional external action URL that helps satisfy this requirement."""
 
+        if self is AppInstallInput.BEAMMP_AUTH_KEY:
+            return "https://keymaster.beammp.com/"
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
             return STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
         if self is AppInstallInput.FACTORIO_TOKEN:
@@ -97,7 +107,7 @@ class AppInstallInput(enum.StrEnum):
     @property
     def required(self) -> bool:
         """Whether every installation requires this input, independent of setup choices."""
-        return self is AppInstallInput.ADMIN_PASSWORD or self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN
+        return self in (AppInstallInput.ADMIN_PASSWORD, AppInstallInput.GAME_SERVER_LOGIN_TOKEN, AppInstallInput.BEAMMP_AUTH_KEY)
 
     @property
     def is_secret(self) -> bool:
@@ -109,6 +119,28 @@ class AppInstallInput(enum.StrEnum):
 
 
 type FactorioCredentialKind = Literal[AppInstallInput.FACTORIO_TOKEN, AppInstallInput.FACTORIO_PASSWORD]
+type InstallCredentialKind = FactorioCredentialKind | Literal[AppInstallInput.BEAMMP_AUTH_KEY]
 FACTORIO_CREDENTIAL_KINDS: Final[tuple[FactorioCredentialKind, ...]] = (
     AppInstallInput.FACTORIO_TOKEN, AppInstallInput.FACTORIO_PASSWORD,
 )
+
+
+class CredentialScope(enum.StrEnum):
+    FACTORIO = "factorio"
+    BEAMMP = "beammp"
+
+    @property
+    def label(self) -> str:
+        match self:
+            case CredentialScope.BEAMMP:
+                return "BeamMP"
+            case CredentialScope.FACTORIO:
+                return "Factorio"
+
+    @classmethod
+    def for_kind(cls, kind: InstallCredentialKind) -> "CredentialScope":
+        if kind == AppInstallInput.BEAMMP_AUTH_KEY:
+            return cls.BEAMMP
+        if kind in FACTORIO_CREDENTIAL_KINDS:
+            return cls.FACTORIO
+        raise ValueError("Unsupported authentication type.")

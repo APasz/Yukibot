@@ -18,7 +18,7 @@ from logging import Logger
 from pathlib import Path
 from re import Pattern
 from types import ModuleType
-from typing import TYPE_CHECKING, Final, Protocol, SupportsInt, cast, runtime_checkable
+from typing import TYPE_CHECKING, Final, Literal, Protocol, SupportsInt, cast, runtime_checkable
 from urllib.parse import urlparse
 
 import aiohttp
@@ -1002,6 +1002,7 @@ class Message:
 class DC_Bound(Message):
     __slots__ = (
         "app",
+        "author_kind",
         "_string",
         "player",
         "player_id",
@@ -1027,14 +1028,19 @@ class DC_Bound(Message):
         notice: RelayNotice | None = None,
         player_id: int | None = None,
         player_avatar_uri: str | None = None,
+        *,
+        author_kind: Literal[ChatAuthorKind.GAME_PLAYER, ChatAuthorKind.SYSTEM] = ChatAuthorKind.GAME_PLAYER,
     ) -> None:
         super().__init__(content, player, files, relay_embed=relay_embed, notice=notice)
         self.app = app
+        self.author_kind = author_kind
+        if author_kind is ChatAuthorKind.SYSTEM and (player_id is not None or player_avatar_uri is not None):
+            raise ValueError("System messages cannot have a player ID or avatar.")
         if player_id is not None:
             if isinstance(player_id, bool):
                 raise TypeError("DC_Bound player_id must not be a boolean.")
             self.player_resolution = NameResolutionResult(NameResolutionStatus.UNIQUE, player_id)
-        elif player is hikari.UNDEFINED:
+        elif player is hikari.UNDEFINED or author_kind is ChatAuthorKind.SYSTEM:
             self.player_resolution = NameResolutionResult(NameResolutionStatus.NOT_FOUND)
         else:
             self.player_resolution = Name_Cache().resolve_name(
@@ -1050,6 +1056,16 @@ class DC_Bound(Message):
             self.player_avatar_uri = player_avatar_uri.strip() or None
 
         log.debug(f"Create DC_Message: {player} @ {self.app.name}")
+
+    @classmethod
+    def system_notice(cls, app: App, content: str, notice: RelayNotice) -> DC_Bound:
+        """Identify server notices at the source so player names cannot impersonate the system."""
+        author = "System"
+        spec = notice_embed_spec(notice, app_name=getattr(app, "friendly", app.name), author_name=author)
+        embed = None if spec is None else RelayEmbedPayload(
+            title=spec.title, description=spec.description, color=app.manage_embed_color,
+        )
+        return cls(app, content, author, relay_embed=embed, notice=notice, author_kind=ChatAuthorKind.SYSTEM)
 
     def __repr__(self) -> str:
         return f"<DC: {self.app.name} with {len(self.content)} chars / {len(self.urls)} URLs / {len(self.files)} files for {self.app.chat_channel}>"
@@ -1933,25 +1949,16 @@ class DC_Relay(metaclass=Singleton):
 
     @classmethod
     def playerplate(cls, mess: DC_Bound) -> str:
-        if isinstance(mess.player, str) and mess.player.casefold() == "system":
+        if mess.author_kind is ChatAuthorKind.SYSTEM:
             return "<<SYSTEM>>"
         if mess.player_id or isinstance(mess.player, int):
             return f"<@{mess.player_id or mess.player}>"
         return f"<{cls._event_player_name(mess.player)}>"
 
-    @classmethod
-    def _resolution_miss_key(cls, message: DC_Bound) -> tuple[str, str] | None:
-        if not isinstance(message.player, str):
-            return None
-        return (message.app.name, message.player.casefold())
-
     async def _notify_resolution_failure(self, message: DC_Bound) -> None:
-        miss_key = self._resolution_miss_key(message)
-        if miss_key is None:
+        if message.author_kind is ChatAuthorKind.SYSTEM or not isinstance(message.player, str):
             return
-        player_name = message.player
-        if not isinstance(player_name, str):
-            raise TypeError("Resolution failure notices require a string player name.")
+        miss_key = (message.app.name, message.player.casefold())
         if message.player_resolution.status is NameResolutionStatus.UNIQUE:
             self._resolution_miss_counts.pop(miss_key, None)
             return
@@ -2103,12 +2110,11 @@ class DC_Relay(metaclass=Singleton):
             author_id = str(message.player_id)
         elif message.player is not hikari.UNDEFINED:
             author_id = player_name
-        author_kind = ChatAuthorKind.SYSTEM if player_name.casefold() == "system" else ChatAuthorKind.GAME_PLAYER
         return ChatEvent(
             room_id=message.app.name,
             source=ChatEndpointId.app(message.app.name),
             author=ChatAuthor(
-                kind=author_kind,
+                kind=message.author_kind,
                 id=author_id,
                 display_name=player_name,
                 discord_user_id=message.player_id,

@@ -23,11 +23,11 @@ from _manager import (
 )
 from _security import Power_Level
 from apps._config import AppInstallProfile, SteamUpdateBranch, SteamUpdateConfig, SteamUpdateLogin
-from apps._install_types import FactorioCredentialKind
+from apps._install_types import CredentialScope, InstallCredentialKind
 from apps.factorio.installation import FactorioInstallCredentials
 from apps.sevendays.installation import UNDEAD_LEGACY_RELEASE
 from checks.installer_helpers import InstallerRouteAuth
-from node_api.app_install_models import InstallAvailability, NodeFactorioCredentialSources
+from node_api.app_install_models import InstallAvailability, NodeCredentialSources
 from node_api.app_installer import (
     NodeAppInstallBranch,
     NodeAppInstallCatalog,
@@ -68,6 +68,7 @@ class _InstallerManager:
             friendly_name="Demo Alpha",
             subfolder=Path("demo-alpha"),
             directory=root / "demo-alpha",
+            join_port=self.recipe.default_port,
             server_log_file=None,
             admin_password="secret",
             steam_branch="public",
@@ -147,12 +148,12 @@ class _RouteService:
             branches=(NodeAppInstallBranch(branch_id="public", label="Stable"),),
         )
 
-    async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources:
+    async def credential_sources(self, *, actor_user_id: int, scope: CredentialScope) -> NodeCredentialSources:
         del actor_user_id
-        return NodeFactorioCredentialSources(node=self.node_name, sources=())
+        return NodeCredentialSources(node=self.node_name, sources=())
 
-    async def factorio_credentials(
-        self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
+    async def install_credentials(
+        self, *, actor_user_id: int, app_name: str, kind: InstallCredentialKind,
     ) -> FactorioInstallCredentials:
         del actor_user_id, app_name, kind
         raise AssertionError("These installs must not request saved Factorio credentials.")

@@ -15,17 +15,16 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Power_Level
-from apps._install_types import AppInstallInput, FactorioCredentialKind
+from apps._install_types import AppInstallInput, CredentialScope, FactorioCredentialKind
 from apps.factorio.installation import (
     FactorioInstallCredentials,
     read_factorio_install_credentials,
 )
-from checks.installer_helpers import STATUS, InstallerFixture, InstallerRouteAuth
+from checks.installer_helpers import STATUS, InstallerFixture, InstallerRouteAuth, awaited_kwargs, submitted_request
 from checks.installer_helpers import installer as installer
 from node_api.app_install_models import (
     NodeAppInstallPreflight,
-    NodeAppInstallRequest,
-    NodeFactorioCredentialSources,
+    NodeCredentialSources,
 )
 from node_api.app_installer import NodeAppInstallerService
 from node_api.app_installer_routes import register_app_installer_routes
@@ -54,18 +53,6 @@ METADATA = {
     ],
 }
 HEADERS = {"x-test-level": "sudo"}
-
-
-def _awaited_kwargs(mock: AsyncMock) -> Mapping[str, object]:
-    call = mock.await_args
-    assert call is not None, "Expected an awaited call."
-    return call.kwargs
-
-
-def _install_request(mock: AsyncMock) -> NodeAppInstallRequest:
-    request = _awaited_kwargs(mock)["request"]
-    assert isinstance(request, NodeAppInstallRequest)
-    return request
 
 
 def _settings(directory: Path, **values: object) -> Path:
@@ -140,7 +127,6 @@ def test_node_discovery_is_secret_free_and_copy_rereads_settings(
             "other": SimpleNamespace(scope="gmod"),
         }
     )
-    manager.get.return_value = source
     acl = Mock(perm_check=AsyncMock(), can=Mock(return_value=True))
     service = NodeAppInstallerService(
         node_name=lambda: "erin",
@@ -148,38 +134,38 @@ def test_node_discovery_is_secret_free_and_copy_rereads_settings(
         require_manager=lambda: manager,
         require_acl=lambda: acl,
     )
-    result = asyncio.run(service.factorio_credential_sources(actor_user_id=42))
+    result = asyncio.run(service.credential_sources(actor_user_id=42, scope=CredentialScope.FACTORIO))
     metadata = result.model_dump_json()
     assert "secret-token" not in metadata and "secret password" not in metadata
     assert result.sources[0].username == "factory"
     assert result.sources[0].credential_kinds == (TOKEN, PASSWORD)
     assert result.sources[1].unavailable_reason
     first = asyncio.run(
-        service.factorio_credentials(actor_user_id=42, app_name=source.name, kind=TOKEN)
+        service.install_credentials(actor_user_id=42, app_name=source.name, kind=TOKEN)
     )
     _settings(tmp_path, token="changed-token")
     second = asyncio.run(
-        service.factorio_credentials(actor_user_id=42, app_name=source.name, kind=TOKEN)
+        service.install_credentials(actor_user_id=42, app_name=source.name, kind=TOKEN)
     )
     assert first.secret == "secret-token" and second.secret == "changed-token"
     path.unlink()
     with pytest.raises(ValueError, match="could not be read"):
         asyncio.run(
-            service.factorio_credentials(
+            service.install_credentials(
                 actor_user_id=42, app_name=source.name, kind=TOKEN
             )
         )
     _settings(tmp_path, token="")
     with pytest.raises(ValueError, match="no longer available"):
         asyncio.run(
-            service.factorio_credentials(
+            service.install_credentials(
                 actor_user_id=42, app_name=source.name, kind=TOKEN
             )
         )
     source.scope = "gmod"
     with pytest.raises(ValueError, match="must be a Factorio"):
         asyncio.run(
-            service.factorio_credentials(
+            service.install_credentials(
                 actor_user_id=42, app_name=source.name, kind=PASSWORD
             )
         )
@@ -198,11 +184,11 @@ def test_node_requires_sudo_before_reading_credentials(copy: bool) -> None:
     )
     with pytest.raises(PermissionError):
         asyncio.run(
-            service.factorio_credentials(
+            service.install_credentials(
                 actor_user_id=42, app_name="factorio_alpha", kind=TOKEN
             )
             if copy
-            else service.factorio_credential_sources(actor_user_id=42)
+            else service.credential_sources(actor_user_id=42, scope=CredentialScope.FACTORIO)
         )
     manager.assert_not_called()
 
@@ -225,7 +211,7 @@ def test_browser_discovery_requires_sudo_and_returns_metadata_only(
     if code == 200:
         assert response.json()[0]["sources"][0]["username"] == "factory"
         assert "secret" not in response.text
-        assert _awaited_kwargs(remote)["app_name"] is None
+        assert awaited_kwargs(remote)["app_name"] is None
     else:
         remote.assert_not_awaited()
 
@@ -274,14 +260,14 @@ def test_preflight_checks_metadata_without_exporting_secrets(
             "/api/app-installer/nodes/erin/preflight", headers=HEADERS, json=PAYLOAD
         )
     assert response.status_code == 200
-    resolved = _install_request(preflight)
+    resolved = submitted_request(preflight)
     assert resolved.inputs == {
         AppInstallInput.FACTORIO_USERNAME: "factory",
         TOKEN: "preflight-secret",
     }
     assert "factorio_credential_source" not in resolved.model_dump()
     remote.assert_awaited_once()
-    path = _awaited_kwargs(remote)["path"]
+    path = awaited_kwargs(remote)["path"]
     assert isinstance(path, str) and path.endswith("credential-sources")
 
 
@@ -297,7 +283,7 @@ def test_install_copies_current_credentials_without_sending_them_to_browser(
     start = AsyncMock(return_value=replace(STATUS, scope="factorio"))
     inputs = {AppInstallInput.FACTORIO_USERNAME: "factory", kind: secret}
     source_api = Mock(
-        factorio_credentials=AsyncMock(
+        install_credentials=AsyncMock(
             return_value=FactorioInstallCredentials("factory", kind, secret)
         )
     )
@@ -323,16 +309,16 @@ def test_install_copies_current_credentials_without_sending_them_to_browser(
             },
         )
     assert response.status_code == 200 and secret.strip() not in response.text
-    resolved = _install_request(start)
+    resolved = submitted_request(start)
     assert resolved.inputs == inputs and secret not in repr(resolved)
     assert "factorio_credential_source" not in resolved.model_dump()
     if local:
         remote.assert_not_awaited()
-        source_api.factorio_credentials.assert_awaited_once_with(
+        source_api.install_credentials.assert_awaited_once_with(
             actor_user_id=42, app_name="factorio_alpha", kind=kind
         )
     else:
-        kwargs = _awaited_kwargs(remote)
+        kwargs = awaited_kwargs(remote)
         assert kwargs["app_name"] == "factorio_alpha"
         assert kwargs["method"] == "POST"
 
@@ -371,8 +357,8 @@ def test_copy_across_nodes_and_redact_destination_errors(
         )
     assert response.status_code == 400 and "copied password" not in response.text
     assert "[REDACTED]" in response.text
-    assert _awaited_kwargs(remote)["node"] == erin
-    assert _awaited_kwargs(start)["node"] == nova
+    assert awaited_kwargs(remote)["node"] == erin
+    assert awaited_kwargs(start)["node"] == nova
 
 
 @pytest.mark.parametrize(
@@ -441,9 +427,9 @@ def test_node_export_requires_source_app_scope_and_actor_and_is_not_cached() -> 
     auth = InstallerRouteAuth()
     credentials = FactorioInstallCredentials("factory", PASSWORD, " password ")
     service = Mock(
-        factorio_credentials=AsyncMock(return_value=credentials),
-        factorio_credential_sources=AsyncMock(
-            return_value=NodeFactorioCredentialSources.model_validate(METADATA)
+        install_credentials=AsyncMock(return_value=credentials),
+        credential_sources=AsyncMock(
+            return_value=NodeCredentialSources.model_validate(METADATA)
         ),
     )
     register_app_installer_routes(
@@ -467,7 +453,7 @@ def test_node_export_requires_source_app_scope_and_actor_and_is_not_cached() -> 
         PASSWORD.value: " password ",
     }
     assert metadata.status_code == 200 and " password " not in metadata.text
-    service.factorio_credentials.assert_awaited_once_with(
+    service.install_credentials.assert_awaited_once_with(
         actor_user_id=42, app_name="factorio_alpha", kind=PASSWORD
     )
     assert auth.access_requests[0][0] == "factorio_alpha"
@@ -526,7 +512,7 @@ def test_source_validation_errors_never_echo_remote_secrets(
 )
 def test_inconsistent_source_metadata_fails_explicitly(sources: list[object]) -> None:
     with pytest.raises(ValueError):
-        NodeFactorioCredentialSources.model_validate(
+        NodeCredentialSources.model_validate(
             {"node": "erin", "sources": sources}
         )
 
@@ -556,7 +542,7 @@ def test_copy_respects_source_config_read_permissions_and_overrides(
         directory=tmp_path,
         config_file_read_level_for_root=Mock(return_value=read_level),
     )
-    manager = Mock(apps={source.name: source}, get=Mock(return_value=source))
+    manager = Mock(apps={source.name: source})
 
     async def check(_actor: int, required: Power_Level) -> None:
         if actor_level < required:
@@ -577,7 +563,7 @@ def test_copy_respects_source_config_read_permissions_and_overrides(
         wraps=read_factorio_install_credentials,
     ) as read:
         metadata = asyncio.run(
-            service.factorio_credential_sources(actor_user_id=42)
+            service.credential_sources(actor_user_id=42, scope=CredentialScope.FACTORIO)
         ).sources[0]
         if not allow_sudo and actor_level < read_level:
             assert metadata.username is None and metadata.credential_kinds == ()
@@ -586,7 +572,7 @@ def test_copy_respects_source_config_read_permissions_and_overrides(
             read.assert_not_called()
             with pytest.raises(PermissionError):
                 asyncio.run(
-                    service.factorio_credentials(
+                    service.install_credentials(
                         actor_user_id=42, app_name=source.name, kind=TOKEN
                     )
                 )
@@ -597,7 +583,7 @@ def test_copy_respects_source_config_read_permissions_and_overrides(
                 PASSWORD,
             )
             copied = asyncio.run(
-                service.factorio_credentials(
+                service.install_credentials(
                     actor_user_id=42, app_name=source.name, kind=TOKEN
                 )
             )
@@ -612,10 +598,10 @@ def test_copy_respects_source_config_read_permissions_and_overrides(
 def test_node_credential_permission_denial_returns_forbidden(copy: bool) -> None:
     app = FastAPI()
     service = Mock(
-        factorio_credential_sources=AsyncMock(
+        credential_sources=AsyncMock(
             side_effect=PermissionError("Sudo access required.")
         ),
-        factorio_credentials=AsyncMock(
+        install_credentials=AsyncMock(
             side_effect=PermissionError("Source settings access denied.")
         )
     )
@@ -640,7 +626,7 @@ def test_node_credential_permission_denial_returns_forbidden(copy: bool) -> None
 
 def test_removed_node_credential_source_returns_not_found() -> None:
     app = FastAPI()
-    manager = Mock(get=Mock(side_effect=ValueError("No such app")))
+    manager = Mock(apps={})
     acl = Mock(perm_check=AsyncMock())
     service = NodeAppInstallerService(
         node_name=lambda: "erin",
@@ -670,7 +656,7 @@ def test_local_source_permission_denial_returns_forbidden(
     client, service = installer
     node = replace(service._installer_node("erin"), is_current=True)
     source_api = Mock(
-        factorio_credentials=AsyncMock(
+        install_credentials=AsyncMock(
             side_effect=PermissionError("Source settings access denied.")
         )
     )
@@ -708,7 +694,7 @@ def test_cross_node_copy_uses_the_source_policy_not_the_portal_policy(
         directory=tmp_path,
         config_file_read_level_for_root=Mock(return_value=Power_Level.root),
     )
-    manager = Mock(apps={app.name: app}, get=Mock(return_value=app))
+    manager = Mock(apps={app.name: app})
 
     async def check(_actor: int, required: Power_Level) -> None:
         if required > Power_Level.sudo:
@@ -734,10 +720,10 @@ def test_cross_node_copy_uses_the_source_policy_not_the_portal_policy(
         ):
             if kwargs["path"] == "/app-installer/factorio/credential-sources":
                 return (
-                    await source.factorio_credential_sources(actor_user_id=42)
+                    await source.credential_sources(actor_user_id=42, scope=CredentialScope.FACTORIO)
                 ).model_dump(mode="json")
             try:
-                credentials = await source.factorio_credentials(
+                credentials = await source.install_credentials(
                     actor_user_id=42, app_name=app.name, kind=TOKEN
                 )
             except PermissionError as error:
@@ -769,7 +755,7 @@ def test_cross_node_copy_uses_the_source_policy_not_the_portal_policy(
         )
     if source_allows_sudo:
         assert checked.status_code == started.status_code == 200
-        assert _install_request(start).inputs[TOKEN] == "secret-token"
+        assert submitted_request(start).inputs[TOKEN] == "secret-token"
         assert "secret-token" not in started.text
         app.config_file_read_level_for_root.assert_not_called()
     else:

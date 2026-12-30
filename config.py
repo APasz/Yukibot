@@ -92,6 +92,7 @@ class EnvSettings(BaseSettings):
     indev: str | None = None
     bypass_web_auth: str | None = None
     allow_unauth_node_api: str | None = None
+    beammp_allow_sudo_credential_copy: str | None = None
     factorio_allow_sudo_credential_copy: str | None = None
     data_authority_host: str | None = None
     data_authority_token: str | None = None
@@ -1758,6 +1759,11 @@ BYPASS_WEB_AUTH = INDEV and _parse_env_flag(_env_settings.bypass_web_auth, var_n
 ALLOW_UNAUTH_NODE_API = _parse_env_flag(
     _env_settings.allow_unauth_node_api,
     var_name="ALLOW_UNAUTH_NODE_API",
+)
+BEAMMP_ALLOW_SUDO_CREDENTIAL_COPY = _parse_env_flag(
+    _env_settings.beammp_allow_sudo_credential_copy,
+    var_name="BEAMMP_ALLOW_SUDO_CREDENTIAL_COPY",
+    default=True,
 )
 FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY = _parse_env_flag(
     _env_settings.factorio_allow_sudo_credential_copy,

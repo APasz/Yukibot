@@ -27,6 +27,7 @@ from apps._steam import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
 from apps._update_models import AppUpdateOperationKind
 from apps._updater import SteamCmd_Update_Manager
 from apps.gmod import (
+    STEAM_UPDATE_PRESET,
     GMOD_DEFAULT_GAMEMODE,
     GMOD_DEFAULT_INSTALL_SUBFOLDER,
     GMOD_DEFAULT_MAX_PLAYERS,
@@ -446,7 +447,11 @@ class GmodIntegrationTests(unittest.TestCase):
                 subfolder="gmod-alpha",
                 branch_id=GMOD_X64_STEAM_BRANCH,
                 inputs={AppInstallInput.GAME_SERVER_LOGIN_TOKEN: token},
-            )
+            ),
+            AppSteamInstallRecipe(
+                scope="gmod", label="Garry's Mod", default_port=GMOD_DEFAULT_PORT,
+                steam_update=STEAM_UPDATE_PRESET.build_config(),
+            ),
         )
         self.assertIsNone(request.initial_version)
         self.assertTrue(request.clear_template_version)
@@ -1613,7 +1618,7 @@ class GmodInstallerTests(unittest.TestCase):
                     inputs={AppInstallInput.GAME_SERVER_LOGIN_TOKEN: token},
                 )
                 self.assertNotIn(token, repr(request))
-                create_request = NodeAppInstallerService._create_request(request)
+                create_request = NodeAppInstallerService._create_request(request, recipe)
                 self.assertEqual(create_request.steam_game_server_login_token, token)
                 self.assertNotIn(token, repr(create_request))
                 with self.assertRaisesRegex(ValueError, "Login Token is required"):

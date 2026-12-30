@@ -2,15 +2,16 @@ import asyncio
 import json
 import logging
 import re
+import subprocess
 import tomllib
 import zipfile
 from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from logging import Logger
 from pathlib import Path
-from re import Match
 from threading import Lock
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 import hikari
 import tomli_w
@@ -29,11 +30,11 @@ from _file import FileStamp, file_stamp
 from _json_data import is_mapping
 from _security import Power_Level
 from apps._logs import LogPattern
-from apps._app import App, AppPortClaim, NetworkProtocol, tcp_udp_port_claims
+from apps._app import App, AppPortClaim, AppVersionSource, NetworkProtocol, tcp_udp_port_claims
 from apps._config import App_Config, AppVersion, ModPageLink
 from apps._config_files import AppConfigFileRoot
 from apps._config_models import AppConfigFileKind, ConfigRootMode
-from apps._installation_models import AppInstanceTemplate
+from apps._installation_models import AppInstallInput, AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
 from apps._registry import AppRegistration
 from apps._setting_metadata import SettingHints
@@ -48,6 +49,11 @@ from apps._settings import (
     StringSettingSpec,
 )
 from apps._tailer import Tailer
+from apps.beammp.configuration import (
+    CLIENT_RESOURCES, DEFAULT_ALLOW_GUESTS, DEFAULT_MAP, DEFAULT_MAX_CARS, DEFAULT_MAX_PLAYERS,
+    DEFAULT_PORT, DEFAULT_PRIVATE, SERVER_CONFIG,
+)
+from apps.beammp.releases import BINARY, SUPPORTED_PLATFORMS, BeamMPUpdater, install_releases
 from config import Activity_Manager
 from relay_notices import (
     PlayerSessionAction,
@@ -58,7 +64,6 @@ from relay_notices import (
 log: Logger = logging.getLogger(__name__)
 
 _BEAMMP_METADATA_MAX_BYTES = 1_048_576
-_BEAMMP_DEFAULT_PORT: Final[int] = 30814
 _BEAMMP_DEFAULT_HTTP_PORT: Final[int] = 8080
 _BEAMMP_MOD_VERSION_RE = re.compile(
     r"(?:^|[-_. ])v?(?P<version>\d+(?:\.\d+)+(?:[-+._][A-Za-z0-9]+)*)$",
@@ -99,7 +104,7 @@ def _beammp_config_port(
 def _beammp_network_ports(pointer: Path, *, fallback: int | None) -> BeamMPNetworkPorts:
     default_port = _beammp_config_port(
         fallback,
-        default_port=_BEAMMP_DEFAULT_PORT,
+        default_port=DEFAULT_PORT,
         label="configured port",
         pointer=pointer,
     )
@@ -355,7 +360,7 @@ class BeamMP_Settings(App_Settings):
                 Setting_Label.max_player,
                 "MaxPlayers",
                 ["General"],
-                default=8,
+                default=DEFAULT_MAX_PLAYERS,
                 power_level=Power_Level.sudo,
             ),
             Setting[int](
@@ -363,21 +368,21 @@ class BeamMP_Settings(App_Settings):
                 "Max Cars per Player",
                 "MaxCars",
                 ["General"],
-                default=1,
+                default=DEFAULT_MAX_CARS,
             ),
             Setting[bool](
                 BoolSettingSpec(),
-                Setting_Label.visibility,
+                "Private",
                 "Private",
                 ["General"],
-                default=True,
+                default=DEFAULT_PRIVATE,
             ),
             Setting[bool](
                 BoolSettingSpec(),
                 "Allow Guests",
                 "AllowGuests",
                 ["General"],
-                default=True,
+                default=DEFAULT_ALLOW_GUESTS,
             ),
             Setting[str](
                 StringSettingSpec(
@@ -387,7 +392,7 @@ class BeamMP_Settings(App_Settings):
                 Setting_Label.map_name,
                 "Map",
                 ["General"],
-                default="/levels/gridmap_v2/info.json",
+                default=DEFAULT_MAP,
                 power_level=Power_Level.guest,
             ),
         ]
@@ -401,7 +406,7 @@ class BeamMP_Settings(App_Settings):
     def _scan_maps(self) -> ChoiceSpec:
         """Only reopen changed mod archives and drop removed maps from the next snapshot."""
         archives: dict[Path, tuple[FileStamp, tuple[str, ...]]] = {}
-        directory = self.pointer.parent / "Resources" / "Client"
+        directory = self.pointer.parent / CLIENT_RESOURCES
         for path in _client_archives(directory):
             try:
                 stamp = file_stamp(path)
@@ -433,9 +438,11 @@ class BeamMP_Settings(App_Settings):
 
 
 _BEAMMP_LOG = "Server.log"
+_CLIENT_MODS_DIR = "{WD}/" + CLIENT_RESOURCES
 
 
 class BeamMP(App[App_Config]):
+    supported_platforms = SUPPORTED_PLATFORMS
     game_log_patterns = (
         LogPattern(_BEAMMP_LOG),
         LogPattern("Server.old.log", historical=True),
@@ -447,23 +454,26 @@ class BeamMP(App[App_Config]):
     def __init__(self, bot: hikari.GatewayBot, am: Activity_Manager, cfg: App_Config):
         self.manage_embed_color = 0xF97316
         self.process = None
-        self.proc_name = "BeamMP-Server"
+        self.proc_name = BINARY
         self.proc_cmd = ["script", "-qfc", self.proc_name, "/dev/null"]
-        self.cmd_start = [
-            "./BeamMP-Server",
-        ]
-        file_settings: Path = cfg.directory.absolute() / "ServerConfig.toml"
+        self.cmd_start = [f"./{BINARY}"]
+        file_settings: Path = cfg.directory.absolute() / SERVER_CONFIG
         settings = BeamMP_Settings(file_settings, allow_incompatible=True, version_getter=lambda: cfg.version)
         super().__init__(bot, am, cfg, settings, Mod_BeamMP)
+        self.updater = BeamMPUpdater(self)
         self.act_err_threshold = 100
 
-        self.cur_player: int = 0
-
         self._tail: Tailer | None = None
-        self._tail_machers: set[Callable[[str], Awaitable[None]]] = set()
         self.am_receiver = Receiver(self)
-        self._players: Players = Players(self)
-        self._matchers: Matchers = Matchers(self)
+        self._players = Players(self)
+        matchers = Matchers(self)
+        self._tail_matchers: set[Callable[[str], Awaitable[None]]] = {
+            matchers.match_chat, matchers.match_transient, self._players.match_player_count,
+        }
+
+    @property
+    def version_source(self) -> AppVersionSource:
+        return AppVersionSource.INSTANCE_CONFIG
 
     @property
     def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
@@ -471,7 +481,7 @@ class BeamMP(App[App_Config]):
             AppConfigFileRoot(
                 id="server",
                 label="Server Config",
-                path=self.directory / "ServerConfig.toml",
+                path=self.directory / SERVER_CONFIG,
                 kind=AppConfigFileKind.GAME,
                 mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".toml"}),
@@ -481,7 +491,7 @@ class BeamMP(App[App_Config]):
     @property
     def listening_port_claims(self) -> tuple[AppPortClaim, ...]:
         ports = _beammp_network_ports(
-            self.directory / "ServerConfig.toml",
+            self.directory / SERVER_CONFIG,
             fallback=self.cfg.join_port,
         )
         claims = list(tcp_udp_port_claims(port=ports.game_port, purpose="game server"))
@@ -493,7 +503,7 @@ class BeamMP(App[App_Config]):
         """Keep BeamMP's environment-level port overrides aligned with its reservation."""
 
         ports = _beammp_network_ports(
-            self.directory / "ServerConfig.toml",
+            self.directory / SERVER_CONFIG,
             fallback=self.cfg.join_port,
         )
         return {
@@ -503,106 +513,90 @@ class BeamMP(App[App_Config]):
         }
 
     async def start(self) -> bool:
-        log.info(f"{__name__}.start")
         await self._std_launch()
-        while not self.check_running():
-            await asyncio.sleep(1)
-
-        if self.process and self.process.stdout:
-            log.debug(f"{self.name} Tailing: Process")
-            self._tail = Tailer(self.check_running, self.process.stdout, self.file_stdout)
-        elif self.server_log:
-            log.debug(f"{self.name} Tailing: server log")
-            self._tail = Tailer(self.check_running, self.server_log, self.file_stdout)
-        else:
-            raise SystemError("No Log to be passed to Tailer")
-        await self._tail.start(self._tail_machers)
-
-        await self._players.start()
-
+        try:
+            process = self.process
+            if process is None or process.poll() is not None:
+                raise RuntimeError(f"{self.name} exited during startup.")
+            source = process.stdout if process.stdout is not None else self.server_log
+            if source is None:
+                raise RuntimeError("BeamMP has no console output or server log.")
+            self._tail = Tailer(self.check_running, source, self.file_stdout)
+            await self._tail.start(self._tail_matchers, wait_for_app=False)
+            await self._players.start()
+        except BaseException:
+            await self._shutdown("kill" if self.check_running() else "exited")
+            raise
         self._running = True
         return True
 
     async def stop(self) -> bool:
-        log.info(f"{__name__}.stop")
-        self._running = False
-
-        await self._players.stop()
-
-        if self.process and self.process.stdin:
-            self.process.stdin.write("exit\n")
-            self.process.stdin.flush()
-
-        if self._tail:
-            await self._tail.stop()
-        await self._terminate()
+        await self._shutdown("stop")
         return True
 
     async def kill(self) -> bool:
-        self._running = False
-        await self._players.stop()
-        if self._tail:
-            await self._tail.stop()
-        await self._terminate()
+        await self._shutdown("kill")
         return True
+
+    async def handle_unexpected_stop(self) -> None:
+        if not self.check_running():
+            await self._shutdown("exited")
+
+    @staticmethod
+    def _send_exit(process: subprocess.Popen[str]) -> None:
+        if process.stdin is None:
+            raise BrokenPipeError("BeamMP console is unavailable.")
+        # The console reader waits for EOF even after the server reports shutdown.
+        process.stdin.write("exit\n")
+        process.stdin.close()
+
+    async def _shutdown(self, mode: Literal["stop", "kill", "exited"]) -> None:
+        self._running = False
+        process = self.process
+        async with AsyncExitStack() as cleanup:
+            if self._tail is not None:
+                cleanup.push_async_callback(self._tail.stop)
+                self._tail = None
+            stopped = False
+            try:
+                await self._players.stop()
+                if mode == "stop" and self.process is process:
+                    stopped = await self._request_process_exit(self._send_exit)
+            finally:
+                if not stopped and self.process is process:
+                    if mode == "exited":
+                        await super().handle_unexpected_stop()
+                    else:
+                        await self._terminate()
 
     async def player_count(self) -> tuple[int, int] | None:
         return await self._players.count()
 
 
 class Matchers:
+    _CHAT = re.compile(r"\[[^]]+\] \[CHAT\] \(\d+\) <([^>]+)> +(.+)", re.IGNORECASE)
+    _SESSION = re.compile(r"\[[^]]+\] \[INFO\] (\S+) (is now synced!|Connection Terminated)", re.IGNORECASE)
+
     def __init__(self, app: BeamMP) -> None:
         self.app = app
-        app._tail_machers.add(self.match_chat)
-        app._tail_machers.add(self.match_transient)
-        app._tail_machers.add(self.match_player_count)
 
     async def match_chat(self, line: str) -> None:
-        match: Match[str] | None = re.search(r"\[.*?\] \[CHAT\] \(\d+\) <([^>]+)> +(.+)", line, re.IGNORECASE)
-        player: str | None = None
-        if match:
-            player = str(match.group(1))
-            msg = str(match.group(2))
-            log.debug(f"Match_Chat: {player=} | {msg=}")
-            if msg and not msg.startswith(self.app.cfg.chat_ignore_symbol):
-                DC_Relay.add(DC_Bound(self.app, msg, player))
+        if (match := self._CHAT.match(line)) and not match[2].startswith(self.app.cfg.chat_ignore_symbol):
+            DC_Relay.add(DC_Bound(self.app, match[2], match[1]))
 
     async def match_transient(self, line: str) -> None:
-        match: Match[str] | None = re.search(
-            r"\[.*?\] \[INFO\] ([^\s]+) (is now synced!|Connection Terminated)",
-            line,
-            re.IGNORECASE,
+        if not (match := self._SESSION.match(line)):
+            return
+        player, event = match.groups()
+        joined = "synced" in event.casefold()
+        enabled = self.app.relay_notice_player_joined_enabled if joined else self.app.relay_notice_player_left_enabled
+        if enabled is False:
+            return
+        notice = self.app.player_session_notice(
+            action=PlayerSessionAction.JOINED if joined else PlayerSessionAction.LEFT, source=RelayNoticeSource.APP_LOG,
         )
-        if match:
-            player: str = match.group(1)
-            action: str = match.group(2).lower()
-            if "synced" in action:
-                if self.app.relay_notice_player_joined_enabled is False:
-                    return
-                notice_action = PlayerSessionAction.JOINED
-            else:
-                if self.app.relay_notice_player_left_enabled is False:
-                    return
-                notice_action = PlayerSessionAction.LEFT
-            notice = self.app.player_session_notice(action=notice_action, source=RelayNoticeSource.APP_LOG)
-            app_friendly = getattr(self.app, "friendly", self.app.name)
-            DC_Relay.add(
-                DC_Bound(
-                    self.app,
-                    render_notice_text(notice, author_name=player, app_name=app_friendly),
-                    player or hikari.UNDEFINED,
-                    notice=notice,
-                )
-            )
-
-    async def match_player_count(self, line: str) -> None:
-        match: Match[str] | None = re.search(r"Total Players:\s+(\d+)", line)
-        log.debug(
-            f"MATCH_PLAYER: {self.app.cur_player=} | {self.app.settings.app.max_player if self.app.settings else None} | {match=}"
-        )
-        if match:
-            self.app.cur_player = int(match.group(1))
-        return None
+        content = render_notice_text(notice, author_name=player, app_name=self.app.friendly)
+        DC_Relay.add(DC_Bound(self.app, content, player, notice=notice))
 
 
 class Receiver(AM_Receiver):
@@ -611,6 +605,10 @@ class Receiver(AM_Receiver):
         self.app: BeamMP = app
 
     async def send(self, payload: App_Bound) -> None:
+        process = self.app.process
+        if not self.app.is_started or process is None or process.stdin is None or process.stdin.closed:
+            log.debug("Skipping chat for %s because its console is unavailable.", self.app.name)
+            return
         base_content: str = (
             payload.content_for_app(self.app) if hasattr(payload, "content_for_app") else payload.content
         )
@@ -623,69 +621,68 @@ class Receiver(AM_Receiver):
         )
         if not config.SILENT_DEBUG:
             log.debug(f"Saying from {payload.alias}: {content}")
-        if self.app.process and self.app.process.stdin:
-            line = " ".join(f"{payload.alias}: {content}".splitlines())
-            self.app.process.stdin.write(f"say {line}\n")
-            self.app.process.stdin.flush()
-        else:
-            log.error("Unable to say")
+        line = " ".join(f"{payload.alias}: {content}".splitlines())
+        process.stdin.write(f"say {line}\n")
+        process.stdin.flush()
 
 
 class Players:
+    _POLL_INTERVAL_SECONDS = 5.0
+    _TOTAL = re.compile(r"Total Players:\s+(\d+)")
+
     def __init__(self, app: "BeamMP") -> None:
         self.app: BeamMP = app
         self._players_task: asyncio.Task[None] | None = None
-        self._running = False
-        self._max: int | None = self.app.settings.app.max_player if self.app.settings else None
         self._online: int | None = None
 
     async def start(self) -> None:
-        self._online = None
-        self._max = None
         if self._players_task and not self._players_task.done():
             return
-        self._running = True
-        self._players_task = asyncio.create_task(self._listplayers())
+        self._online = None
+        self._players_task = asyncio.create_task(self._poll(), name=f"{self.app.name}-players")
 
     async def stop(self) -> None:
         self._online = None
-        self._max = None
-        self._running = False
-        if self._players_task:
-            self._players_task.cancel()
-            try:
-                await self._players_task
-            except asyncio.CancelledError:
-                pass
-            self._players_task = None
+        task, self._players_task = self._players_task, None
+        await self.app._cancel_background_task(task, label="player poll")
 
-    async def _listplayers(self) -> None:
-        while self._running:
-            await asyncio.sleep(4)
-            if self.app.process and self.app.process.stdin:
-                self.app.process.stdin.write("status\n")
-                self.app.process.stdin.flush()
-            await asyncio.sleep(1)
-            self._online = self.app.cur_player
+    async def _poll(self) -> None:
+        process = self.app.process
+        if process is None or process.stdin is None:
+            return
+        while True:
+            await asyncio.sleep(self._POLL_INTERVAL_SECONDS)
+            if self.app.process is not process or process.poll() is not None or process.stdin.closed:
+                return
+            try:
+                process.stdin.write("status\n")
+                process.stdin.flush()
+            except BrokenPipeError:
+                return
+
+    async def match_player_count(self, line: str) -> None:
+        if self._players_task is not None and (match := self._TOTAL.fullmatch(line)):
+            self._online = int(match[1])
 
     async def count(self) -> tuple[int, int] | None:
-        if self.app.settings:
-            self._max = self.app.settings.app.max_player
-        if not config.SILENT_DEBUG:
-            log.debug(f"Player.count={self._online}/{self._max}")
-        if self._online is not None and self._max is not None:
-            return (self._online, self._max)
-        return None
+        if self._online is None or self.app.settings is None:
+            return None
+        maximum = self.app.settings.app.max_player
+        return (self._online, maximum) if maximum is not None else None
 
 
 APP_REGISTRATION = AppRegistration(
     app_type=BeamMP,
     template=AppInstanceTemplate(
-        mods_dir="{WD}/Resources/Client",
-        client_mods_dir="{WD}/Resources/Client",
+        mods_dir=_CLIENT_MODS_DIR,
+        client_mods_dir=_CLIENT_MODS_DIR,
         client_overrides_dir="{WD}/client-overrides",
         server_log_file="{WD}/" + _BEAMMP_LOG,
-        join_port=30814,
+        label="BeamMP",
+        join_port=DEFAULT_PORT,
+        install_inputs=(AppInstallInput.BEAMMP_AUTH_KEY,),
+        native_releases=install_releases,
+        inherit_instance_settings=False,
     ),
 )
 

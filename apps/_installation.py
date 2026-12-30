@@ -22,6 +22,7 @@ from apps._installation_models import (
     AppInstanceInstallDefaults,
     AppInstanceTemplate,
     AppInstallRecipe,
+    AppNativeInstallRecipe,
     AppFactorioInstallRecipe,
     AppSteamInstallRecipe,
 )
@@ -92,10 +93,9 @@ def validate_instance_key(raw: str) -> str:
     return instance_key
 
 
-def _validate_subfolder(raw: str) -> Path:
+def _resolve_install_directory(raw: str) -> tuple[Path, Path]:
+    """Return the relative folder and the exact destination checked against DIR_APP."""
     subfolder = Path(raw.strip())
-    if not str(subfolder):
-        raise ValueError("Subfolder must not be empty.")
     if subfolder.is_absolute():
         raise ValueError("Subfolder must be relative to DIR_APP.")
 
@@ -113,7 +113,7 @@ def _validate_subfolder(raw: str) -> Path:
         resolved_path.relative_to(app_root)
     except ValueError as xcp:
         raise ValueError("Subfolder must stay within DIR_APP.") from xcp
-    return subfolder
+    return subfolder, resolved_path
 
 
 def _validate_optional_port(raw: object) -> int | None:
@@ -201,19 +201,29 @@ class AppInstanceInstaller:
     ) -> AppInstanceCreationPlan:
         """Validate a new instance before files are provisioned for it."""
 
+        plan, _, _ = self._prepare_instance_creation(request)
+        return plan
+
+    def _prepare_instance_creation(
+        self, request: AppInstanceCreateRequest
+    ) -> tuple[AppInstanceCreationPlan, str, Mapping[str, object]]:
+        """Resolve the plan and its template from the same instance metadata."""
+
         scope = validate_scope_name(request.scope)
         instance_key = validate_instance_key(request.instance_key)
         friendly_name = validate_required_friendly_name(request.friendly_name)
-        subfolder = _validate_subfolder(request.subfolder)
-        _validate_optional_port(request.port)
+        subfolder, directory = _resolve_install_directory(request.subfolder)
         scope_path = Path("apps") / scope
         if not scope_path.is_dir():
             raise ValueError(f"Unknown app scope: {scope}")
         app_cls, _ = self.load_scope_types(scope)
         app_cls.require_supported_platform()
         template = instance_template_for_scope(scope)
+        join_port = request.port
         if template is not None:
             template.validate_request(request)
+            if join_port is None:
+                join_port = template.join_port
         server_log_file = normalise_optional_text(request.server_log_file)
         admin_password = None
         if (
@@ -227,45 +237,45 @@ class AppInstanceInstaller:
         AppInstanceStore(instances_path).require_available_key(
             instance_key, payload=raw
         )
-        self._resolve_instance_template(scope=scope, scope_path=scope_path, payload=raw)
+        source = self._find_instance_template(raw, builtin=template)
+        if source is not None:
+            template_key, template_payload = source
+        elif template is not None:
+            template_key, template_payload = "default", template.to_payload()
+        else:
+            raise ValueError(
+                f"Scope `{scope}` does not contain a usable instance template. "
+                f"Add `{instances_path}` with a template entry first."
+            )
 
         steam_branch = self._validate_steam_install_branch(
             scope=scope, branch_id=request.steam_branch
         )
-        return AppInstanceCreationPlan(
+        plan = AppInstanceCreationPlan(
             scope=scope,
             instance_key=instance_key,
             friendly_name=friendly_name,
             subfolder=subfolder,
-            directory=(config.APP_PATH / subfolder).resolve(),
+            directory=directory,
+            join_port=_validate_optional_port(join_port),
             server_log_file=server_log_file,
             admin_password=admin_password,
             steam_branch=steam_branch,
             scope_path=scope_path,
             instances_path=instances_path,
         )
+        return plan, template_key, template_payload
 
     def create_instance(self, request: AppInstanceCreateRequest) -> str:
-        plan = self.prepare_instance_creation(request)
-        raw = read_json_object(plan.instances_path)
-        template_key, template_payload = self._resolve_instance_template(
-            scope=plan.scope,
-            scope_path=plan.scope_path,
-            payload=raw,
-        )
+        plan, template_key, template_payload = self._prepare_instance_creation(request)
         next_payload = dict(template_payload)
         for field_name in ("name", "scope", "instance_key", "apps_dir"):
             next_payload.pop(field_name, None)
         next_payload["friendly_name"] = plan.friendly_name
         next_payload["directory"] = f"{{APPS}}/{plan.subfolder.as_posix()}"
-        join_port = request.port
-        if join_port is None:
-            builtin_template = instance_template_for_scope(plan.scope)
-            if builtin_template is not None:
-                join_port = builtin_template.join_port
-        if join_port is not None:
+        if plan.join_port is not None:
             next_payload.pop("port", None)
-            next_payload["join_port"] = _validate_optional_port(join_port)
+            next_payload["join_port"] = plan.join_port
         if plan.server_log_file is not None:
             next_payload["server_log_file"] = plan.server_log_file
         if plan.admin_password is not None:
@@ -305,41 +315,16 @@ class AppInstanceInstaller:
     @staticmethod
     def _find_instance_template(
         payload: Mapping[str, object],
+        *,
+        builtin: AppInstanceTemplate | None = None,
     ) -> tuple[str, Mapping[str, object]] | None:
+        if builtin is not None and not builtin.inherit_instance_settings:
+            return None
         for instance_key, value in payload.items():
             template_payload = as_json_mapping(value)
             if template_payload is not None:
                 return (str(instance_key), template_payload)
         return None
-
-    @staticmethod
-    def _builtin_instance_template(
-        scope: str,
-    ) -> tuple[str, Mapping[str, object]] | None:
-        template = instance_template_for_scope(scope)
-        if template is None:
-            return None
-        return ("default", template.to_payload())
-
-    def _resolve_instance_template(
-        self,
-        *,
-        scope: str,
-        scope_path: Path,
-        payload: Mapping[str, object],
-    ) -> tuple[str, Mapping[str, object]]:
-        template = self._find_instance_template(payload)
-        if template is not None:
-            return template
-
-        builtin_template = self._builtin_instance_template(scope)
-        if builtin_template is not None:
-            return builtin_template
-
-        raise ValueError(
-            f"Scope `{scope}` does not contain a usable instance template. "
-            f"Add `{scope_path / 'instances.json'}` with a template entry first."
-        )
 
     def _scope_supports_create(self, scope_path: Path) -> bool:
         app_cls, _ = self.load_scope_types(scope_path.name)
@@ -365,6 +350,11 @@ class AppInstanceInstaller:
         template = instance_template_for_scope(scope_key)
         if template is None:
             return None
+        if template.native_releases is not None:
+            return AppNativeInstallRecipe(
+                scope=scope_key, label=template.label or scope_key.title(), default_port=template.join_port,
+                inputs=template.install_inputs, discover=template.native_releases,
+            )
         if template.factorio_update is not None:
             return AppFactorioInstallRecipe(
                 scope=scope_key,
@@ -377,7 +367,7 @@ class AppInstanceInstaller:
         if steam_update is None:
             return None
         configured_template = self._find_instance_template(
-            read_json_object(scope_path / "instances.json")
+            read_json_object(scope_path / "instances.json"), builtin=template
         )
         template_payload = {} if configured_template is None else configured_template[1]
         return AppSteamInstallRecipe(

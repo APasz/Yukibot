@@ -1,15 +1,18 @@
 import { branchKind, type ReleaseKind } from './releases';
 import type { components } from '../generated/api';
 
+const PREFLIGHT_SECRET = 'preflight-secret';
+
 export type InstallerConfiguration = components['schemas']['InstallerConfiguration'];
 export type InstallAvailability = components['schemas']['InstallAvailability'];
 export type InstallJob = components['schemas']['InstallJob'];
 export type InstallCatalog = components['schemas']['NodeAppInstallCatalog'];
 export type InstallRecipe = components['schemas']['NodeAppInstallRecipe'];
 export type InstallRequest = components['schemas']['InstallRequest'];
-export type FactorioCredentialNode = components['schemas']['FactorioCredentialNode'];
-export type FactorioCredentialSource = components['schemas']['NodeFactorioCredentialSource'];
-type FactorioCredentialReference = NonNullable<InstallRequest['factorio_credential_source']>;
+export type InstallerCredentialNode = components['schemas']['InstallerCredentialNode'];
+export type CredentialScope = components['schemas']['CredentialScope'];
+export type CredentialSource = components['schemas']['NodeCredentialSource'];
+type CredentialReference = NonNullable<InstallRequest['credential_source']>;
 export type InstallProfile = components['schemas']['AppInstallProfile'];
 export type InstallInputs = Partial<Record<components['schemas']['AppInstallInput'], string>>;
 export type InstallerStep = 'node' | 'app' | 'release' | 'requirements' | 'server' | 'review';
@@ -30,10 +33,16 @@ export interface InstallDraft {
   inputs: InstallInputs;
   identityCustomized: boolean;
   publicListing: boolean;
-  factorioCredential: FactorioCredentialReference['kind'];
-  factorioAuthenticationSource: 'manual' | 'existing';
-  factorioCredentialSource: Pick<FactorioCredentialReference, 'node_name' | 'app_name'> | null;
+  credentialKind: CredentialReference['kind'];
+  authenticationSource: 'manual' | 'existing';
+  credentialSource: Pick<CredentialReference, 'node_name' | 'app_name'> | null;
 }
+
+export const credentialLabels: Record<CredentialReference['kind'], string> = {
+  beammp_auth_key: 'AuthKey',
+  factorio_token: 'Token',
+  factorio_password: 'Account password',
+};
 
 export const stepLabels: Record<InstallerStep, string> = {
   node: 'Node',
@@ -65,15 +74,15 @@ export function installDraft(recipe: InstallRecipe): InstallDraft {
     friendlyName: defaultServerName(recipe),
     subfolder: recipe.default_subfolder,
     port: recipe.default_port === null ? '' : String(recipe.default_port),
-    branch: recipe.default_branch_id,
+    branch: recipe.default_branch_id ?? '',
     profile: 'standard',
     archiveSource: '',
     inputs: {},
     identityCustomized: false,
     publicListing: false,
-    factorioCredential: 'factorio_token',
-    factorioAuthenticationSource: 'manual',
-    factorioCredentialSource: null,
+    credentialKind: recipe.scope === 'beammp' ? 'beammp_auth_key' : 'factorio_token',
+    authenticationSource: 'manual',
+    credentialSource: null,
   };
 }
 
@@ -102,7 +111,7 @@ export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft):
       profile?.steam_branch_id ??
       (recipe.branches.some((branch) => branch.branch_id === draft.branch)
         ? draft.branch
-        : recipe.default_branch_id),
+        : (recipe.default_branch_id ?? '')),
     instanceKey: draft.identityCustomized ? draft.instanceKey : recipe.default_instance_key,
     subfolder: draft.identityCustomized ? draft.subfolder : recipe.default_subfolder,
   };
@@ -118,24 +127,37 @@ export function changeInstallProfile(
   return {
     ...draft,
     profile: selection.profile,
-    branch: selection.steam_branch_id ?? recipe.default_branch_id,
+    branch: selection.steam_branch_id ?? recipe.default_branch_id ?? '',
     archiveSource: '',
     friendlyName: automaticName ? defaultServerName(recipe, selection.profile) : draft.friendlyName,
   };
 }
 
+export function credentialScope(
+  recipe: InstallRecipe,
+  draft: InstallDraft,
+): CredentialScope | null {
+  if (recipe.scope === 'beammp' || (recipe.scope === 'factorio' && draft.publicListing))
+    return recipe.scope;
+  return null;
+}
+
 export function validateRequirements(recipe: InstallRecipe, draft: InstallDraft): void {
   if (
-    recipe.scope === 'factorio' &&
-    draft.publicListing &&
-    draft.factorioAuthenticationSource === 'existing' &&
-    !draft.factorioCredentialSource
+    credentialScope(recipe, draft) &&
+    draft.authenticationSource === 'existing' &&
+    !draft.credentialSource
   )
-    throw new Error('Choose a Factorio instance with saved authentication.');
+    throw new Error(`Choose a ${recipe.label} instance with saved authentication.`);
   for (const field of installFields(recipe, draft)) {
     const value = installInputValue(field.key, draft.inputs[field.key]);
     if ((field.required || (recipe.scope === 'factorio' && draft.publicListing)) && !value)
       throw new Error(`${field.label} is required.`);
+    if (field.key === 'beammp_auth_key') {
+      if (value === PREFLIGHT_SECRET) throw new Error('Enter a BeamMP AuthKey.');
+      if (/[\p{C}\p{Z}]/u.test(value))
+        throw new Error(`${field.label} must not contain whitespace or control characters.`);
+    }
     if (field.key === 'steam_game_server_login_token' && /\s/.test(value))
       throw new Error(`${field.label} must not contain whitespace.`);
   }
@@ -146,10 +168,11 @@ export function installInputValue(key: keyof InstallInputs, raw = ''): string {
 }
 
 export function installFields(recipe: InstallRecipe, draft: InstallDraft): InstallRecipe['fields'] {
+  if (credentialScope(recipe, draft) && draft.authenticationSource === 'existing') return [];
   if (recipe.scope !== 'factorio') return recipe.fields;
-  return draft.publicListing && draft.factorioAuthenticationSource === 'manual'
+  return draft.publicListing
     ? recipe.fields.filter(
-        (field) => field.key === 'factorio_username' || field.key === draft.factorioCredential,
+        (field) => field.key === 'factorio_username' || field.key === draft.credentialKind,
       )
     : [];
 }
@@ -160,57 +183,67 @@ export function changeFactorioAccess(draft: InstallDraft, publicListing: boolean
     : {
         ...draft,
         publicListing,
-        inputs: clearFactorioInputs(draft.inputs, true),
-        factorioCredentialSource: null,
-        factorioAuthenticationSource: 'manual',
+        inputs: clearCredentialInputs(draft.inputs, true),
+        credentialSource: null,
+        authenticationSource: 'manual',
       };
 }
 
-function clearFactorioInputs(values: InstallInputs, clearUsername: boolean): InstallInputs {
+function clearCredentialInputs(values: InstallInputs, clearUsername: boolean): InstallInputs {
   const inputs = { ...values };
   if (clearUsername) delete inputs.factorio_username;
+  delete inputs.beammp_auth_key;
   delete inputs.factorio_token;
   delete inputs.factorio_password;
   return inputs;
 }
 
-export function changeFactorioAuthenticationSource(
+export function changeAuthenticationSource(
   draft: InstallDraft,
-  source: InstallDraft['factorioAuthenticationSource'],
+  source: InstallDraft['authenticationSource'],
 ): InstallDraft {
   return {
     ...draft,
-    inputs: clearFactorioInputs(draft.inputs, true),
-    factorioCredentialSource: null,
-    factorioAuthenticationSource: source,
-    factorioCredential: 'factorio_token',
+    inputs: clearCredentialInputs(draft.inputs, true),
+    credentialSource: null,
+    authenticationSource: source,
+    credentialKind:
+      draft.credentialKind === 'beammp_auth_key' ? 'beammp_auth_key' : 'factorio_token',
   };
 }
 
-export function selectFactorioCredentialSource(
+export function selectCredentialSource(
   draft: InstallDraft,
   nodeName: string,
-  source: FactorioCredentialSource,
+  source: CredentialSource,
 ): InstallDraft {
-  if (source.unavailable_reason || !source.username || !source.credential_kinds.length)
-    throw new Error('This Factorio instance has no usable saved authentication.');
-  return {
-    ...changeFactorioAuthenticationSource(draft, 'existing'),
-    factorioCredentialSource: { node_name: nodeName, app_name: source.app_name },
-    factorioCredential: source.credential_kinds.includes('factorio_token')
+  const beammp = draft.credentialKind === 'beammp_auth_key';
+  const kind = beammp
+    ? 'beammp_auth_key'
+    : source.credential_kinds.includes('factorio_token')
       ? 'factorio_token'
-      : 'factorio_password',
+      : 'factorio_password';
+  if (
+    source.unavailable_reason ||
+    (!beammp && !source.username) ||
+    !source.credential_kinds.includes(kind)
+  )
+    throw new Error('This instance has no usable saved authentication.');
+  return {
+    ...changeAuthenticationSource(draft, 'existing'),
+    credentialSource: { node_name: nodeName, app_name: source.app_name },
+    credentialKind: kind,
   };
 }
 
 export function changeFactorioCredential(
   draft: InstallDraft,
-  credential: InstallDraft['factorioCredential'],
+  credential: components['schemas']['FactorioCredentialKind'],
 ): InstallDraft {
   return {
     ...draft,
-    factorioCredential: credential,
-    inputs: clearFactorioInputs(draft.inputs, false),
+    credentialKind: credential,
+    inputs: clearCredentialInputs(draft.inputs, false),
   };
 }
 
@@ -235,7 +268,7 @@ export function installRequest(
   for (const field of installFields(recipe, draft)) {
     const value = installInputValue(field.key, draft.inputs[field.key]);
     if (value)
-      inputs[field.key] = preflight && field.kind === 'password' ? 'preflight-secret' : value;
+      inputs[field.key] = preflight && field.kind === 'password' ? PREFLIGHT_SECRET : value;
   }
   return {
     scope: recipe.scope,
@@ -245,14 +278,13 @@ export function installRequest(
     port: port ? Number(port) : null,
     branch_id: profile.steam_branch_id ?? draft.branch,
     public_listing: recipe.scope === 'factorio' && draft.publicListing,
-    ...(recipe.scope === 'factorio' &&
-    draft.publicListing &&
-    draft.factorioAuthenticationSource === 'existing' &&
-    draft.factorioCredentialSource
+    ...(credentialScope(recipe, draft) &&
+    draft.authenticationSource === 'existing' &&
+    draft.credentialSource
       ? {
-          factorio_credential_source: {
-            ...draft.factorioCredentialSource,
-            kind: draft.factorioCredential,
+          credential_source: {
+            ...draft.credentialSource,
+            kind: draft.credentialKind,
           },
         }
       : {}),

@@ -10,7 +10,8 @@ from pydantic import ValidationError
 
 from _audit import audit_log
 from _security import Power_Level
-from apps._install_types import AppInstallInput, FactorioCredentialKind
+from apps._install_types import AppInstallInput, CredentialScope, InstallCredentialKind
+from apps.beammp.configuration import BeamMPAuthKey
 from apps.factorio.installation import FactorioInstallCredentials
 from .app_install_models import (
     InstallAvailability,
@@ -19,7 +20,7 @@ from .app_install_models import (
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallStatus,
-    NodeFactorioCredentialSources,
+    NodeCredentialSources,
 )
 from .request_auth import NodeRequestContext
 from .route_contracts import HttpExceptionFactory
@@ -33,11 +34,11 @@ class NodeAppInstallerRouteService(Protocol):
 
     async def build_recipe(self, *, scope: str) -> NodeAppInstallRecipe: ...
 
-    async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources: ...
+    async def credential_sources(self, *, actor_user_id: int, scope: CredentialScope) -> NodeCredentialSources: ...
 
-    async def factorio_credentials(
-        self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
-    ) -> FactorioInstallCredentials: ...
+    async def install_credentials(
+        self, *, actor_user_id: int, app_name: str, kind: InstallCredentialKind,
+    ) -> FactorioInstallCredentials | BeamMPAuthKey: ...
 
     async def preflight_install(
         self,
@@ -113,29 +114,31 @@ def register_app_installer_routes(
         except ValueError as xcp:
             raise http_exception(404, str(xcp)) from xcp
 
-    @api.get(f"{api_prefix}/app-installer/factorio/credential-sources")
-    async def _credential_sources(request: Request, access_token: str | None = None) -> dict[str, object]:
+    @api.get(f"{api_prefix}/app-installer/{{scope}}/credential-sources")
+    async def _credential_sources(scope: CredentialScope, request: Request, access_token: str | None = None) -> dict[str, object]:
         context = auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         try:
-            sources = await installer.factorio_credential_sources(actor_user_id=actor_user_id)
+            sources = await installer.credential_sources(actor_user_id=actor_user_id, scope=scope)
         except PermissionError as error:
             raise http_exception(403, str(error)) from None
         return sources.model_dump(mode="json")
 
-    @api.post(f"{api_prefix}/app-installer/factorio/credentials/{{app_name}}")
+    @api.post(f"{api_prefix}/app-installer/{{scope}}/credentials/{{app_name}}")
     async def _credentials(
-        app_name: str, kind: FactorioCredentialKind, request: Request, response: Response, access_token: str | None = None,
+        scope: CredentialScope, app_name: str, kind: InstallCredentialKind, request: Request, response: Response, access_token: str | None = None,
     ) -> dict[AppInstallInput, str]:
         response.headers["Cache-Control"] = "no-store"
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.APP_MANAGE,))
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         try:
-            credentials = await installer.factorio_credentials(actor_user_id=actor_user_id, app_name=app_name, kind=kind)
+            if CredentialScope.for_kind(kind) != scope:
+                raise ValueError("Authentication type does not match the source game.")
+            credentials = await installer.install_credentials(actor_user_id=actor_user_id, app_name=app_name, kind=kind)
         except PermissionError as error:
             raise http_exception(403, str(error)) from None
         except LookupError:
-            raise http_exception(404, "The source Factorio instance was not found.") from None
+            raise http_exception(404, f"The source {scope.label} instance was not found.") from None
         except ValueError as error:
             raise http_exception(400, str(error)) from None
         return credentials.to_inputs()

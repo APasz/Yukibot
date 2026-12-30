@@ -221,15 +221,29 @@ class UpdateGuard:
         else:
             self.required = True
 
-    def begin(self) -> None:
-        """Call immediately before the first possible change to installed files."""
+    def begin(self) -> bool:
+        """Block launch before changing files. Return whether this call created the marker."""
         try:
             with self._marker.open("xb"):
                 pass
         except FileExistsError:
             if not stat.S_ISREG(self._marker.lstat().st_mode):
                 raise RuntimeError("The update marker must be a regular file.") from None
+            self.required = True
+            return False
         self.required = True
+        return True
+
+    @contextmanager
+    def protect_change(self, *, unchanged_on: type[Exception]) -> Generator[None]:
+        """Undo a new marker only for failures known to leave the installation untouched."""
+        created = self.begin()
+        try:
+            yield
+        except unchanged_on:
+            if created:
+                self.clear()
+            raise
 
     def clear(self) -> None:
         self._marker.unlink(missing_ok=True)
@@ -579,8 +593,26 @@ class Update_Manager(ABC):
     ) -> AppUpdateOperationResult:
         raise NotImplementedError
 
+    def _append_log(self, line: str) -> None:
+        clean_line = line.strip()
+        if not clean_line:
+            return
+        with self._state_lock:
+            self._log_tail.append(clean_line)
+
+    def _update_running_status(self, *, summary: str, detail: str | None, progress_percent: float | None) -> None:
+        with self._state_lock:
+            if self._status.state is not AppUpdateState.RUNNING:
+                return
+            self._status = replace(
+                self._status,
+                summary=summary,
+                detail=detail,
+                progress_percent=progress_percent,
+            )
+
     def _commit_installation(
-        self, kind: AppUpdateOperationKind, version: AppVersion | None, settings: SteamUpdateConfig | FactorioUpdateConfig,
+        self, kind: AppUpdateOperationKind, version: AppVersion | None, settings: SteamUpdateConfig | FactorioUpdateConfig | None = None,
     ) -> None:
         """Commit branch, credentials and detected version together after installation succeeds."""
         cfg = self.app.cfg
@@ -588,7 +620,7 @@ class Update_Manager(ABC):
         try:
             if isinstance(settings, SteamUpdateConfig):
                 cfg.steam_update = settings
-            else:
+            elif isinstance(settings, FactorioUpdateConfig):
                 cfg.factorio_update = settings
             if version is not None:
                 self.app.apply_version(version, persist=False)
@@ -729,15 +761,8 @@ class SteamCmd_Update_Manager(Update_Manager):
 
     async def _install_branch(self, *, branch: SteamUpdateBranch, validate: bool) -> SteamAppManifestState:
         """SteamCMD can return success after silently falling back to public."""
-        guard = self.app.update_guard
-        recovering = guard.required
-        guard.begin()
-        try:
+        with self.app.update_guard.protect_change(unchanged_on=SteamCmdLaunchError):
             completed = await self._run_steamcmd(branch=branch, validate=validate)
-        except SteamCmdLaunchError:
-            if not recovering:
-                guard.clear()
-            raise
         if not completed:
             raise RuntimeError(f"SteamCMD did not complete the operation for {self.app.friendly}.")
         manifest = await run_blocking(self._safe_read_installed_manifest)

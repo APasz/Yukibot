@@ -6,9 +6,9 @@ from typing import Protocol
 from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
-from apps._install_types import FactorioCredentialKind
+from apps._install_types import CredentialScope, InstallCredentialKind
 
 from node_api.app_install_models import (
     InstallAvailability as InstallAvailability,
@@ -17,7 +17,7 @@ from node_api.app_install_models import (
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallStatus,
-    NodeFactorioCredentialSource,
+    NodeCredentialSource,
 )
 from .browser import (
     FRONTEND_ROOT,
@@ -53,27 +53,32 @@ class InstallJob(InstallerModel):
     app_url: str | None = None
 
 
-class FactorioCredentialNode(InstallerNode):
-    sources: tuple[NodeFactorioCredentialSource, ...] = ()
+class InstallerCredentialNode(InstallerNode):
+    sources: tuple[NodeCredentialSource, ...] = ()
     unavailable_reason: str | None = None
 
 
-class FactorioCredentialReference(InstallerModel):
+class InstallerCredentialReference(InstallerModel):
     node_name: str = Field(min_length=1)
     app_name: str = Field(min_length=1)
-    kind: FactorioCredentialKind
+    kind: InstallCredentialKind
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
 
 class InstallRequest(NodeAppInstallRequest):
-    factorio_credential_source: FactorioCredentialReference | None = None
+    credential_source: InstallerCredentialReference | None = Field(
+        default=None, validation_alias=AliasChoices("credential_source", "factorio_credential_source"),
+    )
 
     @model_validator(mode="after")
     def _validate_credential_source(self) -> "InstallRequest":
-        if self.factorio_credential_source is not None:
-            if self.scope.casefold() != "factorio" or not self.public_listing:
-                raise ValueError("Copied Factorio credentials require public listing.")
+        if self.credential_source is not None:
+            scope = CredentialScope.for_kind(self.credential_source.kind)
+            if self.scope.casefold() != scope:
+                raise ValueError("Copied authentication must match the selected game.")
+            if (scope is CredentialScope.FACTORIO) != self.public_listing:
+                raise ValueError("Public listing is required only for copied Factorio authentication.")
             if self.inputs:
                 raise ValueError("Choose copied credentials or manual authentication.")
         return self
@@ -89,9 +94,9 @@ class AppInstallerBackend(Protocol):
     async def installer_recipe(
         self, request: Request, node_name: str, scope: str
     ) -> NodeAppInstallRecipe: ...
-    async def installer_factorio_credential_sources(
-        self, request: Request
-    ) -> tuple[FactorioCredentialNode, ...]: ...
+    async def installer_credential_sources(
+        self, request: Request, scope: CredentialScope
+    ) -> tuple[InstallerCredentialNode, ...]: ...
     async def installer_preflight(
         self, request: Request, node_name: str, payload: InstallRequest
     ) -> NodeAppInstallPreflight: ...
@@ -158,11 +163,11 @@ def create_app_installer_router(
         return await service().installer_recipe(request, node_name, scope)
 
     @router.get(
-        "/api/app-installer/factorio-credential-sources",
-        operation_id="installer_factorio_credential_sources",
+        "/api/app-installer/{scope}-credential-sources",
+        operation_id="installer_credential_sources",
     )
-    async def credential_sources(request: Request) -> tuple[FactorioCredentialNode, ...]:
-        return await service().installer_factorio_credential_sources(request)
+    async def credential_sources(request: Request, scope: CredentialScope) -> tuple[InstallerCredentialNode, ...]:
+        return await service().installer_credential_sources(request, scope)
 
     @router.post(
         "/api/app-installer/nodes/{node_name}/preflight",

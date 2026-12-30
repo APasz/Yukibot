@@ -130,6 +130,7 @@ class ChatRelaySupport(enum.StrEnum):
 class AppVersionSource(enum.StrEnum):
     STARTUP = "startup"
     INSTALLED_FILES = "installed_files"
+    INSTANCE_CONFIG = "instance_config"
 
 
 class NetworkProtocol(enum.StrEnum):
@@ -364,6 +365,7 @@ class App(Generic[ConfigT], ABC):
     shell: bool = False
     pipe_stdout: bool = True
     uses_process_group_termination: bool = False
+    graceful_stop_timeout_seconds: float = 30.0
     _stderr_task = None
     _running: bool = False
     chat_channel: hikari.Snowflake | None = None
@@ -1528,11 +1530,17 @@ class App(Generic[ConfigT], ABC):
         self._running = False
         process = self.process
         if process is not None and self._capture_unexpected_stop_exit_code(process) is not None:
-            try:
-                await self._drain_stderr_task()
-            finally:
-                if self.process is process:
-                    self.process = None
+            await self._release_exited_process(process)
+
+    async def _release_exited_process(self, process: subprocess.Popen[str]) -> None:
+        """Drain the old process without detaching a replacement launched during cleanup."""
+        if self.process is not process:
+            return
+        try:
+            await self._drain_stderr_task()
+        finally:
+            if self.process is process:
+                self.process = None
 
     def diagnose_unexpected_stop(self) -> AppRuntimeFault | None:
         """Return a recognised, safe diagnosis after output has been fully drained."""
@@ -1721,6 +1729,31 @@ class App(Generic[ConfigT], ABC):
             log.warning("%s %s did not finish in time after cancellation.", self.name, label)
         except asyncio.CancelledError:
             pass
+
+    async def _request_process_exit(self, request: Callable[[subprocess.Popen[str]], None]) -> bool:
+        """Keep output readers active while the server saves and exits. Return False for forced cleanup."""
+        process = self.process
+        if process is None:
+            return False
+
+        if process.poll() is None:
+            timeout = self.graceful_stop_timeout_seconds
+            try:
+                # A hung server can block the shutdown command itself on a full input pipe.
+                async with asyncio.timeout(timeout):
+                    await run_blocking(request, process)
+                    await run_blocking(process.wait, timeout)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                log.warning("%s did not stop within %gs.", self.name, timeout)
+                return self.process is not process
+            except (OSError, ValueError) as error:
+                # The process can exit between the liveness check and the request.
+                if process.poll() is None:
+                    log.warning("Could not request shutdown for %s: %s", self.name, error)
+                    return False
+
+        await self._release_exited_process(process)
+        return True
 
     async def _terminate(self):
         if self.process is None and not self.proc_name:

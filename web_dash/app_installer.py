@@ -10,7 +10,8 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, Request
 
-from apps._install_types import AppInstallInput
+from apps._install_types import AppInstallInput, CredentialScope, INSTALL_PREFLIGHT_SECRET
+from apps.beammp.configuration import validate_auth_key
 from apps.factorio.installation import factorio_install_credentials
 from _security import Power_Level
 from mod_web_auth import ModWebUser
@@ -20,7 +21,7 @@ from node_api.app_install_models import (
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallStatus,
-    NodeFactorioCredentialSources,
+    NodeCredentialSources,
 )
 from node_auth import NodeApiScope
 from web_api.app_installer_routes import (
@@ -29,8 +30,8 @@ from web_api.app_installer_routes import (
     InstallerNode,
     InstallJob,
     InstallRequest,
-    FactorioCredentialNode,
-    FactorioCredentialReference,
+    InstallerCredentialNode,
+    InstallerCredentialReference,
 )
 
 from .browser import browser_deployment
@@ -39,7 +40,6 @@ from .node_transport import NodeHttpError
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 
-_INSTALL_PREFLIGHT_SECRET_PLACEHOLDER = "preflight-secret"
 _INSTALL_REQUEST_TIMEOUT_SECONDS = 45.0
 _CREDENTIAL_REQUEST_TIMEOUT_SECONDS = 10.0
 
@@ -69,7 +69,7 @@ def _preflight_install_request(request: NodeAppInstallRequest) -> NodeAppInstall
         update={
             "inputs": {
                 input_key: (
-                    _INSTALL_PREFLIGHT_SECRET_PLACEHOLDER
+                    INSTALL_PREFLIGHT_SECRET
                     if input_key.is_secret
                     else value
                 )
@@ -246,59 +246,64 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
                 status = await self._start_app_install(node=node, request=resolved, user=user)
                 return self._installer_job_view(node, status)
 
-    async def installer_factorio_credential_sources(self, request: Request) -> tuple[FactorioCredentialNode, ...]:
+    async def installer_credential_sources(self, request: Request, scope: CredentialScope) -> tuple[InstallerCredentialNode, ...]:
         user = self._installer_user(request)
 
-        async def describe(node: ModWebNodeLink) -> FactorioCredentialNode:
+        async def describe(node: ModWebNodeLink) -> InstallerCredentialNode:
             try:
-                result = await self._factorio_credential_sources(node=node, user=user)
-                return FactorioCredentialNode(node_name=node.node_name, label=node.label, sources=result.sources)
+                result = await self._credential_sources(node=node, user=user, scope=scope)
+                return InstallerCredentialNode(node_name=node.node_name, label=node.label, sources=result.sources)
             except Exception:
-                return FactorioCredentialNode(
+                return InstallerCredentialNode(
                     node_name=node.node_name, label=node.label,
                     unavailable_reason="Saved authentication is unavailable. Check node access, connectivity and version.",
                 )
 
         return tuple(await asyncio.gather(*(describe(node) for node in self._node_links() if not self._node_is_portal(node))))
 
-    async def _factorio_credential_sources(self, *, node: ModWebNodeLink, user: ModWebUser) -> NodeFactorioCredentialSources:
+    async def _credential_sources(self, *, node: ModWebNodeLink, user: ModWebUser, scope: CredentialScope) -> NodeCredentialSources:
         if node.is_current:
-            result = await self._node_api.app_installer.factorio_credential_sources(actor_user_id=user.discord_id)
+            result = await self._node_api.app_installer.credential_sources(actor_user_id=user.discord_id, scope=scope)
         else:
-            payload = await self._remote_json_async(
-                node=node, app_name=None,
-                path="/app-installer/factorio/credential-sources",
-                scopes=(NodeApiScope.APP_MANAGE,), user=user,
-                timeout=_CREDENTIAL_REQUEST_TIMEOUT_SECONDS,
-            )
             try:
-                result = NodeFactorioCredentialSources.model_validate(payload)
+                payload = await self._remote_json_async(
+                    node=node, app_name=None,
+                    path=f"/app-installer/{scope}/credential-sources",
+                    scopes=(NodeApiScope.APP_MANAGE,), user=user,
+                    timeout=_CREDENTIAL_REQUEST_TIMEOUT_SECONDS,
+                )
+                result = NodeCredentialSources.model_validate(payload)
+            except NodeHttpError as error:
+                raise HTTPException(error.status_code, f"Could not list {scope.label} credentials on the source node.") from None
             except (TypeError, ValueError):
-                raise ValueError("The source node returned invalid Factorio authentication choices.") from None
+                raise ValueError(f"The source node returned invalid {scope.label} authentication choices.") from None
         if result.node.casefold() != node.node_name.casefold():
             raise ValueError("The source node returned authentication choices for a different node.")
+        if any(CredentialScope.for_kind(kind) != scope for item in result.sources for kind in item.credential_kinds):
+            raise ValueError("The source node returned authentication for a different game.")
         return result
 
     async def _resolve_installer_credentials(
         self, *, payload: InstallRequest, user: ModWebUser, preflight: bool,
     ) -> NodeAppInstallRequest:
         """Resolve references on the server, exposing only placeholders during preflight."""
-        values = payload.model_dump(exclude={"factorio_credential_source"})
-        source = payload.factorio_credential_source
+        values = payload.model_dump(exclude={"credential_source"})
+        source = payload.credential_source
         if source is None:
             return NodeAppInstallRequest.model_validate(values)
+        scope = CredentialScope.for_kind(source.kind)
         node = self._installer_node(source.node_name)
         if preflight:
-            sources = await self._factorio_credential_sources(node=node, user=user)
+            sources = await self._credential_sources(node=node, user=user, scope=scope)
             metadata = next((item for item in sources.sources if item.app_name == source.app_name), None)
-            if metadata is None or metadata.unavailable_reason or not metadata.username or source.kind not in metadata.credential_kinds:
-                raise ValueError("The selected Factorio authentication is no longer available. Refresh the source list.")
-            values["inputs"] = {
-                AppInstallInput.FACTORIO_USERNAME: metadata.username,
-                source.kind: _INSTALL_PREFLIGHT_SECRET_PLACEHOLDER,
-            }
+            if metadata is None or metadata.unavailable_reason or source.kind not in metadata.credential_kinds:
+                raise ValueError(f"The selected {scope.label} authentication is no longer available. Refresh the source list.")
+            inputs = {source.kind: INSTALL_PREFLIGHT_SECRET}
+            if metadata.username:
+                inputs[AppInstallInput.FACTORIO_USERNAME] = metadata.username
+            values["inputs"] = inputs
         elif node.is_current:
-            credentials = await self._node_api.app_installer.factorio_credentials(
+            credentials = await self._node_api.app_installer.install_credentials(
                 actor_user_id=user.discord_id, app_name=source.app_name, kind=source.kind,
             )
             values["inputs"] = credentials.to_inputs()
@@ -306,24 +311,32 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
             try:
                 values["inputs"] = await self._remote_json_async(
                     node=node, app_name=source.app_name,
-                    path=f"/app-installer/factorio/credentials/{quote(source.app_name, safe='')}?kind={source.kind.value}",
+                    path=f"/app-installer/{scope}/credentials/{quote(source.app_name, safe='')}?kind={source.kind.value}",
                     scopes=(NodeApiScope.APP_MANAGE,), user=user, method="POST", json_payload={},
                     timeout=_CREDENTIAL_REQUEST_TIMEOUT_SECONDS,
                 )
             except NodeHttpError as error:
-                raise HTTPException(error.status_code, "Could not copy the selected Factorio authentication. Check the source instance and node access.") from None
-        return self._validate_copied_credentials(values, source=source)
+                raise HTTPException(error.status_code, f"Could not copy the selected {scope.label} authentication. Check the source instance and node access.") from None
+        return self._validate_copied_credentials(values, source=source, preflight=preflight)
 
     @staticmethod
-    def _validate_copied_credentials(values: Mapping[str, object], *, source: FactorioCredentialReference) -> NodeAppInstallRequest:
+    def _validate_copied_credentials(
+        values: Mapping[str, object], *, source: InstallerCredentialReference, preflight: bool,
+    ) -> NodeAppInstallRequest:
         try:
             resolved = NodeAppInstallRequest.model_validate(values)
-            if set(resolved.inputs) != {AppInstallInput.FACTORIO_USERNAME, source.kind}:
+            expected = {source.kind}
+            if resolved.public_listing:
+                expected.add(AppInstallInput.FACTORIO_USERNAME)
+            if resolved.inputs.keys() != expected:
                 raise ValueError("Unexpected authentication fields.")
-            factorio_install_credentials(public_listing=True, inputs=resolved.inputs)
+            if source.kind == AppInstallInput.BEAMMP_AUTH_KEY:
+                validate_auth_key(resolved.inputs[source.kind], preflight=preflight)
+            else:
+                factorio_install_credentials(public_listing=True, inputs=resolved.inputs)
             return resolved
         except (TypeError, ValueError):
-            raise ValueError("The source instance returned invalid Factorio authentication.") from None
+            raise ValueError("The source instance returned invalid authentication.") from None
 
     async def installer_job(
         self, request: Request, node_name: str, job_id: str, *, cancel: bool = False

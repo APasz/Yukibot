@@ -102,9 +102,13 @@ def runtime_status(stats: NodeAppEntry | NodeAppRuntimeSummary) -> RuntimeStatus
 
 
 def version_tooltip(version_source: AppVersionSource) -> str:
-    if version_source is AppVersionSource.INSTALLED_FILES:
-        return "Installed files (live)"
-    return "Server startup"
+    match version_source:
+        case AppVersionSource.INSTALLED_FILES:
+            return "Installed files (live)"
+        case AppVersionSource.INSTANCE_CONFIG:
+            return "Instance configuration"
+        case AppVersionSource.STARTUP:
+            return "Server startup"
 
 
 # Frozen controls are shared across cards and live updates, including player-only changes.

@@ -15,6 +15,7 @@ type ReleaseRefresh = Literal["auto"] | bool
 class AppUpdateProviderKind(StrEnum):
     STEAMCMD = "steamcmd"
     FACTORIO = "factorio"
+    BEAMMP = "beammp"
 
 
 class AppUpdateOperationKind(StrEnum):
@@ -141,7 +142,8 @@ class AppUpdateInfo(UpdateModel):
     @property
     def revision(self) -> str:
         """Compute from this snapshot. Pydantic copies cached properties across model_copy updates."""
-        return sha256(self.model_dump_json().encode()).hexdigest()
+        # Include provider-specific release identities (e.g. the reviewed binary digest).
+        return sha256(self.model_dump_json(serialize_as_any=True).encode()).hexdigest()
 
 
 class UpdateCatalogue(UpdateModel):

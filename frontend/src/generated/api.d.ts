@@ -278,7 +278,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/app-installer/factorio-credential-sources": {
+    "/api/app-installer/{scope}-credential-sources": {
         parameters: {
             query?: never;
             header?: never;
@@ -286,7 +286,7 @@ export interface paths {
             cookie?: never;
         };
         /** Credential Sources */
-        get: operations["installer_factorio_credential_sources"];
+        get: operations["installer_credential_sources"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2721,7 +2721,7 @@ export interface components {
          * @description A typed app-specific value requested by an installation recipe.
          * @enum {string}
          */
-        AppInstallInput: "admin_password" | "steam_game_server_login_token" | "factorio_username" | "factorio_token" | "factorio_password";
+        AppInstallInput: "admin_password" | "steam_game_server_login_token" | "beammp_auth_key" | "factorio_username" | "factorio_token" | "factorio_password";
         /**
          * AppInstallProfile
          * @enum {string}
@@ -2973,7 +2973,7 @@ export interface components {
          * AppUpdateProviderKind
          * @enum {string}
          */
-        AppUpdateProviderKind: "steamcmd" | "factorio";
+        AppUpdateProviderKind: "steamcmd" | "factorio" | "beammp";
         /**
          * AppUpdateState
          * @enum {string}
@@ -3753,6 +3753,11 @@ export interface components {
          */
         Country: "AU" | "BE" | "DK" | "FI" | "FR" | "DE" | "HU" | "IE" | "JP" | "NL" | "NO" | "SE" | "CH" | "GB" | "US";
         /**
+         * CredentialScope
+         * @enum {string}
+         */
+        CredentialScope: "factorio" | "beammp";
+        /**
          * Currency
          * @enum {string}
          */
@@ -4022,32 +4027,6 @@ export interface components {
         ExchangeText: string;
         /** @enum {string} */
         FactorioCredentialKind: "factorio_token" | "factorio_password";
-        /** FactorioCredentialNode */
-        FactorioCredentialNode: {
-            /** Node Name */
-            node_name: string;
-            /** Label */
-            label: string;
-            /** Avatar Uri */
-            avatar_uri?: string | null;
-            /** Color Hex */
-            color_hex?: string | null;
-            /**
-             * Sources
-             * @default []
-             */
-            sources: components["schemas"]["NodeFactorioCredentialSource"][];
-            /** Unavailable Reason */
-            unavailable_reason?: string | null;
-        };
-        /** FactorioCredentialReference */
-        FactorioCredentialReference: {
-            /** Node Name */
-            node_name: string;
-            /** App Name */
-            app_name: string;
-            kind: components["schemas"]["FactorioCredentialKind"];
-        };
         /** FactorioDependency */
         FactorioDependency: {
             /** Mod Id */
@@ -4712,6 +4691,7 @@ export interface components {
             /** Blocked */
             blocked: boolean;
         };
+        InstallCredentialKind: components["schemas"]["FactorioCredentialKind"] | "beammp_auth_key";
         /** InstallEdit */
         InstallEdit: {
             /**
@@ -4759,7 +4739,7 @@ export interface components {
             profile: components["schemas"]["AppInstallProfile"];
             /** Archive Source */
             archive_source?: string | null;
-            factorio_credential_source?: components["schemas"]["FactorioCredentialReference"] | null;
+            credential_source?: components["schemas"]["InstallerCredentialReference"] | null;
         };
         /** InstalledMod */
         InstalledMod: {
@@ -4772,6 +4752,32 @@ export interface components {
             deployment?: components["schemas"]["BrowserDeployment"] | null;
             /** Nodes */
             nodes: components["schemas"]["InstallerNode"][];
+        };
+        /** InstallerCredentialNode */
+        InstallerCredentialNode: {
+            /** Node Name */
+            node_name: string;
+            /** Label */
+            label: string;
+            /** Avatar Uri */
+            avatar_uri?: string | null;
+            /** Color Hex */
+            color_hex?: string | null;
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["NodeCredentialSource"][];
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
+        };
+        /** InstallerCredentialReference */
+        InstallerCredentialReference: {
+            /** Node Name */
+            node_name: string;
+            /** App Name */
+            app_name: string;
+            kind: components["schemas"]["InstallCredentialKind"];
         };
         /** InstallerNode */
         InstallerNode: {
@@ -6788,7 +6794,7 @@ export interface components {
             /** Default Port */
             default_port: number | null;
             /** Default Branch Id */
-            default_branch_id: string;
+            default_branch_id: string | null;
             /** Branches */
             branches: components["schemas"]["NodeAppInstallBranch"][];
             /**
@@ -6972,10 +6978,10 @@ export interface components {
             blueprint: components["schemas"]["NodeBlueprintEntry"];
         };
         /**
-         * NodeFactorioCredentialSource
-         * @description Safe authentication metadata for one installed Factorio instance.
+         * NodeCredentialSource
+         * @description Safe authentication metadata for one installed instance.
          */
-        NodeFactorioCredentialSource: {
+        NodeCredentialSource: {
             /** App Name */
             app_name: string;
             /** Label */
@@ -6986,7 +6992,7 @@ export interface components {
              * Credential Kinds
              * @default []
              */
-            credential_kinds: components["schemas"]["FactorioCredentialKind"][];
+            credential_kinds: components["schemas"]["InstallCredentialKind"][];
             /** Unavailable Reason */
             unavailable_reason?: string | null;
         };
@@ -10044,11 +10050,13 @@ export interface operations {
             };
         };
     };
-    installer_factorio_credential_sources: {
+    installer_credential_sources: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                scope: components["schemas"]["CredentialScope"];
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -10059,7 +10067,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FactorioCredentialNode"][];
+                    "application/json": components["schemas"]["InstallerCredentialNode"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

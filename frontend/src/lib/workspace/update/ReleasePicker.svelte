@@ -42,9 +42,12 @@
   } = $props();
   const info = $derived(data.info);
   const branches = $derived(orderedBranches(info.branches));
-  const word = $derived(info.provider_kind === 'factorio' ? 'channel' : 'branch');
+  const word = $derived(
+    { factorio: 'channel', beammp: 'version', steamcmd: 'branch' }[info.provider_kind],
+  );
   const saved = $derived(savedTarget(info));
-  const target = $derived(choice ?? saved);
+  const byVersion = $derived(info.provider_kind === 'beammp');
+  const target = $derived(choice ?? (byVersion && branches[0] ? listedTarget(branches[0]) : saved));
   const installed = $derived(installedValue(info));
   const verify = $derived(verifyTarget(info));
   const custom = $derived(target?.branch === null);
@@ -79,8 +82,11 @@
     </div>
   </div>
   <VersionPair
-    before={{ value: installed, branch: info.installed_branch_id ?? null }}
-    after={{ value, branch: target?.id || 'Choose a ' + word }}
+    before={{
+      value: installed,
+      branch: byVersion ? undefined : (info.installed_branch_id ?? null),
+    }}
+    after={{ value, branch: byVersion ? undefined : target?.id || 'Choose a ' + word }}
   />
   {#if !verify}
     <div class="message warning">
@@ -107,7 +113,7 @@
         />
         <ReleaseIndicator kind={branchKind(branch)} compact />
         <SelectionLabel text={branch.label} />
-        {#if !matches(id, branch.label)}<small class="branch-id">{id}</small>{/if}
+        {#if !byVersion && !matches(id, branch.label)}<small class="branch-id">{id}</small>{/if}
         <span class="metadata">
           {#if branch.password_required}
             <span data-tooltip={branch.password_saved ? 'Saved password' : 'Password required'}
@@ -122,7 +128,7 @@
           {:else if available != null && available === installed && matches(id, info.installed_branch_id)}
             <span>Installed</span>
           {/if}
-          <code>{available ?? 'Unknown'}</code>
+          {#if !byVersion}<code>{available ?? 'Unknown'}</code>{/if}
         </span>
       </label>
     {/each}
@@ -168,12 +174,14 @@
     {:else if requiresConsent(target)}<Icon name="alert" /><span class="warning"
         >Possible downgrade</span
       >
+    {:else if info.recovery_required}<span class="warning">Recovery required</span>
+    {:else if byVersion && installed && value !== installed}<Icon name="download" />Update available
     {:else if !matches(target.id, info.installed_branch_id)}<Icon
         name="branch"
       />{info.installed_branch_id ? 'Switch' : 'Install'}
       {word}
     {:else if value == null}Build unknown
-    {:else if info.recovery_required}<span class="warning">Recovery required</span>
+    {:else if byVersion && !matches(target.id, branches[0]?.branch_id)}Already installed
     {:else if value === installed}<Icon name="check" /><span class="positive">Up to date</span>
     {:else}<Icon name="download" />Update available{/if}
   </div>

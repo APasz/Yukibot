@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -19,6 +19,7 @@ from node_api.app_install_models import (
     NodeAppInstallField,
     NodeAppInstallInputKind,
     NodeAppInstallRecipe,
+    NodeAppInstallRequest,
     NodeAppInstallState,
     NodeAppInstallStatus,
 )
@@ -28,6 +29,18 @@ from web_api.app_installer_routes import create_app_installer_router
 from web_api.browser import BrowserBodyLimitMiddleware, BrowserIdentity
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
+
+
+def awaited_kwargs(mock: AsyncMock) -> Mapping[str, object]:
+    call = mock.await_args
+    assert call is not None, "Expected an awaited call."
+    return call.kwargs
+
+
+def submitted_request(mock: AsyncMock) -> NodeAppInstallRequest:
+    request = awaited_kwargs(mock)["request"]
+    assert isinstance(request, NodeAppInstallRequest)
+    return request
 
 
 class InstallerRouteAuth:

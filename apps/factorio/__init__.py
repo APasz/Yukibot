@@ -7,7 +7,6 @@ import re
 import shutil
 import signal
 import stat
-import subprocess
 import tempfile
 import threading
 import zipfile
@@ -36,7 +35,6 @@ from _discord import (
     DC_Bound,
     DC_Relay,
     OutboundRelayFormatter,
-    RelayEmbedPayload,
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
@@ -118,7 +116,6 @@ from relay_notices import (
     GameProgressNotice,
     PlayerSessionAction,
     RelayNoticeSource,
-    notice_embed_spec,
     render_notice_text,
 )
 
@@ -178,7 +175,6 @@ _FACTORIO_CONFIG_FILENAMES: tuple[str, ...] = (
     "map-gen-settings.json",
 )
 _FACTORIO_STOP_SAVE_GRACE_SECONDS = 1.0
-_FACTORIO_GRACEFUL_STOP_TIMEOUT_SECONDS = 30.0
 # Only the first log tag identifies a record. Chat and bridge JSON can contain any of these tags.
 _LOG_PREFIX = r"^[^\[{\r\n]*"
 _FACTORIO_CHAT_RE = re.compile(_LOG_PREFIX + r"\[CHAT\] (.*?): (.+)", re.IGNORECASE)
@@ -2108,41 +2104,7 @@ class Factorio(RconApp[App_Config, "Players", "FactorioActivities"]):
         File_Utils.remove(self._lock, silent=True, resolve=True)
 
     async def _request_graceful_process_stop(self) -> bool:
-        process = self.process
-        if process is None:
-            return False
-        if process.poll() is not None:
-            await self._drain_stderr_task()
-            if self.process is process:
-                self.process = None
-            return True
-
-        log.info(
-            "Requesting graceful Factorio shutdown for %s with SIGINT; timeout=%ss",
-            self.name,
-            _FACTORIO_GRACEFUL_STOP_TIMEOUT_SECONDS,
-        )
-        try:
-            process.send_signal(signal.SIGINT)
-            await run_blocking(process.wait, _FACTORIO_GRACEFUL_STOP_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            log.warning(
-                "%s did not stop after SIGINT within %ss.",
-                self.name,
-                _FACTORIO_GRACEFUL_STOP_TIMEOUT_SECONDS,
-            )
-            return False
-        except ProcessLookupError:
-            log.info("%s process exited before SIGINT could be delivered.", self.name)
-        except Exception:
-            log.exception("Failed to request graceful Factorio shutdown for %s.", self.name)
-            return False
-
-        await self._drain_stderr_task()
-        if self.process is process:
-            self.process = None
-        log.info("%s stopped gracefully after SIGINT.", self.name)
-        return True
+        return await self._request_process_exit(lambda process: process.send_signal(signal.SIGINT))
 
     async def _request_stop_save(self) -> bool:
         save_requested = False
@@ -2409,24 +2371,6 @@ class Factorio_Updater(Update_Manager):
         if update_config is None:
             return FactorioUpdateConfig()
         return update_config
-
-    def _append_log(self, line: str) -> None:
-        clean_line = line.strip()
-        if not clean_line:
-            return
-        with self._state_lock:
-            self._log_tail.append(clean_line)
-
-    def _update_running_status(self, *, summary: str, detail: str | None, progress_percent: float | None) -> None:
-        with self._state_lock:
-            if self._status.state is not AppUpdateState.RUNNING:
-                return
-            self._status = replace(
-                self._status,
-                summary=summary,
-                detail=detail,
-                progress_percent=progress_percent,
-            )
 
     @staticmethod
     def _apply_directory_ownership(root: Path) -> None:
@@ -2958,32 +2902,13 @@ class Matchers:
 
     def _relay_research_notice(self, research_name: str) -> None:
         research_label = self.app.relay_advancement_term
-        app_friendly = getattr(self.app, "friendly", self.app.name)
         notice = GameProgressNotice(
             progress_kind=GameProgressKind.RESEARCH,
             label=research_label,
             title=research_name,
             source=RelayNoticeSource.APP_LOG,
         )
-        embed_spec = notice_embed_spec(notice, app_name=app_friendly, author_name="System")
-        relay_embed = (
-            None
-            if embed_spec is None
-            else RelayEmbedPayload(
-                title=embed_spec.title,
-                description=embed_spec.description,
-                color=self.app.manage_embed_color,
-            )
-        )
-        DC_Relay.add(
-            DC_Bound(
-                self.app,
-                f"{research_label}: {research_name}",
-                "System",
-                relay_embed=relay_embed,
-                notice=notice,
-            )
-        )
+        DC_Relay.add(DC_Bound.system_notice(self.app, f"{research_label}: {research_name}", notice))
 
 
 class Players:

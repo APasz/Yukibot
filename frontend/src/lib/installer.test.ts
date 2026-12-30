@@ -4,8 +4,8 @@ import {
   changeInstallProfile,
   changeFactorioAccess,
   changeFactorioCredential,
-  changeFactorioAuthenticationSource,
-  selectFactorioCredentialSource,
+  changeAuthenticationSource,
+  selectCredentialSource,
   clearInstallSecrets,
   installDraft,
   installFields,
@@ -224,48 +224,48 @@ describe('Factorio installation access', () => {
   it('requires an existing source and sends its reference without manual credentials', () => {
     let draft = changeFactorioAccess(installDraft(factorioRecipe), true);
     draft.inputs = { factorio_username: 'manual-user', factorio_token: 'manual-secret' };
-    draft = changeFactorioAuthenticationSource(draft, 'existing');
+    draft = changeAuthenticationSource(draft, 'existing');
     expect(draft.inputs).toEqual({});
     expect(() => installRequest(factorioRecipe, draft)).toThrow('Choose a Factorio instance');
-    draft = selectFactorioCredentialSource(draft, 'other-node', {
+    draft = selectCredentialSource(draft, 'other-node', {
       ...source,
       credential_kinds: [...source.credential_kinds],
     });
-    expect(draft.factorioCredential).toBe('factorio_token');
+    expect(draft.credentialKind).toBe('factorio_token');
     expect(installFields(factorioRecipe, draft)).toEqual([]);
     expect(installRequest(factorioRecipe, draft)).toMatchObject({
       inputs: {},
-      factorio_credential_source: {
+      credential_source: {
         node_name: 'other-node',
         app_name: 'factorio_alpha',
         kind: 'factorio_token',
       },
     });
     draft = changeFactorioCredential(draft, 'factorio_password');
-    expect(installRequest(factorioRecipe, draft, true).factorio_credential_source?.kind).toBe(
+    expect(installRequest(factorioRecipe, draft, true).credential_source?.kind).toBe(
       'factorio_password',
     );
-    draft = changeFactorioAuthenticationSource(draft, 'manual');
-    expect(draft.factorioCredentialSource).toBeNull();
+    draft = changeAuthenticationSource(draft, 'manual');
+    expect(draft.credentialSource).toBeNull();
     expect(draft.inputs).toEqual({});
   });
 
   it('selects saved passwords when no token is available and clears references for direct connect', () => {
-    let draft = selectFactorioCredentialSource(
+    let draft = selectCredentialSource(
       changeFactorioAccess(installDraft(factorioRecipe), true),
       'erin',
       { ...source, credential_kinds: ['factorio_password'] },
     );
-    expect(draft.factorioCredential).toBe('factorio_password');
+    expect(draft.credentialKind).toBe('factorio_password');
     draft = changeFactorioAccess(draft, false);
-    expect(draft.factorioCredentialSource).toBeNull();
-    expect(installRequest(factorioRecipe, draft)).not.toHaveProperty('factorio_credential_source');
+    expect(draft.credentialSource).toBeNull();
+    expect(installRequest(factorioRecipe, draft)).not.toHaveProperty('credential_source');
   });
 
   it('rejects unavailable credential sources', () => {
     const draft = changeFactorioAccess(installDraft(factorioRecipe), true);
     expect(() =>
-      selectFactorioCredentialSource(draft, 'erin', { ...source, credential_kinds: [] }),
+      selectCredentialSource(draft, 'erin', { ...source, credential_kinds: [] }),
     ).toThrow('no usable saved authentication');
   });
 
@@ -327,5 +327,59 @@ describe('Factorio installation access', () => {
     );
     draft.inputs = { factorio_username: 'factory', factorio_password: '   ' };
     expect(installRequest(factorioRecipe, draft).inputs?.factorio_password).toBe('   ');
+  });
+});
+
+describe('BeamMP installation', () => {
+  const beammp: InstallRecipe = {
+    ...recipe,
+    scope: 'beammp',
+    label: 'BeamMP',
+    default_port: 30814,
+    default_branch_id: 'v3.9.3',
+    branches: [{ branch_id: 'v3.9.3', label: 'Latest stable (v3.9.3)' }],
+    fields: [{ key: 'beammp_auth_key', label: 'BeamMP AuthKey', kind: 'password', required: true }],
+  };
+
+  it('requires and masks a manual key until submission', () => {
+    const draft = installDraft(beammp);
+    expect(() => installRequest(beammp, draft)).toThrow('AuthKey is required');
+    for (const invalid of ['bad key', 'bad\u200bkey', 'bad\u0000key', 'preflight-secret']) {
+      draft.inputs.beammp_auth_key = invalid;
+      expect(() => installRequest(beammp, draft, true)).toThrow('AuthKey');
+    }
+    draft.inputs.beammp_auth_key = ' secret-key ';
+    expect(installRequest(beammp, draft, true).inputs).toEqual({
+      beammp_auth_key: 'preflight-secret',
+    });
+    expect(installRequest(beammp, draft)).toMatchObject({
+      inputs: { beammp_auth_key: 'secret-key' },
+      public_listing: false,
+      port: 30814,
+    });
+    expect(clearInstallSecrets(beammp, draft).inputs).toEqual({});
+  });
+
+  it('copies by reference without a username and clears manual keys on switching', () => {
+    let draft = installDraft(beammp);
+    draft.inputs.beammp_auth_key = 'manual-key';
+    draft = changeAuthenticationSource(draft, 'existing');
+    expect(draft.inputs).toEqual({});
+    expect(() => installRequest(beammp, draft)).toThrow('Choose a BeamMP instance');
+    draft = selectCredentialSource(draft, 'erin', {
+      label: 'Alpha',
+      app_name: 'beammp_alpha',
+      credential_kinds: ['beammp_auth_key'],
+    });
+    expect(installFields(beammp, draft)).toEqual([]);
+    for (const preflight of [true, false])
+      expect(installRequest(beammp, draft, preflight)).toMatchObject({
+        public_listing: false,
+        inputs: {},
+        credential_source: { node_name: 'erin', app_name: 'beammp_alpha', kind: 'beammp_auth_key' },
+      });
+    draft = changeAuthenticationSource(draft, 'manual');
+    expect(draft.credentialSource).toBeNull();
+    expect(draft.inputs).toEqual({});
   });
 });

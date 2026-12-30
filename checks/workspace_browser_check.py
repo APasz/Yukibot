@@ -5201,6 +5201,46 @@ def _enable_updates(route: Route) -> None:
     route.fulfill(response=response, json={**response.json(), "updates": True})
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_game_update_beammp_verifies_installed_release(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._update_models import AppUpdateBranchState, AppUpdateInfo, AppUpdateProviderKind, UpdateCatalogue
+
+    info = AppUpdateInfo(
+        provider_kind=AppUpdateProviderKind.BEAMMP, provider_label="BeamMP Server",
+        selected_branch_id="v3.9.2", installed_branch_id="v3.9.2", installed_version="3.9.2",
+        branches=(
+            AppUpdateBranchState(branch_id="v3.9.3", label="Latest stable (v3.9.3)", version="3.9.3"),
+            AppUpdateBranchState(branch_id="v3.9.2", label="v3.9.2", version="3.9.2"),
+            AppUpdateBranchState(branch_id="v3.9.0", label="v3.9.0", version="3.9.0", confirm_downgrade=True),
+        ),
+    )
+    catalogue = UpdateCatalogue(
+        info=info, revision=info.revision, checked_at_unix_ms=1755555512000,
+        blocked=None, can_view_logs=True, attempt=None,
+    )
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.route("**/update/catalogue?*", lambda route: route.fulfill(json=catalogue.model_dump(mode="json")))
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{workspace_preview}/?tab=update")
+    drawer = page.get_by_role("dialog", name="Game Update")
+    versions = drawer.get_by_role("radiogroup", name="Release version")
+    expect(versions.get_by_role("radio").first).to_be_checked()
+    expect(versions.get_by_text("Latest stable (v3.9.3)")).to_be_visible()
+    drawer.get_by_role("button", name="Verify installed").click()
+    expect(drawer.get_by_role("cell", name="3.9.2", exact=True)).to_have_count(2)
+    expect(drawer.get_by_role("rowheader")).to_have_count(1)
+    expect(drawer.get_by_text("Configuration and resources", exact=False)).to_be_visible()
+    drawer.get_by_role("button", name="Back").click()
+    versions.get_by_text("v3.9.2", exact=True).click()
+    expect(versions.get_by_role("radio", name="v3.9.2 Installed")).to_be_checked()
+    expect(drawer.get_by_role("status", include_hidden=True)).to_have_text("Already installed")
+    versions.get_by_text("v3.9.0", exact=True).click()
+    drawer.get_by_role("button", name="Review update").click()
+    expect(drawer.get_by_role("checkbox", name="I accept")).to_be_visible()
+
+
 @pytest.mark.parametrize("players", ["false", "true", "unknown"])
 def test_game_update_factorio_running(
     workspace_preview: str, page: Page, players: str, tmp_path: Path,

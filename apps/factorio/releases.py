@@ -18,6 +18,7 @@ import aiohttp
 import config
 from _async_utils import wait_with_deferred_cancellation
 from apps._config import AppVersion, FactorioUpdateBranch
+from apps._release_download import download_release
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
 
 _FACTORIO_COMMAND_STOP_TIMEOUT_SECONDS = 10
@@ -230,25 +231,7 @@ async def download_factorio_release(
     """Stream an official release and retain disk writes through cancellation."""
     version_text = normalise_factorio_download_version(version_text)
     url = _factorio_download_url(version_text)
-    timeout = aiohttp.ClientTimeout(total=None, connect=60, sock_read=300)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"Factorio download failed with HTTP {response.status}.")
-                downloaded_bytes = 0
-                loop = asyncio.get_running_loop()
-                with archive_path.open("wb") as archive_file:
-                    async for chunk in response.content.iter_chunked(262_144):
-                        # Retain the write before closing or unlinking a cancelled download.
-                        write = loop.run_in_executor(None, archive_file.write, chunk)
-                        if await wait_with_deferred_cancellation(write):
-                            raise asyncio.CancelledError
-                        downloaded_bytes += len(chunk)
-                        progress(downloaded_bytes, response.content_length)
-    except BaseException:
-        archive_path.unlink(missing_ok=True)
-        raise
+    await download_release(archive_path, url=url, label="Factorio", progress=progress)
 
 
 async def _stop_factorio_command(process: asyncio.subprocess.Process) -> None:

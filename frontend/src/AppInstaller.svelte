@@ -9,10 +9,12 @@
   import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import {
     changeFactorioAccess,
-    changeFactorioAuthenticationSource,
+    changeAuthenticationSource,
     changeFactorioCredential,
     changeInstallProfile,
     clearInstallSecrets,
+    credentialScope,
+    credentialLabels,
     installDraft,
     installerSteps,
     installFields,
@@ -21,10 +23,10 @@
     releaseKind,
     releaseLabel,
     selectedProfile,
-    selectFactorioCredentialSource,
+    selectCredentialSource,
     stepLabels,
     validateRequirements,
-    type FactorioCredentialNode,
+    type InstallerCredentialNode,
     type InstallAvailability,
     type InstallCatalog,
     type InstallDraft,
@@ -58,7 +60,7 @@
   );
   let availabilityError = $state<string | null>(preview?.availabilityError ?? null);
   let preflightMessage = $state('');
-  let credentialNodes = $state.raw<FactorioCredentialNode[]>([]);
+  let credentialNodes = $state.raw<InstallerCredentialNode[]>([]);
   let credentialsLoading = $state(false);
   let credentialError = $state<string | null>(null);
   let visibleInputs = $state<Partial<Record<keyof InstallDraft['inputs'], boolean>>>({});
@@ -91,9 +93,16 @@
   );
   const installLog = $derived(job?.status.log_lines.join('\n') ?? '');
   const installFailed = $derived(job?.status.state === 'failed');
+  const sourceScope = $derived(recipe && draft ? credentialScope(recipe, draft) : null);
+  const unavailableNodes = $derived(
+    credentialNodes
+      .filter((node) => node.unavailable_reason)
+      .map((node) => node.label)
+      .join(', '),
+  );
   const credentialGroups = $derived(
     credentialNodes
-      .filter((node) => node.sources.length > 0)
+      .filter((node) => !node.unavailable_reason && node.sources.length > 0)
       .map((node) => ({
         node,
         choices: node.sources.map((source) => ({
@@ -107,8 +116,8 @@
   const selectedCredential = $derived(
     credentialChoices.find(
       ({ node, source }) =>
-        node.node_name === draft?.factorioCredentialSource?.node_name &&
-        source.app_name === draft?.factorioCredentialSource?.app_name,
+        node.node_name === draft?.credentialSource?.node_name &&
+        source.app_name === draft?.credentialSource?.app_name,
     ),
   );
   type ReviewItem = { label: string; value: string };
@@ -126,6 +135,7 @@
         value: payload.port === null ? 'Use game default' : String(payload.port),
       },
     ];
+    if (recipe.scope === 'beammp') items.push({ label: 'Listing', value: 'Private' });
     if (recipe.scope === 'factorio')
       items.push({
         label: 'Listing',
@@ -137,10 +147,10 @@
     );
     if (profile.steam_branch_id)
       items.push({ label: 'Archive', value: payload.archive_source || 'Official download' });
-    if (draft.publicListing && draft.factorioCredentialSource)
+    if (draft.credentialSource)
       items.push({
         label: 'Authentication',
-        value: `${selectedCredential?.node.label ?? draft.factorioCredentialSource.node_name} / ${selectedCredential?.source.label ?? draft.factorioCredentialSource.app_name} · ${draft.factorioCredential === 'factorio_token' ? 'Token' : 'Account password'}`,
+        value: `${selectedCredential?.node.label ?? draft.credentialSource.node_name} / ${selectedCredential?.source.label ?? draft.credentialSource.app_name} · ${credentialLabels[draft.credentialKind]}`,
       });
     for (const field of installFields(recipe, draft))
       items.push({
@@ -165,14 +175,16 @@
     error: 'close',
   };
   const headerStatus = $derived.by((): WizardStatus | null => {
-    if (pending === 'release') return { tone: 'busy', label: 'Loading branches' };
+    if (pending === 'release') return { tone: 'busy', label: 'Loading releases' };
     if (pending === 'preflight') return { tone: 'busy', label: 'Checking setup' };
     if (pending === 'start') return { tone: 'busy', label: 'Starting install' };
     if (notice) return { tone: 'error', label: 'Check setup', detail: notice };
-    if (step === 'release')
-      return releaseError
-        ? { tone: 'warning', label: 'Cached branches', detail: releaseError }
-        : { tone: 'ready', label: 'Branches loaded' };
+    if (step === 'release') {
+      if (!releaseError) return { tone: 'ready', label: 'Releases loaded' };
+      return branches.length
+        ? { tone: 'warning', label: 'Cached releases', detail: releaseError }
+        : { tone: 'error', label: 'Releases unavailable', detail: releaseError };
+    }
     if (step === 'review') {
       if (availabilityError)
         return { tone: 'error', label: 'Availability unknown', detail: availabilityError };
@@ -254,17 +266,24 @@
     return AbortSignal.any(signals);
   }
 
-  function goTo(next: InstallerStep): void {
-    if (locked) return;
+  function cancelChoices(): void {
     generation++;
     choiceRequests?.abort();
     choiceRequests = null;
+    credentialsLoading = false;
+  }
+
+  function goTo(next: InstallerStep): void {
+    if (locked) return;
+    cancelChoices();
     if (next === 'node' || next === 'app') {
       feedback.clear('releases');
       feedback.clear('choices');
       feedback.clear('credentials');
       recipe = null;
       draft = null;
+      credentialNodes = [];
+      credentialError = null;
       releaseError = null;
       preflightMessage = '';
       advanced = false;
@@ -282,51 +301,47 @@
     step = next;
   }
 
-  function setFactorioAuthentication(updated: InstallDraft): void {
+  function setAuthentication(updated: InstallDraft): void {
     draft = updated;
     visibleInputs = {};
     notice = null;
     credentialError = null;
-    if (!updated.publicListing || updated.factorioAuthenticationSource !== 'existing')
+    if (updated.authenticationSource !== 'existing') {
+      if (credentialsLoading) cancelChoices();
+      credentialNodes = [];
       feedback.clear('credentials');
+    }
   }
 
   async function loadCredentialSources(): Promise<void> {
-    if (credentialsLoading) return;
+    if (credentialsLoading || !sourceScope) return;
     credentialsLoading = true;
     credentialError = null;
     const requestId = generation;
     try {
       const result = installerData(
-        await api.GET('/api/app-installer/factorio-credential-sources', {
+        await api.GET('/api/app-installer/{scope}-credential-sources', {
+          params: { path: { scope: sourceScope } },
           signal: requestSignal(true),
         }),
       );
       if (destroyed || generation !== requestId) return;
       credentialNodes = result;
       feedback.clear('credentials');
-      if (draft?.factorioCredentialSource) {
-        const reference = draft.factorioCredentialSource;
-        const source = result
-          .find((node) => node.node_name === reference.node_name)
-          ?.sources.find((source) => source.app_name === reference.app_name);
+      if (draft?.credentialSource) {
+        const source = selectedCredential?.source;
         if (
           !source ||
           source.unavailable_reason ||
-          !source.credential_kinds.includes(draft.factorioCredential)
+          !source.credential_kinds.includes(draft.credentialKind)
         ) {
-          draft = { ...draft, factorioCredentialSource: null };
+          draft = { ...draft, credentialSource: null };
           credentialError =
             'The selected authentication is no longer available. Choose another source.';
         }
       }
     } catch (error) {
-      if (
-        !destroyed &&
-        generation === requestId &&
-        draft?.publicListing &&
-        draft.factorioAuthenticationSource === 'existing'
-      ) {
+      if (!destroyed && generation === requestId && draft?.authenticationSource === 'existing') {
         if (sessionExpired(error)) fail(error);
         else
           feedback.show('credentials', errorMessage(error), retryCredentialSources, {
@@ -334,7 +349,7 @@
           });
       }
     } finally {
-      credentialsLoading = false;
+      if (generation === requestId) credentialsLoading = false;
     }
   }
 
@@ -387,6 +402,17 @@
     await refreshRecipe();
   }
 
+  function showReleaseError(detail: string): void {
+    feedback.show(
+      'releases',
+      branches.length
+        ? `Could not refresh releases. Using cached choices. ${detail}`
+        : `Could not load releases. ${detail}`,
+      refreshRecipe,
+      { tone: branches.length ? 'warning' : 'negative' },
+    );
+  }
+
   async function refreshRecipe(): Promise<void> {
     if (!recipe || !draft || locked || pending === 'release') return;
     if (step !== 'release') goTo('release');
@@ -402,6 +428,7 @@
         }),
       );
       if (destroyed || generation !== requestId || !draft) return;
+      if (!result.branches.length) throw new Error('The node returned no releases.');
       draft = refreshInstallDraft(result, draft);
       recipe = result;
       feedback.clear('releases');
@@ -409,13 +436,7 @@
       if (!destroyed && generation === requestId) {
         releaseError = errorMessage(error);
         failAccess(error);
-        if (!accessError)
-          feedback.show(
-            'releases',
-            `Could not refresh release options; using cached choices. ${releaseError}`,
-            refreshRecipe,
-            { tone: 'warning' },
-          );
+        if (!accessError) showReleaseError(releaseError);
       }
     } finally {
       if (generation === requestId) pending = null;
@@ -432,6 +453,8 @@
       return;
     }
     goTo(recipe.fields.length ? 'requirements' : 'server');
+    if (draft.authenticationSource === 'existing' && !credentialNodes.length)
+      void loadCredentialSources();
   }
 
   function nextFromRequirements(): void {
@@ -678,13 +701,7 @@
   }
 
   onMount(() => {
-    if (preview?.releaseError)
-      feedback.show(
-        'releases',
-        `Could not refresh release options; using cached choices. ${preview.releaseError}`,
-        refreshRecipe,
-        { tone: 'warning' },
-      );
+    if (preview?.releaseError) showReleaseError(preview.releaseError);
     if (preview?.availabilityError)
       feedback.show(
         'availability',
@@ -888,9 +905,10 @@
               {:else}
                 <button
                   disabled={pending === 'release' ||
+                    (step === 'release' && !branches.length) ||
                     (step === 'requirements' &&
                       credentialsLoading &&
-                      draft.factorioAuthenticationSource === 'existing')}
+                      draft.authenticationSource === 'existing')}
                   onclick={step === 'release' ? nextFromRelease : nextFromRequirements}
                   >Next<Icon name="arrow-right" /></button
                 >
@@ -958,10 +976,18 @@
                   Leave blank to download the official release, or supply the absolute path to a
                   complete ZIP already on this node.
                 </p>
+              {:else if !branches.length}
+                {#if releaseError}
+                  <button class="secondary" onclick={refreshRecipe}>
+                    <Icon name="refresh" />Retry release lookup
+                  </button>
+                {/if}
               {:else}
                 <div class="step-field">
                   <div class="release-field-heading">
-                    <label for={`${releaseHintId}-branch`}>Release branch</label>
+                    <label for={`${releaseHintId}-branch`}
+                      >Release {recipe.scope === 'beammp' ? 'version' : 'branch'}</label
+                    >
                     {#if branchKind}<ReleaseIndicator
                         kind={branchKind}
                         hintId={releaseHintId}
@@ -982,9 +1008,7 @@
             </fieldset>
           {:else if step === 'requirements'}
             <div class="step-fields">
-              <p class="muted">
-                These values configure the new server. Secret values are never shown again here.
-              </p>
+              <p class="muted">The review hides keys, tokens and passwords.</p>
               {#if recipe.scope === 'factorio'}
                 <div class="step-field">
                   <label for={`${releaseHintId}-listing`}>Server listing</label>
@@ -993,7 +1017,7 @@
                     value={draft.publicListing ? 'public' : 'direct'}
                     onchange={(event) => {
                       if (draft)
-                        setFactorioAuthentication(
+                        setAuthentication(
                           changeFactorioAccess(draft, event.currentTarget.value === 'public'),
                         );
                     }}
@@ -1002,141 +1026,139 @@
                     <option value="public">Public listing</option>
                   </select>
                 </div>
-                {#if draft.publicListing}
+              {/if}
+              {#if sourceScope}
+                <div class="step-field">
+                  <label for={`${releaseHintId}-authentication-source`}>Authentication source</label
+                  >
+                  <select
+                    id={`${releaseHintId}-authentication-source`}
+                    value={draft.authenticationSource}
+                    onchange={(event) => {
+                      if (!draft) return;
+                      const source =
+                        event.currentTarget.value === 'existing' ? 'existing' : 'manual';
+                      setAuthentication(changeAuthenticationSource(draft, source));
+                      if (source === 'existing') void loadCredentialSources();
+                    }}
+                  >
+                    <option value="manual">Enter manually</option>
+                    <option value="existing">Copy from existing instance</option>
+                  </select>
+                </div>
+                {#if draft.authenticationSource === 'existing'}
                   <div class="step-field">
-                    <label for={`${releaseHintId}-authentication-source`}
-                      >Authentication source</label
+                    <label for={`${releaseHintId}-credential-instance`}
+                      >Existing {recipe.label} instance</label
                     >
                     <select
-                      id={`${releaseHintId}-authentication-source`}
-                      value={draft.factorioAuthenticationSource}
+                      id={`${releaseHintId}-credential-instance`}
+                      value={selectedCredential?.key ?? ''}
+                      aria-describedby={`${releaseHintId}-credential-help`}
+                      disabled={credentialsLoading}
                       onchange={(event) => {
                         if (!draft) return;
-                        const source =
-                          event.currentTarget.value === 'existing' ? 'existing' : 'manual';
-                        setFactorioAuthentication(
-                          changeFactorioAuthenticationSource(draft, source),
+                        const choice = credentialChoices.find(
+                          (choice) => choice.key === event.currentTarget.value,
                         );
-                        if (source === 'existing') void loadCredentialSources();
+                        setAuthentication(
+                          choice
+                            ? selectCredentialSource(draft, choice.node.node_name, choice.source)
+                            : { ...draft, credentialSource: null },
+                        );
                       }}
                     >
-                      <option value="manual">Enter manually</option>
-                      <option value="existing">Copy from existing instance</option>
+                      <option value=""
+                        >{credentialsLoading
+                          ? 'Loading instances…'
+                          : credentialGroups.length
+                            ? 'Choose an instance'
+                            : 'No instances available'}</option
+                      >
+                      {#each credentialGroups as { node: sourceNode, choices }}
+                        <optgroup label={sourceNode.label}>
+                          {#each choices as choice}
+                            <option
+                              value={choice.key}
+                              disabled={!!choice.source.unavailable_reason ||
+                                !choice.source.credential_kinds.length}
+                            >
+                              {choice.source.label}{choice.source.username
+                                ? ` · ${choice.source.username}`
+                                : ''}{choice.source.unavailable_reason
+                                ? ` — ${choice.source.unavailable_reason}`
+                                : ''}
+                            </option>
+                          {/each}
+                        </optgroup>
+                      {/each}
+                    </select>
+                    <div class="field-help" id={`${releaseHintId}-credential-help`}>
+                      {#if unavailableNodes && !credentialsLoading}
+                        <p class="muted">Could not load instances from {unavailableNodes}.</p>
+                      {/if}
+                      {#if selectedCredential}
+                        <p class="muted">
+                          Source · {selectedCredential.node.label}
+                          {#if selectedCredential.source.username}
+                            · {selectedCredential.source.username}
+                          {/if}
+                        </p>
+                      {/if}
+                      <p class="muted">
+                        The installer copies the credentials once. Later changes do not sync.
+                        {#if sourceScope === 'beammp'}Only one server can use this key at a time.{/if}
+                      </p>
+                      {#if credentialError}<ErrorToast
+                          title="App Installer"
+                          message={credentialError}
+                        />{/if}
+                      <button
+                        class="secondary"
+                        disabled={credentialsLoading}
+                        onclick={() => void loadCredentialSources()}
+                        ><Icon name="refresh" />Refresh instances</button
+                      >
+                    </div>
+                  </div>
+                {/if}
+                {#if sourceScope === 'factorio' && (draft.authenticationSource === 'manual' || selectedCredential)}
+                  <div class="step-field">
+                    <label for={`${releaseHintId}-authentication`}>Authentication</label>
+                    <select
+                      id={`${releaseHintId}-authentication`}
+                      value={draft.credentialKind}
+                      onchange={(event) => {
+                        if (draft)
+                          setAuthentication(
+                            changeFactorioCredential(
+                              draft,
+                              event.currentTarget.value === 'factorio_password'
+                                ? 'factorio_password'
+                                : 'factorio_token',
+                            ),
+                          );
+                      }}
+                    >
+                      <option
+                        value="factorio_token"
+                        disabled={draft.authenticationSource === 'existing' &&
+                          !selectedCredential?.source.credential_kinds.includes('factorio_token')}
+                        >Token (recommended)</option
+                      >
+                      <option
+                        value="factorio_password"
+                        disabled={draft.authenticationSource === 'existing' &&
+                          !selectedCredential?.source.credential_kinds.includes(
+                            'factorio_password',
+                          )}>Account password</option
+                      >
                     </select>
                   </div>
-                  {#if draft.factorioAuthenticationSource === 'existing'}
-                    <div class="step-field">
-                      <label for={`${releaseHintId}-credential-instance`}
-                        >Existing Factorio instance</label
-                      >
-                      <select
-                        id={`${releaseHintId}-credential-instance`}
-                        value={selectedCredential?.key ?? ''}
-                        aria-describedby={`${releaseHintId}-credential-help`}
-                        disabled={credentialsLoading}
-                        onchange={(event) => {
-                          if (!draft) return;
-                          const choice = credentialChoices.find(
-                            (choice) => choice.key === event.currentTarget.value,
-                          );
-                          setFactorioAuthentication(
-                            choice
-                              ? selectFactorioCredentialSource(
-                                  draft,
-                                  choice.node.node_name,
-                                  choice.source,
-                                )
-                              : { ...draft, factorioCredentialSource: null },
-                          );
-                        }}
-                      >
-                        <option value=""
-                          >{credentialsLoading
-                            ? 'Loading instances…'
-                            : credentialGroups.length
-                              ? 'Choose an instance'
-                              : 'No instances available'}</option
-                        >
-                        {#each credentialGroups as { node: sourceNode, choices }}
-                          <optgroup label={sourceNode.label}>
-                            {#if sourceNode.unavailable_reason}
-                              <option disabled>{sourceNode.unavailable_reason}</option>
-                            {:else}
-                              {#each choices as choice}
-                                <option
-                                  value={choice.key}
-                                  disabled={!!choice.source.unavailable_reason ||
-                                    !choice.source.credential_kinds.length}
-                                >
-                                  {choice.source.label}{choice.source.username
-                                    ? ` · ${choice.source.username}`
-                                    : ''}{choice.source.unavailable_reason
-                                    ? ` — ${choice.source.unavailable_reason}`
-                                    : ''}
-                                </option>
-                              {/each}
-                            {/if}
-                          </optgroup>
-                        {/each}
-                      </select>
-                      <div class="field-help" id={`${releaseHintId}-credential-help`}>
-                        {#if selectedCredential}<p class="muted">
-                            Node: {selectedCredential.node.label} · Username: {selectedCredential
-                              .source.username}
-                          </p>{/if}
-                        <p class="muted">
-                          Saved secrets stay on the servers. This creates an independent copy.
-                        </p>
-                        {#if credentialError}<ErrorToast
-                            title="App Installer"
-                            message={credentialError}
-                          />{/if}
-                        <button
-                          class="secondary"
-                          disabled={credentialsLoading}
-                          onclick={() => void loadCredentialSources()}
-                          ><Icon name="refresh" />Refresh instances</button
-                        >
-                      </div>
-                    </div>
-                  {/if}
-                  {#if draft.factorioAuthenticationSource === 'manual' || selectedCredential}
-                    <div class="step-field">
-                      <label for={`${releaseHintId}-authentication`}>Authentication</label>
-                      <select
-                        id={`${releaseHintId}-authentication`}
-                        value={draft.factorioCredential}
-                        onchange={(event) => {
-                          if (draft)
-                            setFactorioAuthentication(
-                              changeFactorioCredential(
-                                draft,
-                                event.currentTarget.value === 'factorio_password'
-                                  ? 'factorio_password'
-                                  : 'factorio_token',
-                              ),
-                            );
-                        }}
-                      >
-                        <option
-                          value="factorio_token"
-                          disabled={draft.factorioAuthenticationSource === 'existing' &&
-                            !selectedCredential?.source.credential_kinds.includes('factorio_token')}
-                          >Token (recommended)</option
-                        >
-                        <option
-                          value="factorio_password"
-                          disabled={draft.factorioAuthenticationSource === 'existing' &&
-                            !selectedCredential?.source.credential_kinds.includes(
-                              'factorio_password',
-                            )}>Account password</option
-                        >
-                      </select>
-                    </div>
-                  {/if}
                 {/if}
               {/if}
               {#each installFields(recipe, draft) as field}
+                {@const canReveal = field.kind === 'password' && field.key !== 'beammp_auth_key'}
                 {@const hasHelp = !!(
                   field.help_text ||
                   field.game_server_login_token_app_id ||
@@ -1147,16 +1169,14 @@
                   <div class="requirement-input">
                     <input
                       id={`${releaseHintId}-${field.key}`}
-                      type={field.kind === 'password' && !visibleInputs[field.key]
-                        ? 'password'
-                        : 'text'}
+                      type={canReveal && visibleInputs[field.key] ? 'text' : field.kind}
                       bind:value={draft.inputs[field.key]}
                       required={field.required ||
                         (recipe.scope === 'factorio' && draft.publicListing)}
                       autocomplete="off"
                       aria-describedby={hasHelp ? `${releaseHintId}-${field.key}-help` : undefined}
                     />
-                    {#if field.kind === 'password'}
+                    {#if canReveal}
                       {@const visibilityLabel = `${visibleInputs[field.key] ? 'Hide' : 'Show'} ${field.label}`}
                       <button
                         class="icon-button"
@@ -1210,6 +1230,8 @@
                 </p>
                 {#if recipe.scope === 'factorio'}<p class="muted">
                     Installation checks a disposable world.
+                  </p>{:else if recipe.scope === 'beammp'}<p class="muted">
+                    New servers are private. To list the server, turn off Private in Settings.
                   </p>{/if}
                 <button
                   class="secondary step-action"

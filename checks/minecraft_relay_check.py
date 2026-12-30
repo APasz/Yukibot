@@ -40,7 +40,7 @@ from apps.minecraft import (
     _minecraft_crash_summary_from_log_line,
     _runtime_info_from_log_line,
 )
-from chat_hub import ChatEndpoint, ChatEndpointId, ChatEvent, ChatHub
+from chat_hub import ChatAuthorKind, ChatEndpoint, ChatEndpointId, ChatEvent, ChatHub
 from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource
 
 
@@ -211,20 +211,6 @@ def _make_textable_channel() -> hikari.TextableChannel:
         cast(
             object,
             SimpleNamespace(app=cast(Any, object()), id=hikari.Snowflake(1), name="relay-test", type=1),
-        ),
-    )
-
-
-def _make_resolution_message(*, app: object, player: str, status: identity.NameResolutionStatus) -> DC_Bound:
-    return cast(
-        DC_Bound,
-        cast(
-            object,
-            SimpleNamespace(
-                player=player,
-                player_resolution=identity.NameResolutionResult(status),
-                app=app,
-            ),
         ),
     )
 
@@ -1456,11 +1442,9 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
             am_receiver=receiver,
             cfg=SimpleNamespace(chat_ignore_symbol="!"),
         )
-        message = _make_resolution_message(
-            app=app,
-            player="Erin",
-            status=identity.NameResolutionStatus.NOT_FOUND,
-        )
+        missing = identity.NameResolutionResult(identity.NameResolutionStatus.NOT_FOUND)
+        with patch("_discord.Name_Cache.resolve_name", return_value=missing):
+            message = DC_Bound(cast(Any, app), "Hello", "Erin")
 
         with patch("_discord.log.warning") as warning_mock:
             await relay._notify_resolution_failure(message)
@@ -1656,6 +1640,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
             app,
             "Started",
             "System",
+            author_kind=ChatAuthorKind.SYSTEM,
             relay_embed=RelayEmbedPayload(
                 title="Minecraft Demo Started",
                 description="Join: `play.example.com:25565`\n[Squaremap](https://maps.example.com:8123/?world=minecraft_overworld)",

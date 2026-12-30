@@ -16,7 +16,7 @@ import lightbulb
 
 import config
 from _async_utils import run_blocking, run_blocking_owned, run_on_loop, wait_with_deferred_cancellation
-from _discord import App_Bound, DC_Bound, DC_Relay, Distils, RelayEmbedPayload
+from _discord import App_Bound, DC_Bound, DC_Relay, Distils
 from _file import atomic_write_bytes
 from _utils import format_player_capacity
 from apps._admission import (
@@ -71,7 +71,6 @@ from relay_notices import (
     RelayNotice,
     RelayNoticeSeverity,
     RelayNoticeSource,
-    notice_embed_spec,
 )
 
 log = logging.getLogger(__name__)
@@ -712,25 +711,7 @@ class App_Manager(metaclass=config.Singleton):
             detail_lines=app.lifecycle_relay_description_lines(started=started, uptime=uptime),
             uptime_seconds=uptime_seconds,
         )
-        embed_spec = notice_embed_spec(notice, app_name=app.friendly, author_name="System")
-        relay_embed = (
-            None
-            if embed_spec is None
-            else RelayEmbedPayload(
-                title=embed_spec.title,
-                description=embed_spec.description,
-                color=app.manage_embed_color,
-            )
-        )
-        DC_Relay.add(
-            DC_Bound(
-                app,
-                "Started" if started else "Stopped",
-                "System",
-                relay_embed=relay_embed,
-                notice=notice,
-            )
-        )
+        DC_Relay.add(DC_Bound.system_notice(app, "Started" if started else "Stopped", notice))
 
     def _notify_app_runtime_fault(
         self,
@@ -758,25 +739,7 @@ class App_Manager(metaclass=config.Singleton):
             if fault.remediation is None
             else (f"Next step: {fault.remediation}",),
         )
-        embed_spec = notice_embed_spec(notice, app_name=app.friendly, author_name="System")
-        relay_embed = (
-            None
-            if embed_spec is None
-            else RelayEmbedPayload(
-                title=embed_spec.title,
-                description=embed_spec.description,
-                color=app.manage_embed_color,
-            )
-        )
-        DC_Relay.add(
-            DC_Bound(
-                app,
-                fault.status_label,
-                "System",
-                relay_embed=relay_embed,
-                notice=notice,
-            )
-        )
+        DC_Relay.add(DC_Bound.system_notice(app, fault.status_label, notice))
 
     @staticmethod
     def _app_can_emit_lifecycle_notice(app: ManagedApp) -> bool:

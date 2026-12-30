@@ -65,7 +65,7 @@ The last command shows outstanding Windows issues. The default BasedPyright targ
 
 ### Platform compatibility
 
-The bot and command reset modules can be imported for development without starting logging, looking up the public IP or loading the Discord name cache. Direct bot, Portal and command reset launches on Windows stop before reading application settings. Managed games declare platform support independently. Existing adapters default to Linux/x86_64. Factorio also supports Linux/ARM64.
+The bot and command reset modules can be imported for development without starting logging, looking up the public IP or loading the Discord name cache. Direct bot, Portal and command reset launches on Windows stop before reading application settings. Managed games declare platform support independently. Existing adapters default to Linux/x86_64. Factorio and BeamMP also support Linux/ARM64.
 
 On Windows, private cache directories allow access only to the account running Yukibot, SYSTEM and local Administrators. Yukibot checks the directory owner and access rules before opening a private cache. The rules must cover new files and subdirectories. Yukibot rejects junctions, other reparse points and grants to other accounts.
 
@@ -87,6 +87,8 @@ supported_platforms = frozenset({
 ```
 
 Checks use the game node's operating system and architecture. `AMD64`, `x64`, and `x86_64` normalise to `X86_64`; `aarch64` and `arm64` normalise to `ARM64`. Unknown systems and architectures fail explicitly, and emulation is not inferred. Unsupported scopes and installation recipes are omitted from discovery. Startup skips their existing instances with a notice and preserves their saved configuration, including enabled flags. Direct creation, loading, and launch attempts are also rejected before adapter construction or process launch.
+
+BeamMP selects an official Linux build for the node’s architecture. It prefers a matching Debian or Ubuntu release, then an older build for the same distribution. Other Linux hosts can use a compatible build. Yukibot checks the file size and SHA-256 digest against the GitHub release data. It then runs `BeamMP-Server --version` in a temporary directory. If a library is missing or the version differs, the node stops the installation before registration.
 
 Factorio derives its supported platforms, native download target, and executable path from one build table. Linux/ARM64 uses the official `linux-arm64` headless release and `bin/arm64/factorio`; Linux/x86_64 retains `linux64` and `bin/x64/factorio`. Server startup, fresh-world generation, updates, and verification use that same selection. Updates download the exact version reported by release metadata and check for the expected binary in staging before changing installed files. Native ARM64 execution still needs a host smoke test; the package layout has been checked against the official archive.
 
@@ -282,13 +284,54 @@ The browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_
 
 #### App Installer
 
-To install **Undead Legacy**, choose **7 Days to Die** and select **Undead Legacy** under **Installation**. Its green icon appears on About, throughout the selected installation and on the dashboard. Older nodes and historical jobs that lack profile data show the base game icon.
+Sudo or Root access is required. Select a node, game and release. Enter the required values and review the server settings. The node checks the request and allows one installation at a time.
 
-The Sudo-only installer keeps node, game, release selection, requirements, server setup and review steps, including Undead Legacy profiles. Python owns preflight validation, node policy and the per-node install limit. Requirements stay in page memory, are masked during preflight and cleared after a successful start. The installer reads progress and logs from the selected node and sends cancellation there. The link retains its node and job ID so a reload reconnects. Configuration drafts do not survive a reload. Monitoring pauses in hidden tabs, backs off after temporary failures, and stops after completion or lost access. Installer output retains its open/closed state across updates, scrolls to new lines when expanded, and opens automatically on failure.
+Reload the job link to reconnect. Reloading clears unsent changes. The installer pauses checks in hidden tabs and retries temporary failures less often. It stops checking when the job ends or you lose access. The output panel follows new lines while open. It opens automatically if the installation fails.
 
-Factorio installs the official Linux x86_64 or ARM64 headless release, with Stable and Experimental channels. Installation generates and briefly simulates a tiny disposable world in an isolated data directory, then removes it. The new instance defaults to **Create Fresh World**: add mods and adjust generation settings before starting it, or upload and select an existing save. Missing selected saves and an empty **Latest Save** selection produce a clear setup error. **Latest Save** chooses the newest permanent save by modification time. Yukibot leaves `tmp.zip` and `*.tmp.zip` in place and warns that they may be incomplete. [Factorio’s developers explain how these files arise](https://forums.factorio.com/viewtopic.php?t=47139). Public listing is optional and requires a Factorio username plus either a token (recommended) or an account password; direct-connect installs need no credentials. Authentication can also be copied from an existing Factorio instance on any accessible node; tokens are preferred when both authentication types are saved, and passwords remain selectable. The copy is independent and resolved server-side when installation starts. Sudo users can discover and copy credentials by default. To require the source server settings' read permission instead (Root by default, respecting instance overrides), set `FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY=false` on the source node and restart it. This policy is enforced by the source node for both discovery and copying, including cross-node installs; permissions for viewing or editing configuration are unchanged. The source picker exposes only usernames and authentication types, and unavailable nodes or configurations remain visible. Credentials are written only to the instance's server settings, with secret values excluded from browser responses, operation records and preflight requests. The existing one-running-instance-per-scope rule still applies.
+**BeamMP**
 
-With Vite running, check mobile, tablet and desktop layouts, reload recovery, cancellation and stale-response handling using simulated install APIs:
+If you update Portal and the game nodes separately, update Portal first. Older Portal versions cannot read BeamMP installation and version data.
+
+The default is the latest stable [server release](https://github.com/BeamMP/BeamMP-Server/releases) for the node’s architecture. You can also select an older stable release with a published SHA-256 checksum. If the lookup fails, retry it before you continue.
+
+Enter an AuthKey from [Keymaster](https://keymaster.beammp.com/) or copy one from another BeamMP instance. [Use each key on only one running server at a time](https://docs.beammp.com/server/create-a-server/).
+
+New servers are private. They use BeamMP defaults and the name and port you select. Copying an AuthKey does not copy other settings. To list the server, turn off **Private** in Settings.
+
+The installer masks the key. Users with read access to `ServerConfig.toml` in Configs can see the key. Users with write access can replace it.
+
+**Factorio**
+
+Select **Stable** or **Experimental**. The installer downloads the official Linux headless release. It creates, tests and removes a small world in a separate directory.
+
+- **Create Fresh World** is the default. Add mods and adjust generation settings before the first start. Alternatively, upload and select a save.
+- **Latest Save** uses the most recently modified permanent save. If the selected save is missing or no permanent save exists, setup stops. Yukibot keeps [temporary saves](https://forums.factorio.com/viewtopic.php?t=47139) (`tmp.zip` and `*.tmp.zip`) and warns that they can be incomplete.
+- Direct connections need no credentials. Public listing requires a username and a token or account password. If both are available, the installer selects the token. You can select the password instead.
+
+Only one Factorio instance can run per scope.
+
+**Copy credentials**
+
+Select **Copy from existing instance** and choose an instance of the same game on an accessible node. The source list shows available credential types and Factorio usernames. The server copies the credentials when the installation starts. Later changes do not sync.
+
+The installer excludes secrets from preflight requests, browser responses and job records. It clears entered secrets when the job starts. The new server stores its credentials in its own configuration.
+
+By default, Sudo users can list and copy saved credentials. To also require read access to the source configuration, set the applicable option on the source node and restart it.
+
+| Game | Source node setting |
+| --- | --- |
+| BeamMP | `BEAMMP_ALLOW_SUDO_CREDENTIAL_COPY=false` |
+| Factorio | `FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY=false` |
+
+The source node checks permissions when it lists credentials and again when it copies them. These options do not change Configs permissions.
+
+**Undead Legacy**
+
+Choose **7 Days to Die** and select **Undead Legacy** under **Installation**. Its green icon appears on About, in the installer and on the dashboard. Older nodes and jobs without profile data show the base game icon.
+
+**Browser checks**
+
+With Vite running, use the simulated install APIs to check screen sizes, reloads, cancellation and late responses.
 
 ```bash
 BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/app_installer_frontend_check.py checks/app_installer_browser_check.py -q
@@ -560,8 +603,7 @@ On Yuki, the public authority endpoint also falls back to `PUBLIC_BASE_URL`, but
 - `OAuth` stores the current bot's local guild/user OAuth override URLs.
   Missing keys mean the install type is not supported. Present keys with `null` values mean the URL should be autogenerated.
 - `KnownBots` stores structured metadata snapshots reported to Yuki by sister bots.
-- `app_installer.allowed_scopes` limits app installs on that node, including Factorio.
-  Omit it or use `null` to allow every supported recipe; use `[]` to disable installs; otherwise list allowed scopes, such as `["satisfactory"]`. The node API enforces this policy.
+- `app_installer.allowed_scopes` limits which games you can install on a node. Omit it or use `null` to allow all supported games. Use `[]` to disable installation. To allow specific games, list their scopes, for example `["beammp", "factorio"]`. The node API enforces this policy.
 - Each node accepts one app install at a time. Different nodes can install concurrently. The installer shows availability and links to the selected node’s active or most recent install.
 - Nodes keep the latest install status and up to 100 sanitised log lines in memory until another install starts or the node restarts. Closing the browser or restarting Portal leaves work on the node running.
 - Bulk metadata discovery and apply run per app. Results remain in memory for one hour and belong to the specific instance that produced them.
@@ -572,13 +614,21 @@ Open **Update** beside the installed version or **Game update** in Properties. B
 
 - `GET /catalogue` returns the installed and saved branches, available releases, a revision and the latest attempt. The default (`?refresh=auto`) reuses publisher data for up to three hours. **Refresh** (`?refresh=true`) reuses it for up to 15 minutes. Both windows start at the last successful publisher check. Use `?refresh=false` for local state and progress only. Checks never install anything.
 - `POST /start` accepts `action` (`update` or `verify`), `revision`, `expected_branch_id` (saved) and `update_branch_id` (requested). The server must be stopped. The node rechecks releases and returns HTTP 412 for stale reviews. Refresh and review again before resubmitting. Set `confirm_downgrade` only after reviewing a possible downgrade.
-- Update saves a new target only after success. Verify can change versions on the installed branch. SteamCMD validates files and Factorio reinstalls the current headless release. An unknown or removed branch requires an Update to an available branch first, except for a confirmed custom installation as described below.
+- **Update** saves the target after the installation succeeds. If the installed release is unknown or unavailable, run **Update** before **Verify**. See below for confirmed custom Steam installations.
 
-Each node shares public Factorio releases and anonymous Steam listings by Steam app ID in memory. Signed-in Steam listings stay with their installation. A failed check blocks submissions until a successful retry. Opening the drawer still reads the local installation, server state and permissions.
+| Provider | What Verify does |
+| --- | --- |
+| BeamMP | Reinstalls the same server version. Both Update and Verify replace only the executable. |
+| Factorio | Reinstalls the latest headless release on the installed channel. The version can change. |
+| SteamCMD | Checks and repairs files on the installed branch. The build can change. |
+
+Each node caches public BeamMP and Factorio releases in memory and shares anonymous Steam listings by Steam app ID. Signed-in Steam listings stay with their installation. A failed check blocks submissions until a successful retry. Opening the drawer still reads the local installation, server state and permissions.
 
 The node owns the job and retains only the latest attempt in memory. Closing the client does not cancel the job. Shared app events carry the action and progress percentage. Detailed output respects the instance’s Root-only log policy.
 
-Before SteamCMD can change files or Factorio begins replacing them, the node creates `.yukibot-update-pending` in the instance directory. An interruption or failure after this point blocks launches across restarts. Only a successful Update clears a prior failure. Release checks, failed downloads to staging and rejected archives leave the existing launch policy intact.
+Before it changes installed files, the node creates `.yukibot-update-pending` in the instance directory. If an operation stops after files may have changed, the marker blocks launches across restarts. Only a successful Update clears a prior failure.
+
+Release checks, failed downloads and rejected archives do not block a healthy server. If the BeamMP executable changes during the download, Yukibot keeps the changed file. Refresh and review the target again.
 
 ### SteamCMD update targets
 
@@ -674,7 +724,10 @@ its configuration model. Discovery uses this explicit export.
 Keep default paths, ports, required installation inputs, request validation and
 post-install processing in the adapter's template. Steam-backed adapters also
 export `STEAM_UPDATE_PRESET` and pass its `build_config` method as the template's
-`steam_update_factory`. New games do not need entries in `App_Manager`.
+`steam_update_factory`. For native releases, set `native_releases` to an async
+discovery function returning `NativeInstallRelease` entries with the default
+first. See [BeamMP](apps/beammp/releases.py) for a staged binary install.
+New games do not need entries in `App_Manager`.
 
 `apps._admission.AppAdmission` owns start admission and reservations.
 `apps._instances.AppInstanceStore` owns instance metadata writes; game settings

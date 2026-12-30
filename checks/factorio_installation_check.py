@@ -486,9 +486,15 @@ def test_download_writes_leave_the_event_loop_and_finish_before_cleanup(
     release = Event()
     progress = Mock()
 
+    archive.write_bytes(b"previous")
+    original_open = Path.open
+
     async def download() -> None:
         loop_thread = get_ident()
-        with archive.open("wb") as output:
+
+        def open_writer(path: Path, mode: str) -> MagicMock:
+            output = original_open(path, mode)
+
             def write(chunk: bytes) -> int:
                 assert get_ident() != loop_thread
                 entered.set()
@@ -497,41 +503,42 @@ def test_download_writes_leave_the_event_loop_and_finish_before_cleanup(
                 return output.write(chunk)
 
             writer = MagicMock(__enter__=Mock(return_value=Mock(write=write)))
-            with (
-                patch("apps.factorio.releases.aiohttp.ClientSession", return_value=session),
-                patch.object(Path, "open", return_value=writer),
-            ):
-                task = asyncio.create_task(download_factorio_release(
-                    archive, version_text="2.1.25", progress=progress,
-                ))
-                try:
-                    async def started() -> None:
-                        while not entered.is_set():
-                            await asyncio.sleep(0)
+            writer.__exit__.side_effect = output.__exit__
+            return writer
 
-                    await asyncio.wait_for(started(), timeout=2)
-                    for _ in range(cancel_count):
-                        task.cancel()
+        with (
+            patch("apps._release_download.aiohttp.ClientSession", return_value=session),
+            patch.object(Path, "open", open_writer),
+        ):
+            task = asyncio.create_task(download_factorio_release(
+                archive, version_text="2.1.25", progress=progress,
+            ))
+            try:
+                async with asyncio.timeout(2):
+                    while not entered.is_set():
                         await asyncio.sleep(0)
-                    assert not task.done()
-                    assert archive.exists()
-                    progress.assert_not_called()
-                    release.set()
-                    if cancel_count:
-                        with pytest.raises(asyncio.CancelledError):
-                            await task
-                        assert not archive.exists()
-                        progress.assert_not_called()
-                    else:
+                for _ in range(cancel_count):
+                    task.cancel()
+                    await asyncio.sleep(0)
+                assert not task.done()
+                with original_open(archive, "rb") as current:
+                    assert current.read() == b"previous"
+                progress.assert_not_called()
+                release.set()
+                if cancel_count:
+                    with pytest.raises(asyncio.CancelledError):
                         await task
-                        progress.assert_called_once_with(7, 7)
-                finally:
-                    release.set()
-                    await asyncio.gather(task, return_exceptions=True)
+                    progress.assert_not_called()
+                else:
+                    await task
+                    progress.assert_called_once_with(7, 7)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(download())
-    if not cancel_count:
-        assert archive.read_bytes() == b"release"
+    assert archive.read_bytes() == (b"previous" if cancel_count else b"release")
+    assert list(tmp_path.iterdir()) == [archive]
 
 
 def test_new_install_resets_inherited_world_selection(instance_installer: AppInstanceInstaller) -> None:
@@ -551,7 +558,8 @@ def test_new_install_resets_inherited_world_selection(instance_installer: AppIns
             }
         )
     )
-    request = NodeAppInstallerService._create_request(_request(branch_id="experimental"))
+    (recipe,) = instance_installer.list_install_recipes()
+    request = NodeAppInstallerService._create_request(_request(branch_id="experimental"), recipe)
     instance_installer.create_instance(request)
     configuration = read_json_object(pointer)["alpha"]
     assert isinstance(configuration, dict)

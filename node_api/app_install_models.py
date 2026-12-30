@@ -10,7 +10,7 @@ from typing import Annotated, Final, cast
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
 from _errors import require_type
-from apps._install_types import AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, FactorioCredentialKind
+from apps._install_types import AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, CredentialScope, InstallCredentialKind
 
 
 class NodeAppInstallState(enum.StrEnum):
@@ -35,6 +35,10 @@ class NodeAppInstallState(enum.StrEnum):
 class NodeAppInstallInputKind(enum.StrEnum):
     TEXT = "text"
     PASSWORD = "password"
+
+    @classmethod
+    def for_input(cls, key: AppInstallInput) -> NodeAppInstallInputKind:
+        return cls.PASSWORD if key.is_secret else cls.TEXT
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +70,8 @@ class NodeAppInstallField:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "key", AppInstallInput(self.key))
+        if self.kind is not NodeAppInstallInputKind.for_input(self.key):
+            raise ValueError("Install field type does not match the input.")
         if (self.action_label is None) != (self.action_url is None):
             raise ValueError("Install field actions require both a label and URL.")
         app_id = self.game_server_login_token_app_id
@@ -201,7 +207,7 @@ class NodeAppInstallRecipe:
     scope: str
     label: str
     default_port: int | None
-    default_branch_id: str
+    default_branch_id: str | None
     branches: tuple[NodeAppInstallBranch, ...]
     fields: tuple[NodeAppInstallField, ...] = ()
     default_instance_key: str = DEFAULT_INSTANCE_KEY
@@ -209,17 +215,19 @@ class NodeAppInstallRecipe:
     profiles: tuple[NodeAppInstallProfile, ...] = STANDARD_INSTALL_PROFILES
 
     def __post_init__(self) -> None:
-        if not self.branches:
-            raise ValueError("Install recipe branches must not be empty.")
+        # Native catalogue entries have no release data until the user selects the game.
+        if bool(self.branches) != (self.default_branch_id is not None):
+            raise ValueError("An install recipe needs a default when it lists releases.")
         branches_by_id = {
             branch.branch_id.casefold(): branch for branch in self.branches
         }
         if len(branches_by_id) != len(self.branches):
             raise ValueError("Install recipe branches must be unique.")
-        default_branch = branches_by_id.get(self.default_branch_id.casefold())
-        if default_branch is None:
-            raise ValueError("Install recipe default branch is not available.")
-        object.__setattr__(self, "default_branch_id", default_branch.branch_id)
+        if self.default_branch_id is not None:
+            default_branch = branches_by_id.get(self.default_branch_id.casefold())
+            if default_branch is None:
+                raise ValueError("Install recipe default branch is not available.")
+            object.__setattr__(self, "default_branch_id", default_branch.branch_id)
         if len({install_field.key for install_field in self.fields}) != len(
             self.fields
         ):
@@ -263,9 +271,7 @@ class NodeAppInstallRecipe:
         branches = tuple(
             NodeAppInstallBranch.from_mapping(branch) for branch in raw_branches
         )
-        default_branch_id = _required_text(
-            payload, "default_branch_id", label="install default branch"
-        )
+        default_branch_id = _optional_text(payload.get("default_branch_id"), label="install default branch")
         return cls(
             scope=scope,
             label=_required_text(payload, "label", label="install label"),
@@ -451,37 +457,40 @@ class InstallAvailability(BaseModel):
         return self
 
 
-class NodeFactorioCredentialSource(BaseModel):
-    """Safe authentication metadata for one installed Factorio instance."""
+class NodeCredentialSource(BaseModel):
+    """Safe authentication metadata for one installed instance."""
 
     app_name: str = Field(min_length=1)
     label: str = Field(min_length=1)
-    username: str | None = None
-    credential_kinds: tuple[FactorioCredentialKind, ...] = ()
+    username: str | None = Field(default=None, min_length=1)
+    credential_kinds: tuple[InstallCredentialKind, ...] = ()
     unavailable_reason: str | None = None
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
     @model_validator(mode="after")
-    def _validate_availability(self) -> "NodeFactorioCredentialSource":
+    def _validate_availability(self) -> "NodeCredentialSource":
         if len(set(self.credential_kinds)) != len(self.credential_kinds):
             raise ValueError("Saved authentication types must be unique.")
         if self.credential_kinds:
-            if not self.username or self.unavailable_reason is not None:
-                raise ValueError("Available authentication requires a username and no failure reason.")
+            scopes = {CredentialScope.for_kind(kind) for kind in self.credential_kinds}
+            if len(scopes) != 1 or self.unavailable_reason is not None:
+                raise ValueError("Available authentication must belong to one game and have no failure reason.")
+            if (CredentialScope.FACTORIO in scopes) != bool(self.username):
+                raise ValueError("Only Factorio authentication requires a username.")
         elif self.username is not None or not self.unavailable_reason:
             raise ValueError("Unavailable authentication requires a reason and no username.")
         return self
 
 
-class NodeFactorioCredentialSources(BaseModel):
+class NodeCredentialSources(BaseModel):
     node: str = Field(min_length=1)
-    sources: tuple[NodeFactorioCredentialSource, ...]
+    sources: tuple[NodeCredentialSource, ...]
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
     @model_validator(mode="after")
-    def _validate_sources(self) -> "NodeFactorioCredentialSources":
+    def _validate_sources(self) -> "NodeCredentialSources":
         names = {source.app_name.casefold() for source in self.sources}
         if len(names) != len(self.sources):
             raise ValueError("Saved authentication sources must be unique.")
@@ -504,7 +513,7 @@ class NodeAppInstallRequest(BaseModel):
     profile: AppInstallProfile = AppInstallProfile.STANDARD
     archive_source: str | None = None
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
 
     @field_validator(
         "scope", "instance_key", "friendly_name", "subfolder", "branch_id"

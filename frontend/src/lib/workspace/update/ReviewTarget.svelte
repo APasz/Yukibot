@@ -37,15 +37,20 @@
   const steam = $derived(info.provider_kind === 'steamcmd');
   const downgrade = $derived(requiresConsent(review.target));
   const required = $derived(requiresPassword(review.target));
-  const changes = $derived([
-    [steam ? 'Branch' : 'Channel', info.installed_branch_id ?? 'Unknown', review.target.id],
-    [
+  const byVersion = $derived(info.provider_kind === 'beammp');
+  const changes = $derived.by(() => {
+    const version = [
       steam ? 'Build' : 'Version',
       installedValue(info) ?? 'Unknown',
       releaseValue(branch) ?? 'Unknown',
-    ],
-    ['Saved target', review.saved, verify ? review.saved : review.target.id],
-  ]);
+    ];
+    if (byVersion) return [version];
+    return [
+      [steam ? 'Branch' : 'Channel', info.installed_branch_id ?? 'Unknown', review.target.id],
+      version,
+      ['Saved target', review.saved, verify ? review.saved : review.target.id],
+    ];
+  });
   let password = $state('');
   let consent = $state(false);
   let stale = $state(false);
@@ -98,7 +103,12 @@
     <div class="message">
       <Icon name="info" />
       <span
-        >{#if verify}
+        >{#if byVersion}
+          {verify
+            ? 'Verify reinstalls the installed version.'
+            : 'Update installs the selected version.'}
+          Only the server executable changes. Configuration and resources stay in place.
+        {:else if verify}
           {steam
             ? 'SteamCMD validates and repairs the installed branch. This can change the build.'
             : 'Factorio reinstalls the latest headless release on the installed channel. This can change the version.'}

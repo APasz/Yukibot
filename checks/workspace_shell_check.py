@@ -130,11 +130,12 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     )
     with patch.object(service, "_user_has_level", return_value=False):
         missing = service._workspace_runtime(stats=None, user=USER)
-        idle = service._workspace_runtime(stats=stopped, user=USER)
+        idle = service._workspace_runtime(stats=replace(stopped, version_source=AppVersionSource.INSTANCE_CONFIG), user=USER)
         live = service._workspace_runtime(stats=running, user=USER)
     assert missing.running is None and missing.relay is None
     assert missing.player_count is None and not missing.activity
     assert idle.running is False and idle.player_count is None and not idle.activity
+    assert idle.version_source == "Instance configuration"
     assert live.running is True and live.player_count == 0
     assert live.version_source == "Installed files (live)"
     assert live.relay == WorkspaceRelay(label="Game ↔ Chat", inbound=True, outbound=True)

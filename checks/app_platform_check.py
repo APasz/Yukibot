@@ -103,12 +103,14 @@ def app_config(tmp_path: Path) -> App_Config:
 
 
 @pytest.mark.parametrize("scope", ("ats", "beammp", "ets", "factorio", "gmod", "minecraft", "satisfactory", "sevendays"))
-def test_existing_adapters_default_to_linux_x86_64(scope: str) -> None:
+def test_existing_adapters_declare_supported_linux_architectures(scope: str) -> None:
     adapter, _ = App_Manager._load_scope_types(scope)
-    expected = frozenset({LINUX_X86_64, LINUX_ARM64}) if scope == "factorio" else frozenset({LINUX_X86_64})
+    expected = frozenset({LINUX_X86_64, LINUX_ARM64}) if scope in {"beammp", "factorio"} else frozenset({LINUX_X86_64})
     assert adapter.supported_platforms == expected
     with _host("linux"):
         assert adapter.platform_support_error() is None
+    with _host("linux", "aarch64"):
+        assert (adapter.platform_support_error() is None) == (LINUX_ARM64 in expected)
     with _host("win32"):
         assert "does not support Windows" in (adapter.platform_support_error() or "")
 
@@ -272,9 +274,8 @@ def test_direct_instance_loading_and_construction_reject_unsupported_hosts(
 def test_launch_rejects_unsupported_hosts_before_saving_settings_or_starting(
     manager: App_Manager, app_config: App_Config, target: AppPlatform,
 ) -> None:
-    app = object.__new__(_Adapter)
-    app.cfg = app_config
-    app.name = app_config.name
+    with _host("linux"), patch.object(config, "DIR_LOG", app_config.apps_dir / "logs"):
+        app = _Adapter(Mock(), Mock(), app_config)
     app.settings = Mock()
 
     async def launch() -> None:

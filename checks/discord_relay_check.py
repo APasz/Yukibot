@@ -51,7 +51,10 @@ from chat_hub import (
     ChatReferenceKind,
 )
 from checks.identity_helpers import RelayNamesStub
-from relay_notices import GameDeathKind, GameDeathNotice, PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource
+from relay_notices import (
+    AppLifecycleNotice, AppLifecycleState, GameDeathKind, GameDeathNotice, PlayerSessionAction,
+    PlayerSessionNotice, RelayNoticeSource,
+)
 
 
 def _make_attachment(*, title: str, filename: str, media_type: str | None) -> hikari.Attachment:
@@ -261,6 +264,29 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.author.display_name, "Unknown player")
         self.assertEqual(DC_Relay.playerplate(message), "<Unknown player>")
         self.assertIs(message.player_resolution.status, identity.NameResolutionStatus.NOT_FOUND)
+
+    async def test_lifecycle_notices_skip_player_lookup_and_miss_tracking(self) -> None:
+        app = cast(Any, SimpleNamespace(name="beammp_beta", scope="beammp", friendly="Beta", manage_embed_color=1))
+        relay = object.__new__(DC_Relay)
+        relay._resolution_miss_counts = {}
+        with patch("_discord.Name_Cache.resolve_name") as resolve, patch("_discord.log.warning") as warning:
+            for state in AppLifecycleState:
+                notice = AppLifecycleNotice(state=state, source=RelayNoticeSource.APP_MANAGER)
+                message = DC_Bound.system_notice(app, state.value, notice)
+                await relay._notify_resolution_failure(message)
+                author = relay._event_from_dc_bound(message).author
+                self.assertIs(author.kind, ChatAuthorKind.SYSTEM)
+                self.assertIsNone(author.discord_user_id)
+                self.assertEqual(relay.playerplate(message), "<<SYSTEM>>")
+            resolve.assert_not_called()
+            warning.assert_not_called()
+            self.assertEqual(relay._resolution_miss_counts, {})
+
+            resolve.return_value = identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42)
+            player = DC_Bound(app, "Hello", "System")
+            resolve.assert_called_once()
+            self.assertIs(relay._event_from_dc_bound(player).author.kind, ChatAuthorKind.GAME_PLAYER)
+            self.assertEqual(relay.playerplate(player), "<@42>")
 
     def test_minecraft_dev_bypass_skin_mapping_matches_expected_levels(self) -> None:
         self.assertEqual(

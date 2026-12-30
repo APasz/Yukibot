@@ -678,24 +678,44 @@
         }
       }
     },
-    "/api/app-installer/factorio-credential-sources": {
+    "/api/app-installer/{scope}-credential-sources": {
       "get": {
         "tags": [
           "app-installer"
         ],
         "summary": "Credential Sources",
-        "operationId": "installer_factorio_credential_sources",
+        "operationId": "installer_credential_sources",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CredentialScope"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/FactorioCredentialNode"
-                  },
                   "type": "array",
-                  "title": "Response Installer Factorio Credential Sources"
+                  "items": {
+                    "$ref": "#/components/schemas/InstallerCredentialNode"
+                  },
+                  "title": "Response Installer Credential Sources"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -9017,6 +9037,7 @@
         "enum": [
           "admin_password",
           "steam_game_server_login_token",
+          "beammp_auth_key",
           "factorio_username",
           "factorio_token",
           "factorio_password"
@@ -9752,7 +9773,8 @@
         "type": "string",
         "enum": [
           "steamcmd",
-          "factorio"
+          "factorio",
+          "beammp"
         ],
         "title": "AppUpdateProviderKind"
       },
@@ -12122,6 +12144,14 @@
         ],
         "title": "Country"
       },
+      "CredentialScope": {
+        "type": "string",
+        "enum": [
+          "factorio",
+          "beammp"
+        ],
+        "title": "CredentialScope"
+      },
       "Currency": {
         "type": "string",
         "enum": [
@@ -12869,91 +12899,6 @@
           "factorio_token",
           "factorio_password"
         ]
-      },
-      "FactorioCredentialNode": {
-        "properties": {
-          "node_name": {
-            "type": "string",
-            "title": "Node Name"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "avatar_uri": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Avatar Uri"
-          },
-          "color_hex": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Color Hex"
-          },
-          "sources": {
-            "items": {
-              "$ref": "#/components/schemas/NodeFactorioCredentialSource"
-            },
-            "type": "array",
-            "title": "Sources",
-            "default": []
-          },
-          "unavailable_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Unavailable Reason"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "node_name",
-          "label"
-        ],
-        "title": "FactorioCredentialNode"
-      },
-      "FactorioCredentialReference": {
-        "properties": {
-          "node_name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Node Name"
-          },
-          "app_name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "App Name"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/FactorioCredentialKind"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "node_name",
-          "app_name",
-          "kind"
-        ],
-        "title": "FactorioCredentialReference"
       },
       "FactorioDependency": {
         "properties": {
@@ -14981,6 +14926,17 @@
         "title": "InstallAvailability",
         "description": "Locate the active or latest job without transferring installer logs."
       },
+      "InstallCredentialKind": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FactorioCredentialKind"
+          },
+          {
+            "type": "string",
+            "const": "beammp_auth_key"
+          }
+        ]
+      },
       "InstallEdit": {
         "properties": {
           "section": {
@@ -15101,10 +15057,10 @@
             ],
             "title": "Archive Source"
           },
-          "factorio_credential_source": {
+          "credential_source": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/FactorioCredentialReference"
+                "$ref": "#/components/schemas/InstallerCredentialReference"
               },
               {
                 "type": "null"
@@ -15168,6 +15124,91 @@
           "nodes"
         ],
         "title": "InstallerConfiguration"
+      },
+      "InstallerCredentialNode": {
+        "properties": {
+          "node_name": {
+            "type": "string",
+            "title": "Node Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "avatar_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Uri"
+          },
+          "color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Hex"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/NodeCredentialSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "default": []
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_name",
+          "label"
+        ],
+        "title": "InstallerCredentialNode"
+      },
+      "InstallerCredentialReference": {
+        "properties": {
+          "node_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Node Name"
+          },
+          "app_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "App Name"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InstallCredentialKind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_name",
+          "app_name",
+          "kind"
+        ],
+        "title": "InstallerCredentialReference"
       },
       "InstallerNode": {
         "properties": {
@@ -21169,7 +21210,14 @@
             "title": "Default Port"
           },
           "default_branch_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Default Branch Id"
           },
           "branches": {
@@ -21707,7 +21755,7 @@
         ],
         "title": "NodeBlueprintMutationResult"
       },
-      "NodeFactorioCredentialSource": {
+      "NodeCredentialSource": {
         "properties": {
           "app_name": {
             "type": "string",
@@ -21722,7 +21770,8 @@
           "username": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -21732,7 +21781,7 @@
           },
           "credential_kinds": {
             "items": {
-              "$ref": "#/components/schemas/FactorioCredentialKind"
+              "$ref": "#/components/schemas/InstallCredentialKind"
             },
             "type": "array",
             "title": "Credential Kinds",
@@ -21756,8 +21805,8 @@
           "app_name",
           "label"
         ],
-        "title": "NodeFactorioCredentialSource",
-        "description": "Safe authentication metadata for one installed Factorio instance."
+        "title": "NodeCredentialSource",
+        "description": "Safe authentication metadata for one installed instance."
       },
       "NodeFactorioModSettings": {
         "properties": {

@@ -12,7 +12,8 @@ import pytest
 
 from apps._config import FactorioUpdateConfig
 from apps._install_types import AppInstallProfile
-from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults
+from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults, AppNativeInstallRecipe
+from apps.beammp import APP_REGISTRATION as BEAMMP_REGISTRATION
 from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
 from checks.browser_layout import browser as browser
 from checks.browser_layout import error_toast
@@ -136,14 +137,14 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         page.route("**/apps/gmod", lambda route: deferred.append(route), times=1)
         game.click()
         header_status = page.locator(".wizard-header").get_by_role("status")
-        expect(header_status).to_have_text("Loading branches")
+        expect(header_status).to_have_text("Loading releases")
         icon = page.locator(".selected-app .app-icon")
         expect(icon.locator("img")).to_be_visible()
         icon.locator("img").dispatch_event("error")
         expect(icon.locator("svg")).to_be_visible()
         assert len(deferred) == 1
         deferred[0].fulfill(json=RECIPE.to_mapping())
-        expect(header_status).to_have_text("Branches loaded")
+        expect(header_status).to_have_text("Releases loaded")
         expect(icon.locator("img")).to_have_count(0)
         expect(icon.locator("svg")).to_be_visible()
         page.get_by_role("button", name="Back", exact=True).click()
@@ -159,6 +160,99 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         assert page.evaluate(
             "document.documentElement.scrollWidth <= window.innerWidth"
         )
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
+    from playwright.sync_api import Route, expect
+
+    template = BEAMMP_REGISTRATION.template
+    assert template.native_releases is not None
+    recipe = NodeAppInstallerService._catalog_recipe(
+        AppNativeInstallRecipe(
+            scope="beammp", label="BeamMP", default_port=template.join_port,
+            discover=template.native_releases, inputs=template.install_inputs,
+        ),
+        defaults=AppInstanceInstallDefaults(instance_key="alpha", subfolder="beammp-alpha"),
+    )
+    releases = replace(recipe, default_branch_id="v3.9.3", branches=(
+        NodeAppInstallBranch("v3.9.3", "Latest stable (v3.9.3)"), NodeAppInstallBranch("v3.9.2", "v3.9.2"),
+    ))
+    replies = {
+        "config": _configuration("erin").model_dump(mode="json"),
+        "availability": {"node": "erin", "blocked": False, "job_id": None},
+        "catalog": NodeAppInstallCatalog(node="erin", recipes=(recipe,)).to_mapping(),
+        "beammp": releases.to_mapping(),
+        "beammp-credential-sources": [{"node_name": "nova", "label": "Nova", "sources": [{
+            "app_name": "beammp_alpha", "label": "Other server", "credential_kinds": ["beammp_auth_key"],
+        }]}],
+        "preflight": {"node": "erin", "scope": "beammp", "message": "Ready."},
+    }
+    requests: list[dict[str, object]] = []
+
+    def respond(route: Route) -> None:
+        endpoint = urlsplit(route.request.url).path.split("/")[-1]
+        if endpoint == "preflight":
+            body = route.request.post_data_json
+            assert isinstance(body, dict)
+            requests.append(body)
+        route.fulfill(json=replies[endpoint])
+
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        page.route("**/api/app-installer/**", respond)
+        page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
+        page.get_by_role("button", name="Erin", exact=True).click()
+        page.route("**/apps/beammp", lambda route: route.fulfill(status=503, json={"detail": "Offline"}), times=1)
+        page.get_by_role("button", name="BeamMP", exact=True).click()
+        advance = page.get_by_role("button", name="Next", exact=True)
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Releases unavailable")
+        expect(advance).to_be_disabled()
+        page.get_by_role("button", name="Retry release lookup").click()
+        release = page.get_by_label("Release version")
+        expect(release).to_have_value("v3.9.3")
+        release.select_option("v3.9.2")
+        advance.click()
+        advance.click()
+        expect(error_toast(page, "App Installer")).to_contain_text("AuthKey is required")
+        key = page.get_by_label("BeamMP AuthKey", exact=True)
+        key.fill("test-key")
+        expect(key).to_have_attribute("type", "password")
+        expect(page.get_by_role("button", name="Show BeamMP AuthKey")).to_have_count(0)
+        expect(page.get_by_role("link", name="Open BeamMP Keymaster")).to_have_attribute("href", "https://keymaster.beammp.com/")
+        advance.click()
+        page.get_by_role("button", name="Review install").click()
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+        assert requests[-1]["inputs"] == {"beammp_auth_key": "preflight-secret"}
+        expect(page.locator("body")).not_to_contain_text("test-key")
+        assert "test-key" not in page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
+        back = page.get_by_role("button", name="Back", exact=True)
+        back.click()
+        back.click()
+        authentication = page.get_by_label("Authentication source")
+        deferred: list[Route] = []
+        page.route("**/beammp-credential-sources", lambda route: deferred.append(route), times=1)
+        authentication.select_option("existing")
+        expect(key).to_have_count(0)
+        source = page.get_by_label("Existing BeamMP instance")
+        expect(source).to_be_disabled()
+        authentication.select_option("manual")
+        expect(key).to_have_value("")
+        authentication.select_option("existing")
+        expect(source).to_be_enabled()
+        deferred[0].fulfill(status=401, json={"detail": "Expired request"})
+        source.select_option(label="Other server")
+        expect(page.get_by_text("Source · Nova", exact=True)).to_be_visible()
+        expect(page.get_by_text("Only one server", exact=False)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        advance.click()
+        expect(page.get_by_label("Game port")).to_have_value("30814")
+        page.get_by_role("button", name="Review install").click()
+        expect(page.get_by_text("Nova / Other server · AuthKey")).to_be_visible()
+        assert requests[-1]["inputs"] == {} and requests[-1]["branch_id"] == "v3.9.2"
+        assert requests[-1]["credential_source"] == {
+            "node_name": "nova", "app_name": "beammp_alpha", "kind": "beammp_auth_key",
+        }
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
@@ -219,7 +313,7 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
             body = route.request.post_data_json
             assert isinstance(body, dict)
             submissions.append(body)
-            if body.get("factorio_credential_source"):
+            if body.get("credential_source"):
                 route.fulfill(status=403, json={"detail": "Source server settings read access denied."})
             else:
                 status = replace(STATUS, scope="factorio", state=NodeAppInstallState.READY, app_name="factorio_alpha")
@@ -276,6 +370,7 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
         page.get_by_label("Authentication source", exact=True).select_option("existing")
         source_select = page.get_by_label("Existing Factorio instance", exact=True)
         expect(source_select).to_be_enabled()
+        expect(page.get_by_text("Could not load instances from Offline.")).to_be_visible()
         groups = source_select.locator("optgroup")
         assert groups.evaluate_all("groups => groups.map(group => group.label)") == [
             "Nova", "Unconfigured",
@@ -293,7 +388,7 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
         source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
         expect(page.get_by_label("Authentication", exact=True)).to_have_value("factorio_token")
         page.get_by_label("Authentication", exact=True).select_option("factorio_password")
-        expect(page.get_by_text("Node: Nova · Username: factory", exact=True)).to_be_visible()
+        expect(page.get_by_text("Source · Nova · factory", exact=True)).to_be_visible()
         expect(error_toast(page, "App Installer")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.screenshot(path=str(screenshot_directory / f"factorio-copy-{width}.png"), full_page=True)
@@ -301,7 +396,7 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
         page.get_by_role("button", name="Review install", exact=True).click()
         expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
         assert preflights[-1]["inputs"] == {}
-        assert preflights[-1]["factorio_credential_source"] == {"node_name": "nova", "app_name": "factorio_alpha", "kind": "factorio_password"}
+        assert preflights[-1]["credential_source"] == {"node_name": "nova", "app_name": "factorio_alpha", "kind": "factorio_password"}
         expect(page.get_by_text("Authentication", exact=True).locator("..").locator("dd")).to_have_text(
             "Nova / Existing Factory · Account password"
         )
@@ -354,7 +449,7 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
         page.locator(".wizard-header").get_by_role("button", name="Install", exact=True).click()
         expect(page.get_by_role("region", name="Install status")).to_be_visible()
         assert submissions[-1]["inputs"] == {"factorio_username": "factory", "factorio_password": "   "}
-        assert "factorio_credential_source" not in submissions[-1]
+        assert "credential_source" not in submissions[-1]
         assert not errors
 
 
@@ -653,14 +748,14 @@ def test_branch_order_indicators_and_compact_status(browser: Browser, scope: str
         page.get_by_role("button", name="Erin", exact=True).click()
         page.get_by_role("button", name=recipe.label, exact=True).click()
         header_status = page.locator(".wizard-header").get_by_role("status")
-        expect(header_status).to_have_text("Loading branches")
+        expect(header_status).to_have_text("Loading releases")
         expect(page.get_by_role("button", name="Next", exact=True)).to_be_disabled()
         expect(
             page.get_by_text("Loading current release options…", exact=True)
         ).to_have_count(0)
         assert len(deferred) == 1
         deferred[0].fulfill(json=recipe.to_mapping())
-        expect(header_status).to_have_text("Branches loaded")
+        expect(header_status).to_have_text("Releases loaded")
         assert header_status.locator(".status-message").evaluate("""element =>
                 [...element.children].every(child => {
                     const style = getComputedStyle(child);
@@ -752,15 +847,15 @@ def test_branch_order_indicators_and_compact_status(browser: Browser, scope: str
         assert len(deferred) == 2
         deferred[-1].fulfill(status=503, json={"detail": "Release options temporarily unavailable"})
         toast = page.get_by_role("region", name="Notifications").get_by_role("article")
-        expect(toast).to_contain_text("using cached choices")
+        expect(toast).to_contain_text("Using cached choices")
         page.get_by_role("button", name="Next", exact=True).click()
         expect(page.get_by_label("Server name")).to_be_visible()
         toast.get_by_role("button", name="Retry", exact=True).click()
-        expect(header_status).to_have_text("Loading branches")
+        expect(header_status).to_have_text("Loading releases")
         expect(selector).to_be_visible()
         assert len(deferred) == 3
         deferred[-1].fulfill(json=recipe.to_mapping())
-        expect(header_status).to_have_text("Branches loaded")
+        expect(header_status).to_have_text("Releases loaded")
         expect(toast).to_have_count(0)
         assert not errors
 
