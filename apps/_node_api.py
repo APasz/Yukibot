@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias, cast
+from typing import TYPE_CHECKING, Protocol, Self, TypeAlias, cast
+
+from _json_data import is_integer
 
 if TYPE_CHECKING:
     from _security import Power_Level
@@ -30,6 +32,34 @@ def node_sequence(value: object, *, error: str = "Value must be a list or tuple.
     if not isinstance(value, list | tuple):
         raise ValueError(error)
     return cast(list[object] | tuple[object, ...], value)
+
+
+class MappingContract(Protocol):
+    @classmethod
+    def from_mapping(cls, payload: Mapping[str, object]) -> Self: ...
+
+    def to_mapping(self) -> Mapping[str, object]: ...
+
+
+def mapping_object(value: object, *, error: str = "Value must be an object.") -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise ValueError(error)
+    return cast(Mapping[str, object], value)
+
+
+def optional_record[T: MappingContract](model: type[T], value: object, *, error: str) -> T | None:
+    if value is None:
+        return None
+    return model.from_mapping(mapping_object(value, error=error))
+
+
+def parse_record_sequence[T: MappingContract](
+    model: type[T], value: object, *, error: str, item_error: str | None = None,
+) -> tuple[T, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray, memoryview)):
+        raise ValueError(error)
+    entry_error = item_error or error
+    return tuple(model.from_mapping(mapping_object(item, error=entry_error)) for item in value)
 
 
 def required_string(payload: Mapping[str, object], key: str) -> str:
@@ -78,15 +108,10 @@ def string_tuple(payload: Mapping[str, object], key: str) -> tuple[str, ...]:
 def power_level(payload: Mapping[str, object], key: str, *, default: Power_Level) -> Power_Level:
     from _security import Access_Control
 
-    value: object = payload.get(key, default.name)
-    if isinstance(value, bool):
+    parsed = Access_Control.parse_level(payload.get(key, default))
+    if parsed is None:
         raise ValueError(f"{key} is invalid.")
-    if isinstance(value, (str, int)):
-        parsed: Power_Level | None = Access_Control.parse_level(value)
-        if parsed is not None:
-            return parsed
-        raise ValueError(f"{key} is invalid.")
-    raise ValueError(f"{key} is invalid.")
+    return parsed
 
 
 def required_bool(payload: Mapping[str, object], key: str) -> bool:
@@ -98,7 +123,7 @@ def required_bool(payload: Mapping[str, object], key: str) -> bool:
 
 def required_int(payload: Mapping[str, object], key: str) -> int:
     value: object | None = payload.get(key)
-    if isinstance(value, bool) or not isinstance(value, int):
+    if not is_integer(value):
         raise ValueError(f"{key} is invalid.")
     return value
 
@@ -107,6 +132,6 @@ def optional_int(payload: Mapping[str, object], key: str) -> int | None:
     value: object | None = payload.get(key)
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int):
+    if not is_integer(value):
         raise ValueError(f"{key} is invalid.")
     return value

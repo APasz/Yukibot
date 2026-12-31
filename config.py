@@ -22,7 +22,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 from pydantic_settings.sources import DotEnvSettingsSource
 
 from _authority import write_json_object
-from _json_data import decode_json, is_dict, is_mapping
+from _json_data import decode_json, is_dict, is_mapping, parse_unsigned_int
 
 from apps._property_models import ResourcePointValue as ResourcePointValue
 from archive_safety import ZipArchiveLimits
@@ -657,6 +657,16 @@ class PersistedRestartState(BaseModel):
             seen_names.add(text)
             app_names.append(text)
         return tuple(app_names)
+
+
+_MAX_DISCORD_SNOWFLAKE = hikari.Snowflake.max()
+
+
+def parse_discord_snowflake(value: object) -> hikari.Snowflake | None:
+    user_id = parse_unsigned_int(value)
+    if user_id is None or not 0 < user_id <= _MAX_DISCORD_SNOWFLAKE:
+        return None
+    return user_id if isinstance(user_id, hikari.Snowflake) else hikari.Snowflake(user_id)
 
 
 def normalise_discord_id_text(value: object, *, source: str) -> str:

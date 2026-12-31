@@ -25,7 +25,7 @@ from hikari_ui import (
 )
 
 import config
-from _editor_session import startup_editor_prefix
+from _editor_session import editor_action_page, startup_editor_prefix
 from _file import File_Utils
 from _json_data import decode_json
 from _security import Access_Control
@@ -1951,23 +1951,21 @@ class OnlineEditorService:
         return f"{state.section.value},{target_id},{state.view.value}"
 
     def _state_and_extra_from_action(self, action: object) -> tuple[OnlineEditorState | None, str | None]:
-        page = getattr(action, "page", None)
+        page = editor_action_page(action)
         raw_value = getattr(action, "value", None)
-        if not isinstance(page, int):
-            return None, None
-        if raw_value is None:
-            return None, None
-        if not isinstance(raw_value, str):
+        if page is None or not isinstance(raw_value, str):
             return None, None
         parts = raw_value.split(",", 3)
-        if len(parts) < 3 or not parts[1].isdigit():
+        if len(parts) < 3:
             return None, None
         try:
             section = OnlineEditorSection(parts[0])
             view = OnlineEditorView(parts[2])
         except ValueError:
             return None, None
-        target_id = hikari.Snowflake(parts[1]) if parts[1] != "0" else None
+        target_id = config.parse_discord_snowflake(parts[1])
+        if target_id is None and parts[1] != "0":
+            return None, None
         extra = parts[3] if len(parts) > 3 else None
         return OnlineEditorState(section=section, page=page, selected_target_id=target_id, view=view), extra
 

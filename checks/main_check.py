@@ -218,6 +218,50 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
         config.Singleton._instances.pop(_SelectionManager, None)
         config.Singleton._instances.pop(_LaunchManager, None)
 
+    async def _assert_command_reply(self, expected: str, *causes: Exception) -> None:
+        ctx = Mock(spec=main.lightbulb.Context)
+        ctx.command_data.qualified_name = "ops logs"
+        failure = main.lightbulb.exceptions.ExecutionPipelineFailedException(
+            [(Mock(), cause) for cause in causes], None, Mock(), ctx,
+        )
+        self.assertTrue(await main._handle_command_error(failure))
+        ctx.respond.assert_awaited_once_with(expected)
+
+    async def test_unexpected_command_errors_are_logged_and_get_one_public_reply(self) -> None:
+        causes = [RuntimeError("private detail"), ValueError("second failure")]
+        with self.assertLogs(main.log, level="ERROR") as logs:
+            await self._assert_command_reply("The command failed. Try again later.", *causes)
+        self.assertEqual([record.exc_info[1] for record in logs.records], causes)
+        self.assertIn("ops logs", logs.output[0])
+
+    async def test_blocked_commands_give_public_guidance_without_exception_text(self) -> None:
+        await self._assert_command_reply(
+            "Try again in 1s.\nAsk a bot admin for access to this command.",
+            main.lightbulb.prefab.OnCooldown(0.1), PermissionError("private detail"),
+        )
+
+    async def test_activity_provider_failure_does_not_block_remaining_providers(self) -> None:
+        bot = hikari.GatewayBot("MTIz.test.test", banner=None, logs=None, suppress_optimization_warning=True)
+        client = main.lightbulb.client_from_app(bot)
+        self.addAsyncCleanup(client.di.close)
+        registry = client.di.registry_for(main.lightbulb.di.Contexts.DEFAULT)
+        registry.register_value(main.Stats_System, Mock(spec=main.Stats_System, ram=Mock()))
+        registry.register_value(App_Manager, Mock(spec=App_Manager))
+        errors: list[str] = []
+        with (
+            patch.object(main.Activity_Manager, "_load_activity_settings", return_value=config.DiscordActivitySettings()),
+            patch.object(main.Provider_CPU, "__init__", side_effect=RuntimeError("CPU unavailable")),
+            self.assertLogs(main.log, level="ERROR"),
+        ):
+            activity = await main._register_activity_manager(client, bot, errors)
+
+        self.assertEqual(errors, ["CPU unavailable"])
+        self.assertEqual(
+            list(activity.providers), [main.Provider_RAM, main.Provider_Player, main.Provider_Process, main.Provider_DISK],
+        )
+        async with client.di.enter_context(main.lightbulb.di.Contexts.DEFAULT) as ctx:
+            self.assertIs(await ctx.get(main.Activity_Manager), activity)
+
     def test_consume_restart_auto_launch_selection_returns_scheduled_notice(self) -> None:
         auto_app = _build_fake_app(friendly="Minecraft Alpha")
         manager = _SelectionManager(auto_start_app_names=("minecraft_alpha",), app=auto_app)

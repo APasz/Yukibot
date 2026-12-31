@@ -4,12 +4,13 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, overload
+from typing import overload
 from urllib.parse import quote
 
 from dateutil.relativedelta import relativedelta
 
 import config
+from _errors import is_nonempty_text, require_type
 from _file import File_Utils
 
 log = logging.getLogger(__name__)
@@ -76,22 +77,14 @@ class Utilities:
 
     @staticmethod
     def bytes_magnitude(byte_num: int, use_iec: bool, magnitude: str, precision: int = 3) -> float:
-        """Does the math of turning a number of bytes or bits into the appropriate number for the given magnitude
-
-        Args;
-            byte_num: Number of bytes or bits
-            magnitude: Notation to use ('B', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y')
-            use_iec: Whether to use powers of 1024 (IEC) or 1000 (SI)
-            is_bit: Whether byte_num represents bits instead
-
-        Returns;
-            float: Resulting number
-        """
+        """Scale a byte or bit count by a single SI or IEC prefix."""
         unit = 1024 if use_iec else 1000
-        if magnitude.upper() not in Utilities.MAGNITUDES:
+        if not is_nonempty_text(magnitude) or len(magnitude) != 1:
             raise ValueError(f"Invalid magnitude: {magnitude}")
-
-        return round(byte_num / math.pow(unit, Utilities.MAGNITUDES.index(magnitude.upper())), precision)
+        exponent = Utilities.MAGNITUDES.find(magnitude.upper())
+        if exponent < 0:
+            raise ValueError(f"Invalid magnitude: {magnitude}")
+        return round(byte_num / math.pow(unit, exponent), precision)
 
     @staticmethod
     def find_magnitude(byte_num: int, use_iec: bool = True) -> str:
@@ -112,7 +105,7 @@ class Utilities:
 
     @staticmethod
     def humanise_bytes(
-        byte_num: int,
+        byte_num: int | float | str,
         /,
         is_bit: bool = False,
         convert: bool = False,
@@ -121,32 +114,16 @@ class Utilities:
         precision: int = 2,
         separator: str = "",
     ) -> str:
-        """Return string with appropriate notation for a number of bytes
-
-        Args;
-            byte_num: Number of bytes or bits
-            is_bit: Whether byte_num represents bits instead of bytes
-            convert: Whether to convert byte_num between bits and bytes
-            use_iec: Whether to use powers of 1024 (IEC) or 1000 (SI)
-            magnitude: Specific notation to use
-            precision: Decimal precision of the result
-            separator: Text between the number and its unit
-
-        Raises;
-            ValueError: If byte_num is not an int or magnitude is invalid
-
-        Returns;
-            str: Formatted string with the appropriate notation
-        """
+        """Format a count in bits or bytes. Set convert to switch between them."""
         if isinstance(byte_num, float):
             byte_num = round(byte_num)
         elif isinstance(byte_num, str):
             byte_num = int(byte_num)
-        elif not isinstance(byte_num, int):
-            raise ValueError(f"byte_num must be an int, got {type(byte_num)}")  # pyright: ignore[reportUnreachable]
+        else:
+            require_type(byte_num, int, "Expected a number or an integer string.", error=ValueError)
         if convert:
             if is_bit:
-                byte_num = round((byte_num / 8))
+                byte_num = round(byte_num / 8)
                 is_bit = False
             else:
                 byte_num *= 8
@@ -154,15 +131,11 @@ class Utilities:
 
         if magnitude is None:
             magnitude = Utilities.find_magnitude(byte_num, use_iec)
-        elif not isinstance(magnitude, str):
-            raise ValueError(f"Magnitude must be a str, got {type(magnitude)}")  # pyright: ignore[reportUnreachable]
-        elif magnitude.upper() not in Utilities.MAGNITUDES:
-            raise ValueError(f"Unrecognised magnitude: {magnitude}")
 
         size = Utilities.bytes_magnitude(byte_num, use_iec, magnitude, precision)
         if precision == 0:
             size = int(size)
-        magnitude = magnitude.upper() if magnitude != "B" else ""
+        magnitude = magnitude.upper().removeprefix("B")
         power = "i" if use_iec and magnitude else ""
         unit = "b" if is_bit else "B"
 
@@ -170,7 +143,7 @@ class Utilities:
 
     @staticmethod
     def format_rdelta(delta: relativedelta) -> str:
-        parts = []
+        parts: list[str] = []
         if delta.years:
             parts.append(f"{delta.years}y")
         if delta.months:
@@ -194,10 +167,10 @@ class Utilities:
     def create_rdelta(total_seconds: float | int, /) -> relativedelta: ...
 
     @staticmethod
-    def create_rdelta(start: datetime | float | int, end: datetime | None = None) -> relativedelta:
+    def create_rdelta(start: object, end: datetime | None = None) -> relativedelta:
         if isinstance(start, (float, int)):
             return relativedelta(seconds=int(start))
-        elif isinstance(start, datetime) and isinstance(end, datetime):
+        if isinstance(start, datetime) and isinstance(end, datetime):
             return relativedelta(end, start)
         raise ValueError(f"Unsupported types: {start=}:{type(start)} | {end=}:{type(end)}")
 
@@ -214,7 +187,7 @@ class Utilities:
         Returns;
             List of string chunks.
         """
-        chunks = []
+        chunks: list[str] = []
         i = 0
         while i < len(text):
             end = i + length
@@ -235,7 +208,7 @@ class Utilities:
         return (config.PUBLIC_UPLOADS_BASE_URL + quote(target.name), up_target)
 
     @staticmethod
-    def is_awaitable(func: Callable[[], Any]) -> bool:
+    def is_awaitable(func: Callable[[], object]) -> bool:
         try:
             result = func()
         except Exception:

@@ -17,6 +17,8 @@ import zipfile
 
 import rarfile
 
+from _json_data import is_integer
+
 _ARCHIVE_COPY_CHUNK_BYTES = 1024**2
 _ARCHIVE_MAX_PATH_DEPTH = 64
 _ARCHIVE_CANCEL_POLL_SECONDS = 0.1
@@ -71,8 +73,8 @@ class ZipArchiveLimits:
 
     def __post_init__(self) -> None:
         for field in fields(self):
-            value = getattr(self, field.name)
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            value = cast(object, getattr(self, field.name))
+            if not is_integer(value) or value <= 0:
                 raise ValueError(f"{field.name} must be a positive integer.")
 
 

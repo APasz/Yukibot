@@ -409,7 +409,7 @@ def test_rebirth_edits_one_scoped_property_and_preserves_other_group_saves(tmp_p
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("attribute", [b'''note="keep value='Decoy'"''', b'data-value="Decoy"'])
+@pytest.mark.parametrize("attribute", [b'''note="keep value='Decoy'"''', b'data-value="Decoy"', 'note="名前"'.encode()])
 def test_rebirth_saves_only_the_actual_value_attribute(tmp_path: Path, attribute: bytes) -> None:
     app, path = _rebirth(tmp_path)
     original = path.read_bytes().replace(

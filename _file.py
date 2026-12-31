@@ -22,13 +22,13 @@ import hikari
 import config
 from _async_utils import run_blocking, run_blocking_cancellable
 from archive_safety import extract_rar_entries, open_rar_archive, validated_archive_member_path, validated_rar_entries
+from host_platform import IS_WINDOWS
 from logging_support import LogTail as LogTail, read_log_tail as read_log_tail
 
 if TYPE_CHECKING:
     from _windows_file import WindowsFilePermissions
 
-_IS_WINDOWS = os.name == "nt"
-if _IS_WINDOWS:
+if IS_WINDOWS:
     import _windows_file as _windows
 else:
     _windows = None

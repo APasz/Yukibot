@@ -10,7 +10,25 @@ import _sys
 from restart_state import RestartKind
 
 
-class ScheduledRestartTests(unittest.IsolatedAsyncioTestCase):
+class RestartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_command_restart_records_the_public_reply_for_startup(self) -> None:
+        ctx = Mock(channel_id=123, respond=AsyncMock(return_value=hikari.Snowflake(456)))
+        bot = Mock(spec=hikari.GatewayBot)
+        bot.get_me.return_value.display_name = "Yuki"
+        with (
+            patch("_sys._prepare_restart", new=AsyncMock()),
+            patch("_sys._finish_restart", new=AsyncMock()) as finish,
+            patch("_sys.mark_pending_process_restart") as mark_restart,
+            patch("_sys.Path") as path,
+            patch("_sys.asyncio.sleep", new=AsyncMock()),
+        ):
+            await _sys.restart(ctx, bot, Mock(), "bot")
+        mark_restart.assert_called_once_with(RestartKind.MANUAL_BOT)
+        ctx.respond.assert_awaited_once_with("Yuki is restarting the bot.")
+        path.assert_called_once_with("restart_message_id")
+        path.return_value.write_text.assert_called_once_with("123:456")
+        finish.assert_awaited_once_with(restart_sys=False, ctx=ctx)
+
     async def test_scheduled_restart_suppresses_notifications_when_requested(self) -> None:
         bot = SimpleNamespace(
             update_presence=AsyncMock(),

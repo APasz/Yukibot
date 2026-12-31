@@ -1,9 +1,8 @@
 import asyncio
-import inspect
 import logging
+import math
 import os
 import signal
-import traceback
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from concurrent.futures import Future as ConcurrentFuture
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -13,6 +12,7 @@ from logging import Logger
 from pathlib import Path
 from typing import Protocol
 
+from host_platform import IS_WINDOWS
 from runtime_startup import initialise_process, require_supported_runtime
 from startup_logging import install_startup_exception_logger
 
@@ -31,9 +31,9 @@ import hikari
 import hikariwave
 import lightbulb
 
-import config
-import authority_service
 import _sys
+import authority_service
+import config
 from _activity import Activity_Manager, Provider_CPU, Provider_DISK, Provider_RAM
 from _async_utils import run_blocking
 from _authority_server import AuthorityServer
@@ -54,16 +54,16 @@ from cmd_online import CMD_Online, OnlineEditorService
 from cmd_ops import available_maintenance_restart_targets, group_ops, reset_voice_runtime_services
 from cmd_voice import VoiceAdminEditorService, VoiceSettingsEditorService, VoiceTTSService, group_voice
 from config import Activity_Provider, NodeCapacityProfile
-from identity import Name_Cache
 from discord_startup import DiscordClientStartupSupervisor
 from font_assets import font_assets
+from identity import Name_Cache
 from maintenance import MaintenanceService
 from mirror_models import MirrorAutoSyncOutcome, MirrorAutoSyncResult
 from mirror_service import MirrorService
+from node_api.http import NodeApiHttpService
+from node_api.relay import RemoteRelayTTSForwarder
 from node_api.route_contracts import DiscordServiceState
 from node_api.system import NodeSystemAction
-from node_api.relay import RemoteRelayTTSForwarder
-from node_api.http import NodeApiHttpService
 from online import Online_Tracker
 from relay_notices import (
     BotLifecycleNotice,
@@ -80,18 +80,11 @@ from restart_state import (
     record_voice_restart,
 )
 from restart_targets import RestartTarget
-from web_dash.service import ModWebService
 from user_settings_store import ModWebUserSettingsStore
+from web_dash.service import ModWebService
 
 log: Logger = logging.getLogger("system")
 
-activities: list[type[Activity_Provider]] = [
-    Provider_RAM,
-    Provider_CPU,
-    Provider_Player,
-    Provider_Process,
-    Provider_DISK,
-]
 start_time: datetime = datetime.now()
 _RESTART_AUTO_LAUNCH_DELAY_SECONDS: float = 0.0
 _PORTAL_AUTHORITY_REFRESH_INTERVAL_SECONDS: float = 60.0
@@ -526,8 +519,68 @@ async def _portal_mirror_sync_loop(
             continue
 
 
+def _command_error_message(cause: Exception) -> str | None:
+    """Return only guidance that is safe to post in a public channel."""
+    if isinstance(cause, lightbulb.prefab.OnCooldown):
+        wait = Utilities.create_rdelta(max(1, math.ceil(cause.remaining)))
+        return f"Try again in {Utilities.format_rdelta(wait)}."
+    if isinstance(cause, lightbulb.prefab.MaxConcurrencyReached):
+        return "This command is busy. Try again later."
+    if isinstance(cause, lightbulb.prefab.BotMissingRequiredPermissions):
+        return "Ask a server admin to check the bot's permissions."
+    if isinstance(cause, lightbulb.prefab.NotOwner):
+        return "Only the bot owner can run this command."
+    if isinstance(cause, (lightbulb.prefab.MissingRequiredPermission, lightbulb.prefab.MissingRequiredRoles)):
+        return "Ask a server admin for access to this command."
+    if isinstance(cause, PermissionError) and cause.errno is None:
+        return "Ask a bot admin for access to this command."
+    return None
+
+
+async def _handle_command_error(failure: lightbulb.exceptions.ExecutionPipelineFailedException) -> bool:
+    ctx = failure.context
+    command = ctx.command_data.qualified_name
+    messages: dict[str, None] = {}
+    for cause in failure.causes or (failure,):
+        message = _command_error_message(cause)
+        if message is None:
+            log.error("Command /%s failed", command, exc_info=cause)
+            message = "The command failed. Try again later."
+        else:
+            log.info("Command /%s blocked by %s", command, type(cause).__name__)
+        messages[message] = None
+    await ctx.respond("\n".join(messages))
+    return True
+
+
+async def _register_activity_manager(
+    client: lightbulb.Client,
+    bot: hikari.GatewayBot,
+    errors: list[str],
+) -> Activity_Manager:
+    """Resolve each provider independently so one failure does not disable the others."""
+    providers: list[Activity_Provider] = []
+
+    async def add[T](factory: Callable[[T], Activity_Provider], dependency: type[T]) -> None:
+        try:
+            providers.append(factory(await ctx.get(dependency)))
+        except Exception as xcp:
+            log.exception("Failed to initialise activity provider %s", factory.__name__)
+            errors.append(str(xcp))
+
+    async with client.di.enter_context(lightbulb.di.Contexts.DEFAULT) as ctx:
+        await add(Provider_RAM, Stats_System)
+        await add(Provider_CPU, Stats_System)
+        await add(Provider_Player, App_Manager)
+        await add(Provider_Process, App_Manager)
+        await add(Provider_DISK, Stats_System)
+        manager = Activity_Manager(bot, providers)
+        ctx.add_value(Activity_Manager, manager)
+        return manager
+
+
 def _runtime_loop_factory() -> Callable[[], asyncio.AbstractEventLoop] | None:
-    if os.name == "nt":
+    if IS_WINDOWS:
         return None
     try:
         import uvloop
@@ -733,42 +786,24 @@ def _run() -> None:
     for group_id in profile.command_groups:
         client.register(command_groups[group_id])
 
-    @client.error_handler
-    async def error_handler(epf: lightbulb.exceptions.ExecutionPipelineFailedException, ctx: lightbulb.Context) -> bool:
-        log.warning(
-            f"Command Error: {f'{ctx.command_data.parent.name}.' if ctx.command_data.parent else ''}{ctx.command_data.name} | {epf.causes}"
-        )
-
-        simple_errors = []
-
-        def fmt(xcp: Exception) -> str | Exception:
-            if isinstance(xcp, lightbulb.prefab.OnCooldown):
-                simple_errors.append(xcp)
-                rd = utilities.create_rdelta(xcp.remaining)
-                return utilities.format_rdelta(rd)
-            return xcp
-
-        causes = [f"{type(c).__name__}: {fmt(c)}" for c in epf.causes]
-        await ctx.respond(f"my sweets {'an error' if len(causes) == 1 else 'errors'} occurred\n{'\n'.join(causes)}")
-
-        for xcp in epf.causes:
-            if xcp not in simple_errors:
-                log.exception(f"EH.XCP: {xcp}\n{traceback.format_exc()}")
-
-        return True
+    client.error_handler(_handle_command_error)
 
     starting_xcp: list[str] = []
 
     @bot.listen(hikari.StartingEvent)
-    async def on_starting(event: hikari.StartingEvent):
+    async def on_starting(_event: hikari.StartingEvent) -> None:
         nonlocal bot_runtime_loop, restart_auto_launch
         bot_runtime_loop = asyncio.get_running_loop()
         log.info("Starting")
         try:
             _clear_managed_files_once(file_cleaner, stats, profile=profile)
             async with _start_node_services(
-                authority_server=authority_server, node_api_server=node_api_server, app_manager=app_manager,
-                bot=bot, activity_manager=await di_inject_providers(), acl=acl,
+                authority_server=authority_server,
+                node_api_server=node_api_server,
+                app_manager=app_manager,
+                bot=bot,
+                activity_manager=await _register_activity_manager(client, bot, starting_xcp),
+                acl=acl,
             ) as restart_auto_launch:
                 await _start_discord_services()
         except Exception as xcp:
@@ -787,9 +822,10 @@ def _run() -> None:
         if music:
             log.info("Starting music service")
             await music.setup(client)
-            bot.subscribe(hikari.VoiceStateUpdateEvent, music.on_voice_state_update)  # type: ignore
-            bot.subscribe(hikariwave.AudioBeginEvent, music.on_audio_begin)  # type: ignore
-            bot.subscribe(hikariwave.AudioEndEvent, music.on_audio_end)  # type: ignore
+            bot.subscribe(hikari.VoiceStateUpdateEvent, music.on_voice_state_update)
+            bot.subscribe(hikariwave.AudioBeginEvent, music.on_audio_begin)
+            bot.subscribe(hikariwave.AudioEndEvent, music.on_audio_end)
+            bot.subscribe(hikariwave.AudioErrorEvent, music.on_audio_end)
             log.info("Music service ready")
         if voice_tts:
             log.info("Starting voice TTS service")
@@ -803,32 +839,6 @@ def _run() -> None:
             name="maintenance-restarts",
         )
         await discord_startup_supervisor.wait_for_gateway()
-
-    async def di_inject_providers() -> Activity_Manager:
-        async with client.di.enter_context(lightbulb.di.Contexts.DEFAULT) as ctx:
-            acts = []
-            for provider in activities:
-                anno = None
-                try:
-                    sig = inspect.signature(provider.__init__)
-                    kwargs = {}
-                    for param in sig.parameters.values():
-                        if param.name == "self":
-                            continue
-                        if param.default != param.empty:
-                            continue
-                        if param.annotation == param.empty:
-                            raise TypeError(f"{provider.__name__}.__init__ missing type annotation for '{param.name}'")
-                        anno = param.annotation
-                        kwargs[param.name] = await ctx.get(anno)
-                        acts.append(provider(**kwargs))
-                except Exception as xcp:
-                    log.exception(f"DI-Inject; {provider}.{anno}")
-                    starting_xcp.append(str(xcp))
-
-            am = Activity_Manager(bot, acts)
-            ctx.add_value(Activity_Manager, am)
-            return am
 
     @client.task(lightbulb.uniformtrigger(1, wait_first=False), max_failures=100)
     async def task_sys_stats(stats: Stats_System):
@@ -898,18 +908,11 @@ def _run() -> None:
                 log.warning("Skipping bot metadata sync because the current bot user is unavailable")
             return
 
-        display_avatar_url = getattr(me, "display_avatar_url", None)
-        avatar_uri = str(display_avatar_url) if display_avatar_url is not None else None
-        accent_color_hex = color_int_to_hex(
-            cached_member_role_color(bot, guild_id=config.DISCORD_GUILD, user_id=me.id)
-        )
-        presentation = (
-            config.BotMetadataPresentation(
-                avatar_uri=avatar_uri,
-                accent_color_hex=accent_color_hex,
-            )
-            if avatar_uri is not None or accent_color_hex is not None
-            else None
+        presentation = config.BotMetadataPresentation(
+            avatar_uri=str(me.display_avatar_url),
+            accent_color_hex=color_int_to_hex(
+                cached_member_role_color(bot, guild_id=config.DISCORD_GUILD, user_id=me.id)
+            ),
         )
         snapshot = config.build_local_bot_metadata_snapshot(
             bot_id=me.id,
@@ -1037,7 +1040,7 @@ def _run() -> None:
             await asyncio.sleep(60)
 
     @bot.listen(hikari.StartedEvent)
-    async def on_started(event: hikari.StartedEvent):
+    async def on_started(_event: hikari.StartedEvent) -> None:
         log.info("Started")
         discord_startup_supervisor.mark_gateway_ready()
         await sync_bot_metadata(bot, initial=True)
@@ -1082,7 +1085,7 @@ def _run() -> None:
         discord_startup_supervisor.mark_gateway_shard_ready(event.shard.id)
 
     @bot.listen(hikari.StoppingEvent)
-    async def on_stopping(event: hikari.StoppingEvent):
+    async def on_stopping(_event: hikari.StoppingEvent) -> None:
         log.info("Ending")
         print("Ending")
         config.IS_SHUTTINGDOWN = True
@@ -1153,9 +1156,8 @@ def _run() -> None:
     @bot.listen(hikari.InteractionCreateEvent)
     async def _route_alias_editor(event: hikari.InteractionCreateEvent):
         interaction = event.interaction
-        interaction_user = getattr(interaction, "user", None)
-        if interaction_user is not None and not interaction_user.is_bot:
-            await run_blocking(name_cache.set_names, getattr(interaction, "member", None) or interaction_user)
+        if not interaction.user.is_bot:
+            await run_blocking(name_cache.set_names, interaction.member or interaction.user)
         if isinstance(interaction, hikari.ComponentInteraction):
             handled = await alias_editor.route_component(
                 interaction,
@@ -1180,7 +1182,6 @@ def _run() -> None:
                 manager=app_manager,
                 names_cache=name_cache,
                 stats=stats,
-                tracker=online_tracker,
             )
             if handled:
                 return
@@ -1224,7 +1225,6 @@ def _run() -> None:
                 manager=app_manager,
                 names_cache=name_cache,
                 stats=stats,
-                tracker=online_tracker,
             )
             if handled:
                 return
@@ -1263,20 +1263,6 @@ def _run() -> None:
         if not profile.has_service(config.BotService.ONLINE_TRACKING):
             return
         await online_tracker.on_presence_update(event, bot, name_cache)
-
-    @bot.listen(hikari.MessageCreateEvent)
-    async def _failsafe_restart(event: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent):
-        if not event.content:
-            return
-        if event.author.is_bot:
-            return
-        if "restart_system" not in event.content or "restart_bot" not in event.content:
-            return
-        if await acl.perm_check(event.author_id, acl.LvL.sudo):
-            await event.message.respond("Yes sir 🫡")
-            await _sys.restart(
-                event.message, bot, app_manager, "system" if "restart_system" in event.content else "bot"
-            )
 
     _run_gateway(bot)
 

@@ -19,8 +19,8 @@ from apps._generation_models import (
     GenerationUpdate, GenerationValue,
 )
 from apps._setting_metadata import SettingsConflictError
-from . import FACTORIO_GENERATION_ACCESS_LEVEL, Factorio, FactorioMapExchangeData, factorio_example_config_path
-from .map_exchange import offline_parser_available
+from . import FACTORIO_GENERATION_ACCESS_LEVEL, Factorio, factorio_example_config_path
+from .map_exchange import FactorioMapExchangeData, offline_parser_available
 
 log = logging.getLogger(__name__)
 

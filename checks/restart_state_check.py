@@ -11,6 +11,14 @@ from restart_state import RestartKind
 
 
 class RestartStateTests(unittest.TestCase):
+    def test_a_non_object_sentinel_uses_the_default_restart_record(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "restart.json"
+            path.write_text("[]", encoding="utf-8")
+            with patch.object(restart_state, "PROCESS_RESTART_STATE_PATH", path), self.assertLogs("restart_state"):
+                record = restart_state.read_process_restart_record(default_timestamp=123)
+            self.assertEqual(record, restart_state.RestartRecord(123, RestartKind.EXTERNAL))
+
     def test_update_bot_is_valid_pending_process_restart_kind(self) -> None:
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)

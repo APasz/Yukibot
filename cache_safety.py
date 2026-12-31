@@ -4,16 +4,29 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, closing
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol, cast
 
-if os.name == "nt":
-    import ntsecuritycon
-    import win32api
-    import win32con
-    import win32file
-    import win32security
-    import winerror
+from diskcache import Cache
+
+from host_platform import IS_WINDOWS
+
+if TYPE_CHECKING:
+    from _windows_file import _SecurityDescriptor
+
+if TYPE_CHECKING or IS_WINDOWS:
+    from _windows_file import (
+        ERROR_FILE_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND,
+        FILE_READ_ATTRIBUTES,
+        GetCurrentProcess,
+        win32con,
+        win32file,
+        win32security,
+    )
 
     # Python's mkdir(mode=0o700) uses OWNER RIGHTS for the object's owner.
     _OWNER_RIGHTS = win32security.ConvertStringSidToSid("S-1-3-4")
@@ -26,37 +39,34 @@ if os.name == "nt":
             if parent == parent.parent:
                 continue
             try:
-                attributes = parent.lstat().st_file_attributes
+                attributes = cast(int, getattr(parent.lstat(), "st_file_attributes"))
             except FileNotFoundError:
                 break
             if attributes & win32con.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError(f"Cache parent must not be a reparse point: {parent}")
 
     @cache
-    def _trusted_owners():
-        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
-        try:
+    def _trusted_owners() -> tuple[object, ...]:
+        with closing(win32security.OpenProcessToken(GetCurrentProcess(), win32con.TOKEN_QUERY)) as token:
             user, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
-        finally:
-            win32api.CloseHandle(token)
         return (
             user,
             win32security.CreateWellKnownSid(win32security.WinLocalSystemSid),
             win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid),
         )
 
-    def _directory_security(directory: Path):
+    def _directory_security(directory: Path) -> _SecurityDescriptor:
         """Read attributes and permissions from the same handle without following junctions."""
         handle = win32file.CreateFile(
             str(directory),
-            win32con.READ_CONTROL | ntsecuritycon.FILE_READ_ATTRIBUTES,
+            win32con.READ_CONTROL | FILE_READ_ATTRIBUTES,
             win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
             None,
             win32con.OPEN_EXISTING,
             win32file.FILE_FLAG_BACKUP_SEMANTICS | win32file.FILE_FLAG_OPEN_REPARSE_POINT,
             None,
         )
-        try:
+        with closing(handle):
             attributes = win32file.GetFileInformationByHandle(int(handle))[0]
             if attributes & win32con.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError(f"Cache directory must not be a reparse point: {directory}")
@@ -67,15 +77,13 @@ if os.name == "nt":
                 win32security.SE_FILE_OBJECT,
                 win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION,
             )
-        finally:
-            handle.Close()
 
     def _validate_windows_cache(directory: Path) -> None:
         """Check the owner before trusting OWNER RIGHTS, including on inherited grants."""
         try:
             security = _directory_security(directory)
         except win32security.error as exc:
-            if exc.winerror not in (winerror.ERROR_FILE_NOT_FOUND, winerror.ERROR_PATH_NOT_FOUND):
+            if exc.winerror not in (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND):
                 raise
             _create_cache_directory(directory)
             security = _directory_security(directory)
@@ -117,11 +125,11 @@ def _create_cache_directory(directory: Path) -> None:
 def _normalise_cache_path(directory: Path) -> Path:
     # Win32 collapses '..' before looking up parents. Resolving symlinks here
     # would hide junctions and change POSIX traversal semantics.
-    return Path(os.path.abspath(directory)) if os.name == "nt" else directory
+    return Path(os.path.abspath(directory)) if IS_WINDOWS else directory
 
 
 def _prepare_cache_directory(directory: Path) -> str:
-    if os.name == "nt":
+    if IS_WINDOWS:
         try:
             _check_windows_parents(directory)
             _validate_windows_cache(directory)
@@ -158,3 +166,26 @@ def prepare_disk_cache_directory(directory: Path | None) -> str | None:
     if not expanded or os.path.expandvars(os.path.expanduser(path)) != str(path):
         raise ValueError("Cache directory must expand to a single stable path.")
     return _prepare_cache_directory(path)
+
+
+class DiskCache(Protocol):
+    """The subset of diskcache used by the dashboard. Values need validation after loading."""
+
+    def __contains__(self, key: object) -> bool: ...
+    def get(self, key: object, *, tag: bool = False, retry: bool = False) -> object: ...
+    def set(
+        self, key: object, value: object, *, expire: float | None = None, tag: str | None = None, retry: bool = False,
+    ) -> bool: ...
+    def delete(self, key: object, *, retry: bool = False) -> bool: ...
+    def pop(self, key: object, *, retry: bool = False) -> object: ...
+    def expire(self) -> int: ...
+    def iterkeys(self) -> Iterator[object]: ...
+    def transact(self, *, retry: bool = False) -> AbstractContextManager[None]: ...
+    def close(self) -> None: ...
+
+
+def open_disk_cache(directory: Path | None, *, size_limit: int | None = None) -> DiskCache:
+    path = prepare_disk_cache_directory(directory)
+    if size_limit is None:
+        return Cache(directory=path)
+    return Cache(directory=path, size_limit=size_limit)

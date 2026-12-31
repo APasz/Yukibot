@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 import subprocess
 import sys
@@ -13,8 +12,10 @@ from typing import Literal
 import hikari
 import lightbulb
 import psutil
+from pydantic import JsonValue
 
 import config
+from _json_data import decode_json
 from _manager import App_Manager
 from config import Singleton
 from restart_state import mark_pending_process_restart, process_restart_kind
@@ -64,6 +65,10 @@ class Stats_RAM:
     @property
     def swap_percent(self) -> int:
         return round(self.swap.percent)
+
+
+def _device_text(value: JsonValue) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -666,7 +671,9 @@ class Stats_System(metaclass=Singleton):
                 check=True,
                 text=True,
             )
-            payload = json.loads(response.stdout)
+            payload = decode_json(response.stdout)
+            if not isinstance(payload, dict):
+                raise ValueError("Expected lsblk to return a JSON object.")
         except (OSError, subprocess.CalledProcessError, ValueError) as xcp:
             log.debug("Disk metadata lookup failed: %s", xcp, exc_info=True)
             return {}
@@ -683,35 +690,23 @@ class Stats_System(metaclass=Singleton):
         return metadata_by_key
 
     @classmethod
-    def _parse_block_device_metadata_entries(cls, entries: list[object]) -> tuple[BlockDeviceMetadata, ...]:
+    def _parse_block_device_metadata_entries(cls, entries: list[JsonValue]) -> tuple[BlockDeviceMetadata, ...]:
         parsed: list[BlockDeviceMetadata] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            path_value = entry.get("path")
-            if not isinstance(path_value, str) or not path_value.strip():
+            device = _device_text(entry.get("path"))
+            if device is None:
                 continue
-
-            mountpoint_value = entry.get("mountpoint")
-            filesystem_value = entry.get("fstype")
-            label_value = entry.get("label")
-            partlabel_value = entry.get("partlabel")
-            type_value = entry.get("type")
 
             parsed.append(
                 BlockDeviceMetadata(
-                    device=path_value.strip(),
-                    filesystem=filesystem_value.strip()
-                    if isinstance(filesystem_value, str) and filesystem_value.strip()
-                    else None,
-                    mountpoint=mountpoint_value.strip()
-                    if isinstance(mountpoint_value, str) and mountpoint_value.strip()
-                    else None,
-                    partition_label=partlabel_value.strip()
-                    if isinstance(partlabel_value, str) and partlabel_value.strip()
-                    else None,
-                    type_name=type_value.strip() if isinstance(type_value, str) and type_value.strip() else None,
-                    volume_label=label_value.strip() if isinstance(label_value, str) and label_value.strip() else None,
+                    device=device,
+                    filesystem=_device_text(entry.get("fstype")),
+                    mountpoint=_device_text(entry.get("mountpoint")),
+                    partition_label=_device_text(entry.get("partlabel")),
+                    type_name=_device_text(entry.get("type")),
+                    volume_label=_device_text(entry.get("label")),
                 )
             )
 
@@ -739,17 +734,17 @@ class Stats_System(metaclass=Singleton):
 
 
 async def restart(
-    ctx: lightbulb.Context | hikari.Message,
+    ctx: lightbulb.Context,
     bot: hikari.GatewayBot,
     manager: App_Manager,
     restart_type: str,
     silent: bool = False,
 ):
     restart_type = restart_type.strip().lower()
-    restart_sys = True if restart_type == "system" else False
+    restart_sys = restart_type == "system"
 
     mark_pending_process_restart(process_restart_kind(scheduled=False, restart_sys=restart_sys))
-    await _prepare_restart(bot=bot, manager=manager)
+    await _prepare_restart(manager=manager)
 
     if me := bot.get_me():
         bot_name = me.display_name
@@ -765,10 +760,8 @@ async def restart(
             status=hikari.Status.DO_NOT_DISTURB,
         )
 
-        mess_id = await ctx.respond(f"{bot_name} restarting {restart_type}")
-        if isinstance(mess_id, hikari.Message):
-            mess_id = mess_id.id
-        Path("restart_message_id").write_text(f"{ctx.channel_id}:{str(mess_id)}")
+        message_id = await ctx.respond(f"{bot_name} is restarting the {restart_type}.")
+        Path("restart_message_id").write_text(f"{ctx.channel_id}:{message_id}")
         await asyncio.sleep(0.1)
 
     await _finish_restart(restart_sys=restart_sys, ctx=ctx)
@@ -790,7 +783,7 @@ async def scheduled_restart(
     mark_pending_process_restart(process_restart_kind(scheduled=scheduled, restart_sys=restart_sys))
     if silent:
         Path("silent_restart").touch()
-    await _prepare_restart(bot=bot, manager=manager)
+    await _prepare_restart(manager=manager)
     try:
         await bot.update_presence(
             activity=hikari.Activity(name=f"!!! Scheduled {restart_kind} restart", type=hikari.ActivityType.CUSTOM),
@@ -837,11 +830,7 @@ def configure_restart_auto_start_apps(
     return manager.set_restart_auto_start_apps(())
 
 
-async def _prepare_restart(
-    *,
-    bot: hikari.GatewayBot,
-    manager: App_Manager,
-) -> None:
+async def _prepare_restart(*, manager: App_Manager) -> None:
     try:
         await manager.end()
     except Exception:
@@ -853,7 +842,7 @@ async def _prepare_restart(
 async def _finish_restart(
     *,
     restart_sys: bool,
-    ctx: lightbulb.Context | hikari.Message | None,
+    ctx: lightbulb.Context | None,
 ) -> None:
     try:
         if restart_sys:
@@ -862,7 +851,7 @@ async def _finish_restart(
     except Exception:
         log.exception("Failed to reboot system" if restart_sys else "Failed to restart bot")
         if ctx is not None:
-            await ctx.respond(f"unable to {'restart' if restart_sys else 'crash'}")
+            await ctx.respond(f"Could not restart the {'system' if restart_sys else 'bot'}. Check the logs.")
 
 
 def reboot_host() -> None:

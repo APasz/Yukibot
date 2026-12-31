@@ -1,28 +1,24 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, assert_never
+from typing import Literal
 
+from _json_data import is_list
+from apps._node_api import optional_int, optional_string as _optional_string, required_string as _required_string
 from restart_targets import RestartTarget
 
 
-def _required_string(payload: Mapping[str, object], key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key} is invalid.")
-    return value
-
-
-def _optional_string(payload: Mapping[str, object], key: str) -> str | None:
-    value = payload.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key} is invalid.")
-    return value
+def _string_items(payload: Mapping[str, object], key: str) -> Iterator[str]:
+    items = payload.get(key)
+    if not is_list(items):
+        raise ValueError(f"{key} are invalid.")
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError(f"{key} are invalid.")
+        yield item
 
 
 class RelayNoticeType(StrEnum):
@@ -159,26 +155,15 @@ class AppLifecycleNotice:
         raw_state = _required_string(payload, "state")
         raw_source = _required_string(payload, "source")
         raw_severity = _required_string(payload, "severity")
-        raw_detail_lines = payload.get("detail_lines", ())
-        if not isinstance(raw_detail_lines, list):
-            raise ValueError("detail_lines are invalid.")
-        detail_lines: list[str] = []
-        for raw_line in raw_detail_lines:
-            if not isinstance(raw_line, str):
-                raise ValueError("detail_lines are invalid.")
-            detail_lines.append(raw_line)
-        raw_uptime_seconds = payload.get("uptime_seconds")
-        if raw_uptime_seconds is not None and (
-            isinstance(raw_uptime_seconds, bool) or not isinstance(raw_uptime_seconds, int)
-        ):
-            raise ValueError("uptime_seconds is invalid.")
+        detail_lines = tuple(_string_items(payload, "detail_lines"))
+        raw_uptime_seconds = optional_int(payload, "uptime_seconds")
         try:
             return cls(
                 state=AppLifecycleState(raw_state),
                 source=RelayNoticeSource(raw_source),
                 severity=RelayNoticeSeverity(raw_severity),
                 join_address=_optional_string(payload, "join_address"),
-                detail_lines=tuple(detail_lines),
+                detail_lines=detail_lines,
                 uptime_seconds=raw_uptime_seconds,
                 summary=_optional_string(payload, "summary"),
             )
@@ -387,37 +372,19 @@ class MaintenanceNotice:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "MaintenanceNotice":
-        raw_matched_targets = payload.get("matched_targets", ())
-        if not isinstance(raw_matched_targets, list):
-            raise ValueError("matched_targets are invalid.")
-        matched_targets: list[RestartTarget] = []
-        for raw_target in raw_matched_targets:
-            if not isinstance(raw_target, str):
-                raise ValueError("matched_targets are invalid.")
-            matched_targets.append(RestartTarget(raw_target))
-        raw_lead_minutes = payload.get("lead_minutes")
-        if raw_lead_minutes is not None and (
-            isinstance(raw_lead_minutes, bool) or not isinstance(raw_lead_minutes, int)
-        ):
-            raise ValueError("lead_minutes is invalid.")
-        raw_summary_lines = payload.get("summary_lines", ())
-        if not isinstance(raw_summary_lines, list):
-            raise ValueError("summary_lines are invalid.")
-        summary_lines: list[str] = []
-        for raw_line in raw_summary_lines:
-            if not isinstance(raw_line, str):
-                raise ValueError("summary_lines are invalid.")
-            summary_lines.append(raw_line)
+        matched_targets = tuple(RestartTarget(item) for item in _string_items(payload, "matched_targets"))
+        raw_lead_minutes = optional_int(payload, "lead_minutes")
+        summary_lines = tuple(_string_items(payload, "summary_lines"))
         try:
             return cls(
                 stage=MaintenanceStage(_required_string(payload, "stage")),
                 target=RestartTarget(_required_string(payload, "target")),
                 source=RelayNoticeSource(_required_string(payload, "source")),
                 severity=RelayNoticeSeverity(_required_string(payload, "severity")),
-                matched_targets=tuple(matched_targets),
+                matched_targets=matched_targets,
                 lead_minutes=raw_lead_minutes,
                 scheduled_time_text=_optional_string(payload, "scheduled_time_text"),
-                summary_lines=tuple(summary_lines),
+                summary_lines=summary_lines,
             )
         except ValueError as xcp:
             raise ValueError("maintenance notice is invalid.") from xcp
@@ -479,37 +446,14 @@ class BotLifecycleNotice:
         raw_debug_mode = payload.get("debug_mode", False)
         if not isinstance(raw_debug_mode, bool):
             raise ValueError("debug_mode is invalid.")
-        raw_uptime_seconds = payload.get("uptime_seconds")
-        if raw_uptime_seconds is not None and (
-            isinstance(raw_uptime_seconds, bool) or not isinstance(raw_uptime_seconds, int)
-        ):
-            raise ValueError("uptime_seconds is invalid.")
-        raw_startup_disabled_lines = payload.get("startup_disabled_lines", ())
-        if not isinstance(raw_startup_disabled_lines, list):
-            raise ValueError("startup_disabled_lines are invalid.")
-        startup_disabled_lines: list[str] = []
-        for raw_line in raw_startup_disabled_lines:
-            if not isinstance(raw_line, str):
-                raise ValueError("startup_disabled_lines are invalid.")
-            startup_disabled_lines.append(raw_line)
-        raw_error_lines = payload.get("error_lines", ())
-        if not isinstance(raw_error_lines, list):
-            raise ValueError("error_lines are invalid.")
-        error_lines: list[str] = []
-        for raw_line in raw_error_lines:
-            if not isinstance(raw_line, str):
-                raise ValueError("error_lines are invalid.")
-            error_lines.append(raw_line)
-        raw_auto_launch_app_names = payload.get("auto_launch_app_names")
-        if raw_auto_launch_app_names is None:
+        raw_uptime_seconds = optional_int(payload, "uptime_seconds")
+        startup_disabled_lines = tuple(_string_items(payload, "startup_disabled_lines"))
+        error_lines = tuple(_string_items(payload, "error_lines"))
+        if payload.get("auto_launch_app_names") is None:
             legacy_auto_launch_app_name = _optional_string(payload, "auto_launch_app_name")
             auto_launch_app_names = () if legacy_auto_launch_app_name is None else (legacy_auto_launch_app_name,)
         else:
-            if not isinstance(raw_auto_launch_app_names, list):
-                raise ValueError("auto_launch_app_names are invalid.")
-            auto_launch_app_names = tuple(
-                _required_string({"name": raw_name}, "name") for raw_name in raw_auto_launch_app_names
-            )
+            auto_launch_app_names = tuple(_string_items(payload, "auto_launch_app_names"))
         try:
             return cls(
                 stage=BotLifecycleStage(_required_string(payload, "stage")),
@@ -517,8 +461,8 @@ class BotLifecycleNotice:
                 severity=RelayNoticeSeverity(_required_string(payload, "severity")),
                 debug_mode=raw_debug_mode,
                 auto_launch_app_names=auto_launch_app_names,
-                startup_disabled_lines=tuple(startup_disabled_lines),
-                error_lines=tuple(error_lines),
+                startup_disabled_lines=startup_disabled_lines,
+                error_lines=error_lines,
                 uptime_seconds=raw_uptime_seconds,
                 summary=_optional_string(payload, "summary"),
             )
@@ -642,25 +586,27 @@ def render_notice_body(notice: RelayNotice, *, app_name: str) -> str:
         if notice.summary is not None:
             return f"Error: {notice.summary}"
         return "Error"
-    if isinstance(notice, AppLifecycleNotice):
-        if notice.state is AppLifecycleState.STARTED:
-            return f"{app_name} started"
-        if notice.state is AppLifecycleState.STOPPED:
-            if notice.uptime_seconds is not None:
-                return f"{app_name} stopped after {_format_duration_seconds(notice.uptime_seconds)}"
-            return f"{app_name} stopped"
-        if notice.state is AppLifecycleState.UNEXPECTED_STOP:
-            if notice.summary is not None:
-                return f"{app_name} stopped unexpectedly: {notice.summary}"
-            if notice.uptime_seconds is not None:
-                return f"{app_name} stopped unexpectedly after {_format_duration_seconds(notice.uptime_seconds)}"
-            return f"{app_name} stopped unexpectedly"
-        if notice.summary is not None:
-            return f"{app_name} crashed: {notice.summary}"
+    return _app_lifecycle_body(notice, app_name)
+
+
+def _app_lifecycle_body(notice: AppLifecycleNotice, app_name: str) -> str:
+    if notice.state is AppLifecycleState.STARTED:
+        return f"{app_name} started"
+    if notice.state is AppLifecycleState.STOPPED:
         if notice.uptime_seconds is not None:
-            return f"{app_name} crashed after {_format_duration_seconds(notice.uptime_seconds)}"
-        return f"{app_name} crashed"
-    raise AssertionError(f"Unhandled relay notice: {type(notice)!r}")
+            return f"{app_name} stopped after {_format_duration_seconds(notice.uptime_seconds)}"
+        return f"{app_name} stopped"
+    if notice.state is AppLifecycleState.UNEXPECTED_STOP:
+        if notice.summary is not None:
+            return f"{app_name} stopped unexpectedly: {notice.summary}"
+        if notice.uptime_seconds is not None:
+            return f"{app_name} stopped unexpectedly after {_format_duration_seconds(notice.uptime_seconds)}"
+        return f"{app_name} stopped unexpectedly"
+    if notice.summary is not None:
+        return f"{app_name} crashed: {notice.summary}"
+    if notice.uptime_seconds is not None:
+        return f"{app_name} crashed after {_format_duration_seconds(notice.uptime_seconds)}"
+    return f"{app_name} crashed"
 
 
 def render_notice_text(notice: RelayNotice, *, author_name: str, app_name: str) -> str:
@@ -718,9 +664,7 @@ def notice_badge_spec(notice: RelayNotice) -> RelayNoticeBadgeSpec:
         return _MAINTENANCE_BADGES[notice.stage]
     if isinstance(notice, BotLifecycleNotice):
         return _BOT_BADGES[notice.stage]
-    if isinstance(notice, GameEventNotice):
-        return RelayNoticeBadgeSpec(notice.label, notice.severity.value)
-    assert_never(notice)
+    return RelayNoticeBadgeSpec(notice.label, notice.severity.value)
 
 
 # Older embeds lack a typed notice. Match whole words, with more specific cases first.
@@ -766,43 +710,24 @@ def notice_embed_spec(notice: RelayNotice, *, app_name: str, author_name: str) -
         return RelayNoticeEmbedSpec(title="Maintenance", description=render_notice_body(notice, app_name=app_name))
     if isinstance(notice, BotLifecycleNotice):
         return RelayNoticeEmbedSpec(title="Bot", description=render_system_notice_text(notice))
-    if isinstance(notice, AppLifecycleNotice):
-        description_lines: list[str] = []
-        if notice.state is AppLifecycleState.STARTED:
-            if notice.join_address is not None:
-                description_lines.append(f"Join: `{notice.join_address}`")
-            description_lines.extend(notice.detail_lines)
-            if not description_lines:
-                description_lines.append("Started.")
-            return RelayNoticeEmbedSpec(title=f"{app_name} Started", description="\n".join(description_lines))
-        if notice.state is AppLifecycleState.STOPPED:
-            if notice.uptime_seconds is not None:
-                description_lines.append(f"Uptime: `{_format_duration_seconds(notice.uptime_seconds)}`")
-            description_lines.extend(notice.detail_lines)
-            if not description_lines:
-                description_lines.append("Stopped.")
-            return RelayNoticeEmbedSpec(title=f"{app_name} Ended", description="\n".join(description_lines))
-        if notice.state is AppLifecycleState.UNEXPECTED_STOP:
-            if notice.summary is not None:
-                description_lines.append(notice.summary)
-            if notice.uptime_seconds is not None:
-                description_lines.append(f"Uptime: `{_format_duration_seconds(notice.uptime_seconds)}`")
-            description_lines.extend(notice.detail_lines)
-            if not description_lines:
-                description_lines.append("Stopped unexpectedly.")
-            return RelayNoticeEmbedSpec(
-                title=f"{app_name} Stopped Unexpectedly",
-                description="\n".join(description_lines),
-            )
-        if notice.summary is not None:
-            description_lines.append(notice.summary)
+    return _app_lifecycle_embed(notice, app_name)
+
+
+def _app_lifecycle_embed(notice: AppLifecycleNotice, app_name: str) -> RelayNoticeEmbedSpec:
+    lines: list[str] = []
+    status = _APP_BADGES[notice.state].text
+    if notice.state is AppLifecycleState.STARTED:
+        if notice.join_address is not None:
+            lines.append(f"Join: `{notice.join_address}`")
+    else:
+        if notice.state is not AppLifecycleState.STOPPED and notice.summary is not None:
+            lines.append(notice.summary)
         if notice.uptime_seconds is not None:
-            description_lines.append(f"Uptime: `{_format_duration_seconds(notice.uptime_seconds)}`")
-        description_lines.extend(notice.detail_lines)
-        if not description_lines:
-            description_lines.append("Crashed.")
-        return RelayNoticeEmbedSpec(title=f"{app_name} Crashed", description="\n".join(description_lines))
-    return None
+            lines.append(f"Uptime: `{_format_duration_seconds(notice.uptime_seconds)}`")
+    lines.extend(notice.detail_lines)
+    if not lines:
+        lines.append("Stopped." if notice.state is AppLifecycleState.STOPPED else f"{status.capitalize()}.")
+    return RelayNoticeEmbedSpec(title=f"{app_name} {status}", description="\n".join(lines))
 
 
 def render_system_notice_lines(notice: RelayNotice) -> tuple[str, ...]:

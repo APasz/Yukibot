@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from font_assets import FontAssetRegistry
 
@@ -52,6 +52,18 @@ class FontAssetRegistryTests(unittest.TestCase):
     def setUp(self) -> None:
         _FakeTTFont.saved_outputs.clear()
         _FakeTTFont.fail_woff2 = False
+
+    def test_name_lookup_skips_undecodable_records_and_closes_the_font(self) -> None:
+        table = _FakeNameTable(" ")
+        broken = Mock(spec=_FakeNameRecord)
+        broken.toUnicode.side_effect = UnicodeError
+        table.names = (broken, _FakeNameRecord("  Blocky  "))
+        with patch("font_assets._load_ttfont") as load_font:
+            font = load_font.return_value
+            font.__getitem__.return_value = table
+            registry = FontAssetRegistry(fonts_root=Path("fonts"))
+            self.assertEqual(registry._read_font_family_name(Path("fonts/blocky.ttf")), "Blocky")
+            font.close.assert_called_once_with()
 
     def test_refresh_font_assets_discovers_scoped_fonts_and_writes_woff_variants(self) -> None:
         with TemporaryDirectory() as temp_dir:

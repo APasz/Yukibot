@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Final
 
 import config
 from relay_notices import (
@@ -25,7 +26,8 @@ from restart_targets import (
 
 log = logging.getLogger(__name__)
 _SCHEDULE_DISABLED_VALUES = frozenset({"", "off", "disabled", "none"})
-_SYSTEM_WARNING_TARGETS = frozenset({RestartTarget.BOT, RestartTarget.SYSTEM})
+RESTART_WARNING_TARGETS: Final = frozenset({RestartTarget.BOT, RestartTarget.SYSTEM})
+FINAL_RESTART_WARNING_MINUTES: Final = 1
 MIN_RESTART_SAVE_LEAD_MINUTES = 60
 
 
@@ -231,7 +233,7 @@ class MaintenanceService:
             if not matched_targets:
                 continue
             effective_target = coalesce_restart_targets(matched_targets)
-            if effective_target is None or effective_target not in _SYSTEM_WARNING_TARGETS:
+            if effective_target is None or effective_target not in RESTART_WARNING_TARGETS:
                 continue
             warning_key = (effective_target, scheduled_for.isoformat(), lead_minutes)
             if warning_key in self._warning_slots_sent:
@@ -424,9 +426,9 @@ class MaintenanceService:
         return tuple(due_targets)
 
     def _warning_offsets_minutes(self) -> tuple[int, ...]:
-        offsets = {1}
-        if self.restart_warning_lead_minutes > 0:
-            offsets.add(self.restart_warning_lead_minutes)
+        offsets = {FINAL_RESTART_WARNING_MINUTES}
+        if (lead_minutes := self.restart_warning_lead_minutes) > 0:
+            offsets.add(lead_minutes)
         return tuple(sorted(offsets, reverse=True))
 
     @staticmethod

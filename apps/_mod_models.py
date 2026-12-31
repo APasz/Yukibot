@@ -15,6 +15,7 @@ from urllib.parse import SplitResult, parse_qsl, quote, urlencode, urlsplit, url
 from modmux.models import Provider
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from _errors import is_nonempty_text, require_type
 from _json_data import is_dict
 from apps._property_models import (
     normalise_optional_friendly_name,
@@ -762,9 +763,8 @@ class ModReference:
     source_key: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.source, ModSourceKind):
-            raise TypeError("Mod reference source must be a ModSourceKind.")
-        if not isinstance(self.source_key, str) or not self.source_key or "\x00" in self.source_key:
+        require_type(self.source, ModSourceKind, "Mod reference source must be a ModSourceKind.")
+        if not is_nonempty_text(self.source_key) or "\x00" in self.source_key:
             raise ValueError("Mod reference source key must be non-empty text without NUL characters.")
 
     @classmethod

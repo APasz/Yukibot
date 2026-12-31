@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
-from typing import Self
+from typing import Self, cast
 
 import requests
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, model_validator
@@ -103,7 +103,7 @@ def _fetch_rate(pair: CurrencyPair, token: str, now: datetime) -> FallbackRate:
         config.EXCHANGE_RATE_ADDR, params=params, timeout=PROVIDER_TIMEOUT_SECONDS, allow_redirects=False
     ) as response:
         response.raise_for_status()
-        data: object = response.json(parse_float=Decimal)
+        data = cast(object, response.json(parse_float=Decimal))
     if not is_dict(data) or data.get("success") is not True:
         raise ValueError("Backup quote was unsuccessful.")
     if "query" in data:

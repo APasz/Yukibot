@@ -9,14 +9,16 @@ import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import gettempdir
 from time import monotonic, sleep
+from typing import IO
 
 import psutil
 
+from _json_data import decode_json, is_dict, is_integer
 from bot_profiles import BotProfileName as ClusterMember
 from env_files import ENV_FILE_VARIABLE, environment_file_path, load_dotenv_values
 
@@ -132,13 +134,13 @@ class ClusterProcessRecord:
 
     @classmethod
     def from_json(cls, payload: object) -> "ClusterProcessRecord":
-        if not isinstance(payload, dict):
+        if not is_dict(payload):
             raise ValueError("Process record must be a JSON object.")
         raw_member = payload.get("member")
         raw_pid = payload.get("pid")
         if not isinstance(raw_member, str):
             raise ValueError("Process record member must be a string.")
-        if isinstance(raw_pid, bool) or not isinstance(raw_pid, int) or raw_pid <= 0:
+        if not is_integer(raw_pid) or raw_pid <= 0:
             raise ValueError("Process record pid must be a positive integer.")
         return cls(member=ClusterMember(raw_member), pid=raw_pid)
 
@@ -382,9 +384,10 @@ class DevClusterManager:
 
     def _stream_output(self, member: ClusterMember, process: subprocess.Popen[str]) -> None:
         assert process.stdout is not None
-        for raw_line in process.stdout:
-            self._printer.process_line(member, raw_line.rstrip())
-        process.stdout.close()
+        stdout: IO[str] = process.stdout
+        with stdout:
+            for raw_line in stdout:
+                self._printer.process_line(member, raw_line.rstrip())
         return_code = process.wait()
         self._clear_process_record(member, expected_pid=process.pid)
         self._printer.line(f"[{member.value.upper().ljust(6)}] exited with code {return_code}")
@@ -397,9 +400,9 @@ class DevClusterManager:
         if not path.exists():
             return None
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = decode_json(path.read_text(encoding="utf-8"))
             record = ClusterProcessRecord.from_json(payload)
-        except (OSError, ValueError, json.JSONDecodeError):
+        except (OSError, ValueError):
             path.unlink(missing_ok=True)
             return None
         if record.member is not member:
@@ -427,8 +430,12 @@ class DevClusterManager:
         return psutil.pid_exists(pid)
 
     def _terminate_process_group(self, *, member: ClusterMember, pid: int) -> None:
+        send_signal: Callable[[int, signal.Signals], None] | None = getattr(os, "killpg", None)
+        force_signal = signal.Signals.__members__.get("SIGKILL")
+        if send_signal is None or force_signal is None:
+            raise NotImplementedError("Stopping the dev cluster requires POSIX process groups.")
         try:
-            os.killpg(pid, signal.SIGTERM)
+            send_signal(pid, signal.SIGTERM)
         except ProcessLookupError:
             return
         deadline = monotonic() + _STOP_TIMEOUT_SECONDS
@@ -436,9 +443,9 @@ class DevClusterManager:
             if not self._pid_exists(pid):
                 return
             sleep(0.1)
-        self._printer.line(f"{member.value} did not exit in time; killing it.")
+        self._printer.line(f"{member.value} did not exit in time. Forcing it to stop.")
         try:
-            os.killpg(pid, signal.SIGKILL)
+            send_signal(pid, force_signal)
         except ProcessLookupError:
             return
 
@@ -499,8 +506,8 @@ def _print_banner(printer: _ConsolePrinter, settings: ClusterSettings, *, debug:
 
 def _install_signal_handlers(manager: DevClusterManager, printer: _ConsolePrinter) -> None:
     handled_signals: list[signal.Signals] = [signal.SIGTERM, signal.SIGINT]
-    if hasattr(signal, "SIGHUP"):
-        handled_signals.append(signal.SIGHUP)
+    if (hangup := signal.Signals.__members__.get("SIGHUP")) is not None:
+        handled_signals.append(hangup)
     shutting_down = False
 
     def _handle_signal(signum: int, _frame: object | None) -> None:
@@ -561,12 +568,18 @@ def _run_repl(manager: DevClusterManager, printer: _ConsolePrinter) -> int:
             printer.line(f"Error: {xcp}")
 
 
-def parse_args(argv: list[str]) -> argparse.Namespace:
+@dataclass(kw_only=True)
+class ClusterArguments(argparse.Namespace):
+    env_file: Path | None = field(default_factory=environment_file_path)
+    no_start: bool = False
+    debug: bool = False
+
+
+def parse_args(argv: list[str]) -> ClusterArguments:
     parser = argparse.ArgumentParser(description="Run Discord bots and Portal as separate local dev processes.")
     parser.add_argument(
         "--env-file",
         type=Path,
-        default=environment_file_path(),
         help="Override YUKIBOT_ENV_FILE (defaults to .env; an empty environment value disables dotenv).",
     )
     parser.add_argument(
@@ -579,12 +592,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Start every cluster member with project debug logging enabled.",
     )
-    return parser.parse_args(argv)
+    return parser.parse_args(argv, namespace=ClusterArguments())
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    env_file = None if args.env_file is None else Path(args.env_file).expanduser().resolve()
+    env_file = None if args.env_file is None else args.env_file.expanduser().resolve()
     base_env = merged_environment(env_file=env_file)
     settings = settings_from_environment(env=base_env, env_file=env_file)
     printer = _ConsolePrinter()

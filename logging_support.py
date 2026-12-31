@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import BinaryIO, Final, Self
 
 from file_locking import exclusive_file_lock
+from host_platform import IS_WINDOWS
 
 LOG_SESSION_COUNT: Final[int] = 3
 LOG_SESSION_ID: Final[str] = uuid.uuid4().hex
@@ -182,7 +183,7 @@ class SessionRotatingFileHandler(logging.FileHandler):
         if link is None:
             return None
         active = None
-        if link == legacy or os.name == "nt":
+        if link == legacy or IS_WINDOWS:
             with suppress(FileNotFoundError):
                 active = current.stat()
         try:
@@ -194,7 +195,7 @@ class SessionRotatingFileHandler(logging.FileHandler):
         if stat.S_ISREG(existing.st_mode):
             if active is None and link == legacy:
                 return None
-            if os.name == "nt" and active is not None and os.path.samestat(existing, active):
+            if IS_WINDOWS and active is not None and os.path.samestat(existing, active):
                 return existing
         raise RuntimeError(f"Cannot create current-log link: {link} already exists.")
 
@@ -202,7 +203,7 @@ class SessionRotatingFileHandler(logging.FileHandler):
     def _ensure_current_log_link(link_path: Path, file_path: Path, previous: os.stat_result | None) -> None:
         """Reuse an equivalent link and never remove a concurrent replacement."""
         link_path.parent.mkdir(parents=True, exist_ok=True)
-        target = None if os.name == "nt" else Path(os.path.relpath(file_path, link_path.parent))
+        target = None if IS_WINDOWS else Path(os.path.relpath(file_path, link_path.parent))
         if previous is not None:
             with suppress(FileNotFoundError):
                 if os.path.samestat(previous, link_path.lstat()):

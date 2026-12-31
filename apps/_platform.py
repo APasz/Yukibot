@@ -8,6 +8,8 @@ import sys
 from dataclasses import dataclass
 from typing import Final
 
+from _errors import require_type
+
 
 class AppOperatingSystem(enum.StrEnum):
     LINUX = "linux"
@@ -47,10 +49,8 @@ class AppPlatform:
     architecture: AppArchitecture
 
     def __post_init__(self) -> None:
-        if not isinstance(self.operating_system, AppOperatingSystem):
-            raise TypeError("App platform operating_system must be an AppOperatingSystem.")
-        if not isinstance(self.architecture, AppArchitecture):
-            raise TypeError("App platform architecture must be an AppArchitecture.")
+        require_type(self.operating_system, AppOperatingSystem, "App platform operating_system must be an AppOperatingSystem.")
+        require_type(self.architecture, AppArchitecture, "App platform architecture must be an AppArchitecture.")
 
     @classmethod
     def current(cls) -> AppPlatform:

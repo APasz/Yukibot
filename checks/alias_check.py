@@ -259,6 +259,29 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "76561198215517873")
         resolve_mock.assert_awaited_once_with("APasz")
 
+    async def test_steam_vanity_lookup_validates_response_shape(self) -> None:
+        service = cmd_alias.AliasEditorService()
+        steam_id = "76561198215517873"
+        with patch("cmd_alias.config.env_opt", return_value="test-key"), patch("cmd_alias.aiohttp.ClientSession.get") as get:
+            response = Mock(spec=cmd_alias.aiohttp.ClientResponse)
+            get.return_value.__aenter__.return_value = response
+            response.json = AsyncMock()
+            for success in (1, "1"):
+                response.json.return_value = {"response": {"success": success, "steamid": steam_id}}
+                self.assertEqual(await service._resolve_steam_vanity("APasz"), steam_id)
+            for payload in (
+                [],
+                {"response": []},
+                {"response": {"success": True, "steamid": steam_id}},
+                {"response": {"success": "unknown"}},
+            ):
+                response.json.return_value = payload
+                with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "invalid response"):
+                    await service._resolve_steam_vanity("APasz")
+            response.json.return_value = {"response": {"success": 42}}
+            with self.assertRaisesRegex(ValueError, "was not found"):
+                await service._resolve_steam_vanity("APasz")
+
     async def test_minecraft_profile_modal_sets_alias_and_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
             cache = make_name_cache(Path(tmp) / "discord_names.json")

@@ -12,6 +12,7 @@ import emoji
 import hikari
 import hikariwave
 from hikari import messages as hikari_messages
+from hikari.api.event_manager import EventStream
 
 import config
 from _async_utils import wait_with_deferred_cancellation
@@ -30,11 +31,7 @@ from cmd_voice_common import (
     normalise_voice_text_key,
 )
 from cmd_voice_core import VoiceTTSCoreMixin
-from voice_common import (
-    VoiceUdpDiscoveryNetworkError,
-    VoiceUdpDiscoveryTimeoutError,
-    wav_audio_duration_seconds,
-)
+from voice_common import wav_audio_duration_seconds
 from voice_links import parse_voice_link_url
 from voice_speech import SpeechNormalisationContext, SpeechNormaliser
 
@@ -587,71 +584,60 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
             log.warning(f"TTS job dropped {job.message_id=} batch_size={len(jobs)} said=no reason=no_voice_connection")
             return
 
-        self._recover_stale_player_task(connection, job.message_id)
-
         text = self._render_batched_speech(job.speech for job in jobs)
         audio = await self._synth_text(text, job.voice, job.variant)
         if not audio:
             log.warning(f"TTS job dropped {job.message_id=} batch_size={len(jobs)} said=no reason=tts_synth_empty")
             return None
 
-        source: hikariwave.AudioSource
-        music_channel = self._active_music_channel(job.guild_id)
-        if self._music_duck_handler:
-            ducked_playback = await self._music_duck_handler(job.guild_id, job.message_id, audio)
-            if ducked_playback is not None:
-                connection, source = ducked_playback
-                playback = ActivePlayback(
-                    jobs=tuple(jobs),
-                    text=text,
-                    connection=connection,
-                    source=source,
-                    begin_timeout_seconds=self._playback_begin_timeout_seconds(predecessor),
-                    timeout_seconds=self._playback_timeout_seconds(text),
-                    expected_duration_seconds=wav_audio_duration_seconds(audio),
-                )
-                playback.monitor_task = asyncio.create_task(
-                    self._monitor_playback(playback),
-                    name=f"voice-tts-playback-{job.message_id}",
-                )
-                tts_log.info(
-                    f"TTS job ducked-to-player {job.message_id=} batch_size={len(jobs)} "
-                    f"voice={self._voice_spec(job.voice, job.variant)} spoken={self._preview(text)!r}"
-                )
-                return playback
-            if music_channel is not None and connection.channel_id == music_channel:
-                log.warning(
-                    f"TTS job dropped {job.message_id=} batch_size={len(jobs)} said=no reason=music_duck_unavailable"
-                )
-                return None
+        # A short source can finish or fail while the player is still accepting the queue.
+        events = self.bot.event_manager.stream(hikariwave.AudioEvent, timeout=None).filter(
+            lambda event: event.guild_id == job.guild_id
+            and isinstance(event, (hikariwave.AudioBeginEvent, hikariwave.AudioEndEvent, hikariwave.AudioErrorEvent))
+        )
+        monitor: asyncio.Task[None] | None = None
+        events.open()
+        try:
+            music_channel = self._active_music_channel(job.guild_id)
+            ducked = await self._music_duck_handler(job.guild_id, job.message_id, audio) if self._music_duck_handler else None
+            if ducked is not None:
+                connection, source = ducked
+            else:
+                if music_channel is not None and connection.channel_id == music_channel:
+                    log.warning(f"TTS job dropped {job.message_id=} reason=music_duck_unavailable")
+                    return None
 
-        source = hikariwave.BufferAudioSource(audio, name=f"tts-{job.message_id}")
-        result = await connection.player.add_queue(source)
-        if not result.success:
-            log.warning(
-                f"TTS job dropped {job.message_id=} batch_size={len(jobs)} "
-                f"said=no reason=player_rejected detail={result.reason}"
+                source = hikariwave.BufferAudioSource(audio, name=f"tts-{job.message_id}")
+                result = await connection.player.add_queue(source)
+                if not result.success:
+                    log.warning(f"TTS job dropped {job.message_id=} reason=player_rejected detail={result.reason}")
+                    return None
+
+            # Filtering an open Hikari stream also filters events already buffered.
+            events.filter(lambda event: event.audio is source)
+            playback = ActivePlayback(
+                jobs=tuple(jobs),
+                text=text,
+                connection=connection,
+                source=source,
+                begin_timeout_seconds=self._playback_begin_timeout_seconds(predecessor),
+                timeout_seconds=self._playback_timeout_seconds(text),
+                expected_duration_seconds=wav_audio_duration_seconds(audio),
             )
-            return None
-
-        playback = ActivePlayback(
-            jobs=tuple(jobs),
-            text=text,
-            connection=connection,
-            source=source,
-            begin_timeout_seconds=self._playback_begin_timeout_seconds(predecessor),
-            timeout_seconds=self._playback_timeout_seconds(text),
-            expected_duration_seconds=wav_audio_duration_seconds(audio),
-        )
-        playback.monitor_task = asyncio.create_task(
-            self._monitor_playback(playback),
-            name=f"voice-tts-playback-{job.message_id}",
-        )
+            monitor = asyncio.create_task(
+                self._monitor_playback(playback, events), name=f"voice-tts-playback-{job.message_id}",
+            )
+            playback.monitor_task = monitor
+        finally:
+            if monitor is None:
+                events.close()
+            else:
+                # Cancellation can happen before the monitor coroutine starts.
+                monitor.add_done_callback(lambda _: events.close())
 
         tts_log.info(
-            f"TTS job queued-to-player {job.message_id=} queue_len={connection.player.queue} "
-            f"batch_size={len(jobs)} voice={self._voice_spec(job.voice, job.variant)} "
-            f"spoken={self._preview(text)!r}"
+            f"TTS job queued {job.message_id=} batch_size={len(jobs)} ducked={ducked is not None} "
+            f"voice={self._voice_spec(job.voice, job.variant)} spoken={self._preview(text)!r}"
         )
         return playback
 
@@ -778,8 +764,7 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
             return None
 
         if connection and connection.channel_id == target_channel:
-            state_name = self._connection_state_name(connection)
-            if self._connection_is_ready(connection):
+            if connection.state is hikariwave.ConnectionState.CONNECTED:
                 self._clear_voice_connect_backoff(guild_id)
                 if listeners == 0:
                     tts_log.info(
@@ -788,7 +773,7 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
                     with contextlib.suppress(Exception):
                         await self._voice_client.disconnect(channel_id=target_channel)
                     return None
-                tts_log.info(f"TTS voice ready {guild_id=} channel={target_channel} mode=reuse state={state_name}")
+                tts_log.info(f"TTS voice ready {guild_id=} channel={target_channel} mode=reuse state={connection.state.name}")
                 return connection
 
         if listeners == 0:
@@ -806,9 +791,8 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
             return None
 
         if connection and connection.channel_id == target_channel:
-            state_name = self._connection_state_name(connection)
             log.warning(
-                f"TTS stale voice connection {guild_id=} channel={target_channel} mode=reset state={state_name}"
+                f"TTS stale voice connection {guild_id=} channel={target_channel} mode=reset state={connection.state.name}"
             )
             await self._reset_voice_connection(guild_id, target_channel)
             connection = None
@@ -823,16 +807,16 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
                     self._voice_client.move(target_channel, guild_id=guild_id, deaf=True),
                     timeout=self._VOICE_CONNECT_TIMEOUT_SECONDS,
                 )
-                if self._connection_is_ready(moved):
+                if moved.state is hikariwave.ConnectionState.CONNECTED:
                     self._clear_voice_connect_backoff(guild_id)
                     tts_log.info(
                         f"TTS voice moved {guild_id=} channel={target_channel} "
-                        f"state={self._connection_state_name(moved)}"
+                        f"state={moved.state.name}"
                     )
                     return moved
                 log.warning(
                     f"TTS voice move returned unready connection {guild_id=} channel={target_channel} "
-                    f"state={self._connection_state_name(moved)}; resetting"
+                    f"state={moved.state.name}; resetting"
                 )
             except asyncio.TimeoutError:
                 log.warning(
@@ -863,24 +847,12 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
                     self._voice_client.connect(guild_id, target_channel, deaf=True),
                     timeout=self._VOICE_CONNECT_TIMEOUT_SECONDS,
                 )
-                if not self._connection_is_ready(connected):
+                if connected.state is not hikariwave.ConnectionState.CONNECTED:
                     raise RuntimeError(
-                        f"Voice connection entered unexpected state={self._connection_state_name(connected)}"
+                        f"Voice connection entered unexpected state={connected.state.name}"
                     )
                 self._clear_voice_connect_backoff(guild_id)
                 return connected
-            except VoiceUdpDiscoveryTimeoutError as xcp:
-                last_xcp = xcp
-                log.warning(
-                    f"TTS connect attempt failed {guild_id=} attempt={attempt} "
-                    f"reason=udp_discovery_timeout detail={xcp}"
-                )
-            except VoiceUdpDiscoveryNetworkError as xcp:
-                last_xcp = xcp
-                log.warning(
-                    f"TTS connect attempt failed {guild_id=} attempt={attempt} "
-                    f"reason=udp_discovery_network_error detail={xcp}"
-                )
             except asyncio.TimeoutError as xcp:
                 last_xcp = xcp
                 log.warning(
@@ -898,42 +870,47 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
             log.error(f"TTS unable to establish voice connection {guild_id=}: {type(last_xcp).__name__}: {last_xcp}")
         return None
 
-    async def _monitor_playback(self, playback: ActivePlayback) -> None:
+    async def _monitor_playback(
+        self, playback: ActivePlayback, events: EventStream[hikariwave.AudioEvent],
+    ) -> None:
         job = playback.jobs[0]
-
-        def pred(e):
-            return e.guild_id == job.guild_id and e.audio is playback.source
-
         try:
-            begin_timed_out = False
             try:
-                await self.bot.wait_for(hikariwave.AudioBeginEvent, playback.begin_timeout_seconds, pred)
-                playback.started_at = asyncio.get_running_loop().time()
-                tts_log.info(f"TTS audio begin {job.message_id=} timeout={playback.timeout_seconds:.1f}s")
-            except asyncio.TimeoutError:
-                begin_timed_out = True
+                event = await asyncio.wait_for(anext(events), playback.begin_timeout_seconds)
+            except TimeoutError:
+                event = None
                 log.warning(f"TTS audio begin timeout {job.message_id=} continuing wait_for_end")
 
-            try:
-                end_timeout = playback.timeout_seconds + (playback.begin_timeout_seconds if begin_timed_out else 0.0)
-                await self.bot.wait_for(hikariwave.AudioEndEvent, end_timeout, pred)
-                tts_log.info(f"TTS job completed {job.message_id=} batch_size={len(playback.jobs)} said=yes")
-            except asyncio.TimeoutError:
-                state = getattr(playback.connection.player.state, "name", str(playback.connection.player.state))
-                log.warning(
-                    f"TTS audio end timeout {job.message_id=} state={state} "
-                    f"elapsed={playback.connection.player.elapsed:.2f}s "
-                    f"queue_len={len(playback.connection.player.queue)} timeout={playback.timeout_seconds:.1f}s"
-                )
-                with contextlib.suppress(Exception):
-                    await playback.connection.player.stop()
-                with contextlib.suppress(Exception):
-                    await self._voice_client.disconnect(guild_id=job.guild_id)
-                await asyncio.sleep(0.35)
-                log.warning(
-                    f"TTS job dropped {job.message_id=} batch_size={len(playback.jobs)} "
-                    "said=no reason=playback_timeout_or_reset"
-                )
+            if isinstance(event, hikariwave.AudioBeginEvent):
+                playback.started_at = asyncio.get_running_loop().time()
+                tts_log.info(f"TTS audio begin {job.message_id=} timeout={playback.timeout_seconds:.1f}s")
+            if event is None or isinstance(event, hikariwave.AudioBeginEvent):
+                events.filter(lambda item: not isinstance(item, hikariwave.AudioBeginEvent))
+                event = await asyncio.wait_for(anext(events), playback.timeout_seconds)
+            if isinstance(event, hikariwave.AudioErrorEvent):
+                log.warning(f"TTS job dropped {job.message_id=} said=no reason=playback_error detail={event.error}")
+                return
+            tts_log.info(f"TTS job completed {job.message_id=} batch_size={len(playback.jobs)} said=yes")
+        except TimeoutError:
+            state = playback.connection.player.state.name
+            log.warning(
+                f"TTS audio end timeout {job.message_id=} state={state} "
+                f"elapsed={playback.connection.player.elapsed:.2f}s "
+                f"queue_len={len(playback.connection.player.queue)} timeout={playback.timeout_seconds:.1f}s"
+            )
+            if self._voice_client.get_connection(guild_id=job.guild_id) is not playback.connection:
+                return
+            with contextlib.suppress(Exception):
+                await playback.connection.player.stop()
+            if self._voice_client.get_connection(guild_id=job.guild_id) is not playback.connection:
+                return
+            with contextlib.suppress(Exception):
+                await self._voice_client.disconnect(guild_id=job.guild_id)
+            await asyncio.sleep(0.35)
+            log.warning(
+                f"TTS job dropped {job.message_id=} batch_size={len(playback.jobs)} "
+                "said=no reason=playback_timeout_or_reset"
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -942,28 +919,6 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
             )
         finally:
             playback.done_event.set()
-
-    def _recover_stale_player_task(self, connection: hikariwave.VoiceConnection, message_id: hikari.Snowflake):
-        player = connection.player
-        task = getattr(player, "_player_task", None)
-        if not task:
-            return
-        if not task.done():
-            return
-
-        cancelled = task.cancelled()
-        error: Exception | None = None
-        if not cancelled:
-            with contextlib.suppress(Exception):
-                error = task.exception()
-
-        setattr(player, "_player_task", None)
-        if error:
-            log.warning(
-                f"TTS recovered stale player task {message_id=} cancelled={cancelled} error={type(error).__name__}: {error}"
-            )
-        else:
-            log.warning(f"TTS recovered stale player task {message_id=} cancelled={cancelled}")
 
     def _speech_normaliser(self) -> SpeechNormaliser:
         return SpeechNormaliser(

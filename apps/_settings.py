@@ -1146,6 +1146,7 @@ class App_Settings:
 
     def save_scalars(self, keys: set[str]) -> None:
         """Adapters can narrow a write when the edited fields are independent."""
+        del keys
         self.save()
 
     @property

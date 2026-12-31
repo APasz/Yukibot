@@ -1,4 +1,4 @@
-"""Windows atomic replacement with access rules preserved before any content is written."""
+"""Windows file access, cache permissions and atomic replacement."""
 
 import os
 from contextlib import closing
@@ -15,7 +15,13 @@ if TYPE_CHECKING:
         @property
         def strerror(self) -> str: ...
 
+    class _AccessControlList(Protocol):
+        def GetAceCount(self) -> int: ...
+        def GetAce(self, index: int, /) -> tuple[tuple[int, int], int, object]: ...
+
     class _SecurityDescriptor(Protocol):
+        def GetSecurityDescriptorOwner(self) -> object: ...
+        def GetSecurityDescriptorDacl(self) -> _AccessControlList | None: ...
         def GetSecurityDescriptorControl(self) -> tuple[int, int]: ...
         def SetSecurityDescriptorControl(self, mask: int, value: int, /) -> None: ...
 
@@ -26,9 +32,19 @@ if TYPE_CHECKING:
     class _SecurityAPI(Protocol):
         error: type[_Win32Error]
         DACL_SECURITY_INFORMATION: int
+        OWNER_SECURITY_INFORMATION: int
+        ACCESS_DENIED_ACE_TYPE: int
+        ACCESS_ALLOWED_ACE_TYPE: int
+        TokenUser: int
+        WinLocalSystemSid: int
+        WinBuiltinAdministratorsSid: int
         SE_FILE_OBJECT: int
         SDDL_REVISION_1: int
 
+        def ConvertStringSidToSid(self, sid: str, /) -> object: ...
+        def CreateWellKnownSid(self, kind: int, /) -> object: ...
+        def OpenProcessToken(self, process: object, access: int, /) -> _Handle: ...
+        def GetTokenInformation(self, token: _Handle, kind: int, /) -> tuple[object, int]: ...
         def SECURITY_ATTRIBUTES(self) -> _SecurityAttributes: ...
         def GetFileSecurity(self, path: str, info: int, /) -> _SecurityDescriptor: ...
         def SetFileSecurity(self, path: str, info: int, descriptor: _SecurityDescriptor, /) -> None: ...
@@ -46,7 +62,10 @@ if TYPE_CHECKING:
         GENERIC_WRITE: int
         CREATE_NEW: int
         FILE_ATTRIBUTE_NORMAL: int
+        FILE_FLAG_BACKUP_SEMANTICS: int
+        FILE_FLAG_OPEN_REPARSE_POINT: int
 
+        def GetFileInformationByHandle(self, handle: int, /) -> tuple[int, *tuple[object, ...]]: ...
         def CreateFile(
             self, path: str, access: int, share: int, attributes: _SecurityAttributes | None,
             disposition: int, flags: int, template: None, /
@@ -58,15 +77,35 @@ if TYPE_CHECKING:
         SE_DACL_AUTO_INHERITED: int
         SE_DACL_AUTO_INHERIT_REQ: int
 
+    class _WindowsConstants(Protocol):
+        CONTAINER_INHERIT_ACE: int
+        OBJECT_INHERIT_ACE: int
+        NO_PROPAGATE_INHERIT_ACE: int
+        FILE_ATTRIBUTE_DIRECTORY: int
+        FILE_ATTRIBUTE_REPARSE_POINT: int
+        FILE_SHARE_READ: int
+        FILE_SHARE_WRITE: int
+        OPEN_EXISTING: int
+        READ_CONTROL: int
+        TOKEN_QUERY: int
+
+    win32con: _WindowsConstants
     win32file: _FileAPI
     win32security: _SecurityAPI
     winnt: _SecurityFlags
     ERROR_FILE_NOT_FOUND: int
+    FILE_READ_ATTRIBUTES: int
+    ERROR_PATH_NOT_FOUND: int
+
+    def GetCurrentProcess() -> object: ...
 else:
+    import win32con as win32con
     import win32file
     import win32security
     import winnt
-    from winerror import ERROR_FILE_NOT_FOUND
+    from ntsecuritycon import FILE_READ_ATTRIBUTES as FILE_READ_ATTRIBUTES
+    from win32api import GetCurrentProcess as GetCurrentProcess
+    from winerror import ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND as ERROR_PATH_NOT_FOUND
 
 
 def atomic_io_path(path: Path, *, force_extended: bool = False) -> Path:

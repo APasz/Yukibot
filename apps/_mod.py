@@ -20,6 +20,7 @@ from modmux.models import Provider
 
 import config
 from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
+from _errors import is_subclass, require_type
 from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, artifact_state, atomic_write_bytes
 from apps._config import (
     App_Config,
@@ -487,6 +488,7 @@ class Mod(ABC):
     @classmethod
     async def sync_external_metadata_batch(cls, mods: Iterable["Mod"]) -> None:
         """Enrich locally detected metadata from app-specific external providers."""
+        del mods
 
     def is_coremod(self, silent: bool = False) -> bool:
         if not self.is_protected:
@@ -515,7 +517,7 @@ class Mod(ABC):
         await run_blocking_owned(File_Utils.move, src, self.storage_path, atomic)
 
     @abstractmethod
-    async def install(self, src: Path, atomic: bool = True):
+    async def install(self, src: Path, atomic: bool = True) -> None:
         raise NotImplementedError
 
     async def install_in_batch(self, src: Path, atomic: bool) -> None:
@@ -525,6 +527,7 @@ class Mod(ABC):
     @classmethod
     def finish_installation(cls, mods: tuple["Mod", ...]) -> None:
         """Commit shared adapter settings after the batch passes identity checks."""
+        del mods
 
     async def uninstall(self, override_coremod: bool = False) -> bool:
         self.require_file_mutation()
@@ -584,20 +587,36 @@ class Mod(ABC):
 
 
 class Mod_Manager:
+    _pending_folders: tuple[Path, Path | None] | None = None
     _instances: dict[tuple[Path, Path | None], "Mod_Manager"] = {}
 
-    def __new__(cls, app_cfg: App_Config, *args, **kwargs):
-        if not app_cfg.mods_dir:
+    def __new__(
+        cls,
+        app_cfg: App_Config,
+        mod_cls: type[Mod] = Mod,
+        modcf_cls: type[Mod_Config] = Mod_Config,
+        db_path: Path | None = None,
+    ) -> "Mod_Manager":
+        del db_path
+        if not is_subclass(mod_cls, Mod):
+            raise ValueError("mod_cls must be Mod or a subclass of Mod.")
+        if not is_subclass(modcf_cls, Mod_Config):
+            raise ValueError("modcf_cls must be Mod_Config or a subclass of Mod_Config.")
+        if app_cfg.mods_dir is None:
             raise KeyError("App mod_dir not set")
-        key = (
-            app_cfg.mods_dir.resolve(),
-            app_cfg.client_mods_dir.resolve() if app_cfg.client_mods_dir is not None else None,
-        )
-        log.debug(f"Mod_Manager.__new__: {'reusing' if key in cls._instances else 'creating'} instance for {key}")
-        if key in cls._instances:
-            return cls._instances[key]
+        folder = app_cfg.mods_dir.resolve()
+        client_folder = app_cfg.client_mods_dir.resolve() if app_cfg.client_mods_dir is not None else None
+        key = (folder, client_folder)
+        if (existing := cls._instances.get(key)) is not None:
+            return existing
+
+        if not folder.is_dir():
+            if not folder.exists():
+                raise FileNotFoundError(f"{app_cfg.name} mods folder missing")
+            raise NotADirectoryError(f"{folder} is not a mods directory.")
+
         instance = super().__new__(cls)
-        cls._instances[key] = instance
+        instance._pending_folders = key
         return instance
 
     def __init__(
@@ -606,29 +625,12 @@ class Mod_Manager:
         mod_cls: type[Mod] = Mod,
         modcf_cls: type[Mod_Config] = Mod_Config,
         db_path: Path | None = None,
-    ):
-        if getattr(self, "_initialised", False):
+    ) -> None:
+        if self._pending_folders is None:
             return
-        if not app_cfg.mods_dir:
-            raise KeyError("App mod_dir not set")
-        self.folder = app_cfg.mods_dir.resolve()
-        self.client_folder = (
-            app_cfg.client_mods_dir.resolve() if app_cfg.client_mods_dir is not None else None
-        )
-        if not self.folder.exists():
-            log.debug(f"{app_cfg.name} mods folder missing")
-            raise FileNotFoundError(f"{app_cfg.name} mods folder missing")
-
-        if not mod_cls or not issubclass(mod_cls, Mod):
-            raise ValueError(f"mod_cls not appropriate type: {type(mod_cls)}")  # pyright: ignore[reportUnreachable]
-        else:
-            self.mod_cls = mod_cls
-
-        if not modcf_cls or not issubclass(modcf_cls, Mod_Config):
-            raise ValueError(f"modcf_cls not appropriate type: {type(modcf_cls)}")  # pyright: ignore[reportUnreachable]
-        else:
-            self.modcf_cls = modcf_cls
-
+        self.folder, self.client_folder = self._pending_folders
+        self.mod_cls = mod_cls
+        self.modcf_cls = modcf_cls
         self._app: ref[_ModApp] | None = None
         self.app_name = app_cfg.name or "~UNKNOWN~"
         self.scope = (app_cfg.scope or self.app_name).strip().casefold()
@@ -639,13 +641,15 @@ class Mod_Manager:
         if db_path:
             self.db_path = db_path
         else:
-            slug = self._make_slug(app_cfg.apps_dir, db_path)
+            slug = self._make_slug(app_cfg.apps_dir)
             self.db_path = app_cfg.apps_dir / f"moddb;{slug}.jsonl"
 
         if not self.db_path.exists():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self.db_path.write_text("", config.STR_ENCODE)
-        self._initialised = True
+            self.db_path.touch()
+        key = self._pending_folders
+        self._pending_folders = None
+        self._instances[key] = self
 
     def bind_app(self, app: _ModApp) -> None:
         """Track live process state without keeping retired instances alive."""
@@ -677,21 +681,17 @@ class Mod_Manager:
         if self._running():
             raise RunningModClassificationError(self.app_name)
         for manager in tuple(self._instances.values()):
-            if manager is self or getattr(manager, "shared_metadata", None) is not self.shared_metadata:
+            if manager is self or manager.shared_metadata is not self.shared_metadata:
                 continue
             if manager._running() and manager._has_matching_installation(identities):
                 raise RunningModClassificationError(manager.app_name)
 
-    def _make_slug(self, apps_dir: Path, db_path: Path | None = None):
+    def _make_slug(self, apps_dir: Path) -> str:
         resolved = self.folder
-        if db_path:
-            db_path = db_path.resolve()
         if resolved.is_relative_to(apps_dir):
             resolved = resolved.relative_to(apps_dir)
         elif resolved.is_relative_to(Path.home()):
             resolved = resolved.relative_to(Path.home())
-        elif db_path and resolved.is_relative_to(db_path):
-            resolved = resolved.relative_to(db_path)
         log.debug(f"Mod_Manager: final.{resolved=}")
         if resolved.name.lower() in ("mod", "mods"):
             slug = resolved.parent.name.lower()
@@ -1029,16 +1029,18 @@ class Mod_Manager:
         atomic: bool = False,
     ) -> tuple[Mod, ...]:
         """Install staged files together. Explicit updates can change the archive filename."""
-        replacements = {} if replacing is None else replacing
-        selected = set(sources)
-        if not replacements.keys() <= selected:
-            raise ValueError("Replacement files must be selected for installation.")
-        if source_pages and not source_pages.keys() <= selected:
-            raise ValueError("Mod pages must refer to selected installation files.")
+        replacements: Mapping[Path, Mod] = {} if replacing is None else replacing
+        for source in sources:
+            require_type(source, Path, "The mod source must be a Path.", error=ValueError)
+        if replacements or source_pages:
+            selected = set(sources)
+            if not replacements.keys() <= selected:
+                raise ValueError("Replacement files must be selected for installation.")
+            if source_pages and not source_pages.keys() <= selected:
+                raise ValueError("Mod pages must refer to selected installation files.")
+
         mods: list[Mod] = []
         for source in sources:
-            if not isinstance(source, Path):
-                raise ValueError(f"src must be Path not: {type(source)}")
             if source.name.endswith((".disabled", ".client")):
                 raise ValueError(f"Uploaded mod name uses a reserved placement marker: {source.name}")
             mod = self.new_upload_mod(self.mod_cls.name_from_upload(source), placement=placement)
@@ -1398,11 +1400,11 @@ class Mod_Manager:
                 changed = mod.cfg.classification_override != classification
                 if not changed and shared is not None and shared.classification_override != classification:
                     raise ValueError("Shared classification changed. Refresh before editing this mod.")
-                known = {identity.key for identity in shared.identities} if shared else set()
+                shared_identities = shared.identities if shared is not None else ()
+                known = {identity.key for identity in shared_identities}
                 if changed or (classification is not None and any(identity.key not in known for identity in identities)):
                     protected.extend(identities)
-                    if shared:
-                        protected.extend(shared.identities)
+                    protected.extend(shared_identities)
             if protected:
                 self._require_stopped_instances(tuple(protected))
 

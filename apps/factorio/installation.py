@@ -17,11 +17,11 @@ from apps.factorio import (
     factorio_config_path,
 )
 from apps.factorio.releases import (
-    _ensure_factorio_binary_executable,
     _factorio_platform_build,
     _load_json_object,
     require_factorio_release,
     download_factorio_release,
+    ensure_factorio_binary_executable,
     extract_factorio_release,
     factorio_version_text,
     fetch_factorio_releases,
@@ -95,7 +95,7 @@ async def verify_factorio_installation(directory: Path) -> None:
     """Generate and simulate a tiny world without touching production saves or mods."""
     directory = directory.absolute()
     binary = directory / _factorio_platform_build().binary_path
-    _ensure_factorio_binary_executable(binary)
+    ensure_factorio_binary_executable(binary)
     with tempfile.TemporaryDirectory(prefix=".install-verification-", dir=directory) as temporary:
         scratch = Path(temporary)
         settings = scratch / "config.ini"
@@ -143,7 +143,7 @@ async def verify_factorio_installation(directory: Path) -> None:
 def _extract_installation(directory: Path, archive: Path, cancelled: Event) -> None:
     with tempfile.TemporaryDirectory(prefix=".install-extraction-", dir=directory) as temporary:
         root = extract_factorio_release(archive, Path(temporary), cancelled)
-        _ensure_factorio_binary_executable(root / _factorio_platform_build().binary_path)
+        ensure_factorio_binary_executable(root / _factorio_platform_build().binary_path)
         for child in root.iterdir():
             if cancelled.is_set():
                 raise InterruptedError("Factorio installation cancelled.")

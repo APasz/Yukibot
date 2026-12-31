@@ -13,7 +13,7 @@ import logging
 import os
 import tempfile
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from _authority import read_json_object, write_json_object
+from _json_data import is_list
 from mirror_git import GitProviderClient
 from mirror_models import (
     GitMirrorSource,
@@ -550,7 +551,7 @@ class MirrorService:
         if schema != _SCHEMA_VERSION:
             raise MirrorError(f"Unsupported mirror project schema: {schema!r}")
         raw_projects = payload.get("projects")
-        if not isinstance(raw_projects, list):
+        if not is_list(raw_projects):
             raise MirrorError("Mirror project index must contain a projects array.")
         projects: dict[str, MirrorProject] = {}
         for index, raw_project in enumerate(raw_projects):
@@ -658,12 +659,12 @@ class MirrorService:
         )
 
     @staticmethod
-    def _provider_repository_name(metadata: dict[str, object], *, fallback: str) -> str:
+    def _provider_repository_name(metadata: Mapping[str, object], *, fallback: str) -> str:
         name = metadata.get("name")
         return name.strip() if isinstance(name, str) and name.strip() else fallback
 
     @staticmethod
-    def _provider_default_branch(metadata: dict[str, object]) -> str:
+    def _provider_default_branch(metadata: Mapping[str, object]) -> str:
         default_branch = metadata.get("default_branch")
         if not isinstance(default_branch, str) or not default_branch.strip():
             raise MirrorError("Git repository does not have a default branch to mirror.")

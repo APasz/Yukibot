@@ -6,11 +6,21 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import islice
 
+from _json_data import is_integer, is_list
+from apps._node_api import (
+    mapping_object,
+    optional_int,
+    optional_record,
+    optional_string as _optional_string,
+    parse_record_sequence,
+    required_string as _required_string,
+    required_text as _required_text,
+)
 from chat_contracts import (
     CHAT_COLOR_PATTERN,
     MAX_CHAT_TIMESTAMP,
@@ -30,29 +40,6 @@ log = logging.getLogger(__name__)
 
 _DEFAULT_HISTORY_LIMIT = 250
 DEFAULT_CHAT_AUTHOR_COLOR_HEX = "#e4e4e7"
-
-
-def _required_string(payload: Mapping[str, object], key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key} is invalid.")
-    return value
-
-
-def _required_text(payload: Mapping[str, object], key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str):
-        raise ValueError(f"{key} is invalid.")
-    return value
-
-
-def _optional_string(payload: Mapping[str, object], key: str) -> str | None:
-    value = payload.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key} is invalid.")
-    return value
 
 
 def _optional_text(value: object, key: str) -> str | None:
@@ -123,9 +110,7 @@ class ChatEndpoint:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "ChatEndpoint":
-        raw_id = payload.get("id")
-        if not isinstance(raw_id, Mapping):
-            raise ValueError("id is invalid.")
+        raw_id = mapping_object(payload.get("id"), error="id is invalid.")
         return cls(
             id=ChatEndpointId.from_mapping(raw_id),
             label=_optional_string(payload, "label"),
@@ -176,11 +161,7 @@ class ChatAuthor:
             kind = ChatAuthorKind(_required_string(payload, "kind"))
         except ValueError as xcp:
             raise ValueError("kind is invalid.") from xcp
-        raw_discord_user_id = payload.get("discord_user_id")
-        if raw_discord_user_id is not None and (
-            isinstance(raw_discord_user_id, bool) or not isinstance(raw_discord_user_id, int)
-        ):
-            raise ValueError("discord_user_id is invalid.")
+        raw_discord_user_id = optional_int(payload, "discord_user_id")
         return cls(
             kind=kind,
             display_name=_required_string(payload, "display_name"),
@@ -262,12 +243,8 @@ class ChatLinkVariant:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "ChatLinkVariant":
         def _optional_non_negative_int(key: str) -> int | None:
-            raw_value = payload.get(key)
-            if raw_value is None:
-                return None
-            if isinstance(raw_value, bool) or not isinstance(raw_value, int):
-                raise ValueError(f"{key} is invalid.")
-            if raw_value < 0:
+            raw_value = optional_int(payload, key)
+            if raw_value is not None and raw_value < 0:
                 raise ValueError(f"{key} is invalid.")
             return raw_value
 
@@ -334,14 +311,9 @@ class ChatLink:
             provider = ChatMediaProvider(provider_value)
         except ValueError as xcp:
             raise ValueError("provider is invalid.") from xcp
-        raw_variants = payload.get("variants", ())
-        if not isinstance(raw_variants, list):
+        raw_variants = payload.get("variants")
+        if not is_list(raw_variants):
             raise ValueError("variants is invalid.")
-        variants: list[ChatLinkVariant] = []
-        for raw_variant in raw_variants:
-            if not isinstance(raw_variant, Mapping):
-                raise ValueError("variants is invalid.")
-            variants.append(ChatLinkVariant.from_mapping(raw_variant))
         return cls(
             url=_required_string(payload, "url"),
             label=_optional_string(payload, "label"),
@@ -350,7 +322,7 @@ class ChatLink:
             extension=_optional_string(payload, "extension"),
             original_url=_optional_string(payload, "original_url"),
             provider=provider,
-            variants=tuple(variants),
+            variants=parse_record_sequence(ChatLinkVariant, raw_variants, error="variants is invalid."),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -411,18 +383,12 @@ class ChatMessageReference:
             raise ValueError("Chat reference content must not be empty.")
         if self.event_id is not None and not self.event_id.strip():
             raise ValueError("Chat reference event id must not be empty.")
-        if self.discord_user_id is not None and (
-            isinstance(self.discord_user_id, bool) or not isinstance(self.discord_user_id, int)
-        ):
+        if self.discord_user_id is not None and not is_integer(self.discord_user_id):
             raise ValueError("Chat reference discord user id must be an integer.")
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "ChatMessageReference":
-        raw_discord_user_id = payload.get("discord_user_id")
-        if raw_discord_user_id is not None and (
-            isinstance(raw_discord_user_id, bool) or not isinstance(raw_discord_user_id, int)
-        ):
-            raise ValueError("discord_user_id is invalid.")
+        raw_discord_user_id = optional_int(payload, "discord_user_id")
         return cls(
             author_display_name=_required_string(payload, "author_display_name"),
             content=_required_text(payload, "content"),
@@ -498,18 +464,8 @@ class ChatEvent:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "ChatEvent":
-        raw_source = payload.get("source")
-        if not isinstance(raw_source, Mapping):
-            raise ValueError("source is invalid.")
-        raw_author = payload.get("author")
-        if not isinstance(raw_author, Mapping):
-            raise ValueError("author is invalid.")
-        raw_attachments = payload.get("attachments", ())
-        if not isinstance(raw_attachments, Sequence) or isinstance(raw_attachments, (str, bytes)):
-            raise ValueError("attachments are invalid.")
-        raw_links = payload.get("links", ())
-        if not isinstance(raw_links, Sequence) or isinstance(raw_links, (str, bytes)):
-            raise ValueError("links are invalid.")
+        raw_source = mapping_object(payload.get("source"), error="source is invalid.")
+        raw_author = mapping_object(payload.get("author"), error="author is invalid.")
         reference_kind_value = payload.get("reference_kind", ChatReferenceKind.NONE.value)
         if not isinstance(reference_kind_value, str):
             raise ValueError("reference_kind is invalid.")
@@ -518,47 +474,17 @@ class ChatEvent:
         except ValueError as xcp:
             raise ValueError("reference_kind is invalid.") from xcp
         raw_notice = payload.get("notice")
-        if raw_notice is not None and not isinstance(raw_notice, Mapping):
-            raise ValueError("notice is invalid.")
+        if raw_notice is not None:
+            raw_notice = mapping_object(raw_notice, error="notice is invalid.")
         if "is_template" in payload or "template_values" in payload:
             raise ValueError("Legacy template chat event payloads are no longer supported.")
         raw_created_at = payload.get("created_at", time.time())
         if isinstance(raw_created_at, bool) or not isinstance(raw_created_at, (int, float)):
             raise ValueError("created_at is invalid.")
-        raw_source_guild_id = payload.get("source_guild_id")
-        if raw_source_guild_id is not None and (
-            isinstance(raw_source_guild_id, bool) or not isinstance(raw_source_guild_id, int)
-        ):
-            raise ValueError("source_guild_id is invalid.")
-        raw_source_channel_id = payload.get("source_channel_id")
-        if raw_source_channel_id is not None and (
-            isinstance(raw_source_channel_id, bool) or not isinstance(raw_source_channel_id, int)
-        ):
-            raise ValueError("source_channel_id is invalid.")
-        raw_source_message_id = payload.get("source_message_id")
-        if raw_source_message_id is not None and (
-            isinstance(raw_source_message_id, bool) or not isinstance(raw_source_message_id, int)
-        ):
-            raise ValueError("source_message_id is invalid.")
-        raw_embed = payload.get("embed")
-        if raw_embed is not None and not isinstance(raw_embed, Mapping):
-            raise ValueError("embed is invalid.")
-        raw_reference = payload.get("reference")
-        if raw_reference is not None and not isinstance(raw_reference, Mapping):
-            raise ValueError("reference is invalid.")
-
-        attachments: list[ChatAttachment] = []
-        for raw_attachment in raw_attachments:
-            if not isinstance(raw_attachment, Mapping):
-                raise ValueError("attachments are invalid.")
-            attachments.append(ChatAttachment.from_mapping(raw_attachment))
-
-        links: list[ChatLink] = []
-        for raw_link in raw_links:
-            if not isinstance(raw_link, Mapping):
-                raise ValueError("links are invalid.")
-            links.append(ChatLink.from_mapping(raw_link))
-
+        attachments = parse_record_sequence(
+            ChatAttachment, payload.get("attachments", ()), error="attachments are invalid."
+        )
+        links = parse_record_sequence(ChatLink, payload.get("links", ()), error="links are invalid.")
         return cls(
             room_id=_required_string(payload, "room_id"),
             source=ChatEndpointId.from_mapping(raw_source),
@@ -566,16 +492,16 @@ class ChatEvent:
             content=_required_text(payload, "content"),
             id=_required_string(payload, "id"),
             created_at=raw_created_at,
-            attachments=tuple(attachments),
-            links=tuple(links),
+            attachments=attachments,
+            links=links,
             reference_kind=reference_kind,
-            reference=ChatMessageReference.from_mapping(raw_reference) if raw_reference is not None else None,
+            reference=optional_record(ChatMessageReference, payload.get("reference"), error="reference is invalid."),
             notice=relay_notice_from_mapping(raw_notice) if raw_notice is not None else None,
-            embed=ChatEmbed.from_mapping(raw_embed) if raw_embed is not None else None,
-            source_guild_id=raw_source_guild_id,
+            embed=optional_record(ChatEmbed, payload.get("embed"), error="embed is invalid."),
+            source_guild_id=optional_int(payload, "source_guild_id"),
             source_guild_name=_optional_string(payload, "source_guild_name"),
-            source_channel_id=raw_source_channel_id,
-            source_message_id=raw_source_message_id,
+            source_channel_id=optional_int(payload, "source_channel_id"),
+            source_message_id=optional_int(payload, "source_message_id"),
             source_label=_optional_string(payload, "source_label"),
         )
 
@@ -677,7 +603,8 @@ class ChatHub(metaclass=Singleton):
         with self._lock:
             history = self._history.get(event.room_id)
             if history is None:
-                self._history[event.room_id] = history = deque(maxlen=self._history_limit)
+                history = deque[ChatEvent](maxlen=self._history_limit)
+                self._history[event.room_id] = history
             evicted_event = history[0] if len(history) == self._history_limit else None
             history.append(event)
             if evicted_event is not None:

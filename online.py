@@ -22,7 +22,6 @@ from _json_data import decode_json, is_dict, is_list
 from identity import Name_Cache
 
 log = logging.getLogger(__name__)
-_MAX_USER_ID = hikari.Snowflake.max()
 
 PLATFORMS = ("desktop", "mobile", "web")
 STATUS_TYPES = (
@@ -607,18 +606,7 @@ class Online_Tracker(metaclass=config.Singleton):
         self._dump()
         return now_ignored
 
-    @staticmethod
-    def parse_user_id(value: object) -> hikari.Snowflake | None:
-        if isinstance(value, str):
-            if not value.isdecimal():
-                return None
-            try:
-                value = int(value)
-            except ValueError:
-                return None
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= _MAX_USER_ID:
-            return None
-        return value if isinstance(value, hikari.Snowflake) else hikari.Snowflake(value)
+    parse_user_id = staticmethod(config.parse_discord_snowflake)
 
     def _rebuild_watch_index(self):
         self._watchers_by_target.clear()

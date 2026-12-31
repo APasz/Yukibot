@@ -18,6 +18,7 @@ from typing import Final, Protocol, cast
 
 import aiohttp
 
+from _json_data import is_mapping
 from apps._config import ClientPackConfig, ModPageLink, ModPlacement, ModType
 from apps._mod_catalog import (
     ModAction,
@@ -363,7 +364,7 @@ class GmodWorkshopSource:
         async with session.post(url, data=data) as response:
             response.raise_for_status()
             try:
-                return await response.json(content_type=None)
+                return cast(object, await response.json(content_type=None))
             except ValueError as xcp:
                 raise _SteamWorkshopResponseError("Steam response is not valid JSON.") from xcp
 
@@ -428,11 +429,11 @@ class GmodWorkshopSource:
         )
 
     @staticmethod
-    def _response_mapping(payload: object) -> Mapping[str, object]:
-        if not isinstance(payload, Mapping):
+    def _response_mapping(payload: object) -> Mapping[object, object]:
+        if not is_mapping(payload):
             raise _SteamWorkshopResponseError("Steam response is not an object.")
         response = payload.get("response")
-        if not isinstance(response, Mapping):
+        if not is_mapping(response):
             raise _SteamWorkshopResponseError("Steam response payload is missing.")
         return response
 

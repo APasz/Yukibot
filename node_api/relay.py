@@ -18,6 +18,7 @@ import authority_service
 import config
 from _async_utils import run_blocking
 from _authority import AuthorityResource, read_json_object
+from _json_data import is_dict, is_integer, parse_unsigned_int
 from apps._node_api import JsonValue
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 
@@ -53,11 +54,10 @@ class NodeRelayTTSRequest(BaseModel):
     def _validate_optional_snowflake_int(cls, value: object) -> int | None:
         if value is None:
             return None
-        if isinstance(value, bool):
-            raise TypeError("relay TTS snowflake fields must not be booleans.")
-        if not isinstance(value, (int, str, hikari.Snowflake)):
-            raise TypeError("relay TTS snowflake fields must be Discord snowflakes.")
-        return int(hikari.Snowflake(value))
+        ident = parse_unsigned_int(value)
+        if ident is None or ident == 0:
+            raise ValueError("Relay TTS IDs must be positive integers.")
+        return ident
 
     @field_validator("text", "source_app", "player_name")
     @classmethod
@@ -226,21 +226,12 @@ class RemoteRelayTTSForwarder:
                 expires_at=int(time.time()) + _RELAY_TTS_FORWARD_TTL_SECONDS,
             ),
         )
-        response = await run_blocking(
+        return await run_blocking(
             self._post_relay_tts,
             mod_web.node_api_base_url.rstrip("/") + "/relay/tts",
             token,
             cast(Mapping[str, JsonValue], payload.model_dump(mode="json")),
         )
-        queued = bool(response.get("queued"))
-        if not queued:
-            reason = str(response.get("reason") or "Relay TTS request was not queued.")
-            raise RuntimeError(reason)
-        spoken = response.get("spoken")
-        queue_size = response.get("queue_size")
-        if not isinstance(spoken, str) or not isinstance(queue_size, int):
-            raise RuntimeError("Relay TTS response from target node was invalid.")
-        return spoken, queue_size
 
     def _resolve_target_snapshot(self) -> config.BotMetadataSnapshot:
         registry = self._load_known_bot_registry()
@@ -288,7 +279,7 @@ class RemoteRelayTTSForwarder:
     @staticmethod
     def _post_relay_tts(
         url: str, token: str, payload: Mapping[str, JsonValue]
-    ) -> dict[str, object]:
+    ) -> tuple[str, int]:
         try:
             response = requests.post(
                 url,
@@ -301,14 +292,23 @@ class RemoteRelayTTSForwarder:
                 f"Relay TTS request failed: {type(xcp).__name__}: {xcp}"
             ) from xcp
         try:
-            body = response.json()
-        except ValueError:
-            body = {}
+            body = cast(object, response.json())
+        except ValueError as xcp:
+            if response.status_code < 400:
+                raise RuntimeError("Relay TTS response from target node was not valid JSON.") from xcp
+            body = None
         if response.status_code >= 400:
-            detail = body.get("detail") if isinstance(body, dict) else response.text
+            detail = body.get("detail") if is_dict(body) else response.text
             raise RuntimeError(f"Relay TTS request rejected by target node: {detail}")
-        if not isinstance(body, dict):
+        if not is_dict(body):
             raise RuntimeError(
                 "Relay TTS response from target node was not a JSON object."
             )
-        return body
+        queued = body.get("queued")
+        if queued is False:
+            raise RuntimeError(str(body.get("reason") or "Relay TTS request was not queued."))
+        spoken = body.get("spoken")
+        queue_size = body.get("queue_size")
+        if queued is not True or not isinstance(spoken, str) or not is_integer(queue_size) or queue_size < 0:
+            raise RuntimeError("Relay TTS response from target node was invalid.")
+        return spoken, queue_size

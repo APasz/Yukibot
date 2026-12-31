@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from enum import StrEnum
 from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -21,6 +22,7 @@ import authority_service
 import config
 from _async_utils import create_deferred_task, run_blocking, run_blocking_owned, wait_with_deferred_cancellation
 from _authority import AuthorityClient, read_json_object, response_data, write_json_object
+from _errors import require_type
 from _json_data import is_dict
 from currency_definitions import Currency
 
@@ -46,9 +48,9 @@ class CurrencyRateProvider(StrEnum):
 
 def validate_rate(value: Decimal) -> None:
     """Bound the precision and scale of provider data before arithmetic or fixed-point formatting."""
+    require_type(value, Decimal, "Exchange rates must be Decimal values.", error=ValueError)
     if (
-        not isinstance(value, Decimal)
-        or not value.is_finite()
+        not value.is_finite()
         or value <= 0
         or abs(value.adjusted()) > _RATE_DIGITS
         or len(value.as_tuple().digits) > _RATE_DIGITS
@@ -98,8 +100,7 @@ class CurrencyRateSnapshot:
         if missing:
             raise ValueError(f"Currency rate snapshot is missing: {', '.join(sorted(missing))}")
         for currency, rate in self.euro_rates.items():
-            if not isinstance(currency, Currency):
-                raise ValueError("Currency rate snapshots must use configured currency keys.")
+            require_type(currency, Currency, "Currency rate snapshots must use configured currency keys.", error=ValueError)
             try:
                 validate_rate(rate)
             except ValueError as error:
@@ -180,7 +181,7 @@ async def _fetch_ecb_snapshot(session: aiohttp.ClientSession, now: datetime) -> 
 async def _fetch_frankfurter_snapshot(session: aiohttp.ClientSession, now: datetime) -> CurrencyRateSnapshot:
     async with session.get(_FRANKFURTER_LATEST_RATES_URL, params={"symbols": _FRANKFURTER_SYMBOLS}) as response:
         response.raise_for_status()
-        data: object = json.loads(await response.read(), parse_float=Decimal)
+        data = cast(object, json.loads(await response.read(), parse_float=Decimal))
     if not is_dict(data) or data.get("base") != "EUR":
         raise ValueError("Expected EUR-relative Frankfurter rates.")
     raw_date = data.get("date")

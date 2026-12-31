@@ -141,7 +141,7 @@ class _NamePool:
 
     spec: NameGroupSpec
     text: str
-    value_span: slice | None = None
+    value_span: tuple[int, int] | None = None
 
     def names(self, file_format: _Format) -> Iterator[str]:
         if file_format is _Format.LINES:
@@ -156,7 +156,9 @@ class _NamePool:
     def group(self, file: _NameFile) -> NameGroupEntry:
         names = tuple(self.names(file.provider.format))
         try:
-            return NameGroup(**self.spec.model_dump(), source_path=file.source_path, names=names, revision=_revision(names))
+            return NameGroup.model_validate(
+                dict(self.spec, source_path=file.source_path, names=names, revision=_revision(names))
+            )
         except ValidationError as error:
             issue = error.errors(include_input=False, include_url=False)[0]
             return file.error(self.spec, issue["msg"])
@@ -236,8 +238,8 @@ def _rebirth_properties(data: bytes, keys: Mapping[str, NameGroupSpec]) -> dict[
         )
         if value_match is None:
             raise ValueError(f"Rebirth name property {key} is invalid.")
-        span = slice(offset + value_match.start(2), offset + value_match.end(2))
-        properties[key] = _NamePool(spec, attributes["value"], span)
+        start, end = value_match.span(2)
+        properties[key] = _NamePool(spec, attributes["value"], (offset + start, offset + end))
 
     def reject_doctype(*_args: object) -> None:
         raise ValueError("Name files must not declare XML document types.")
@@ -335,7 +337,9 @@ def _serialize_names(
         if data is None or pool.value_span is None:
             raise ValueError("Cannot update a missing XML attribute.")
         value = quoteattr(",".join(names)).encode("utf-8")
-        return data[: pool.value_span.start] + value + data[pool.value_span.stop :]
+        start, end = pool.value_span
+        view = memoryview(data)
+        return b"".join((view[:start], value, view[end:]))
     newline = "\r\n" if data is not None and b"\r\n" in data else "\n"
     if provider.format is _Format.LINES:
         remaining = iter(names)

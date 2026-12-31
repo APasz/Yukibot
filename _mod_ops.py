@@ -369,7 +369,7 @@ def select_client_pack_mods(
     selection: ClientPackSelection | None,
 ) -> list[Mod]:
     """None collects every publishable choice. A selection resolves the requested subset."""
-    selected_names = selection.selected_mod_names if selection is not None else frozenset()
+    selected_names: frozenset[str] = selection.selected_mod_names if selection is not None else frozenset()
     try:
         client_mods = tuple(mod for mod in manager.list_mods() if mod.client_pack_candidate)
     except ValueError as xcp:

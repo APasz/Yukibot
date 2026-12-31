@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from logging import Logger
+from operator import not_
 from pathlib import Path
 from re import Pattern
 from ssl import SSLContext
@@ -667,7 +668,7 @@ class SatisfactorySettingsSnapshot(BaseModel):
     advanced_game_settings: SatisfactoryAdvancedGameSettingsSnapshot = Field(
         default_factory=SatisfactoryAdvancedGameSettingsSnapshot
     )
-    pending_rules: tuple[str, ...] = Field(default=(), exclude_if=lambda keys: not keys)
+    pending_rules: tuple[str, ...] = Field(default=(), exclude_if=not_)
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True, str_strip_whitespace=True)
 
@@ -862,7 +863,8 @@ class SatisfactoryAPIClient(AsyncSatisfactoryAPI):
         """The SDK only writes the older AdvancedGameSettings envelope and flat keys."""
         fields = cast(Mapping[str, object], vars(settings))
         values = {_rule_key(name): str(value) for name, value in fields.items() if value is not None}
-        await self._post("ApplyAdvancedGameSettings", {"appliedAdvancedGameSettings": values})
+        post = cast(Callable[[str, dict[str, object]], Awaitable[object]], self._post)
+        await post("ApplyAdvancedGameSettings", {"appliedAdvancedGameSettings": values})
         return SatisfactoryAPIResponse(success=True, data={})
 
     def use_verify_ssl_chain(self, chain_path: Path) -> None:

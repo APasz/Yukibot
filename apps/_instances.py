@@ -8,7 +8,9 @@ from threading import Lock
 from typing import Literal, cast, overload
 
 import config
+from _errors import require_type
 from _file import atomic_write_files
+from _json_data import is_dict, is_mapping
 from apps._setting_metadata import SettingsConflictError
 
 type JsonObject = dict[str, object]
@@ -19,13 +21,13 @@ _INSTANCE_UPDATE_LOCK = Lock()
 
 
 def as_json_mapping(value: object) -> JsonMapping | None:
-    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
+    if not is_mapping(value) or not all(isinstance(key, str) for key in value):
         return None
     return cast(JsonMapping, value)
 
 
 def as_json_object(value: object) -> JsonObject | None:
-    if not isinstance(value, dict) or as_json_mapping(value) is None:
+    if not is_dict(value) or as_json_mapping(value) is None:
         return None
     return cast(JsonObject, value)
 
@@ -74,8 +76,7 @@ def set_instance_enabled(
     enabled: bool,
     raw: JsonObject | None = None,
 ) -> None:
-    if type(enabled) is not bool:
-        raise TypeError("Instance enabled state must be a boolean.")
+    require_type(enabled, bool, "Instance enabled state must be a boolean.")
     payload = read_json_object(instances_path)
     instance = require_instance_payload(
         payload.get(instance_key),

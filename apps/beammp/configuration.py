@@ -1,9 +1,10 @@
 """Native BeamMP defaults and on-demand installer authentication."""
 
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, Final, Literal
+from typing import ClassVar, Final, Literal, cast
 
 import tomli_w
 
@@ -47,7 +48,8 @@ def read_beammp_credentials(directory: Path) -> tuple[BeamMPAuthKey, ...]:
     if not path.is_file(follow_symlinks=False):
         raise ValueError("BeamMP server config must be a regular file.")
     with path.open("rb") as source:
-        general: object = tomllib.load(source).get("General", {})
+        config = cast(Mapping[str, object], tomllib.load(source))
+    general = config.get("General", {})
     if not is_mapping(general) or not isinstance(key := general.get("AuthKey", ""), str):
         raise ValueError("Invalid BeamMP authentication settings.")
     key = key.strip()

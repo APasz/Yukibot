@@ -2182,7 +2182,7 @@ class DC_Relay(metaclass=Singleton):
             source_guild_id=int(message.source_guild_id) if message.source_guild_id is not None else None,
             source_guild_name=source_guild_name,
             source_channel_id=source_channel_id,
-            source_message_id=int(message.source_message_id) if message.source_message_id is not None else None,
+            source_message_id=int(message.source_message_id),
             source_label=source_label,
         )
 

@@ -300,6 +300,22 @@ class AppModCapabilitiesTests(unittest.TestCase):
 
 
 class ConfigLoggingTests(unittest.TestCase):
+    def test_windows_log_shortcut_follows_the_current_file_across_rotation(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(logging_support, "IS_WINDOWS", True):
+            root = Path(directory)
+            current = root / "app.log"
+            link = root / "current.log"
+            handler = logging_support.SessionRotatingFileHandler
+            current.write_text("first", encoding="utf-8")
+            handler._ensure_current_log_link(link, current, None)
+            previous = handler._current_link(link, current, None)
+            self.assertIsNotNone(previous)
+            current.rename(root / "archive.log")
+            current.write_text("second", encoding="utf-8")
+            handler._ensure_current_log_link(link, current, previous)
+            self.assertTrue(link.samefile(current))
+            self.assertEqual(link.read_text(encoding="utf-8"), "second")
+
     @classmethod
     def setUpClass(cls) -> None:
         from runtime_startup import initialise_process

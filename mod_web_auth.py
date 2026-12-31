@@ -10,12 +10,10 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from logging import Logger
-from pathlib import Path
 from typing import cast
 from urllib.parse import urlencode
 
 import requests
-from diskcache import Cache
 from fastapi import Request
 from starlette.responses import RedirectResponse, Response
 
@@ -23,7 +21,7 @@ import config
 from _async_utils import run_blocking
 from _audit import audit_log
 from _security import Access_Control, Power_Level
-from cache_safety import prepare_disk_cache_directory
+from cache_safety import open_disk_cache
 from web_api.browser import BROWSER_NO_STORE_HEADERS, browser_log_url, safe_next_path
 
 log: Logger = logging.getLogger(__name__)
@@ -120,8 +118,7 @@ class PendingOAuthState:
 class ModWebAuthService:
     def __init__(self, auth_config: config.ModWebAuthConfig | None = None) -> None:
         self._config = auth_config or config.MOD_WEB_AUTH
-        cache_directory: Path | None = self._config.session_cache_directory
-        self._cache = Cache(directory=prepare_disk_cache_directory(cache_directory))
+        self._cache = open_disk_cache(self._config.session_cache_directory)
         self._session_memory_cache: OrderedDict[str, ModWebSession] = OrderedDict()
         self._session_lock = threading.RLock()
 
@@ -265,7 +262,7 @@ class ModWebAuthService:
                     return cached_session
                 self._session_memory_cache.pop(session_id, None)
             cache_key = self._session_cache_key(session_id)
-            raw: object = cast(object, self._cache.get(cache_key, retry=True))
+            raw = self._cache.get(cache_key, retry=True)
             if raw is None:
                 return None
             session = self._session_from_cache_payload(raw, session_id=session_id)
@@ -384,10 +381,7 @@ class ModWebAuthService:
         cookie_state = request.cookies.get(_OAUTH_STATE_COOKIE_NAME)
         if cookie_state != state:
             raise ModWebAuthError("Discord OAuth state did not match this browser session.")
-        raw: object = cast(
-            object,
-            self._cache.pop(self._oauth_state_cache_key(state), default=None, retry=True),
-        )
+        raw = self._cache.pop(self._oauth_state_cache_key(state), retry=True)
         if raw is None:
             raise ModWebAuthError("Discord OAuth state expired or was not started by this server.")
         pending = self._pending_state_from_cache_payload(raw, state=state)
@@ -578,7 +572,7 @@ class ModWebAuthService:
     @staticmethod
     def _json_object(response: requests.Response) -> dict[str, object]:
         try:
-            payload = response.json()
+            payload = cast(object, response.json())
         except ValueError as xcp:
             raise ModWebAuthError("Discord returned invalid JSON.") from xcp
         if not isinstance(payload, dict):

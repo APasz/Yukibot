@@ -1,7 +1,7 @@
 """Shared defaults and user overrides for browser colours."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from user_preferences import ModWebAppearanceSettings
 from web_api.theme import DEFAULT_PALETTE
@@ -23,8 +23,7 @@ class AppearanceColorSpec:
     css_variables: tuple[str, ...]
 
     def resolve(self, appearance: ModWebAppearanceSettings) -> str:
-        override: str | None = getattr(appearance, self.key)
-        return override or self.default
+        return cast(str | None, getattr(appearance, self.key)) or self.default
 
 
 APPEARANCE_COLOR_SPECS: tuple[AppearanceColorSpec, ...] = (

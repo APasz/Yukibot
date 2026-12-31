@@ -25,6 +25,7 @@ from pydantic import SecretStr
 
 import config
 from _async_utils import run_blocking, run_blocking_owned
+from _json_data import is_list
 from apps._launcher_models import (
     BulkLauncherMetadataDiscovery,
     BulkLauncherMetadataEntry,
@@ -168,11 +169,6 @@ def _murmur2_32(data: bytes | bytearray, *, seed: int = 1) -> int:
     value = (value * multiplier) & _UINT32_MASK
     value ^= value >> 15
     return value & _UINT32_MASK
-
-
-def _curseforge_fingerprint(data: bytes) -> int:
-    normalised = data.translate(None, _CURSEFORGE_FINGERPRINT_WHITESPACE)
-    return _murmur2_32(normalised)
 
 
 def _local_file_identity(
@@ -1036,12 +1032,10 @@ async def _search_modrinth_projects(
 
 def _curseforge_project_page_url(project: Mapping[str, object]) -> str:
     raw_links = project.get("links")
-    links = (
-        _required_mapping(raw_links, label="CurseForge project links")
-        if raw_links is not None
-        else {}
-    )
-    website_url = _optional_text(links.get("websiteUrl"))
+    website_url = None
+    if raw_links is not None:
+        links = _required_mapping(raw_links, label="CurseForge project links")
+        website_url = _optional_text(links.get("websiteUrl"))
     if website_url is not None:
         if known_mod_page_provider_for_url(website_url) is not KnownModPageProvider.CURSEFORGE:
             raise ValueError("CurseForge returned an invalid project page URL.")
@@ -1085,7 +1079,7 @@ def _curseforge_project_candidate(
     game_versions, loaders = _curseforge_project_compatibility(project)
     author: str | None = None
     raw_authors = project.get("authors")
-    if isinstance(raw_authors, list) and raw_authors:
+    if is_list(raw_authors) and raw_authors:
         author = _optional_text(
             _required_mapping(raw_authors[0], label="CurseForge author").get("name")
         )

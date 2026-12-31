@@ -274,8 +274,6 @@ class NodeChatService:
                     label = f"Web: {endpoint.label or 'Dashboard'}"
                 case ChatEndpointKind.SYSTEM:
                     label = f"System: {endpoint.label or 'System'}"
-                case _:
-                    raise ValueError(f"Unsupported chat endpoint kind: {identifier.kind}")
             summaries.append(NodeChatEndpointSummary(label=label))
         return tuple(summaries)
 

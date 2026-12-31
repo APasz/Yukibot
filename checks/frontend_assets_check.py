@@ -113,6 +113,18 @@ def test_asset_variants_cannot_escape_the_build_or_replace_missing_files(tmp_pat
             assert client.get(ASSET_PREFIX + path).status_code == 404
 
 
+@pytest.mark.parametrize("path", ["/api/home/config", "/api/home/events"])
+def test_home_routes_validate_the_public_developer_query(path: str, tmp_path: Path) -> None:
+    service = Mock()
+    app = FastAPI()
+    app.include_router(create_home_router(service, frontend_root=tmp_path))
+    with TestClient(app) as client:
+        response = client.get(path, params={"dev_api": "x" * 100})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "dev_api"]
+    assert not service.mock_calls
+
+
 def test_preloads_follow_the_deployed_build_and_only_authorised_pages(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("dashboard")
     service = Mock()

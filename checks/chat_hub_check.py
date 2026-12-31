@@ -20,7 +20,16 @@ from chat_hub import (
     ChatReferenceKind,
     ChatRoomUpdate,
 )
-from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource
+from relay_notices import (
+    AppLifecycleNotice,
+    AppLifecycleState,
+    BotLifecycleNotice,
+    BotLifecycleStage,
+    PlayerSessionAction,
+    PlayerSessionNotice,
+    RelayNoticeSource,
+    notice_embed_spec,
+)
 
 
 class ChatHubTests(unittest.TestCase):
@@ -409,6 +418,44 @@ class ChatHubTests(unittest.TestCase):
         reference = event.to_reference(app_name="Minecraft Alpha")
 
         self.assertEqual(reference, ChatMessageReference("Yoko", "Yoko joined Minecraft Alpha", event_id="event-1"))
+
+    def test_chat_fields_preserve_distinct_sequence_and_list_rules(self) -> None:
+        event = ChatEvent(
+            room_id="room", source=ChatEndpointId.app("room"),
+            author=ChatAuthor(ChatAuthorKind.GAME_PLAYER, "Alice"), content="hello",
+        )
+        payload = event.to_mapping()
+        link = ChatLink(url="https://example.invalid")
+        parsed = ChatEvent.from_mapping({**payload, "links": (link.to_mapping(),)})
+        self.assertEqual(parsed.links, (link,))
+        for key, value in (("links", [None]), ("attachments", ""), ("reference", []), ("source_guild_id", True)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                ChatEvent.from_mapping({**payload, key: value})
+        with self.assertRaisesRegex(ValueError, "variants"):
+            ChatLink.from_mapping({**link.to_mapping(), "variants": ()})
+
+    def test_bot_notice_rejects_malformed_lists_and_accepts_legacy_app_name(self) -> None:
+        payload = BotLifecycleNotice(BotLifecycleStage.STARTED, RelayNoticeSource.BOT).to_mapping()
+        del payload["auto_launch_app_names"]
+        payload["auto_launch_app_name"] = "alpha"
+        self.assertEqual(BotLifecycleNotice.from_mapping(payload).auto_launch_app_names, ("alpha",))
+        for key in ("auto_launch_app_names", "startup_disabled_lines", "error_lines"):
+            for invalid in (("line",), [None]):
+                with self.subTest(key=key, value=invalid), self.assertRaisesRegex(ValueError, key):
+                    BotLifecycleNotice.from_mapping({**payload, key: invalid})
+
+    def test_app_notice_embed_keeps_status_specific_defaults(self) -> None:
+        for state, title, fallback in (
+            (AppLifecycleState.STARTED, "Started", "Started."),
+            (AppLifecycleState.STOPPED, "Ended", "Stopped."),
+            (AppLifecycleState.UNEXPECTED_STOP, "Stopped Unexpectedly", "Stopped unexpectedly."),
+            (AppLifecycleState.CRASHED, "Crashed", "Crashed."),
+        ):
+            with self.subTest(state=state):
+                notice = AppLifecycleNotice(state, RelayNoticeSource.APP_MANAGER)
+                embed = notice_embed_spec(notice, app_name="Game", author_name="Bot")
+                assert embed is not None
+                self.assertEqual((embed.title, embed.description), (f"Game {title}", fallback))
 
     def test_chat_event_from_mapping_rejects_legacy_template_payload(self) -> None:
         payload = {

@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 from modmux import SteamCreds
@@ -20,7 +20,7 @@ from modmux.providers.modrinth import ModrinthCreds
 from modmux.providers.nexusmods import NexusCreds
 from modmux.providers.wube import WubeCreds
 from pydantic import SecretStr
-from hikari_ui import EditorLayout
+from hikari_ui import EditorLayout, ModalRequest
 
 import config
 from cmd_voice import (
@@ -43,6 +43,7 @@ from cmd_voice import (
     _resolve_voice_entry_selection,
     _voice_entry_selection_value,
     _voice_pronunciation_value,
+    _voice_admin_action_state,
     _voice_admin_state_from_action,
     _voice_admin_state_value,
     _voice_settings_state_from_action,
@@ -560,7 +561,7 @@ class VoiceCorrectionTests(unittest.TestCase):
             service._render_entry_section(
                 embed=hikari.Embed(), layout=layout,
                 state=VoiceSettingsState(section=VoiceSettingsSection.SUBSTITUTIONS, page=0),
-                items=rules, session_message_id=None, selected_key=source, section_title="Substitutions",
+                items=rules, selected_key=source, section_title="Substitutions",
                 select_action=VoiceSettingsActionKind.SELECT_SUBSTITUTION,
                 add_action=VoiceSettingsActionKind.ADD_SUBSTITUTION,
                 edit_action=VoiceSettingsActionKind.EDIT_SUBSTITUTION,
@@ -1094,6 +1095,28 @@ class VoiceCorrectionTests(unittest.TestCase):
         action = SimpleNamespace(page=state.page, value=_voice_admin_state_value(state))
 
         self.assertEqual(_voice_admin_state_from_action(action), state)
+        for extra in ("0", "²", "1~2", "", "1" * 5000):
+            invalid = SimpleNamespace(page=state.page, value=f"{action.value}~{extra}")
+            self.assertEqual(_voice_admin_action_state(invalid), (None, None))
+
+    def test_voice_admin_modal_uses_the_original_session_selection(self) -> None:
+        service = VoiceAdminEditorService()
+        message_id = hikari.Snowflake(987654321012345678)
+        state = VoiceAdminState(section=VoiceAdminSection.MENTIONS, page=1)
+        service._selection_state_for_message(message_id).mention_target_user_id = 42
+        action = service._build_state_action(
+            VoiceAdminActionKind.EDIT_MENTION_OVERRIDE, state, session_message_id=message_id,
+        )
+        req = Mock(spec=ModalRequest, action=action, user_id=123, values={"target": "Bee"})
+        req.interaction = Mock(guild_id=None, locale=hikari.Locale.EN_GB)
+        voice = Mock(spec=VoiceTTSService)
+        voice.set_global_mention_override.return_value = (42, "Bee", True)
+        voice.global_mention_overrides.return_value = {42: "Bee"}
+
+        with patch.object(service, "_build_editor_response") as render:
+            asyncio.run(service._on_mention_modal_submit(req, {"voice_tts": voice}))
+        voice.set_global_mention_override.assert_called_once_with(42, "Bee")
+        self.assertEqual(render.await_args.kwargs["session_message_id"], message_id)
 
     def test_voice_settings_mention_custom_ids_fit_discord_limit(self) -> None:
         service = VoiceSettingsEditorService()

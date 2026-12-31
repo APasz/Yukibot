@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from itertools import islice
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
     BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError,
     ValidatorFunctionWrapHandler, WrapValidator, model_validator,
 )
 
+from _errors import is_nonempty_text, require_type
+from _json_data import is_mapping
 from apps._node_api import required_string, required_text
 from apps._player_access import PlayerAccessField
 from apps._setting_metadata import ReferenceResolver, ReferenceSourceName, SettingValidationError
@@ -25,9 +27,9 @@ type _RenderedField = StructuredField | SpawnPoolsField | PlayerAccessField
 def _read_renderer(value: object, validate: ValidatorFunctionWrapHandler) -> _RenderedField:
     """A newer node can suggest a renderer the Portal does not yet implement."""
     try:
-        return validate(value)
+        return cast(_RenderedField, validate(value))
     except ValidationError as error:
-        if not isinstance(value, Mapping) or error.errors(include_input=False)[0]["type"] != "union_tag_invalid":
+        if not is_mapping(value) or error.errors(include_input=False)[0]["type"] != "union_tag_invalid":
             raise
         renderer = value.get("renderer")
         if not isinstance(renderer, str) or not renderer.strip():
@@ -198,10 +200,10 @@ class NodeSettingForcedState:
     value: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.setting_key, str) or not self.setting_key.strip():
+        if not is_nonempty_text(self.setting_key) or not self.setting_key.strip():
             raise ValueError("Node setting forced state setting_key is invalid.")
-        if not isinstance(self.when_value, str) or not isinstance(self.value, str):
-            raise ValueError("Node setting forced state values must be input text.")
+        for value in (self.when_value, self.value):
+            require_type(value, str, "Node setting forced state values must be input text.", error=ValueError)
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingForcedState:

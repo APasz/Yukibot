@@ -58,11 +58,7 @@ from cmd_voice_common import (
     resolve_voice_text_rule_key,
 )
 from cmd_voice_synthesis import VoiceTTSSynthesis
-from voice_common import (
-    VoiceUdpDiscoveryNetworkError,
-    VoiceUdpDiscoveryTimeoutError,
-    cached_voice_channel_occupants,
-)
+from voice_common import cached_voice_channel_occupants
 from voice_links import (
     normalise_voice_link_template_value,
     render_voice_link_template,
@@ -96,7 +92,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
     _MAX_BACKLOG_JOBS: ClassVar[int] = 64
     _VOICE_CONNECT_TIMEOUT_SECONDS: ClassVar[float] = 20.0
     _VOICE_CONNECT_FAILURE_COOLDOWN_SECONDS: ClassVar[float] = 20.0
-    _VOICE_UDP_DISCOVERY_COOLDOWN_SECONDS: ClassVar[float] = 90.0
+    _VOICE_SERVER_FAILURE_COOLDOWN_SECONDS: ClassVar[float] = 90.0
     _QUEUE_BATCH_WINDOW_SECONDS: ClassVar[float] = 0.35
     _QUEUE_LATE_JOIN_TAIL_MIN_SECONDS: ClassVar[float] = 0.35
     _QUEUE_LATE_JOIN_TAIL_MAX_SECONDS: ClassVar[float] = 1.25
@@ -739,10 +735,8 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         return backoff
 
     def _voice_connect_failure_reason(self, error: Exception) -> tuple[str, float]:
-        if isinstance(error, VoiceUdpDiscoveryTimeoutError):
-            return "udp_discovery_timeout", self._VOICE_UDP_DISCOVERY_COOLDOWN_SECONDS
-        if isinstance(error, VoiceUdpDiscoveryNetworkError):
-            return "udp_discovery_network_error", self._VOICE_UDP_DISCOVERY_COOLDOWN_SECONDS
+        if isinstance(error, hikariwave.ServerError) or isinstance(error.__cause__, hikariwave.ServerError):
+            return "voice_server_error", self._VOICE_SERVER_FAILURE_COOLDOWN_SECONDS
         if isinstance(error, asyncio.TimeoutError):
             return "connect_timeout", self._VOICE_CONNECT_FAILURE_COOLDOWN_SECONDS
         return "connect_failed", self._VOICE_CONNECT_FAILURE_COOLDOWN_SECONDS
@@ -771,23 +765,6 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         if conn := self.active_voice_connection():
             return hikari.Snowflake(conn.guild_id)
         return None
-
-    @staticmethod
-    def _connection_state_name(connection: hikariwave.VoiceConnection) -> str:
-        if getattr(connection, "_state", None) is None:
-            return "unknown"
-        state = connection._state
-        return state.name if hasattr(state, "name") else str(state)
-
-    @classmethod
-    def _connection_is_ready(cls, connection: hikariwave.VoiceConnection) -> bool:
-        state_name = cls._connection_state_name(connection).upper()
-        if state_name == "CONNECTED":
-            return True
-        if state_name in {"CONNECTING", "DISCONNECTING", "DISCONNECTED"}:
-            return False
-        ready = getattr(connection, "_ready", None)
-        return bool(ready.is_set()) if isinstance(ready, asyncio.Event) else False
 
     async def _reset_voice_connection(
         self,

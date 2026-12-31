@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from dateutil.relativedelta import relativedelta
 
+from _errors import require_type
 from timezones import require_timezone, utc_offset_text
 
 MAX_TIME_INPUT_LENGTH = 96
@@ -187,6 +188,7 @@ def round_wallclock(value: datetime, unit: RoundingUnit) -> datetime:
     zone = value.tzinfo
     if zone is None:
         raise ValueError("Expected a timezone-aware time.")
+    require_type(unit, RoundingUnit, "Unknown timestamp rounding unit.", error=ValueError)
     if unit is RoundingUnit.SECOND:
         # An already resolved instant can be in either occurrence of a repeated second.
         instant = value.astimezone(UTC)
@@ -212,8 +214,6 @@ def round_wallclock(value: datetime, unit: RoundingUnit) -> datetime:
         case RoundingUnit.YEAR:
             start = midnight.replace(day=1, month=1)
             length = timedelta(days=366 if calendar.isleap(start.year) else 365)
-        case _:
-            raise ValueError("Unknown timestamp rounding unit.")
     target = start + length if wall - start >= length / 2 else start
     return value if target == wall else _localise(target, zone)
 
@@ -237,6 +237,21 @@ def _default_zone(zone: str | tzinfo) -> tzinfo:
         raise InvalidDefaultTimezone(str(error)) from error
 
 
+def _duration_input(text: str, mode: str) -> str | None:
+    """Return the unsigned duration, or None for an absolute time."""
+    if mode == "exact":
+        return None
+    if mode not in ("auto", "relative"):
+        raise ValueError("Unknown time input mode.")
+    unsigned = text[1:] if text.startswith(("-", "+")) else text
+    duration = unsigned.strip().lower()
+    if mode == "auto":
+        is_duration = _COLON_DURATION.fullmatch(duration) or _DURATION_TOKEN.match(duration)
+        if not is_duration or _ISO.fullmatch(text):
+            return None
+    return duration
+
+
 def resolve_time(
     value: str, *, mode: TimeInputMode | Literal["auto"], zone: str | tzinfo,
     reference: datetime, rounding: RoundingUnit | None = None,
@@ -247,16 +262,10 @@ def resolve_time(
         raise ValueError(f"Enter a time of up to {MAX_TIME_INPUT_LENGTH} characters.")
     if reference.utcoffset() is None:
         raise ValueError("Expected a timezone-aware reference time.")
-    duration = ""
-    if mode != "exact":
-        unsigned = text[1:] if text.startswith(("-", "+")) else text
-        duration = unsigned.strip().lower()
-        if mode == "auto":
-            is_duration = _COLON_DURATION.fullmatch(duration) or _DURATION_TOKEN.match(duration)
-            mode = "relative" if is_duration and not _ISO.fullmatch(text) else "exact"
+    duration = _duration_input(text, mode)
     kind: TimeInputKind
     try:
-        if mode == "exact":
+        if duration is None:
             parsed = _absolute(text)
             if isinstance(parsed, int):
                 kind = "epoch"
@@ -267,12 +276,10 @@ def resolve_time(
             else:
                 kind = "zoned"
                 target = parsed
-        elif mode == "relative":
+        else:
             kind = "duration"
             sign = -1 if text.startswith("-") else 1
             target = _relative(duration, sign, reference.astimezone(_default_zone(zone)))
-        else:
-            raise ValueError("Unknown time input mode.")
         if rounding is not None:
             target = round_wallclock(target, rounding)
         # Validate the UTC instant at the date limits and floor fractional seconds even before 1970.

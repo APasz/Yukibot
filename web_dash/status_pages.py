@@ -26,6 +26,7 @@ from node_api.route_contracts import (
 )
 from web_api.about_routes import AboutApplication, AboutConfiguration
 from web_api.browser import BrowserIdentity, safe_next_path
+from web_api.home_models import HomeAvailability as RemoteNodeAvailability
 from web_api.preview_routes import HTTP_ERROR_PREVIEW_STATUSES
 from web_api.signin_routes import (
     SignInAdministrator,
@@ -54,7 +55,6 @@ from .constants import (
     _REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT,
     log,
 )
-from .remote_node_monitor import RemoteNodeAvailability
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebNodeLink,

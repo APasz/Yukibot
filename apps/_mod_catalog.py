@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from _async_utils import run_blocking
+from _errors import is_nonempty_text, require_type
 from apps._config import (
     ClientPackConfig,
     ClientPackPolicy,
@@ -43,9 +44,8 @@ class ModArtifact:
     archive_name: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.path, Path):
-            raise TypeError("Mod artifact path must be a Path.")
-        if not isinstance(self.archive_name, str) or not self.archive_name:
+        require_type(self.path, Path, "Mod artifact path must be a Path.")
+        if not is_nonempty_text(self.archive_name):
             raise ValueError("Mod artifact archive name must be non-empty text.")
 
 
@@ -89,10 +89,9 @@ class ModInventoryEntry:
             raise ValueError("Mod inventory entry name must be non-empty.")
         if not self.friendly:
             raise ValueError("Mod inventory entry friendly name must be non-empty.")
-        if any(not isinstance(action, ModAction) for action in self.available_actions):
-            raise TypeError("Mod inventory entry actions must be ModAction values.")
-        if not isinstance(self.client_required, bool):
-            raise TypeError("Mod inventory entry client-required state must be a bool.")
+        for action in self.available_actions:
+            require_type(action, ModAction, "Mod inventory entry actions must be ModAction values.")
+        require_type(self.client_required, bool, "Mod inventory entry client-required state must be a bool.")
         if self.enabled is not self.placement.enabled:
             raise ValueError("Mod inventory entry enabled state conflicts with placement.")
         if self.server_loadable is not self.placement.server_loadable:
@@ -197,18 +196,20 @@ class ModCatalog:
     """Aggregates inventory sources while preserving source-qualified identity."""
 
     def __init__(self, sources: Iterable[ModInventorySource]) -> None:
-        source_values = tuple(sources)
-        source_kinds = tuple(source.kind for source in source_values)
-        if not source_values:
+        by_kind: dict[ModSourceKind, ModInventorySource] = {}
+        for source in sources:
+            kind = source.kind
+            require_type(kind, ModSourceKind, "Mod catalog source kinds must be ModSourceKind values.")
+            if kind in by_kind:
+                raise ValueError("Mod catalog source kinds must be unique.")
+            by_kind[kind] = source
+        if not by_kind:
             raise ValueError("Mod catalog requires at least one source.")
-        if any(not isinstance(kind, ModSourceKind) for kind in source_kinds):
-            raise TypeError("Mod catalog source kinds must be ModSourceKind values.")
-        if len(source_kinds) != len(set(source_kinds)):
-            raise ValueError("Mod catalog source kinds must be unique.")
-        self._sources = source_values
+        self._by_kind = by_kind
+        self._sources = tuple(by_kind.values())
         self._source_snapshots: dict[ModSourceKind, tuple[ModInventoryEntry, ...]] = {}
         self._source_statuses: dict[ModSourceKind, ModSourceStatus] = {
-            source.kind: self._status_for_source(source) for source in source_values
+            kind: self._status_for_source(source) for kind, source in by_kind.items()
         }
 
     @property
@@ -219,7 +220,7 @@ class ModCatalog:
     def source_statuses(self) -> tuple[ModSourceStatus, ...]:
         """Return health information in configured-source order."""
 
-        return tuple(self._source_statuses[source.kind] for source in self._sources)
+        return tuple(self._source_statuses.values())
 
     async def refresh(self) -> None:
         if len(self._sources) == 1:
@@ -234,12 +235,11 @@ class ModCatalog:
     def source(self, kind: ModSourceKind) -> ModInventorySource:
         """Return one configured source by its stable kind."""
 
-        if not isinstance(kind, ModSourceKind):
-            raise TypeError("Mod catalog source kind must be a ModSourceKind.")
-        for source in self._sources:
-            if source.kind is kind:
-                return source
-        raise LookupError(f"Mod catalog has no {kind.label} source.")
+        require_type(kind, ModSourceKind, "Mod catalog source kind must be a ModSourceKind.")
+        try:
+            return self._by_kind[kind]
+        except KeyError:
+            raise LookupError(f"Mod catalog has no {kind.label} source.") from None
 
     async def refresh_source(self, kind: ModSourceKind, *, invalidate: bool = False) -> None:
         """Refresh one source without touching unrelated inventory providers.
@@ -281,15 +281,15 @@ class ModCatalog:
 
     def get(self, reference: ModReference | str) -> ModInventoryEntry:
         if isinstance(reference, str):
-            resolved_reference = ModReference.from_id(reference)
-        elif isinstance(reference, ModReference):
-            resolved_reference = reference
+            reference = ModReference.from_id(reference)
         else:
-            raise TypeError("Mod catalog reference must be a ModReference or ID string.")
-        for entry in self.list_entries():
-            if entry.reference == resolved_reference:
-                return entry
-        raise LookupError(f"No such managed mod: {resolved_reference.id}")
+            require_type(reference, ModReference, "Mod catalog reference must be a ModReference or ID string.")
+        source = self._by_kind.get(reference.source)
+        if source is not None:
+            for entry in self._snapshot(source):
+                if entry.reference == reference:
+                    return entry
+        raise LookupError(f"No such managed mod: {reference.id}")
 
     @staticmethod
     def _status_for_source(source: ModInventorySource) -> ModSourceStatus:
@@ -300,7 +300,7 @@ class ModCatalog:
 
     @staticmethod
     def _invalidate_source(source: ModInventorySource) -> None:
-        source_invalidator = getattr(source, "invalidate", None)
+        source_invalidator: object = getattr(source, "invalidate", None)
         if source_invalidator is None:
             return
         if not callable(source_invalidator):
@@ -309,15 +309,13 @@ class ModCatalog:
 
     def _entries_for_source(self, source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:
         source_entries = source.list_entries()
-        if not isinstance(source_entries, tuple):
-            raise TypeError("Mod catalog sources must return entries as a tuple.")
+        require_type(source_entries, tuple, "Mod catalog sources must return entries as a tuple.")
         if source_entries is self._source_snapshots.get(source.kind):
             return source_entries
         # Source kinds are unique, so references can only collide within one snapshot.
         references: set[ModReference] = set()
         for entry in source_entries:
-            if not isinstance(entry, ModInventoryEntry):
-                raise TypeError("Mod catalog sources must return ModInventoryEntry values.")
+            require_type(entry, ModInventoryEntry, "Mod catalog sources must return ModInventoryEntry values.")
             if entry.reference.source is not source.kind:
                 raise ValueError("Mod catalog source returned an entry for a different source kind.")
             if entry.reference in references:

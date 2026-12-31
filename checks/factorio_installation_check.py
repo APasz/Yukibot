@@ -697,7 +697,7 @@ def test_startup_leaves_temporary_saves_and_symlink_targets_untouched(tmp_path: 
     unrelated.write_bytes(b"permanent")
     before = set(saves.iterdir())
     with (
-        patch("apps.factorio._ensure_factorio_binary_executable"),
+        patch("apps.factorio.ensure_factorio_binary_executable"),
         patch.object(app, "_factorio_start_command", return_value=[]),
         patch.object(Factorio, "yuki_bridge_enabled", new_callable=PropertyMock, return_value=False),
         patch.object(app, "_std_launch", new=AsyncMock(side_effect=RuntimeError("Reached launch"))),

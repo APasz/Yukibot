@@ -16,10 +16,10 @@ dependencies = [
     "factorio-rcon-py",
     "fastapi",
     "fonttools",
-    "hikari-lightbulb~=3.2.3",
+    "hikari-lightbulb~=3.2.7",
     "hikari-ui",
-    "hikari-wave>=0.7.0a1",
-    "hikari[speedups]~=2.5.0",
+    "hikari-wave[youtube]~=0.9.0a1",
+    "hikari[speedups]~=2.6.0",
     "httpx2",
     "modmux>=0.8.0",
     "pathvalidate",
@@ -58,8 +58,6 @@ dev = [
 [tool.uv]
 package = false
 default-groups = ["dev"]
-# hikari-wave 0.7.0a1 does not implement Davey 0.2's explicit key transitions.
-constraint-dependencies = ["davey<0.2"]
 # This SDK release declares an unused dotenv pin. Keep every other package's constraints.
 override-dependencies = [
     { package = { name = "satisfactory-api-client", version = "0.2.1" }, dependencies = ["python-dotenv"] },

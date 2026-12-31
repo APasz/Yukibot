@@ -14,7 +14,7 @@ import re
 import shutil
 import stat
 import tempfile
-from typing import Literal, Self
+from typing import Literal, Self, cast
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
@@ -181,7 +181,7 @@ def _read_profile_data(pointer: Path) -> bytes:
 
 
 class _ProfileXmlBuilder(ET.TreeBuilder):
-    def doctype(self, name: str, public_id: str | None, system_id: str | None) -> None:
+    def doctype(self, _name: str, _public_id: str | None, _system_id: str | None) -> None:
         raise ValueError("Profile XML must not contain a DTD.")
 
 
@@ -442,7 +442,7 @@ class _MigrationPlan:
 
 
 def _xml_bytes(root: ET.Element) -> bytes:
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return cast(bytes, ET.tostring(root, encoding="utf-8", xml_declaration=True))
 
 
 def _remap_player_records(root: ET.Element, selections: tuple[ProfileSelection, ...]) -> bytes:

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from _errors import require_type
 from apps._install_types import AppInstallInput as AppInstallInput
 from apps._install_types import MinecraftInstallOptions
 from apps._config import AppVersion, FactorioUpdateConfig, SteamUpdateConfig
@@ -56,12 +57,10 @@ def _validate_install_inputs(
 ) -> None:
     """Validate input declarations and the Steam game required to issue a GSLT."""
 
-    if not isinstance(install_inputs, tuple) or any(
-        not isinstance(value, AppInstallInput) for value in install_inputs
-    ):
-        raise TypeError(
-            "Installation inputs must be a tuple of AppInstallInput values."
-        )
+    message = "Installation inputs must be a tuple of AppInstallInput values."
+    require_type(install_inputs, tuple, message)
+    for value in install_inputs:
+        require_type(value, AppInstallInput, message)
     if len(set(install_inputs)) != len(install_inputs):
         raise ValueError("Installation inputs must not contain duplicates.")
     requires_game_server_login_token = (
@@ -232,8 +231,7 @@ class AppInstanceTemplate:
         if self.steam_update_factory is None:
             return None
         resolved = self.steam_update_factory()
-        if not isinstance(resolved, SteamUpdateConfig):
-            raise TypeError("Steam update factories must return a SteamUpdateConfig.")
+        require_type(resolved, SteamUpdateConfig, "Steam update factories must return a SteamUpdateConfig.")
         return resolved
 
     def to_payload(self) -> dict[str, object]:

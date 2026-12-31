@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
 from contextlib import nullcontext
+from typing import cast
 from urllib.parse import quote, urlencode
 
 from fastapi import HTTPException, Request
@@ -26,8 +27,10 @@ _RETRY_PATH = TypeAdapter(LocalPath)
 
 def retry_path(request: Request, query: Mapping[str, object] | None) -> str | None:
     """Replay only local GET downloads, using the validated selection, never raw query fields."""
-    path = request.scope.get("path", "")
-    if request.scope.get("method") != "GET" or not path.startswith(("/api/workspace/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
+    path: object = request.scope.get("path")
+    if request.scope.get("method") != "GET" or not isinstance(path, str):
+        return None
+    if not path.startswith(("/api/workspace/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
         return None
     if any(segment in (".", "..") for segment in path.split("/")):
         return None
@@ -43,7 +46,7 @@ class DownloadStreamingResponse(StreamingResponse):
 
     def __init__(
         self,
-        content: AsyncIterable[bytes],
+        content: AsyncIterable[bytes | memoryview],
         *,
         headers: Mapping[str, str],
         media_type: str | None,
@@ -87,7 +90,10 @@ class DownloadStreamingResponse(StreamingResponse):
             if message["type"] != "http.response.body":
                 await send(message)
                 return
-            size = len(message.get("body", b""))
+            body = cast(object, message.get("body", b""))
+            if not isinstance(body, (bytes, memoryview)):
+                raise TypeError("Download data must be bytes or a memory view.")
+            size = body.nbytes if isinstance(body, memoryview) else len(body)
             next_sent = sent_bytes + size
             final = not message.get("more_body", False)
             expected = self._total_bytes

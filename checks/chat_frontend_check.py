@@ -329,6 +329,21 @@ def test_runtime_updates_reuse_history_until_a_replacement_arrives(chat: ChatFix
     asyncio.run(exercise())
 
 
+def test_unknown_runtime_changes_the_status_without_refetching_history(chat: ChatFixture) -> None:
+    async def exercise() -> None:
+        stream = chat.stream()
+        initial = await next_snapshot(stream)
+        assert initial.status == "Status unknown"
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=replace(runtime_summary(), running=True)))
+        assert (await next_snapshot(stream)).status == "Running"
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime())
+        assert (await next_snapshot(stream)).status == "Status unknown"
+        chat.read_history.assert_awaited_once()
+        await stream.aclose()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("inline_stats", [True, False])
 def test_resume_refreshes_endpoints_if_the_game_changed_without_new_chat(chat: ChatFixture, inline_stats: bool) -> None:
     async def exercise() -> None:

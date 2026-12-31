@@ -1,24 +1,17 @@
 
 import logging
-import os
 from collections.abc import Iterable, Mapping
 from enum import IntEnum
 from pathlib import Path
-from typing import NoReturn, overload
+from typing import Literal, overload
 
 import authority_service
 import config
 from _audit import audit_log
 from _authority import AuthorityResource
+from _json_data import is_dict, is_integer, is_list, parse_unsigned_int
 
 log = logging.getLogger(__name__)
-
-
-def _owner_group() -> tuple[int, int]:
-    """Resolve POSIX ownership only when a Linux app needs to apply it."""
-    if os.name != "posix":
-        raise NotImplementedError("POSIX file ownership is unavailable on this platform.")
-    return os.geteuid(), os.getegid()
 
 
 class Power_Level(IntEnum):
@@ -50,17 +43,12 @@ class Access_Control:
         Power_Level.root: 9_000_000_000_000_000_005,
     }
     _LEVEL_ALIASES: dict[str, Power_Level] = {
-        "guest": Power_Level.guest,
+        **Power_Level.__members__,
         "guests": Power_Level.guest,
-        "visitor": Power_Level.visitor,
         "visitors": Power_Level.visitor,
-        "user": Power_Level.user,
         "users": Power_Level.user,
-        "admin": Power_Level.admin,
         "admins": Power_Level.admin,
-        "sudo": Power_Level.sudo,
         "sudoers": Power_Level.sudo,
-        "root": Power_Level.root,
         "roots": Power_Level.root,
     }
     _LEGACY_NUMERIC_LEVELS: dict[int, Power_Level] = {
@@ -69,21 +57,8 @@ class Access_Control:
         2: Power_Level.sudo,
         3: Power_Level.root,
     }
-    _ORDERED_LEVELS: tuple[Power_Level, ...] = (
-        Power_Level.guest,
-        Power_Level.visitor,
-        Power_Level.user,
-        Power_Level.admin,
-        Power_Level.sudo,
-        Power_Level.root,
-    )
-    _WRITABLE_LEVELS: tuple[Power_Level, ...] = (
-        Power_Level.visitor,
-        Power_Level.user,
-        Power_Level.admin,
-        Power_Level.sudo,
-        Power_Level.root,
-    )
+    _ORDERED_LEVELS = tuple(Power_Level)
+    _WRITABLE_LEVELS = tuple(level for level in Power_Level if level is not Power_Level.guest)
 
     def __init__(self, pointer: Path | None = None):
         if pointer is None and config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
@@ -95,58 +70,37 @@ class Access_Control:
         self.reload()
 
     @classmethod
-    def parse_level(cls, value: int | str) -> Power_Level | None:
+    def parse_level(cls, value: object) -> Power_Level | None:
         if isinstance(value, str):
-            string = value.casefold()
-            name_map: dict[str, Power_Level] = {lvl.name.casefold(): lvl for lvl in Power_Level}
-            name_map.update(cls._LEVEL_ALIASES)
-            if string in name_map:
-                return name_map[string]
-            try:
-                numeric = int(value)
-            except Exception:
-                return None
-            try:
-                return Power_Level(numeric)
-            except ValueError:
-                return cls._LEGACY_NUMERIC_LEVELS.get(numeric)
+            value = value.strip().casefold()
+            if value in cls._LEVEL_ALIASES:
+                return cls._LEVEL_ALIASES[value]
+        numeric = parse_unsigned_int(value)
+        if numeric is None:
+            return None
         try:
-            return Power_Level(value)
+            return Power_Level(numeric)
         except ValueError:
-            return cls._LEGACY_NUMERIC_LEVELS.get(value)
-
-    @classmethod
-    def _to_level(cls, value: int | str) -> Power_Level | None:
-        return cls.parse_level(value)
-
-    @staticmethod
-    def _to_user_id(ident: int | str) -> int | None:
-        if isinstance(ident, int):
-            return ident
-        if isinstance(ident, str):
-            ident = ident.strip()
-            if ident.isdigit():
-                return int(ident)
-        return None
+            return cls._LEGACY_NUMERIC_LEVELS.get(numeric)
 
     @classmethod
     def _parse_roles(cls, raw: object) -> tuple[dict[int, Power_Level], tuple[str, ...]]:
-        if not isinstance(raw, dict):
+        if not is_dict(raw):
             raise TypeError(f"Authority users payload must be a JSON object, got {type(raw).__name__}")
 
         problems: set[str] = set()
         roles: dict[int, Power_Level] = {}
         for lvl_key, ids in raw.items():
-            lvl = cls._to_level(lvl_key)
+            lvl = cls.parse_level(lvl_key)
             if lvl is None:
                 problems.add(f"Unknown level {lvl_key!r}: skipping group")
                 continue
-            if not isinstance(ids, list):
+            if not is_list(ids):
                 problems.add(f"Level {lvl_key!r} should map to a list, got {type(ids).__name__}: skipping")
                 continue
 
             for entry in ids:
-                uid = cls._to_user_id(entry)
+                uid = parse_unsigned_int(entry.strip() if isinstance(entry, str) else entry)
                 if uid is None:
                     problems.add(f"Bad user id {entry!r} under {lvl_key!r}: skipping")
                     continue
@@ -224,6 +178,8 @@ class Access_Control:
         return None
 
     def level_of(self, user_id: int) -> Power_Level:
+        if not is_integer(user_id):
+            raise ValueError("User ID must be an integer.")
         dev_level = self.dev_bypass_level(user_id)
         if dev_level is not None:
             return dev_level
@@ -369,7 +325,7 @@ class Access_Control:
         if highest_manageable is None:
             raise PermissionError("You are not allowed to demote users.")
 
-        unique_target_ids = tuple(sorted({int(user_id) for user_id in target_user_ids}))
+        unique_target_ids = sorted(set(target_user_ids))
         if not unique_target_ids:
             return ()
 
@@ -419,12 +375,12 @@ class Access_Control:
         self._roles = parsed_roles
 
     @overload
-    async def perm_check(self, user_id: int, required: Power_Level, *, silent: bool = False) -> NoReturn: ...
+    async def perm_check(self, user_id: int, required: Power_Level, *, silent: Literal[False] = False) -> None: ...
 
     @overload
-    async def perm_check(self, user_id: int, required: Power_Level, *, silent: bool = True) -> bool: ...
+    async def perm_check(self, user_id: int, required: Power_Level, *, silent: Literal[True]) -> bool: ...
 
-    async def perm_check(self, user_id: int, required: Power_Level, *, silent: bool = False):
+    async def perm_check(self, user_id: int, required: Power_Level, *, silent: bool = False) -> bool | None:
         ok = self.can(user_id, required)
         if silent:
             return ok

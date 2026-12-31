@@ -440,6 +440,7 @@ def test_python_synthesis_produces_wav_without_discord_or_a_subprocess() -> None
 def test_playback_only_queues_audio_after_successful_synthesis(audio: bytes) -> None:
     async def exercise() -> None:
         runtime = VoiceTTSRuntimeMixin.__new__(VoiceTTSRuntimeMixin)
+        runtime.bot = Mock(spec=hikari.GatewayBot)
         runtime._music_duck_handler = None
         runtime._music_active_channel_provider = None
         connection = SimpleNamespace(
@@ -449,7 +450,6 @@ def test_playback_only_queues_audio_after_successful_synthesis(audio: bytes) -> 
         job = VoiceJob(hikari.Snowflake(1), hikari.Snowflake(2), speech, "en", None)
         with (
             patch.object(runtime, "_ensure_connection", new_callable=AsyncMock, return_value=connection),
-            patch.object(runtime, "_recover_stale_player_task"),
             patch.object(runtime, "_synth_text", new_callable=AsyncMock, return_value=audio) as synthesize,
             patch.object(runtime, "_monitor_playback", new_callable=AsyncMock),
             patch("cmd_voice_runtime.hikariwave.BufferAudioSource", return_value=Mock()) as source,

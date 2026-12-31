@@ -475,23 +475,37 @@ class MirrorServiceCheck(unittest.TestCase):
         self.assertEqual(github_branch.ref, "release/1.0")
         self.assertEqual(gitlab_branch.ref, "release/1.0")
 
+    def test_git_reference_options_reject_invalid_provider_records(self) -> None:
+        with TemporaryDirectory() as temporary_name:
+            service = MirrorService(Path(temporary_name) / "mirrors")
+            for body in (b"{}", b'[{"name":"main"}, null]'):
+                with (
+                    self.subTest(body=body),
+                    patch.object(service._git_client, "download_bytes", return_value=body),
+                    self.assertRaisesRegex(MirrorError, "unexpected response"),
+                ):
+                    service.list_git_reference_options(
+                        host=MirrorGitHost.GITHUB,
+                        repository="example/project",
+                        tracking_mode=MirrorTrackingMode.BRANCH,
+                    )
+
     def test_git_reference_options_use_provider_branches_and_recent_commits(self) -> None:
         with TemporaryDirectory() as temporary_name:
             service = MirrorService(Path(temporary_name) / "mirrors")
             with patch.object(
                 service._git_client,
-                "fetch_json_list",
+                "download_bytes",
                 side_effect=[
-                    (
-                        {"name": "main"},
-                        {"name": "release/1.0"},
-                    ),
-                    (
-                        {"id": "d" * 40, "title": "Release 1.0"},
-                        {"id": "e" * 40, "title": "Fix startup"},
-                    ),
+                    b'[{"name":"main"},{"name":"release/1.0"}]',
+                    json.dumps(
+                        [
+                            {"id": "d" * 40, "title": "Release 1.0"},
+                            {"id": "e" * 40, "title": "Fix startup"},
+                        ]
+                    ).encode(),
                 ],
-            ) as fetch_json_list:
+            ) as download_bytes:
                 branches = service.list_git_reference_options(
                     host=MirrorGitHost.GITHUB,
                     repository="example/project",
@@ -506,11 +520,11 @@ class MirrorServiceCheck(unittest.TestCase):
             self.assertEqual([option.ref for option in branches], ["main", "release/1.0"])
             self.assertEqual([option.label for option in commits], [f"{'d' * 12} · Release 1.0", f"{'e' * 12} · Fix startup"])
             self.assertEqual(
-                fetch_json_list.call_args_list[0].args[0],
+                download_bytes.call_args_list[0].args[0],
                 "https://api.github.com/repos/example/project/branches?per_page=100",
             )
             self.assertEqual(
-                fetch_json_list.call_args_list[1].args[0],
+                download_bytes.call_args_list[1].args[0],
                 "https://gitlab.com/api/v4/projects/group%2Fnested%2Fproject/repository/commits?per_page=50",
             )
 

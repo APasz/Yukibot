@@ -42,6 +42,33 @@ def _reset_stats_singleton() -> Iterator[None]:
     config.Singleton._instances.pop(Stats_System, None)
 
 
+def test_disk_metadata_ignores_non_object_responses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("_sys.subprocess.run", lambda *args, **kwargs: SimpleNamespace(stdout="[]"))
+    assert Stats_System._load_block_device_metadata() == {}
+
+
+def test_disk_metadata_indexes_nested_partitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _lsblk_result(
+        {
+            "path": "/dev/sda",
+            "children": [
+                None,
+                {"path": " "},
+                {"path": " /dev/sda1 ", "mountpoint": " /data ", "label": " Data ", "fstype": 1, "partlabel": " "},
+            ],
+        }
+    )
+    monkeypatch.setattr("_sys.subprocess.run", lambda *args, **kwargs: result)
+
+    metadata = Stats_System._load_block_device_metadata()
+    assert set(metadata) == {"/dev/sda", "/dev/sda1", "/data"}
+    partition = metadata["/dev/sda1"]
+    assert metadata["/data"] is partition
+    assert partition.volume_label == "Data"
+    assert partition.filesystem is None
+    assert partition.partition_label is None
+
+
 def test_stats_system_discovers_all_disks_and_applies_saved_preferences(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

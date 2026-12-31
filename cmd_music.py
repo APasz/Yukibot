@@ -7,27 +7,33 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
+import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import islice
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, cast
 from urllib.parse import ParseResult, unquote, urlparse
 
 import hikari
 import hikariwave
 import lightbulb
-from hikariwave.audio.source.base import AudioSource, validate_duration, validate_name
-from hikariwave.audio.source.url import URLAudioSource
-from hikariwave.audio.source.youtube import YouTubeAudioSource
-from hikariwave.config import validate_volume
+from hikariwave import AudioSource, URLAudioSource, YouTubeAudioSource
 from yt_dlp.YoutubeDL import YoutubeDL as YT
 
 import config
 from _async_utils import run_blocking
+from _json_data import is_mapping
 from _security import Access_Control
 from voice_common import cached_user_voice_channel, cached_voice_channel_occupants, wav_audio_duration_seconds
+
+if TYPE_CHECKING:
+    from yt_dlp import _Params
+
+type _PipeWriter = Callable[[Path], Coroutine[object, object, None]]
 
 log = logging.getLogger(__name__)
 
@@ -51,31 +57,14 @@ class MusicSourceKind(enum.StrEnum):
 
 
 class PipeAudioSource(AudioSource):
-    __slots__ = (
-        "_content",
-        "_duration",
-        "_bitrate",
-        "_channels",
-        "_name",
-        "_volume",
-    )
+    # An explicit bitrate skips Wave's Opus probe, which would consume the start of a one-use WAV pipe.
+    _BITRATE = hikariwave.Config().bitrate
 
-    def __init__(
-        self,
-        pipe_path: str,
-        duration: float | None = None,
-        *,
-        name: str | None = None,
-        volume: float | str | None = None,
-    ) -> None:
+    def __init__(self, pipe_path: str, *, duration: float | None, name: str) -> None:
         if not pipe_path:
             raise ValueError("Provided pipe_path cannot be empty")
+        super().__init__(bitrate=self._BITRATE, duration=duration, name=name)
         self._content = pipe_path
-        self._duration: float | None = validate_duration(duration) if duration is not None else None
-        self._bitrate: str | None = None
-        self._channels: int | None = None
-        self._name: str | None = validate_name(name) if name is not None else None
-        self._volume: float | str | None = validate_volume(volume) if volume is not None else None
 
 
 class ConfiguredYouTubeAudioSource(YouTubeAudioSource):
@@ -106,29 +95,36 @@ class ConfiguredYouTubeAudioSource(YouTubeAudioSource):
             volume=volume,
         )
 
-    async def _extract_media(self) -> None:
-        def extract() -> dict[str, Any]:
-            with self._new_yt_dlp(self._yt_dlp_options(metadata_only=False)) as ydl:
-                return self._extract_info_dict(ydl, self._url)
-
-        info: dict[str, Any] = await run_blocking(extract)
-
-        self._content = info["url"]
-        self._headers = self._info_headers(info)
-        self._metadata = info
-        self._duration = self._info_duration(info)
+    async def _extract_media(self, quick: bool) -> None:
+        # Always use the configured extractor and cookies, including on Wave's quick first attempt.
+        del quick
+        await self._load_info(metadata_only=False)
 
     async def _extract_metadata(self) -> None:
-        def extract() -> dict[str, Any]:
-            with self._new_yt_dlp(self._yt_dlp_options(metadata_only=True)) as ydl:
-                return self._extract_info_dict(ydl, self._url)
+        await self._load_info(metadata_only=True)
 
-        info: dict[str, Any] = await run_blocking(extract)
+    async def _load_info(self, *, metadata_only: bool) -> None:
+        def extract() -> Mapping[str, object]:
+            # The yt-dlp stubs omit player_js_variant and type its boolean simulation flags as strings.
+            options = self._yt_dlp_options(metadata_only=metadata_only)
+            with YT(cast("_Params", options)) as ydl:
+                return ydl.extract_info(self._url, download=False)
 
-        self._metadata = info
-        self._duration = self._info_duration(info)
+        info = await run_blocking(extract)
+        if not isinstance(info, dict):
+            raise ValueError("YouTube returned invalid media information.")
+        if not metadata_only:
+            url = info.get("url")
+            if not isinstance(url, str) or not url.strip():
+                raise ValueError("YouTube did not return a playable media URL.")
+            self._content = url
+            self._headers = self._info_headers(info)
+            self._resolved_at = time.monotonic()
+            self._available_at = self._positive_seconds(info.get("available_at")) or 0.0
+        self._set_metadata(info)
+        self._duration = self._positive_seconds(info.get("duration"))
 
-    def _yt_dlp_options(self, *, metadata_only: bool) -> dict[str, object]:
+    def _yt_dlp_options(self, *, metadata_only: bool) -> Mapping[str, object]:
         options: dict[str, object] = {
             "quiet": True,
             "no_warnings": True,
@@ -165,24 +161,15 @@ class ConfiguredYouTubeAudioSource(YouTubeAudioSource):
         return options
 
     @staticmethod
-    def _new_yt_dlp(options: Mapping[str, object]) -> YT:
-        return YT(cast(Any, dict(options)))
+    def _positive_seconds(value: object) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if 0 < value <= sys.float_info.max else None
 
     @staticmethod
-    def _extract_info_dict(ydl: YT, url: str) -> dict[str, Any]:
-        return cast(dict[str, Any], cast(object, ydl.extract_info(url, False)))
-
-    @staticmethod
-    def _info_duration(info: Mapping[str, Any]) -> float | None:
-        duration = info.get("duration")
-        if isinstance(duration, (int, float)) and duration > 0:
-            return float(duration)
-        return None
-
-    @staticmethod
-    def _info_headers(info: Mapping[str, Any]) -> dict[str, str]:
+    def _info_headers(info: Mapping[str, object]) -> dict[str, str]:
         raw_headers = info.get("http_headers")
-        if not isinstance(raw_headers, Mapping):
+        if not is_mapping(raw_headers):
             return {}
         headers: dict[str, str] = {}
         for key, value in raw_headers.items():
@@ -207,7 +194,7 @@ class MusicTrack:
     base_display_name: str
     source_kind: MusicSourceKind
     audio_source: AudioSource
-    duration_seconds: float | None = None
+    total_duration_seconds: float | None = None
     seek_seconds: float = 0.0
 
 
@@ -216,7 +203,6 @@ class GuildMusicSession:
     guild_id: hikari.Snowflake
     channel_id: hikari.Snowflake
     tracks: deque[MusicTrack] = field(default_factory=deque)
-    current_source: AudioSource | None = None
     volume: float = 1.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -224,7 +210,7 @@ class GuildMusicSession:
         return self.tracks[0] if self.tracks else None
 
     def queued_tracks(self) -> list[MusicTrack]:
-        return list(self.tracks)[1:]
+        return list(islice(self.tracks, 1, None))
 
 
 @dataclass(slots=True, frozen=True)
@@ -331,37 +317,31 @@ class MusicService:
             session = GuildMusicSession(guild_id=guild, channel_id=target_channel)
             self._sessions[guild] = session
 
-        disconnect_empty_session = False
-        try:
-            async with session.lock:
-                try:
-                    connection = await self._ensure_connection(session, target_channel)
-                    had_tracks = bool(session.tracks)
-                    session.tracks.append(track)
-                    if not had_tracks:
-                        session.current_source = track.audio_source
+        async with session.lock:
+            if self._sessions.get(guild) is not session:
+                raise RuntimeError("The music session ended. Try again.")
+            existing = self.get_connection(guild)
+            try:
+                connection = await self._ensure_connection(session, target_channel, existing)
+                connection.player.set_volume(session.volume)
+                result = await connection.player.add_queue(track.audio_source)
+                if not result.success:
+                    raise RuntimeError(f"Music queue rejected the track ({result.reason}).")
+            except BaseException:
+                if not session.tracks and self._sessions.get(guild) is session:
+                    if existing is None:
+                        await self._disconnect_session(guild, reason="queue_rejected")
+                    else:
+                        del self._sessions[guild]
+                raise
 
-                    connection.player.set_volume(session.volume)
-                    result = await connection.player.add_queue(track.audio_source)
-                    if not result.success:
-                        session.tracks.pop()
-                        if not session.tracks:
-                            session.current_source = None
-                        raise RuntimeError(f"Music queue rejected the track ({result.reason}).")
-
-                    queue_position = len(session.tracks) - 1
-                    log.info(
-                        f"Music queued guild={guild} channel={target_channel} position={queue_position} "
-                        f"kind={track.source_kind} name={track.display_name!r} requester={requester}"
-                    )
-                    return track, queue_position
-                except Exception:
-                    disconnect_empty_session = not session.tracks
-                    raise
-        except Exception:
-            if disconnect_empty_session:
-                await self._disconnect_session(guild, reason="queue_rejected")
-            raise
+            queue_position = len(session.tracks)
+            session.tracks.append(track)
+            log.info(
+                f"Music queued guild={guild} channel={target_channel} position={queue_position} "
+                f"kind={track.source_kind} name={track.display_name!r} requester={requester}"
+            )
+            return track, queue_position
 
     async def pause(self, guild_id: hikari.Snowflakeish) -> None:
         connection = self.get_connection(guild_id)
@@ -385,46 +365,31 @@ class MusicService:
         guild = hikari.Snowflake(guild_id)
         session = self._sessions.get(guild)
         connection = self.get_connection(guild)
-        if connection is None or session is None or not session.tracks:
+        if connection is None or session is None:
             raise RuntimeError("Music queue is empty in this server.")
 
         async with session.lock:
-            current_tracks = list(session.tracks)
+            if not session.tracks or self._sessions.get(guild) is not session:
+                raise RuntimeError("Music queue is empty in this server.")
             is_last_track = len(session.tracks) == 1
-            if is_last_track:
-                result = await connection.player.stop()
-            else:
-                result = await connection.player.next()
-
+            result = await connection.player.stop() if is_last_track else await connection.player.next()
             if not result.success:
                 raise RuntimeError(f"Music skip failed ({result.reason}).")
-
             if is_last_track:
-                session.tracks.clear()
-                session.current_source = None
-
-        if is_last_track:
-            await self._cleanup_tracks(current_tracks)
-            await self._disconnect_session(guild, reason="skip_last_track")
+                await self._disconnect_session(guild, reason="skip_last_track")
 
     async def stop(self, guild_id: hikari.Snowflakeish) -> None:
         guild = hikari.Snowflake(guild_id)
         session = self._sessions.get(guild)
-        if session is None and self.get_connection(guild) is None:
-            raise RuntimeError("Music is not active in this server.")
+        if session is None:
+            if self.get_connection(guild) is None:
+                raise RuntimeError("Music is not active in this server.")
+            await self._disconnect_session(guild, reason="stop_command")
+            return
 
-        tracks_to_cleanup: list[MusicTrack] = []
-        if session is not None:
-            async with session.lock:
-                tracks_to_cleanup = list(session.tracks)
-                await self._stop_player(guild)
-                session.tracks.clear()
-                session.current_source = None
-        else:
-            await self._stop_player(guild)
-
-        await self._cleanup_tracks(tracks_to_cleanup)
-        await self._disconnect_session(guild, reason="stop_command")
+        async with session.lock:
+            if self._sessions.get(guild) is session:
+                await self._disconnect_session(guild, reason="stop_command")
 
     async def set_volume(self, guild_id: hikari.Snowflakeish, volume: float) -> float:
         guild = hikari.Snowflake(guild_id)
@@ -486,12 +451,7 @@ class MusicService:
             log.warning(f"TTS ducking unavailable guild={guild} reason=unknown_tts_duration")
             return None
 
-        old_tracks: list[MusicTrack] = []
-        replacement_tracks: list[MusicTrack] | None = None
-        overlay_result: MusicTrack | None = None
-        failure_reason: str | None = None
-        disconnect_after_failure = False
-
+        message = hikari.Snowflake(message_id)
         async with session.lock:
             current_audio = connection.player.current
             if current_audio is None:
@@ -501,86 +461,91 @@ class MusicService:
                 log.warning(f"TTS ducking unavailable guild={guild} reason=player_track_desync")
                 return None
 
+            music_input = await self._resolved_media_input(current_track)
+            if self.get_connection(guild) is not connection or connection.player.current is not current_audio:
+                return None
+            if isinstance(current_audio, YouTubeAudioSource):
+                duration = current_audio.duration
+                if duration is not None and duration != current_track.total_duration_seconds:
+                    current_track = replace(current_track, total_duration_seconds=duration)
             absolute_seek = current_track.seek_seconds + max(connection.player.elapsed, 0.0)
-            remaining_tracks = self._duck_remainder_tracks(current_track, session.queued_tracks())
-            old_tracks = list(session.tracks)
+            replaced, remaining = self._split_duck_tracks(current_track, session.queued_tracks())
+            resume = self._should_resume_track(current_track, absolute_seek, tts_duration)
+            # HikariWave accepts a partial batch when the queue limit is exceeded.
+            limit = connection.config.max_queue
+            if limit is not None and len(remaining) + 1 + int(resume) > limit:
+                log.warning(f"TTS ducking unavailable guild={guild} reason=queue_full")
+                return None
 
             generated_tracks: list[MusicTrack] = []
             try:
                 overlay_track = await self._build_duck_overlay_track(
                     current_track,
+                    music_input,
                     audio,
                     seek_seconds=absolute_seek,
                     overlay_duration=tts_duration,
-                    message_id=hikari.Snowflake(message_id),
+                    message_id=message,
                 )
                 generated_tracks.append(overlay_track)
-                if self._should_resume_track(current_track, absolute_seek, tts_duration):
+                if resume:
                     resume_track = await self._build_resumed_track(
                         current_track,
+                        music_input,
                         seek_seconds=absolute_seek + tts_duration,
-                        message_id=hikari.Snowflake(message_id),
+                        message_id=message,
                     )
                     generated_tracks.append(resume_track)
-                else:
-                    resume_track = None
-            except Exception:
+            except BaseException:
                 await self._cleanup_tracks(generated_tracks)
                 raise
 
-            rebuilt_tracks = [overlay_track]
-            if resume_track is not None:
-                rebuilt_tracks.append(resume_track)
-            rebuilt_tracks.extend(remaining_tracks)
+            try:
+                await self._replace_queue(connection, session, [*generated_tracks, *remaining])
+            except BaseException:
+                await self._cleanup_tracks(generated_tracks)
+                if self._sessions.get(guild) is session and self.get_connection(guild) is connection:
+                    restored = await self._restore_ducked_queue(
+                        connection, session, current_track, music_input, remaining,
+                        absolute_seek=absolute_seek, message_id=message,
+                    )
+                    if restored:
+                        await self._cleanup_tracks(replaced)
+                    else:
+                        await self._disconnect_session(guild, reason="duck_rebuild_failed")
+                raise
 
-            await self._stop_player(guild)
-            connection.player.set_volume(session.volume)
-            result = await connection.player.add_queue_bulk([track.audio_source for track in rebuilt_tracks])
-            if not result.success:
-                await self._cleanup_tracks([overlay_track, *([resume_track] if resume_track is not None else [])])
-                replacement_tracks = await self._restore_ducked_queue(
-                    connection,
-                    session,
-                    current_track,
-                    remaining_tracks,
-                    absolute_seek=absolute_seek,
-                    message_id=hikari.Snowflake(message_id),
-                )
-                disconnect_after_failure = replacement_tracks is None
-                failure_reason = str(result.reason)
-            else:
-                session.tracks.clear()
-                session.tracks.extend(rebuilt_tracks)
-                session.current_source = overlay_track.audio_source
-                replacement_tracks = rebuilt_tracks
-                overlay_result = overlay_track
-
-        if replacement_tracks is not None:
-            await self._cleanup_replaced_tracks(old_tracks, replacement_tracks)
-        if disconnect_after_failure:
-            await self._disconnect_session(guild, reason="duck_rebuild_failed")
-        if failure_reason is not None:
-            raise RuntimeError(f"Music duck rebuild failed ({failure_reason}).")
-        if overlay_result is None:
-            return None
-
+        await self._cleanup_tracks(replaced)
         log.info(
             f"TTS ducked into music guild={guild} message_id={message_id} "
-            f"track={overlay_result.base_display_name!r} offset={absolute_seek:.2f}s duration={tts_duration:.2f}s"
+            f"track={overlay_track.base_display_name!r} offset={absolute_seek:.2f}s duration={tts_duration:.2f}s"
         )
-        return connection, overlay_result.audio_source
+        return connection, overlay_track.audio_source
 
     @staticmethod
-    def _duck_remainder_tracks(current_track: MusicTrack, queued_tracks: list[MusicTrack]) -> list[MusicTrack]:
-        remaining_tracks = list(queued_tracks)
+    def _split_duck_tracks(current: MusicTrack, queued: list[MusicTrack]) -> tuple[list[MusicTrack], list[MusicTrack]]:
+        """Replace both the overlay and its pending continuation on consecutive interruptions."""
+        replaced = [current]
         if (
-            remaining_tracks
-            and remaining_tracks[0].source_text == current_track.source_text
-            and remaining_tracks[0].base_display_name == current_track.base_display_name
-            and remaining_tracks[0].seek_seconds > current_track.seek_seconds
+            queued
+            and queued[0].source_text == current.source_text
+            and queued[0].base_display_name == current.base_display_name
+            and queued[0].seek_seconds > current.seek_seconds
         ):
-            remaining_tracks.pop(0)
-        return remaining_tracks
+            replaced.append(queued.pop(0))
+        return replaced, queued
+
+    @staticmethod
+    async def _replace_queue(
+        connection: hikariwave.VoiceConnection, session: GuildMusicSession, tracks: list[MusicTrack],
+    ) -> None:
+        player = connection.player
+        await player.stop()
+        player.set_volume(session.volume)
+        result = await player.add_queue_bulk([track.audio_source for track in tracks])
+        if not result.success:
+            raise RuntimeError(f"Music queue replacement failed ({result.reason}).")
+        session.tracks = deque(tracks)
 
     def _align_session_to_current_audio(
         self,
@@ -596,7 +561,6 @@ class MusicService:
                         f"dropped_track={dropped.display_name!r} reason=current_audio_out_of_order"
                     )
                     index -= 1
-                session.current_source = current_audio
                 return session.current_track()
         return None
 
@@ -605,46 +569,30 @@ class MusicService:
         connection: hikariwave.VoiceConnection,
         session: GuildMusicSession,
         current_track: MusicTrack,
+        music_input: str,
         remaining_tracks: list[MusicTrack],
         *,
         absolute_seek: float,
         message_id: hikari.Snowflake,
-    ) -> list[MusicTrack] | None:
-        restored_tracks = list(remaining_tracks)
+    ) -> bool:
         resumed_track: MusicTrack | None = None
-        restored = False
         try:
             if self._should_resume_track(current_track, absolute_seek, 0.0):
                 resumed_track = await self._build_resumed_track(
-                    current_track,
-                    seek_seconds=absolute_seek,
-                    message_id=message_id,
+                    current_track, music_input, seek_seconds=absolute_seek, message_id=message_id,
                 )
-                restored_tracks.insert(0, resumed_track)
-
-            if not restored_tracks:
-                return None
-
-            connection.player.set_volume(session.volume)
-            result = await connection.player.add_queue_bulk([track.audio_source for track in restored_tracks])
-            if not result.success:
-                return None
-
-            session.tracks.clear()
-            session.tracks.extend(restored_tracks)
-            session.current_source = restored_tracks[0].audio_source
-            restored = True
-            log.warning(
-                f"Music duck rollback restored guild={session.guild_id} "
-                f"track_count={len(restored_tracks)} offset={absolute_seek:.2f}s"
-            )
-            return restored_tracks
-        except Exception:
-            log.exception(f"Music duck rollback failed guild={session.guild_id}")
-            return None
-        finally:
-            if resumed_track is not None and not restored:
+                remaining_tracks.insert(0, resumed_track)
+            if not remaining_tracks:
+                return False
+            await self._replace_queue(connection, session, remaining_tracks)
+        except BaseException as error:
+            if resumed_track is not None:
                 await self._cleanup_generated_source(resumed_track.audio_source)
+            if not isinstance(error, Exception):
+                raise
+            log.exception(f"Music duck rollback failed guild={session.guild_id}")
+            return False
+        return True
 
     async def on_audio_begin(self, event: hikariwave.AudioBeginEvent):
         session = self._sessions.get(hikari.Snowflake(event.guild_id))
@@ -652,53 +600,27 @@ class MusicService:
             return
 
         async with session.lock:
-            for index, track in enumerate(session.tracks):
-                if track.audio_source is event.audio:
-                    while index > 0:
-                        dropped = session.tracks.popleft()
-                        log.warning(
-                            f"Music queue realigned guild={event.guild_id} "
-                            f"dropped_track={dropped.display_name!r} reason=audio_begin_out_of_order"
-                        )
-                        index -= 1
-                    session.current_source = event.audio
-                    return
+            self._align_session_to_current_audio(session, event.audio)
 
-    async def on_audio_end(self, event: hikariwave.AudioEndEvent):
+    async def on_audio_end(self, event: hikariwave.AudioEndEvent | hikariwave.AudioErrorEvent) -> None:
         guild = hikari.Snowflake(event.guild_id)
         session = self._sessions.get(guild)
-        if session is None:
-            await self._cleanup_generated_source(event.audio)
-            return
-
         should_disconnect = False
-        async with session.lock:
-            ended_index: int | None = None
-            for index, track in enumerate(session.tracks):
-                if track.audio_source is event.audio:
-                    ended_index = index
-                    break
-
-            if ended_index is None:
-                if session.current_source is event.audio:
-                    session.current_source = session.tracks[0].audio_source if session.tracks else None
-            else:
-                if ended_index == 0:
-                    session.tracks.popleft()
-                else:
-                    del session.tracks[ended_index]
-
-                session.current_source = session.tracks[0].audio_source if session.tracks else None
-                should_disconnect = not session.tracks
+        if session is not None:
+            async with session.lock:
+                for index, track in enumerate(session.tracks):
+                    if track.audio_source is event.audio:
+                        del session.tracks[index]
+                        should_disconnect = not session.tracks
+                        break
 
         await self._cleanup_generated_source(event.audio)
-        if should_disconnect:
-            await self._disconnect_session(guild, reason="queue_empty")
+        if should_disconnect and session is not None:
+            async with session.lock:
+                if self._sessions.get(guild) is session and not session.tracks:
+                    await self._disconnect_session(guild, reason="queue_empty")
 
-    async def on_voice_state_update(self, event: hikari.VoiceStateUpdateEvent):
-        if event.guild_id is None:
-            return
-
+    async def on_voice_state_update(self, event: hikari.VoiceStateUpdateEvent) -> None:
         session = self._sessions.get(hikari.Snowflake(event.guild_id))
         if session is None:
             return
@@ -757,19 +679,19 @@ class MusicService:
             base_display_name=display_name,
             source_kind=source_kind,
             audio_source=audio_source,
-            duration_seconds=duration_seconds,
+            total_duration_seconds=duration_seconds,
         )
 
     async def _build_duck_overlay_track(
         self,
         track: MusicTrack,
+        music_input: str,
         tts_audio: bytes,
         *,
         seek_seconds: float,
         overlay_duration: float,
         message_id: hikari.Snowflake,
     ) -> MusicTrack:
-        music_input = await self._resolved_media_input(track)
         source = await self._create_pipe_source(
             name=f"duck-{message_id}",
             duration=overlay_duration,
@@ -780,40 +702,24 @@ class MusicService:
                 overlay_duration=overlay_duration,
             ),
         )
-        return MusicTrack(
-            requestor_id=track.requestor_id,
-            source_text=track.source_text,
-            display_name=track.base_display_name,
-            base_display_name=track.base_display_name,
-            source_kind=track.source_kind,
-            audio_source=source,
-            duration_seconds=overlay_duration,
-            seek_seconds=seek_seconds,
-        )
+        return replace(track, display_name=track.base_display_name, audio_source=source, seek_seconds=seek_seconds)
 
     async def _build_resumed_track(
         self,
         track: MusicTrack,
+        music_input: str,
         *,
         seek_seconds: float,
         message_id: hikari.Snowflake,
     ) -> MusicTrack:
-        music_input = await self._resolved_media_input(track)
+        resumed_duration = None if track.total_duration_seconds is None else max(track.total_duration_seconds - seek_seconds, 0.0)
         source = await self._create_pipe_source(
             name=f"resume-{message_id}",
-            duration=None if track.duration_seconds is None else max(track.duration_seconds - seek_seconds, 0.0),
+            duration=resumed_duration,
             writer=self._write_resumed_music(music_input, seek_seconds=seek_seconds),
         )
-        resumed_duration = None if track.duration_seconds is None else max(track.duration_seconds - seek_seconds, 0.0)
-        return MusicTrack(
-            requestor_id=track.requestor_id,
-            source_text=track.source_text,
-            display_name=f"{track.base_display_name} (continued)",
-            base_display_name=track.base_display_name,
-            source_kind=track.source_kind,
-            audio_source=source,
-            duration_seconds=resumed_duration,
-            seek_seconds=seek_seconds,
+        return replace(
+            track, display_name=f"{track.base_display_name} (continued)", audio_source=source, seek_seconds=seek_seconds,
         )
 
     async def _resolved_media_input(self, track: MusicTrack) -> str:
@@ -826,11 +732,14 @@ class MusicService:
         source = self._new_youtube_audio_source(track.source_text, name=track.base_display_name)
         return await source.resolve_media()
 
-    def _new_youtube_audio_source(self, url: str, *, name: str) -> ConfiguredYouTubeAudioSource:
+    def _new_youtube_audio_source(self, url: str, *, name: str) -> YouTubeAudioSource:
+        cookiefile = self._existing_youtube_cookie_file()
+        if cookiefile is None and not self._youtube_extractor_args:
+            return YouTubeAudioSource(url, name=name)
         return ConfiguredYouTubeAudioSource(
             url,
             name=name,
-            cookiefile=self._existing_youtube_cookie_file(),
+            cookiefile=cookiefile,
             extractor_args=self._youtube_extractor_args,
         )
 
@@ -905,9 +814,9 @@ class MusicService:
         seek_seconds: float,
         overlay_duration: float,
     ) -> bool:
-        if track.duration_seconds is None:
+        if track.total_duration_seconds is None:
             return True
-        return (seek_seconds + overlay_duration) < max(track.duration_seconds - 0.05, 0.0)
+        return (seek_seconds + overlay_duration) < max(track.total_duration_seconds - 0.05, 0.0)
 
     @staticmethod
     def _source_kind(parsed_url: ParseResult) -> MusicSourceKind:
@@ -927,8 +836,8 @@ class MusicService:
         self,
         session: GuildMusicSession,
         target_channel: hikari.Snowflake,
+        connection: hikariwave.VoiceConnection | None,
     ) -> hikariwave.VoiceConnection:
-        connection = self.get_connection(session.guild_id)
         if connection is not None:
             if connection.channel_id != target_channel:
                 if session.tracks or connection.player.current or connection.player.queue:
@@ -942,39 +851,23 @@ class MusicService:
 
         connected = await self._voice_client.connect(session.guild_id, target_channel, deaf=True)
         session.channel_id = target_channel
-        connected.player.set_volume(session.volume)
         return connected
-
-    async def _stop_player(self, guild_id: hikari.Snowflake) -> None:
-        connection = self.get_connection(guild_id)
-        if connection is None:
-            return
-
-        with contextlib.suppress(Exception):
-            await connection.player.clear_queue()
-        with contextlib.suppress(Exception):
-            await connection.player.stop()
 
     async def _disconnect_session(self, guild_id: hikari.Snowflakeish, *, reason: str) -> None:
         guild = hikari.Snowflake(guild_id)
         session = self._sessions.pop(guild, None)
-        if session is not None:
-            await self._cleanup_tracks(list(session.tracks))
-
-        if connection := self.get_connection(guild):
-            with contextlib.suppress(Exception):
-                await self._voice_client.disconnect(guild_id=guild)
-            log.info(f"Music disconnected guild={guild} channel={connection.channel_id} reason={reason}")
+        try:
+            if connection := self.get_connection(guild):
+                with contextlib.suppress(Exception):
+                    await self._voice_client.disconnect(guild_id=guild)
+                log.info(f"Music disconnected guild={guild} channel={connection.channel_id} reason={reason}")
+        finally:
+            if session is not None:
+                await self._cleanup_tracks(list(session.tracks))
+                session.tracks.clear()
 
     async def _cleanup_tracks(self, tracks: list[MusicTrack]) -> None:
         for track in tracks:
-            await self._cleanup_generated_source(track.audio_source)
-
-    async def _cleanup_replaced_tracks(self, old_tracks: list[MusicTrack], new_tracks: list[MusicTrack]) -> None:
-        keep_ids = {id(track.audio_source) for track in new_tracks}
-        for track in old_tracks:
-            if id(track.audio_source) in keep_ids:
-                continue
             await self._cleanup_generated_source(track.audio_source)
 
     async def _cleanup_generated_source(self, source: AudioSource) -> None:
@@ -995,13 +888,20 @@ class MusicService:
         *,
         name: str,
         duration: float | None,
-        writer: Callable[[Path], Coroutine[Any, Any, None]],
+        writer: _PipeWriter,
     ) -> AudioSource:
+        make_fifo: Callable[[Path], None] | None = getattr(os, "mkfifo", None)
+        if make_fifo is None:
+            raise NotImplementedError("Music overlays require POSIX named pipes.")
         directory = Path(tempfile.mkdtemp(prefix="yukibot-music-"))
         pipe_path = directory / f"{name}.wav"
-        os.mkfifo(pipe_path)
-        source = PipeAudioSource(str(pipe_path), duration=duration, name=name)
-        writer_task = asyncio.create_task(writer(pipe_path), name=f"music-pipe-{name}")
+        try:
+            make_fifo(pipe_path)
+            source = PipeAudioSource(str(pipe_path), duration=duration, name=name)
+            writer_task = asyncio.create_task(writer(pipe_path), name=f"music-pipe-{name}")
+        except BaseException:
+            self._remove_pipe_path(pipe_path, directory)
+            raise
         self._managed_sources[id(source)] = GeneratedSourceHandle(source, directory, pipe_path, writer_task)
         return source
 
@@ -1012,7 +912,7 @@ class MusicService:
         *,
         seek_seconds: float,
         overlay_duration: float,
-    ) -> Callable[[Path], Coroutine[Any, Any, None]]:
+    ) -> _PipeWriter:
         async def writer(pipe_path: Path) -> None:
             args = [
                 self._ffmpeg_path or "ffmpeg",
@@ -1052,7 +952,7 @@ class MusicService:
         music_input: str,
         *,
         seek_seconds: float,
-    ) -> Callable[[Path], Coroutine[Any, Any, None]]:
+    ) -> _PipeWriter:
         async def writer(pipe_path: Path) -> None:
             args = [
                 self._ffmpeg_path or "ffmpeg",
@@ -1101,8 +1001,12 @@ class MusicService:
             if process is not None and process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     process.terminate()
-                with contextlib.suppress(Exception):
+                try:
                     await asyncio.wait_for(process.wait(), 1.5)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
             raise
         except Exception:
             log.exception(f"Music ffmpeg writer crashed pipe={pipe_path.name!r}")

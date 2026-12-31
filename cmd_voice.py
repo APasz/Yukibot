@@ -30,7 +30,8 @@ from hikari_ui import (
 )
 
 import config
-from _editor_session import startup_editor_prefix
+from _editor_session import editor_action_page, startup_editor_prefix
+from _json_data import decode_json, parse_unsigned_int
 from _security import Access_Control
 from cmd_voice_common import (
     DISCORD_CUSTOM_EMOJI_RE,
@@ -379,10 +380,6 @@ def _format_case_sensitive_value(case_sensitive: bool) -> str:
     return "true" if case_sensitive else "false"
 
 
-def _format_voice_link_rule_mode(mode: VoiceLinkRuleMode) -> str:
-    return mode.value
-
-
 def _voice_link_rule_pattern_label(rule: VoiceLinkRule) -> str:
     return f"{'shape' if rule.mode is VoiceLinkRuleMode.SIMPLE else 'regex'}: {rule.input_pattern}"
 
@@ -401,9 +398,9 @@ def _parse_mention_override_target(raw: str) -> hikari.Snowflake:
     if not value:
         raise ValueError("Mentioned user must not be empty.")
     if match := USER_MENTION_RE.fullmatch(value):
-        return hikari.Snowflake(int(match.group(1)))
-    if value.isdigit():
-        return hikari.Snowflake(int(value))
+        value = match.group(1)
+    if (user_id := config.parse_discord_snowflake(value)) is not None:
+        return user_id
     raise ValueError("Mentioned user must be a Discord user mention or user ID.")
 
 
@@ -457,19 +454,30 @@ def _paginate(values: Sequence[ValueT], page: int, *, page_size: int = _VOICE_SE
     )
 
 
-def _page_for_value(values: Sequence[ValueT], needle: ValueT, *, page_size: int = _VOICE_SETTINGS_PAGE_SIZE) -> int:
-    try:
-        index = values.index(needle)
-    except ValueError:
-        return 0
-    return index // page_size
+def _page_for_value(
+    values: Iterable[ValueT], needle: ValueT, *, page_size: int = _VOICE_SETTINGS_PAGE_SIZE, default: int = 0,
+) -> int:
+    for index, value in enumerate(values):
+        if value == needle:
+            return index // page_size
+    return default
+
+
+def _link_rule_page(rule_number: int) -> int:
+    return (rule_number - 1) // _VOICE_SETTINGS_PAGE_SIZE
+
+
+def _selection_message_id(message: hikari.Message | None) -> hikari.Snowflake:
+    if message is None:
+        raise ValueError("Editor session is invalid. Reopen the editor and try again.")
+    return message.id
 
 
 def _parse_message_id(raw: str) -> hikari.Snowflake:
-    value = raw.strip()
-    if not value or not value.isdigit():
+    message_id = config.parse_discord_snowflake(raw.strip())
+    if message_id is None:
         raise ValueError("Editor session is invalid. Reopen the editor and try again.")
-    return hikari.Snowflake(int(value))
+    return message_id
 
 
 def _builtin_voice_names(voices: Sequence[str], custom_models: Sequence[str]) -> list[str]:
@@ -535,9 +543,9 @@ def _voice_settings_state_value(state: VoiceSettingsState) -> str:
 
 
 def _voice_settings_state_from_action(action: object) -> VoiceSettingsState | None:
-    page = getattr(action, "page", None)
+    page = editor_action_page(action)
     raw_section = getattr(action, "value", None)
-    if not isinstance(page, int) or not isinstance(raw_section, str):
+    if page is None or not isinstance(raw_section, str):
         return None
     try:
         return VoiceSettingsState(section=VoiceSettingsSection(raw_section), page=page)
@@ -557,32 +565,39 @@ def _voice_admin_state_value(state: VoiceAdminState) -> str:
     )
 
 
-def _voice_admin_state_from_action(action: object) -> VoiceAdminState | None:
-    page = getattr(action, "page", None)
-    raw_value = getattr(action, "value", None)
-    if not isinstance(page, int):
-        return None
+def _voice_admin_action_state(action: object) -> tuple[VoiceAdminState | None, hikari.Snowflake | None]:
+    """Decode the editor state and the optional message ID carried by forms."""
+    page = editor_action_page(action)
+    raw_value: object = getattr(action, "value", None)
+    if page is None:
+        return None, None
     if raw_value is None:
-        return VoiceAdminState(section=VoiceAdminSection.OVERVIEW, page=page)
+        return VoiceAdminState(section=VoiceAdminSection.OVERVIEW, page=page), None
     if not isinstance(raw_value, str):
-        return None
+        return None, None
 
-    parts = raw_value.split(_VOICE_ADMIN_STATE_VALUE_SEPARATOR)
-    if len(parts) != 5:
-        return None
-
-    raw_section, raw_category, raw_links_view, raw_pronunciation_view, raw_channels_view = parts
     try:
-        return VoiceAdminState(
-            section=VoiceAdminSection(raw_section),
+        section, category, links, pronunciation, channels, *extra = raw_value.split(_VOICE_ADMIN_STATE_VALUE_SEPARATOR)
+        state = VoiceAdminState(
+            section=VoiceAdminSection(section),
             page=page,
-            substitution_category=VoiceAdminSubstitutionCategory(raw_category),
-            links_view=VoiceAdminLinksView(raw_links_view),
-            pronunciation_view=VoiceAdminPronunciationView(raw_pronunciation_view),
-            channels_view=VoiceAdminChannelsView(raw_channels_view),
+            substitution_category=VoiceAdminSubstitutionCategory(category),
+            links_view=VoiceAdminLinksView(links),
+            pronunciation_view=VoiceAdminPronunciationView(pronunciation),
+            channels_view=VoiceAdminChannelsView(channels),
         )
     except ValueError:
-        return None
+        return None, None
+    if not extra:
+        return state, None
+    if len(extra) != 1 or (message_id := config.parse_discord_snowflake(extra[0])) is None:
+        return None, None
+    return state, message_id
+
+
+def _voice_admin_state_from_action(action: object) -> VoiceAdminState | None:
+    state, _ = _voice_admin_action_state(action)
+    return state
 
 
 def _voice_pronunciation_value(voice: str, source: str) -> str:
@@ -591,7 +606,7 @@ def _voice_pronunciation_value(voice: str, source: str) -> str:
 
 def _parse_voice_pronunciation_value(raw: str) -> tuple[str, str] | None:
     try:
-        loaded = json.loads(raw)
+        loaded = decode_json(raw)
     except json.JSONDecodeError:
         return None
     if (
@@ -919,7 +934,7 @@ class VoiceSettingsEditorService:
 
         user_id = hikari.Snowflake(req.user_id)
         guild_id = req.interaction.guild_id if req.interaction.guild_id is not None else None
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if action.kind is VoiceSettingsActionKind.CLOSE:
             return EditorResponse.close("Voice settings editor closed.")
@@ -1138,7 +1153,7 @@ class VoiceSettingsEditorService:
             selected_source = _resolve_voice_entry_selection(req.values[0], substitutions)
             if selected_source is None:
                 return EditorResponse.ephemeral("That substitution no longer exists.")
-            page = _page_for_value(list(substitutions), selected_source)
+            page = _page_for_value(substitutions, selected_source)
             self._selection_state_for_message(session_message_id).substitution_source = selected_source
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1176,15 +1191,11 @@ class VoiceSettingsEditorService:
                 return EditorResponse.ephemeral("Voice settings editor state is invalid.")
             if not req.values:
                 return EditorResponse.ephemeral("Choose a user first.")
-            if not req.values[0].isdigit():
+            selected_user_id = config.parse_discord_snowflake(req.values[0])
+            if selected_user_id is None:
                 return EditorResponse.ephemeral("Selected user is invalid.")
-            selected_user_id = int(req.values[0])
             mention_overrides = voice_tts.user_mention_overrides(user_id)
-            page = (
-                _page_for_value([str(target_uid) for target_uid in mention_overrides], str(selected_user_id))
-                if selected_user_id in mention_overrides
-                else state.page
-            )
+            page = _page_for_value(mention_overrides, selected_user_id, default=state.page)
             self._selection_state_for_message(session_message_id).mention_target_user_id = selected_user_id
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1275,7 +1286,7 @@ class VoiceSettingsEditorService:
             selected_source = _resolve_voice_entry_selection(req.values[0], pronunciations)
             if selected_source is None:
                 return EditorResponse.ephemeral("That pronunciation no longer exists.")
-            page = _page_for_value(list(pronunciations), selected_source)
+            page = _page_for_value(pronunciations, selected_source)
             self._selection_state_for_message(session_message_id).pronunciation_source = selected_source
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1346,10 +1357,7 @@ class VoiceSettingsEditorService:
                 )
             except ValueError as xcp:
                 return EditorResponse.ephemeral(str(xcp))
-            page = _page_for_value(
-                [str(target_uid) for target_uid in voice_tts.user_mention_overrides(user_id)],
-                str(resolved_user_id),
-            )
+            page = _page_for_value(voice_tts.user_mention_overrides(user_id), resolved_user_id)
             self._selection_state_for_message(session_message_id).mention_target_user_id = int(resolved_user_id)
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1385,7 +1393,7 @@ class VoiceSettingsEditorService:
             previous_key = self._selection_state_for_message(session_message_id).substitution_source
             if action.kind is VoiceSettingsActionKind.EDIT_SUBSTITUTION and previous_key and previous_key != source_key:
                 voice_tts.remove_user_text_substitution(user_id, previous_key)
-            page = _page_for_value(list(voice_tts.user_text_substitutions(user_id)), source_key)
+            page = _page_for_value(voice_tts.user_text_substitutions(user_id), source_key)
             self._selection_state_for_message(session_message_id).substitution_source = source_key
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1422,7 +1430,7 @@ class VoiceSettingsEditorService:
                 and previous_key != source_key
             ):
                 voice_tts.remove_user_pronunciation(user_id, current_voice, previous_key)
-            page = _page_for_value(list(voice_tts.user_pronunciations(user_id, current_voice)), source_key)
+            page = _page_for_value(voice_tts.user_pronunciations(user_id, current_voice), source_key)
             self._selection_state_for_message(session_message_id).pronunciation_source = source_key
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1615,7 +1623,6 @@ class VoiceSettingsEditorService:
                 state=state,
                 mention_overrides=mention_overrides,
                 guild_id=guild_id,
-                session_message_id=session_message_id,
                 selected_user_id=selection_state.mention_target_user_id if selection_state is not None else None,
                 voice_tts=voice_tts,
             )
@@ -1627,7 +1634,6 @@ class VoiceSettingsEditorService:
                 layout=layout,
                 state=state,
                 items=substitutions,
-                session_message_id=session_message_id,
                 selected_key=selection_state.substitution_source if selection_state is not None else None,
                 section_title="Substitutions",
                 select_action=VoiceSettingsActionKind.SELECT_SUBSTITUTION,
@@ -1660,7 +1666,6 @@ class VoiceSettingsEditorService:
         layout: EditorLayout,
         state: VoiceSettingsState,
         items: dict[str, ValueT],
-        session_message_id: hikari.Snowflake | None,
         selected_key: str | None,
         section_title: str,
         select_action: VoiceSettingsActionKind,
@@ -1746,7 +1751,6 @@ class VoiceSettingsEditorService:
         state: VoiceSettingsState,
         mention_overrides: dict[int, str],
         guild_id: hikari.Snowflake | None,
-        session_message_id: hikari.Snowflake | None,
         selected_user_id: int | None,
         voice_tts: VoiceTTSService,
     ) -> None:
@@ -1980,12 +1984,6 @@ class VoiceSettingsEditorService:
             state = VoiceSettingsSelectionState()
             self._selection_state[key] = state
         return state
-
-    def _selection_message_id_from_interaction(self, interaction: hikari.ComponentInteraction) -> hikari.Snowflake:
-        message = interaction.message
-        if message is None:
-            raise ValueError("Editor session is invalid. Reopen the editor and try again.")
-        return hikari.Snowflake(message.id)
 
     @staticmethod
     def _selection_message_id_from_action_value(action: object) -> hikari.Snowflake:
@@ -2275,7 +2273,7 @@ class VoiceAdminEditorService:
     def _defer_editor_action(
         self,
         req: EditorRequest,
-        deps: Mapping[str, object],
+        _deps: Mapping[str, object],
     ) -> InteractionDeferral | None:
         action = self._action_codec.parse(req.action)
         if action is None:
@@ -2290,7 +2288,7 @@ class VoiceAdminEditorService:
     def _defer_model_modal_submit(
         self,
         req: ModalRequest,
-        deps: Mapping[str, object],
+        _deps: Mapping[str, object],
     ) -> InteractionDeferral | None:
         action = self._action_codec.parse(req.action)
         if action is None:
@@ -2414,7 +2412,6 @@ class VoiceAdminEditorService:
                 | VoiceAdminActionKind.REMOVE_LINK_RULE
             ):
                 return await self._on_link_rules_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
-        return EditorResponse.ephemeral("Unsupported voice admin action.")
 
     async def _action_response(
         self,
@@ -2431,7 +2428,7 @@ class VoiceAdminEditorService:
             guild_id=req.interaction.guild_id,
             voice_tts=voice_tts,
             state=state,
-            session_message_id=self._selection_message_id_from_interaction(req.interaction),
+            session_message_id=_selection_message_id(req.interaction.message),
             status=status,
             force_refresh=force_refresh,
         )
@@ -2568,7 +2565,7 @@ class VoiceAdminEditorService:
 
             self._pending_model_scans.pop(actor_user_id, None)
             custom_models = voice_tts.available_custom_voices()
-            page = _page_for_value(custom_models, model_name) if model_name in custom_models else 0
+            page = _page_for_value(custom_models, model_name)
             return await self._action_response(
                 req=req,
                 voice_tts=voice_tts,
@@ -2602,7 +2599,7 @@ class VoiceAdminEditorService:
             except (RuntimeError, ValueError) as xcp:
                 return EditorResponse.ephemeral(str(xcp))
             custom_models = voice_tts.available_custom_voices()
-            page = _page_for_value(custom_models, removed) if removed in custom_models else 0
+            page = _page_for_value(custom_models, removed)
             return await self._action_response(
                 req=req,
                 voice_tts=voice_tts,
@@ -2622,7 +2619,7 @@ class VoiceAdminEditorService:
         voice_tts: VoiceTTSService,
     ) -> EditorResponse | None:
         actor_user_id = hikari.Snowflake(req.user_id)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if kind is VoiceAdminActionKind.SET_PRONUNCIATION_VOICE:
             if not req.values:
@@ -2673,9 +2670,10 @@ class VoiceAdminEditorService:
             pending = self._pending_pronunciations.get(actor_user_id)
             if pending is None or pending.voice is None:
                 return EditorResponse.ephemeral("Choose a voice first.")
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
             await req.interaction.create_modal_response(
                 "Add Global Pronunciation",
-                self._entry_modal.build_id(req.action, scope_id=actor_user_id, user_id=actor_user_id),
+                self._entry_modal.build_id(modal_action, scope_id=actor_user_id, user_id=actor_user_id),
                 components=self._entry_modal.rows(),
             )
             return None
@@ -2780,7 +2778,7 @@ class VoiceAdminEditorService:
         guild_id = req.interaction.guild_id
         if guild_id is None:
             return EditorResponse.ephemeral("Open this editor in a server to manage channels.")
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
         selection = self._selection_state_for_message(session_message_id)
         current_target = voice_tts.voice_target(guild_id)
 
@@ -2922,23 +2920,16 @@ class VoiceAdminEditorService:
         voice_tts: VoiceTTSService,
     ) -> EditorResponse | None:
         actor_user_id = hikari.Snowflake(req.user_id)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if kind is VoiceAdminActionKind.SELECT_MENTION_TARGET:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a user first.")
-            if not req.values[0].isdigit():
+            selected_user_id = config.parse_discord_snowflake(req.values[0])
+            if selected_user_id is None:
                 return EditorResponse.ephemeral("Selected user is invalid.")
-            selected_user_id = int(req.values[0])
             mention_overrides = voice_tts.global_mention_overrides()
-            page = (
-                _page_for_value(
-                    [str(target_uid) for target_uid in mention_overrides],
-                    str(selected_user_id),
-                )
-                if selected_user_id in mention_overrides
-                else state.page
-            )
+            page = _page_for_value(mention_overrides, selected_user_id, default=state.page)
             self._selection_state_for_message(session_message_id).mention_target_user_id = selected_user_id
             return await self._action_response(
                 req=req,
@@ -2991,7 +2982,7 @@ class VoiceAdminEditorService:
         voice_tts: VoiceTTSService,
     ) -> EditorResponse | None:
         actor_user_id = hikari.Snowflake(req.user_id)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if kind is VoiceAdminActionKind.SELECT_SUBSTITUTION:
             if not req.values:
@@ -3000,7 +2991,7 @@ class VoiceAdminEditorService:
             selected_source = _resolve_voice_entry_selection(req.values[0], substitutions)
             if selected_source is None:
                 return EditorResponse.ephemeral("That substitution no longer exists.")
-            page = _page_for_value(list(substitutions), selected_source)
+            page = _page_for_value(substitutions, selected_source)
             self._selection_state_for_message(session_message_id).substitution_source = selected_source
             return await self._action_response(
                 req=req,
@@ -3075,7 +3066,7 @@ class VoiceAdminEditorService:
         voice_tts: VoiceTTSService,
     ) -> EditorResponse | None:
         actor_user_id = hikari.Snowflake(req.user_id)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if kind is VoiceAdminActionKind.SELECT_PROTECTED:
             if not req.values:
@@ -3132,7 +3123,7 @@ class VoiceAdminEditorService:
         voice_tts: VoiceTTSService,
     ) -> EditorResponse | None:
         actor_user_id = hikari.Snowflake(req.user_id)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if kind is VoiceAdminActionKind.SELECT_LINK_HOST:
             if not req.values:
@@ -3141,7 +3132,7 @@ class VoiceAdminEditorService:
             selected_host = _resolve_voice_entry_selection(req.values[0], link_hosts)
             if selected_host is None:
                 return EditorResponse.ephemeral("That host label no longer exists.")
-            page = _page_for_value(list(link_hosts), selected_host)
+            page = _page_for_value(link_hosts, selected_host)
             self._selection_state_for_message(session_message_id).link_host = selected_host
             return await self._action_response(
                 req=req,
@@ -3212,18 +3203,17 @@ class VoiceAdminEditorService:
         voice_tts: VoiceTTSService,
     ) -> EditorResponse | None:
         actor_user_id = hikari.Snowflake(req.user_id)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        session_message_id = _selection_message_id(req.interaction.message)
 
         if kind is VoiceAdminActionKind.SELECT_LINK_RULE:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a link rule first.")
-            if not req.values[0].isdigit():
+            selected_index = parse_unsigned_int(req.values[0])
+            if selected_index is None:
                 return EditorResponse.ephemeral("Link rule index is invalid.")
-            selected_index = int(req.values[0])
-            rule_numbers = [str(index) for index in range(1, len(voice_tts.voice_link_rules()) + 1)]
-            if selected_index <= 0 or str(selected_index) not in rule_numbers:
+            if not 1 <= selected_index <= len(voice_tts.voice_link_rules()):
                 return EditorResponse.ephemeral("That link rule no longer exists.")
-            page = _page_for_value(rule_numbers, str(selected_index))
+            page = _link_rule_page(selected_index)
             self._selection_state_for_message(session_message_id).link_rule_index = selected_index
             return await self._action_response(
                 req=req,
@@ -3301,7 +3291,7 @@ class VoiceAdminEditorService:
         action = self._action_codec.parse(req.action)
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin model action.")
-        state, extra = self._state_and_extra_from_value(action)
+        state = _voice_admin_state_from_action(action)
         if state is None:
             return EditorResponse.ephemeral("Voice admin state is invalid.")
 
@@ -3365,7 +3355,7 @@ class VoiceAdminEditorService:
 
         self._pending_model_scans.pop(actor_user_id, None)
         custom_models = voice_tts.available_custom_voices()
-        page = _page_for_value(custom_models, model_name) if model_name in custom_models else 0
+        page = _page_for_value(custom_models, model_name)
         return await self._build_editor_response(
             actor_user_id=actor_user_id,
             locale=self._editor.resolve_locale(req.interaction),
@@ -3388,10 +3378,9 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin substitution action.")
 
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra)
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         source = _normalise_voice_source(req.values.get(_VOICE_ADMIN_SOURCE_FIELD_ID, ""))
         target = req.values.get(_VOICE_ADMIN_TARGET_FIELD_ID, "").strip()
@@ -3439,10 +3428,9 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin mention action.")
 
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra)
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         target = req.values.get(_VOICE_ADMIN_TARGET_FIELD_ID, "").strip()
         if not target:
@@ -3460,10 +3448,7 @@ class VoiceAdminEditorService:
         except ValueError as xcp:
             return EditorResponse.ephemeral(str(xcp))
 
-        page = _page_for_value(
-            [str(target_uid) for target_uid in voice_tts.global_mention_overrides()],
-            str(resolved_user_id),
-        )
+        page = _page_for_value(voice_tts.global_mention_overrides(), resolved_user_id)
         self._selection_state_for_message(session_message_id).mention_target_user_id = int(resolved_user_id)
         return await self._build_editor_response(
             actor_user_id=hikari.Snowflake(req.user_id),
@@ -3483,10 +3468,9 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin entry action.")
 
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra) if extra is not None else None
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         source = _normalise_voice_source(req.values.get(_VOICE_ADMIN_SOURCE_FIELD_ID, ""))
         target = req.values.get(_VOICE_ADMIN_TARGET_FIELD_ID, "").strip()
@@ -3517,8 +3501,7 @@ class VoiceAdminEditorService:
         ]
         selected_value = _voice_pronunciation_value(voice_key, source_key)
         page = _page_for_value(entries, selected_value)
-        if session_message_id is not None:
-            self._selection_state_for_message(session_message_id).pronunciation_value = selected_value
+        self._selection_state_for_message(session_message_id).pronunciation_value = selected_value
         return await self._build_editor_response(
             actor_user_id=hikari.Snowflake(req.user_id),
             locale=self._editor.resolve_locale(req.interaction),
@@ -3542,10 +3525,9 @@ class VoiceAdminEditorService:
         action = self._action_codec.parse(req.action)
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin protected-token action.")
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra)
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         token = req.values.get(_VOICE_ADMIN_SOURCE_FIELD_ID, "").strip()
         if not token:
@@ -3579,10 +3561,9 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin pronunciation action.")
 
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra)
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         voice = req.values.get(_VOICE_ADMIN_PRONUNCIATION_VOICE_FIELD_ID, "").strip()
         source = _normalise_voice_source(req.values.get(_VOICE_ADMIN_SOURCE_FIELD_ID, ""))
@@ -3640,10 +3621,9 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin link-host action.")
 
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra)
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         host = req.values.get(_VOICE_ADMIN_HOST_FIELD_ID, "").strip()
         label = req.values.get(_VOICE_ADMIN_LABEL_FIELD_ID, "").strip()
@@ -3688,10 +3668,9 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin link-rule action.")
 
-        state, extra = self._state_and_extra_from_value(action)
-        if state is None:
-            return EditorResponse.ephemeral("Voice admin state is invalid.")
-        session_message_id = self._selection_message_id_from_extra(extra)
+        state, session_message_id = _voice_admin_action_state(action)
+        if state is None or session_message_id is None:
+            return EditorResponse.ephemeral("Voice admin state is invalid. Reopen the editor.")
 
         example_url = req.values.get(_VOICE_ADMIN_LINK_RULE_URL_FIELD_ID, "").strip()
         path_regex = req.values.get(_VOICE_ADMIN_PATH_REGEX_FIELD_ID, "").strip()
@@ -3742,8 +3721,7 @@ class VoiceAdminEditorService:
         except ValueError as xcp:
             return EditorResponse.ephemeral(str(xcp))
 
-        rule_numbers = [str(index) for index in range(1, len(voice_tts.voice_link_rules()) + 1)]
-        page = _page_for_value(rule_numbers, str(rule_index))
+        page = _link_rule_page(rule_index)
         self._selection_state_for_message(session_message_id).link_rule_index = rule_index
         preview = voice_tts.preview_voice_link_rule(rule)
         status = f"{'Updated' if existed else 'Added'} link rule `{rule_index}`: `{rule.host}` | `{_voice_link_rule_value(rule)}`"
@@ -3868,7 +3846,7 @@ class VoiceAdminEditorService:
                 name="Guild Channels",
                 value=_display_value(
                     [
-                        f"guild: `{guild_id}`" if guild_id is not None else "guild: not opened from a server",
+                        f"guild: `{guild_id}`",
                         (
                             f"voice: <#{int(current_target.voice_channel)}>"
                             if current_target is not None
@@ -4279,14 +4257,9 @@ class VoiceAdminEditorService:
                     ),
                     extra_buttons=(
                         EditorButton(
-                            self._action_codec.build(
+                            self._build_state_action(
                                 VoiceAdminActionKind.OPEN_PRONUNCIATION_MODAL,
-                                page=0,
-                                value=(
-                                    _voice_admin_state_value(state)
-                                    if session_message_id is None
-                                    else f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}"
-                                ),
+                                self._state_with(state, page=0),
                             ),
                             "Set Source/Target",
                             style=hikari.ButtonStyle.PRIMARY,
@@ -4861,18 +4834,6 @@ class VoiceAdminEditorService:
             self._selection_state[key] = state
         return state
 
-    def _selection_message_id_from_interaction(self, interaction: hikari.ComponentInteraction) -> hikari.Snowflake:
-        message = interaction.message
-        if message is None:
-            raise ValueError("Editor session is invalid. Reopen the editor and try again.")
-        return hikari.Snowflake(message.id)
-
-    @staticmethod
-    def _selection_message_id_from_extra(extra: str | None) -> hikari.Snowflake:
-        if extra is None:
-            raise ValueError("Editor session is invalid. Reopen the editor and try again.")
-        return _parse_message_id(extra)
-
     @staticmethod
     def _state_with(
         state: VoiceAdminState,
@@ -4894,25 +4855,6 @@ class VoiceAdminEditorService:
             pronunciation_view=state.pronunciation_view if pronunciation_view is None else pronunciation_view,
             channels_view=state.channels_view if channels_view is None else channels_view,
         )
-
-    @staticmethod
-    def _state_and_extra_from_value(action: object) -> tuple[VoiceAdminState | None, str | None]:
-        page = getattr(action, "page", None)
-        raw_value = getattr(action, "value", None)
-        if not isinstance(page, int) or not isinstance(raw_value, str):
-            return None, None
-
-        parts = raw_value.split(_VOICE_ADMIN_STATE_VALUE_SEPARATOR)
-        if state := _voice_admin_state_from_action(action):
-            return state, None
-        if len(parts) <= 4:
-            return None, None
-        state_value = _VOICE_ADMIN_STATE_VALUE_SEPARATOR.join(parts[:4])
-        extra_value = _VOICE_ADMIN_STATE_VALUE_SEPARATOR.join(parts[4:])
-        state_action = type("VoiceAdminStateAction", (), {"page": page, "value": state_value})
-        if state := _voice_admin_state_from_action(state_action):
-            return state, extra_value
-        return None, None
 
     @staticmethod
     def _require_acl(deps: Mapping[str, object]) -> Access_Control:
@@ -5159,7 +5101,7 @@ class CMD_VoiceGlobalSub(
     @lightbulb.invoke
     async def invoke(self, ctx: lightbulb.Context, acl: Access_Control, voice_tts: VoiceTTSService):
         await acl.perm_check(ctx.user.id, acl.LvL.admin)
-        category = self.category.strip() if isinstance(self.category, str) else "slang"
+        category = self.category.strip()
         source_input = self.source.strip() if isinstance(self.source, str) else ""
         target = self.target.strip() if isinstance(self.target, str) else None
         case_sensitive = bool(self.case_sensitive)

@@ -7,8 +7,12 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Final
+from http.client import HTTPResponse
+from typing import Final, cast
 
+from pydantic import JsonValue
+
+from _json_data import decode_json
 from mirror_models import (
     GitMirrorSource,
     GitReferenceOption,
@@ -27,13 +31,19 @@ _MAX_BRANCH_REFERENCE_OPTIONS: Final[int] = 100
 _MAX_COMMIT_REFERENCE_OPTIONS: Final[int] = 50
 
 
+def _provider_record(value: JsonValue) -> dict[str, JsonValue]:
+    if not isinstance(value, dict):
+        raise MirrorError("Git provider returned an unexpected response.")
+    return value
+
+
 class GitProviderClient:
     """Fetch validated metadata, revisions, and archives from supported providers."""
 
     def __init__(self, *, archive_limits: MirrorArchiveLimits) -> None:
         self._archive_limits = archive_limits
 
-    def fetch_repository_metadata(self, *, host: MirrorGitHost, repository: str) -> dict[str, object]:
+    def fetch_repository_metadata(self, *, host: MirrorGitHost, repository: str) -> dict[str, JsonValue]:
         return self.fetch_json(self._repository_metadata_url(host=host, repository=repository))
 
     def list_reference_options(
@@ -71,17 +81,14 @@ class GitProviderClient:
     def download_archive(self, *, source: GitMirrorSource, revision: str) -> bytes:
         return self.download_bytes(self._archive_url(source=source, revision=revision))
 
-    def fetch_json(self, url: str) -> dict[str, object]:
-        value = self._fetch_json_value(url)
-        if not isinstance(value, dict):
-            raise MirrorError("Git provider returned an unexpected response.")
-        return {str(key): item for key, item in value.items()}
+    def fetch_json(self, url: str) -> dict[str, JsonValue]:
+        return _provider_record(self._fetch_json_value(url))
 
-    def fetch_json_list(self, url: str) -> tuple[dict[str, object], ...]:
+    def fetch_json_list(self, url: str) -> tuple[dict[str, JsonValue], ...]:
         value = self._fetch_json_value(url)
-        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        if not isinstance(value, list):
             raise MirrorError("Git provider returned an unexpected response.")
-        return tuple({str(key): item for key, item in record.items()} for record in value)
+        return tuple(_provider_record(record) for record in value)
 
     def download_bytes(self, url: str) -> bytes:
         request = urllib.request.Request(
@@ -89,7 +96,7 @@ class GitProviderClient:
             headers={"Accept": "application/json, application/zip;q=0.9", "User-Agent": _HTTP_USER_AGENT},
         )
         try:
-            with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
+            with cast(HTTPResponse, urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS)) as response:
                 content_length = response.headers.get("Content-Length")
                 if content_length is not None:
                     try:
@@ -113,9 +120,9 @@ class GitProviderClient:
         except urllib.error.URLError as xcp:
             raise MirrorError(f"Could not contact Git provider: {xcp.reason}") from xcp
 
-    def _fetch_json_value(self, url: str) -> object:
+    def _fetch_json_value(self, url: str) -> JsonValue:
         try:
-            return json.loads(self.download_bytes(url))
+            return decode_json(self.download_bytes(url))
         except json.JSONDecodeError as xcp:
             raise MirrorError("Git provider returned invalid JSON.") from xcp
 
@@ -165,7 +172,7 @@ class GitProviderClient:
     def _reference_option(
         *,
         host: MirrorGitHost,
-        record: dict[str, object],
+        record: dict[str, JsonValue],
         tracking_mode: MirrorTrackingMode,
     ) -> GitReferenceOption | None:
         if tracking_mode is MirrorTrackingMode.BRANCH:

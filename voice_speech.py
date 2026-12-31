@@ -146,7 +146,8 @@ class SpeechNormaliser:
             repeat_tag = None
             repeat_count = 0
 
-        for token in TOKEN_RE.findall(text):
+        for match in TOKEN_RE.finditer(text):
+            token = match.group()
             if EMOJI_TAG_RE.fullmatch(token):
                 token = normalise_voice_text_key(token)
                 if token == repeat_tag:

@@ -4,6 +4,7 @@ import importlib
 from dataclasses import dataclass
 from typing import cast
 
+from _errors import is_subclass, require_type
 from apps._app import App
 from apps._config import App_Config
 from apps._installation_models import AppInstanceTemplate
@@ -17,19 +18,14 @@ class AppRegistration[ConfigT: App_Config]:
     template: AppInstanceTemplate
 
     def __post_init__(self) -> None:
-        if (
-            not isinstance(self.app_type, type)
-            or not issubclass(self.app_type, App)
-            or self.app_type is App
-        ):
+        if self.app_type is App or not is_subclass(self.app_type, App):
             raise TypeError("App registrations must declare a concrete App subclass.")
         config_type: object = getattr(self.app_type, "cfg_cls", None)
-        if not isinstance(config_type, type) or not issubclass(config_type, App_Config):
+        if not is_subclass(config_type, App_Config):
             raise TypeError(
                 f"{self.app_type.__name__}.cfg_cls must be an App_Config subclass"
             )
-        if not isinstance(self.template, AppInstanceTemplate):
-            raise TypeError("App registrations must declare an AppInstanceTemplate.")
+        require_type(self.template, AppInstanceTemplate, "App registrations must declare an AppInstanceTemplate.")
 
 
 def validate_scope_name(raw: str) -> str:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
 from apps._config import (
     App_Config,
@@ -17,6 +18,7 @@ from apps._mod_catalog import (
     ModAction,
     ModCatalog,
     ModInventoryEntry,
+    ModInventorySource,
     ModReference,
     ModSourceKind,
     ModSourceStatus,
@@ -115,6 +117,29 @@ class ModCatalogTests(unittest.IsolatedAsyncioTestCase):
         entries = ModCatalog((_StaticSource((first, second)),)).list_entries()
 
         self.assertEqual(tuple(entry.name for entry in entries), ("zeta.jar", "alpha.jar"))
+
+    def test_lookup_only_reads_the_requested_source(self) -> None:
+        entry = ModInventoryEntry.from_local_mod(_FileMod(Mod_Config(name="alpha.jar", directory=self.mods_dir)))
+        kind = ModSourceKind.STEAM_WORKSHOP
+        workshop = Mock(spec=ModInventorySource, kind=kind, status=ModSourceStatus.ready(kind))
+        catalog = ModCatalog((workshop, _StaticSource((entry,))))
+
+        self.assertIs(catalog.get(entry.reference.id), entry)
+        with self.assertRaisesRegex(LookupError, "No such managed mod"):
+            catalog.get(ModReference.local("missing"))
+        workshop.list_entries.assert_not_called()
+
+    def test_catalog_rejects_untyped_source_kinds_and_entries(self) -> None:
+        kind = ModSourceKind.LOCAL
+        source = Mock(spec=ModInventorySource, kind=kind.value, status=ModSourceStatus.ready(kind))
+        with self.assertRaisesRegex(TypeError, "ModSourceKind"):
+            ModCatalog((source,))
+        source.kind = kind
+        catalog = ModCatalog((source,))
+        for entries, error in (([], "tuple"), ((object(),), "ModInventoryEntry")):
+            with self.subTest(entries=entries), self.assertRaisesRegex(TypeError, error):
+                source.list_entries.return_value = entries
+                catalog.list_entries()
 
     async def test_duplicate_references_cannot_replace_a_valid_snapshot(self) -> None:
         entry = ModInventoryEntry.from_local_mod(_FileMod(Mod_Config(name="alpha.jar", directory=self.mods_dir)))

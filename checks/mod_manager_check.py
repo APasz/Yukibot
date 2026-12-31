@@ -7,6 +7,7 @@ from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from typing import cast
 from unittest.mock import Mock, patch
 
 from modmux.models import Provider
@@ -220,6 +221,22 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             scope="test",
         )
         return Mod_Manager(app_cfg, mod_cls=mod_cls, db_path=self.db_path)
+
+    def test_manager_cache_only_publishes_successful_constructions(self) -> None:
+        with patch.object(Path, "touch", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                self._build_manager()
+        self.assertFalse(Mod_Manager._instances)
+        manager = self._build_manager()
+        self.assertTrue(self.db_path.is_file())
+        self.assertIs(self._build_manager(), manager)
+        with self.assertRaisesRegex(ValueError, "mod_cls"):
+            self._build_manager(mod_cls=cast(type[Mod], str))
+
+    async def test_non_path_source_fails_before_batch_lookup(self) -> None:
+        manager = self._build_manager()
+        with self.assertRaisesRegex(ValueError, "must be a Path"):
+            await manager.add_batch((cast(Path, []),), placement=ModPlacement.SERVER_ENABLED)
 
     def _write_source_file(self, name: str = "example.zip") -> Path:
         source_dir = self.temp_path / "incoming"

@@ -1,9 +1,12 @@
 """HTTP error copy and illustrations shared by every browser entry point."""
 
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import cast
 
 from fastapi.exceptions import RequestValidationError
+from pydantic_core import ErrorDetails
 
 from web_api.theme import BadgeTone
 from .status_models import StatusPageConfiguration, StatusPageLink
@@ -48,7 +51,7 @@ def http_error_detail_text(exception: Exception) -> str:
         return detail.strip()
     if isinstance(exception, RequestValidationError):
         details: list[str] = []
-        for error in exception.errors():
+        for error in cast(Sequence[ErrorDetails], exception.errors()):
             location = ".".join(str(part) for part in error["loc"])
             message = error["msg"].strip()
             details.append(f"{location}: {message}" if location else message)

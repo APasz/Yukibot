@@ -70,8 +70,8 @@ from apps.factorio import (
 from apps.factorio.generation import generation_state
 from apps.factorio.map_exchange import MapSnapshot
 from apps.factorio.releases import (
-    _ensure_factorio_binary_executable,
-    _factorio_download_archive_path,
+    ensure_factorio_binary_executable,
+    factorio_download_archive_path,
     require_factorio_release,
 )
 from checks.factorio_helpers import factorio_app
@@ -787,7 +787,7 @@ class FactorioUpdaterTests(unittest.TestCase):
 
     def test_factorio_download_archive_path_uses_tmp_root_without_subdirectory(self) -> None:
         with patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
-            archive_path = _factorio_download_archive_path(
+            archive_path = factorio_download_archive_path(
                 tmp_dir=Path("/tmp/erinbot"),
                 branch=FactorioUpdateBranch.EXPERIMENTAL,
                 version_text="2.0.68",
@@ -1097,12 +1097,14 @@ class FactorioUpdaterTests(unittest.TestCase):
             binary.touch()
             (root / "link").symlink_to(binary)
             uid, gid = root.stat().st_uid, root.stat().st_gid
-            with patch("apps.factorio.os.chown") as chown:
-                with patch("apps.factorio._owner_group", return_value=(uid, gid)):
-                    Factorio_Updater._apply_directory_ownership(root)
+            with (
+                patch("host_platform.os.chown") as chown,
+                patch("host_platform.os.geteuid", side_effect=[uid, uid + 1]),
+                patch("host_platform.os.getegid", return_value=gid),
+            ):
+                Factorio_Updater._apply_directory_ownership(root)
                 chown.assert_not_called()
-                with patch("apps.factorio._owner_group", return_value=(uid + 1, gid)):
-                    Factorio_Updater._apply_directory_ownership(root)
+                Factorio_Updater._apply_directory_ownership(root)
                 self.assertCountEqual(
                     chown.call_args_list,
                     [call(path, uid + 1, gid, follow_symlinks=False) for path in (root, binary.parent, binary)],
@@ -1142,7 +1144,7 @@ class FactorioUpdaterTests(unittest.TestCase):
             binary_path.write_text("binary", encoding="utf-8")
             binary_path.chmod(0o644)
 
-            _ensure_factorio_binary_executable(binary_path)
+            ensure_factorio_binary_executable(binary_path)
 
             self.assertEqual(binary_path.stat().st_mode & 0o777, 0o755)
 

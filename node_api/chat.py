@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -11,6 +11,8 @@ from pydantic.config import ConfigDict
 
 from apps._node_api import (
     optional_int,
+    optional_record,
+    parse_record_sequence,
     required_int,
     required_string,
 )
@@ -45,27 +47,15 @@ class NodeChatRoomSnapshot:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeChatRoomSnapshot":
-        raw_events = payload.get("events")
-        if not isinstance(raw_events, Sequence) or isinstance(raw_events, (str, bytes)):
-            raise ValueError("events are invalid.")
-        events: list[ChatEvent] = []
-        for raw_event in raw_events:
-            if not isinstance(raw_event, Mapping):
-                raise ValueError("events are invalid.")
-            events.append(ChatEvent.from_mapping(raw_event))
-        raw_endpoint_summaries = payload.get("endpoint_summaries", ())
-        if not isinstance(raw_endpoint_summaries, Sequence) or isinstance(raw_endpoint_summaries, (str, bytes)):
-            raise ValueError("endpoint_summaries are invalid.")
-        endpoint_summaries: list[NodeChatEndpointSummary] = []
-        for raw_summary in raw_endpoint_summaries:
-            if not isinstance(raw_summary, Mapping):
-                raise ValueError("endpoint_summaries are invalid.")
-            endpoint_summaries.append(NodeChatEndpointSummary.from_mapping(raw_summary))
+        events = parse_record_sequence(ChatEvent, payload.get("events"), error="events are invalid.")
+        endpoint_summaries = parse_record_sequence(
+            NodeChatEndpointSummary, payload.get("endpoint_summaries", ()), error="endpoint_summaries are invalid."
+        )
         return cls(
             room_id=required_string(payload, "room_id"),
             endpoint_count=required_int(payload, "endpoint_count"),
-            endpoint_summaries=tuple(endpoint_summaries),
-            events=tuple(events),
+            endpoint_summaries=endpoint_summaries,
+            events=events,
             revision=optional_int(payload, "revision") or 0,
         )
 
@@ -111,26 +101,23 @@ class NodeChatStreamEvent:
             kind = NodeChatStreamEventKind(raw_kind)
         except ValueError as xcp:
             raise ValueError("Node chat stream event kind is invalid.") from xcp
-        raw_snapshot = payload.get("snapshot")
-        raw_app_stats = payload.get("app_stats")
-        raw_events = payload.get("events", ())
-        if raw_snapshot is not None and not isinstance(raw_snapshot, Mapping):
-            raise ValueError("Node chat stream event snapshot is invalid.")
-        if raw_app_stats is not None and not isinstance(raw_app_stats, Mapping):
-            raise ValueError("Node chat stream event app_stats are invalid.")
-        if not isinstance(raw_events, Sequence) or isinstance(raw_events, (str, bytes)):
-            raise ValueError("Node chat stream event deltas are invalid.")
-        events: list[ChatEvent] = []
-        for raw_event in raw_events:
-            if not isinstance(raw_event, Mapping):
-                raise ValueError("Node chat stream event delta is invalid.")
-            events.append(ChatEvent.from_mapping(raw_event))
+        snapshot = optional_record(
+            NodeChatRoomSnapshot, payload.get("snapshot"), error="Node chat stream event snapshot is invalid."
+        )
+        app_stats = optional_record(
+            NodeAppRuntimeSummary, payload.get("app_stats"), error="Node chat stream event app_stats are invalid."
+        )
+        events = parse_record_sequence(
+            ChatEvent, payload.get("events", ()),
+            error="Node chat stream event deltas are invalid.",
+            item_error="Node chat stream event delta is invalid.",
+        )
         return cls(
             kind=kind,
             room_id=required_string(payload, "room_id"),
-            snapshot=NodeChatRoomSnapshot.from_mapping(raw_snapshot) if raw_snapshot is not None else None,
-            app_stats=NodeAppRuntimeSummary.from_mapping(raw_app_stats) if raw_app_stats is not None else None,
-            events=tuple(events),
+            snapshot=snapshot,
+            app_stats=app_stats,
+            events=events,
             revision=optional_int(payload, "revision") or 0,
         )
 

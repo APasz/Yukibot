@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from _thread import RLock
 from collections.abc import Mapping
@@ -11,7 +10,7 @@ from datetime import datetime
 from enum import StrEnum
 from logging import Logger
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from typing import cast
 
 log: Logger = logging.getLogger(__name__)
 
@@ -109,7 +108,7 @@ def record_process_start(started_at: datetime) -> RestartRecord:
 
 
 def read_process_restart_record(*, default_timestamp: int) -> RestartRecord:
-    payload: dict[str, object] | None = _read_json_object(PROCESS_RESTART_STATE_PATH)
+    payload = _read_json_object(PROCESS_RESTART_STATE_PATH)
     if payload is None:
         return RestartRecord(timestamp=default_timestamp, kind=RestartKind.EXTERNAL)
     try:
@@ -137,7 +136,7 @@ def read_voice_restart_record() -> RestartRecord | None:
 
 
 def _consume_pending_process_restart_kind() -> RestartKind:
-    payload: dict[str, object] | None = _read_json_object(PENDING_PROCESS_RESTART_KIND_PATH)
+    payload = _read_json_object(PENDING_PROCESS_RESTART_KIND_PATH)
     PENDING_PROCESS_RESTART_KIND_PATH.unlink(missing_ok=True)
     if payload is None:
         return RestartKind.EXTERNAL
@@ -156,7 +155,7 @@ def _consume_pending_process_restart_kind() -> RestartKind:
     return kind
 
 
-def _read_json_object(path: Path) -> dict[str, object] | None:
+def _read_json_object(path: Path) -> Mapping[str, object] | None:
     try:
         raw_payload: str = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -165,33 +164,15 @@ def _read_json_object(path: Path) -> dict[str, object] | None:
         log.warning("Restart sentinel read failed path=%s: %s", path, xcp)
         return None
     try:
-        payload: object = json.loads(raw_payload)
+        payload = cast(object, json.loads(raw_payload))
     except ValueError as xcp:
         log.warning("Restart sentinel JSON parse failed path=%s: %s", path, xcp)
         return None
     if not isinstance(payload, dict):
         log.warning("Restart sentinel JSON payload is not an object: path=%s", path)
         return None
-    return dict[str, object](payload)
+    return cast(Mapping[str, object], payload)
 
 
-def _write_json(path: Path, payload: Mapping[str, object]) -> None:
-    path.write_text(f"{json.dumps(dict[str, object](payload), sort_keys=True)}\n", encoding="utf-8")
-
-
-def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as temporary_file:
-        temporary_file.write(f"{json.dumps(dict[str, object](payload), sort_keys=True)}\n")
-        temporary_path = Path(temporary_file.name)
-    try:
-        os.replace(temporary_path, path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+def _write_json(path: Path, payload: dict[str, object]) -> None:
+    path.write_text(f"{json.dumps(payload, sort_keys=True)}\n", encoding="utf-8")

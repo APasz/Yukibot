@@ -9,10 +9,12 @@ from collections.abc import Callable, Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from socket import socket
+from typing import cast
 
 import uvicorn
 from anyio import CancelScope
 from fastapi import FastAPI, Request
+from uvicorn.lifespan.on import LifespanOn
 
 from _async_utils import wait_with_deferred_cancellation
 
@@ -37,7 +39,8 @@ class _EventStreams:
 @contextmanager
 def event_stream_lifetime(request: Request) -> Generator[CancelScope | None]:
     """Cancel this subscription when the threaded host begins draining connections."""
-    streams = getattr(request.app.state, "event_streams", None)
+    app = cast(FastAPI, request.app)
+    streams: object = getattr(app.state, "event_streams", None)
     if not isinstance(streams, _EventStreams):
         # Standalone ASGI hosts manage their own shutdown.
         yield None
@@ -103,7 +106,7 @@ class _Server(uvicorn.Server):
     def _run(self) -> None:
         try:
             self.run()
-            if self.started and self.lifespan.should_exit:
+            if self.started and cast(LifespanOn, self.lifespan).should_exit:
                 self.error = RuntimeError("ASGI lifespan shutdown failed.")
         except asyncio.CancelledError:
             if not self.should_exit:

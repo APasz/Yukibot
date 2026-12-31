@@ -169,6 +169,22 @@ def test_concurrent_progress_coalesces_and_delivers_the_last_chunk_before_a_stal
         asyncio.run(exercise())
 
 
+def test_download_progress_counts_bytes_in_a_multibyte_view() -> None:
+    async def chunks() -> AsyncIterator[memoryview]:
+        yield memoryview(b"abcd").cast("H")
+
+    async def exercise() -> None:
+        transfer = _start_download(TransferRegistry())
+        response = DownloadStreamingResponse(
+            chunks(), headers={}, media_type=None, close_upstream=AsyncMock(), transfer=transfer, total_bytes=4,
+        )
+        await response(_scope(), _receive, AsyncMock())
+        assert transfer.phase == "succeeded"
+        assert transfer.transferred == 4
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("total_bytes", [None, 0])
 def test_unknown_length_and_empty_downloads_finish_normally(total_bytes: int | None) -> None:
     async def exercise() -> None:

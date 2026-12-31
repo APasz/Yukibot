@@ -4,6 +4,30 @@ import os
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
+
+from host_platform import IS_POSIX, IS_WINDOWS
+
+if TYPE_CHECKING:
+    class _PosixLocks(Protocol):
+        LOCK_EX: int
+        LOCK_UN: int
+
+        def flock(self, fd: int, operation: int, /) -> None: ...
+
+    class _WindowsLocks(Protocol):
+        LK_LOCK: int
+        LK_UNLCK: int
+
+        def locking(self, fd: int, mode: int, nbytes: int, /) -> None: ...
+
+    fcntl: _PosixLocks
+    msvcrt: _WindowsLocks
+else:
+    if IS_POSIX:
+        import fcntl
+    elif IS_WINDOWS:
+        import msvcrt
 
 
 @contextmanager
@@ -11,18 +35,14 @@ def exclusive_file_lock(path: Path) -> Generator[None]:
     """Lock a stable sidecar file across processes, including atomic data-file replacements."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as lock_file:
-        if os.name == "posix":
-            import fcntl
-
+        if IS_POSIX:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
                 yield
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        elif os.name == "nt":
-            import msvcrt
-
-            if path.stat().st_size == 0:
+        elif IS_WINDOWS:
+            if os.fstat(lock_file.fileno()).st_size == 0:
                 lock_file.write(b"\0")
                 lock_file.flush()
             lock_file.seek(0)

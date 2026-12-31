@@ -3,11 +3,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from os import PathLike
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Final, Literal
 from urllib.parse import parse_qsl, quote, urlsplit
 
 import requests
@@ -42,42 +41,6 @@ class FontAssetEntry:
 class FontAssetRefreshResult:
     entries: tuple[FontAssetEntry, ...]
     converted_count: int
-
-
-class _TTFontLike(Protocol):
-    @property
-    def flavor(self) -> str | None: ...
-
-    @flavor.setter
-    def flavor(self, value: str | None) -> None: ...
-
-    def __getitem__(self, key: str) -> object: ...
-
-    def save(self, file: str | PathLike[str] | BinaryIO, reorderTables: bool | None = True) -> None: ...
-
-    def close(self) -> None: ...
-
-
-class _TTFontAdapter:
-    def __init__(self, font: _FontToolsTTFont) -> None:
-        self._font = font
-
-    @property
-    def flavor(self) -> str | None:
-        return self._font.flavor
-
-    @flavor.setter
-    def flavor(self, value: str | None) -> None:
-        self._font.flavor = value
-
-    def __getitem__(self, key: str) -> object:
-        return self._font[key]
-
-    def save(self, file: str | PathLike[str] | BinaryIO, reorderTables: bool | None = True) -> None:
-        self._font.save(file, reorderTables=reorderTables)
-
-    def close(self) -> None:
-        self._font.close()
 
 
 class FontAssetRegistry:
@@ -286,16 +249,15 @@ class FontAssetRegistry:
             name_table = font["name"]
             if not hasattr(name_table, "names"):
                 raise ValueError(f"Font name table is missing for {source_path}")
-            typed_name_table = name_table
             for attribute_name in ("getBestFullName", "getBestFamilyName"):
-                method = getattr(typed_name_table, attribute_name, None)
+                method = getattr(name_table, attribute_name, None)
                 if callable(method):
                     raw_name = method()
                     if isinstance(raw_name, str):
                         cleaned_name = raw_name.strip()
                         if cleaned_name:
                             return cleaned_name
-            for record in getattr(typed_name_table, "names", ()):
+            for record in name_table.names:
                 try:
                     raw_name = record.toUnicode()
                 except Exception:
@@ -372,9 +334,9 @@ class FontAssetRegistry:
 font_assets = FontAssetRegistry()
 
 
-def _load_ttfont(source_path: Path) -> _TTFontLike:
+def _load_ttfont(source_path: Path) -> _FontToolsTTFont:
     try:
         from fontTools.ttLib import TTFont
     except ModuleNotFoundError as xcp:
         raise RuntimeError("Font conversion requires the `fonttools` package to be installed.") from xcp
-    return _TTFontAdapter(TTFont(source_path))
+    return TTFont(source_path)

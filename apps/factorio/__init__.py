@@ -39,7 +39,8 @@ from _discord import (
     render_plain_reference_prefix,
 )
 from _file import File_Utils, FileStamp, atomic_write_bytes, optional_file_stamp
-from _security import Power_Level, _owner_group
+from _security import Power_Level
+from host_platform import posix_ownership
 from apps._logs import LogPattern
 from apps._app import (
     AM_Receiver,
@@ -129,16 +130,16 @@ from apps.factorio.releases import (
     _FACTORIO_PLATFORM_BUILDS,
     _json_object,
     _load_json_object,
-    _ensure_factorio_binary_executable,
-    _factorio_download_archive_path,
     _factorio_download_url,
     _factorio_latest_headless_versions as _factorio_latest_headless_versions,
     _factorio_platform_build,
     _parse_factorio_version_text,
     detect_factorio_version as detect_factorio_version,
     download_factorio_release,
+    ensure_factorio_binary_executable,
     extract_factorio_release,
     factorio_base_version,
+    factorio_download_archive_path,
     factorio_version_text,
     fetch_factorio_releases,
     normalise_factorio_download_version,
@@ -1991,7 +1992,7 @@ class Factorio(RconApp[App_Config, "Players", "FactorioActivities"]):
 
     async def start(self) -> bool:
         log.info(f"{__name__}.start")
-        _ensure_factorio_binary_executable(self.directory / _factorio_platform_build().binary_path)
+        ensure_factorio_binary_executable(self.directory / _factorio_platform_build().binary_path)
         self._startup_error = None
 
         selected_save_file = await self._prepare_start_save()
@@ -2315,7 +2316,7 @@ class Factorio_Updater(Update_Manager):
 
     async def download_release(self, *, branch: FactorioUpdateBranch, version_text: str) -> Path:
         version_text = normalise_factorio_download_version(version_text)
-        archive_path = _factorio_download_archive_path(tmp_dir=config.DIR_TMP, branch=branch, version_text=version_text)
+        archive_path = factorio_download_archive_path(tmp_dir=config.DIR_TMP, branch=branch, version_text=version_text)
         self._append_log(f"Downloading {_factorio_download_url(version_text)}")
 
         def report(downloaded_bytes: int, total_bytes: int | None) -> None:
@@ -2357,7 +2358,7 @@ class Factorio_Updater(Update_Manager):
         with tempfile.TemporaryDirectory(dir=self.app.directory, prefix=".yukibot-factorio-update-") as temp_dir:
             staging_dir = Path(temp_dir)
             extracted_root = self._extract_archive_root(archive_path, staging_dir)
-            _ensure_factorio_binary_executable(extracted_root / binary_path)
+            ensure_factorio_binary_executable(extracted_root / binary_path)
             require_factorio_release(extracted_root, version)
             self.app.update_guard.begin()
             self._overlay_directory(extracted_root, self.app.directory)
@@ -2372,12 +2373,13 @@ class Factorio_Updater(Update_Manager):
 
     @staticmethod
     def _apply_directory_ownership(root: Path) -> None:
-        uid, gid = _owner_group()
+        owner = posix_ownership()
+        uid, gid = owner.geteuid(), owner.getegid()
         for pointer in chain((root,), root.rglob("*")):
             current = pointer.lstat()
             if stat.S_ISLNK(current.st_mode) or (current.st_uid == uid and current.st_gid == gid):
                 continue
-            os.chown(pointer, uid, gid, follow_symlinks=False)
+            owner.chown(pointer, uid, gid, follow_symlinks=False)
 
 
 class Receiver(AM_Receiver):

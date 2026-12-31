@@ -36,6 +36,14 @@ def _job(message_id: int) -> VoiceJob:
     )
 
 
+def _playback_runtime() -> VoiceTTSRuntimeMixin:
+    runtime = _runtime()
+    runtime.bot = hikari.GatewayBot("MTIz.test.test", banner=None, logs=None, suppress_optimization_warning=True)
+    runtime._music_active_channel_provider = None
+    runtime._music_duck_handler = None
+    return runtime
+
+
 def _playback(job: VoiceJob) -> ActivePlayback:
     return ActivePlayback(
         jobs=(job,),
@@ -46,6 +54,74 @@ def _playback(job: VoiceJob) -> ActivePlayback:
         timeout_seconds=1.0,
         expected_duration_seconds=1.0,
     )
+
+
+def test_voice_server_failures_keep_longer_cooldown_when_wrapped() -> None:
+    runtime = _runtime()
+    error = hikariwave.ServerError("discovery failed")
+    wrapped = hikariwave.GatewayError("voice connection failed")
+    wrapped.__cause__ = error
+    for failure in (error, wrapped):
+        assert runtime._voice_connect_failure_reason(failure) == ("voice_server_error", 90.0)
+    assert runtime._voice_connect_failure_reason(TimeoutError()) == ("connect_timeout", 20.0)
+
+
+@pytest.mark.parametrize("ducked", [False, True])
+@pytest.mark.parametrize("begins, fails", [(False, True), (True, True), (True, False)])
+def test_playback_captures_events_during_and_after_submission(ducked: bool, begins: bool, fails: bool) -> None:
+    async def run() -> None:
+        runtime = _playback_runtime()
+        job = _job(1)
+        manager = runtime.bot.event_manager
+        connection = Mock(spec=hikariwave.VoiceConnection)
+        source = Mock(spec=hikariwave.AudioSource)
+
+        async def emit(kind: type[hikariwave.AudioEvent], audio: hikariwave.AudioSource) -> None:
+            event = Mock(spec=kind, guild_id=job.guild_id, audio=audio, error=ValueError("no frames"))
+            event.dispatches.return_value = kind.dispatches()
+            await manager.dispatch(event, return_tasks=True)
+
+        async def submit(*_args: object) -> object:
+            await emit(hikariwave.AudioEndEvent, Mock(spec=hikariwave.AudioSource))
+            await emit(hikariwave.AudioBeginEvent if begins else hikariwave.AudioErrorEvent, source)
+            return (connection, source) if ducked else Mock(success=True)
+
+        if ducked:
+            runtime._music_duck_handler = AsyncMock(side_effect=submit)
+        else:
+            connection.player.add_queue = AsyncMock(side_effect=submit)
+        with (
+            patch.object(runtime, "_ensure_connection", new_callable=AsyncMock, return_value=connection),
+            patch.object(runtime, "_synth_text", new_callable=AsyncMock, return_value=b"wave"),
+            patch("cmd_voice_runtime.hikariwave.BufferAudioSource", return_value=source),
+        ):
+            playback = await runtime._enqueue_job_batch([job])
+            assert playback is not None and playback.monitor_task is not None
+            if begins:
+                await emit(hikariwave.AudioErrorEvent if fails else hikariwave.AudioEndEvent, source)
+            await asyncio.wait_for(playback.monitor_task, timeout=0.5)
+        assert playback.done_event.is_set()
+        assert (playback.started_at is not None) == begins
+        assert not manager.get_listeners(hikariwave.AudioEvent)
+        connection.player.stop.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_queue_rejection_closes_the_event_stream() -> None:
+    async def run() -> None:
+        runtime = _playback_runtime()
+        connection = Mock(spec=hikariwave.VoiceConnection)
+        connection.player.add_queue = AsyncMock(return_value=Mock(success=False, reason="full"))
+        with (
+            patch.object(runtime, "_ensure_connection", new_callable=AsyncMock, return_value=connection),
+            patch.object(runtime, "_synth_text", new_callable=AsyncMock, return_value=b"wave"),
+            patch("cmd_voice_runtime.hikariwave.BufferAudioSource"),
+        ):
+            assert await runtime._enqueue_job_batch([_job(1)]) is None
+        assert not runtime.bot.event_manager.get_listeners(hikariwave.AudioEvent)
+
+    asyncio.run(run())
 
 
 def test_worker_cancellation_accounts_for_every_job_already_collected() -> None:

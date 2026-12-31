@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -243,7 +243,7 @@ class ModWebRoutesMixin(
                 await app(scope, receive, send)
                 return
 
-            path, method = scope["path"], scope["method"]
+            path, method = cast(str, scope["path"]), cast(str, scope["method"])
             is_node = path.startswith("/api/node")
             is_portal = config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
             if is_portal and path.startswith("/api/") and not is_node:
@@ -264,7 +264,7 @@ class ModWebRoutesMixin(
                 if replaced:
                     return
                 if message["type"] == "http.response.start":
-                    status = message["status"]
+                    status = cast(int, message["status"])
                     if is_node or path == "/" or path.startswith("/mod-web"):
                         traffic_log.info("Mod web request: method=%s path=%s status=%s", method, path, status)
                     if status >= 400 and self._is_page_request(request):

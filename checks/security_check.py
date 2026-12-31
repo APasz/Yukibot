@@ -11,7 +11,8 @@ from unittest.mock import patch
 import authority_service
 import config
 from _authority import AuthorityResource
-from _security import Access_Control, Power_Level, _owner_group
+from _security import Access_Control, Power_Level
+from host_platform import posix_ownership
 
 
 class SecurityTests(unittest.TestCase):
@@ -21,8 +22,8 @@ class SecurityTests(unittest.TestCase):
         self.assertIn("Access_Control", namespace)
 
     def test_posix_ownership_fails_explicitly_on_windows(self) -> None:
-        with patch("_security.os.name", "nt"), self.assertRaisesRegex(NotImplementedError, "POSIX file ownership"):
-            _owner_group()
+        with patch("host_platform.IS_POSIX", False), self.assertRaisesRegex(NotImplementedError, "POSIX file ownership"):
+            posix_ownership()
 
     def test_power_level_order_includes_visitor_between_guest_and_user(self) -> None:
         self.assertLess(Power_Level.guest, Power_Level.visitor)
@@ -51,6 +52,28 @@ class SecurityTests(unittest.TestCase):
 
         self.assertEqual(acl.level_of(20), Power_Level.sudo)
         self.assertEqual(acl.level_of(30), Power_Level.root)
+
+    def test_boolean_ids_and_role_keys_cannot_grant_access(self) -> None:
+        roles, problems = Access_Control._parse_roles({"root": [False, True, "42"], True: [5], "guest": [0, 1]})
+        self.assertEqual(roles, {0: Power_Level.guest, 1: Power_Level.guest, 42: Power_Level.root})
+        self.assertIn("Unknown level True: skipping group", problems)
+        for value in (False, True):
+            self.assertIn(f"Bad user id {value} under 'root': skipping", problems)
+            self.assertIsNone(Access_Control.parse_level(value))
+
+    def test_malformed_ids_do_not_discard_valid_roles(self) -> None:
+        roles, problems = Access_Control._parse_roles({"admins": ["²", "1" * 5000, " 42 "]})
+        self.assertEqual(roles, {42: Power_Level.admin})
+        self.assertEqual(len(problems), 2)
+
+    def test_boolean_lookup_cannot_use_a_numeric_role(self) -> None:
+        with TemporaryDirectory() as tmp:
+            pointer = Path(tmp) / "users.json"
+            pointer.write_text(json.dumps({"root": [0, 1]}))
+            acl = Access_Control(pointer)
+            for value in (True, False):
+                with self.assertRaisesRegex(ValueError, "integer"):
+                    acl.level_of(value)
 
     def test_admin_can_only_promote_and_demote_up_to_user(self) -> None:
         with TemporaryDirectory() as tmp:

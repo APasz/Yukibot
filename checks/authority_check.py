@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from _authority import AuthorityClient, read_json_object, write_json_object
+from _authority import AuthorityClient, pending_file_lock, read_json_object, write_json_object
 
 
 class AuthorityClientTests(unittest.TestCase):
@@ -21,6 +21,13 @@ class AuthorityClientTests(unittest.TestCase):
 
 
 class AuthorityJsonWriteTests(unittest.TestCase):
+    def test_pending_queue_requires_posix_before_creating_a_lock(self) -> None:
+        with TemporaryDirectory() as directory, patch("_authority.IS_POSIX", False):
+            root = Path(directory)
+            with self.assertRaisesRegex(NotImplementedError, "POSIX"), pending_file_lock(root / "names", operation="queue"):
+                self.fail("An unsupported host acquired the queue lock.")
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_write_json_object_persists_payload(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "authority" / "bot_registry.json"

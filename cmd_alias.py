@@ -3,7 +3,7 @@ import hashlib
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, cast
 from urllib.parse import urlparse
 
 import aiohttp
@@ -26,7 +26,8 @@ from hikari_ui import (
 )
 
 import config
-from _editor_session import startup_editor_prefix
+from _editor_session import editor_action_page, startup_editor_prefix
+from _json_data import is_dict, parse_unsigned_int
 from _minecraft_profiles import MinecraftLookupCandidate as MinecraftLookupCandidate, lookup_minecraft_profiles
 from _security import Access_Control
 from identity import Name_Cache, UserNames
@@ -47,7 +48,6 @@ _MINECRAFT_PROFILE_UUID_FIELD_ID = "profile_uuid"
 _ALIAS_PAGE_SIZE = 25
 _MINECRAFT_SCOPE = "minecraft"
 _DISCORD_EMBED_FIELD_VALUE_LIMIT = 1024
-_DISCORD_SNOWFLAKE_MAX = int(hikari.Snowflake.max())
 _DISCORD_TEXT_INPUT_LIMIT = 100
 _SELECTION_TOKEN_HEX_LENGTH = 16
 
@@ -175,8 +175,8 @@ def _resolve_selection_token(selected: str, values: Sequence[str], *, label: str
 def _raw_discord_user_id(value: str) -> int:
     if not value.isascii() or not value.isdigit():
         raise ValueError("Discord user ID must contain ASCII digits only.")
-    user_id = int(value)
-    if not 0 < user_id <= _DISCORD_SNOWFLAKE_MAX:
+    user_id = config.parse_discord_snowflake(value)
+    if user_id is None:
         raise ValueError("Discord user ID must be a valid positive snowflake.")
     return user_id
 
@@ -225,7 +225,6 @@ def _section_label(section: AliasEditorSection) -> str:
         return "Names & Aliases"
     if section is AliasEditorSection.LINKED_ACCOUNTS:
         return "Linked Accounts"
-    return "Advanced Game Aliases"
 
 
 def _platform_label(platform: str) -> str:
@@ -288,7 +287,7 @@ def _parse_steamcommunity_identity(value: str) -> tuple[str, str]:
 
 def _exception_message(xcp: Exception) -> str:
     if isinstance(xcp, KeyError) and xcp.args:
-        return _message_text(str(xcp.args[0]))
+        return _message_text(f"{xcp.args[0]}")
     return _message_text(str(xcp))
 
 
@@ -588,12 +587,15 @@ class AliasEditorService:
                 params={"key": steam_api_key, "vanityurl": vanity, "url_type": 1},
             ) as response:
                 response.raise_for_status()
-                payload = await response.json()
+                payload = cast(object, await response.json())
 
-        response_payload = payload.get("response")
-        if not isinstance(response_payload, dict):
+        if (
+            not is_dict(payload)
+            or not is_dict(response_payload := payload.get("response"))
+            or (success := parse_unsigned_int(response_payload.get("success"))) is None
+        ):
             raise ValueError("Steam vanity lookup returned an invalid response.")
-        if int(response_payload.get("success", 0)) != 1:
+        if success != 1:
             raise ValueError(f"Steam profile `{vanity}` was not found.")
         steam_id = Name_Cache._norm_steam_id(response_payload.get("steamid"))
         if steam_id is None:
@@ -1383,9 +1385,9 @@ class AliasEditorService:
         return self._action_codec.build(kind, page=state.page, value=state.section.value)
 
     def _state_from_action(self, action: object) -> AliasEditorState | None:
-        page = getattr(action, "page", None)
+        page = editor_action_page(action)
         raw_section = getattr(action, "value", None)
-        if not isinstance(page, int) or not isinstance(raw_section, str):
+        if page is None or not isinstance(raw_section, str):
             return None
         try:
             return AliasEditorState(section=AliasEditorSection(raw_section), page=page)
@@ -1411,8 +1413,8 @@ class CMD_Alias(
     name="alias",
     description="Open the identity, alias, and account linking editor",
 ):
-    user = lightbulb.string("user", "Discord username for another user", autocomplete=ac_discord_usernames, default=None)  # pyright: ignore[reportAssignmentType, reportArgumentType]
-    manual_name = lightbulb.string("manual_name", "Manual display name for a raw uncached Discord user ID", default=None)  # pyright: ignore[reportAssignmentType, reportArgumentType]
+    user = lightbulb.string("user", "Discord username for another user", autocomplete=ac_discord_usernames, default=None)  # pyright: ignore[reportArgumentType]
+    manual_name = lightbulb.string("manual_name", "Manual display name for a raw uncached Discord user ID", default=None)
 
     @lightbulb.invoke
     async def invoke(

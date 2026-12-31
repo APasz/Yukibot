@@ -21,7 +21,7 @@ from apps._config import (
 from apps._launcher_metadata import (
     LauncherMetadataTarget,
     ModrinthSideSupport,
-    _curseforge_fingerprint,
+    _local_file_identity,
     _suggest_mod_type_from_modrinth,
     discover_bulk_launcher_metadata,
     discover_launcher_metadata,
@@ -44,8 +44,14 @@ from apps._launcher_models import (
 
 class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
     def test_curseforge_fingerprint_uses_normalised_murmur2(self) -> None:
-        self.assertEqual(_curseforge_fingerprint(b"abc"), 1621425345)
-        self.assertEqual(_curseforge_fingerprint(b"a b\r\nc\t"), 1621425345)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "example.jar"
+            for data in (b"abc", b"a b\r\nc\t"):
+                with self.subTest(data=data):
+                    path.write_bytes(data)
+                    identity = _local_file_identity(path, fingerprint=True)
+                    self.assertEqual(identity.curseforge_fingerprint, 1621425345)
+                    self.assertEqual(identity.size, len(data))
 
     def test_derives_project_pages_from_launcher_file_urls(self) -> None:
         self.assertEqual(
@@ -85,7 +91,7 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
             exact_path.write_bytes(b"mod-data")
             unmatched_path.write_bytes(b"unknown-data")
             exact_sha1 = "8ecde0e9b1c4d44fedbfd2c82c18f66388741396"
-            exact_fingerprint = _curseforge_fingerprint(b"mod-data")
+            exact_fingerprint = 1807539333
             request_paths: list[str] = []
 
             async def handle_request(request: httpx2.Request) -> httpx2.Response:

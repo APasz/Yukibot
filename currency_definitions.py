@@ -53,7 +53,7 @@ CURRENCY_DEFINITIONS = {
 
 # Shared display symbols such as "kr" cannot identify an input currency.
 _SYMBOL_COUNTS = Counter(currency.symbol.upper() for currency in Currency)
-SUPPORTED_CURRENCY = {
+SUPPORTED_CURRENCY: dict[Currency, frozenset[str]] = {
     currency: frozenset((currency.name, *definition.aliases))
     | ({currency.symbol} if _SYMBOL_COUNTS[currency.symbol.upper()] == 1 else set())
     for currency, definition in CURRENCY_DEFINITIONS.items()

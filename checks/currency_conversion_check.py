@@ -91,6 +91,16 @@ def test_rate_snapshot_rejects_invalid_rates(rate: str) -> None:
         CurrencyRateSnapshot(_MONDAY.date(), _MONDAY, CurrencyRateProvider.ECB, invalid)
 
 
+def test_snapshot_rejects_untyped_currency_keys_and_floating_point_rates() -> None:
+    sheet = _snapshot().euro_rates
+    with pytest.raises(ValueError, match="configured currency keys"):
+        CurrencyRateSnapshot(_MONDAY.date(), _MONDAY, CurrencyRateProvider.ECB, {
+            currency.value: rate for currency, rate in sheet.items()
+        })
+    with pytest.raises(ValueError, match="invalid AUD rate"):
+        CurrencyRateSnapshot(_MONDAY.date(), _MONDAY, CurrencyRateProvider.ECB, {**sheet, Currency.AUD: 2.0})
+
+
 def test_snapshot_conversion_and_legacy_cache(tmp_path: Path) -> None:
     snapshot = _snapshot()
     path = tmp_path / "rates.json"

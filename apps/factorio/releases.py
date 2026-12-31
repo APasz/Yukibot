@@ -17,6 +17,7 @@ import aiohttp
 
 import config
 from _async_utils import wait_with_deferred_cancellation
+from _json_data import is_mapping
 from apps._config import AppVersion, FactorioUpdateBranch
 from apps._release_download import download_release
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
@@ -31,11 +32,10 @@ _FACTORIO_UPDATE_BRANCHES: Final[tuple[FactorioUpdateBranch, ...]] = tuple(Facto
 
 
 def _json_object(value: object, *, label: str) -> dict[str, object]:
-    if not isinstance(value, Mapping):
+    if not is_mapping(value):
         raise ValueError(f"{label} must be a JSON object.")
-    mapping = cast(Mapping[object, object], value)
     result: dict[str, object] = {}
-    for key, item in mapping.items():
+    for key, item in value.items():
         if not isinstance(key, str):
             raise ValueError(f"{label} keys must be strings.")
         result[key] = item
@@ -160,11 +160,11 @@ def _normalise_factorio_archive_member_path(member_name: str) -> Path:
     return Path(*pure_path.parts)
 
 
-def _factorio_download_archive_path(*, tmp_dir: Path, branch: FactorioUpdateBranch, version_text: str) -> Path:
+def factorio_download_archive_path(*, tmp_dir: Path, branch: FactorioUpdateBranch, version_text: str) -> Path:
     return tmp_dir / f"factorio-{branch.value}-{_factorio_platform_build().download_target}-{version_text}.tar.xz"
 
 
-def _ensure_factorio_binary_executable(binary_path: Path) -> None:
+def ensure_factorio_binary_executable(binary_path: Path) -> None:
     if not binary_path.is_file():
         raise FileNotFoundError(f"Factorio binary does not exist: {binary_path}")
     current_mode = binary_path.stat().st_mode
@@ -218,7 +218,7 @@ async def fetch_factorio_releases() -> dict[FactorioUpdateBranch, tuple[int, ...
         async with session.get("https://factorio.com/api/latest-releases") as response:
             if response.status != 200:
                 raise RuntimeError(f"Failed to fetch Factorio latest versions: HTTP {response.status}.")
-            data = _json_object(await response.json(), label="Factorio latest releases")
+            data = _json_object(cast(object, await response.json()), label="Factorio latest releases")
     return _factorio_latest_headless_versions(data)
 
 

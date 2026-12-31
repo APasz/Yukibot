@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from node_api.chat_service import WebChatRelayPublisher
@@ -18,11 +18,11 @@ _SERVICE_MODULES = {
 }
 
 
-def __getattr__(name: str) -> object:
+def __getattr__(name: str) -> type[object]:
     """Load services lazily so individual dashboard helpers can be imported independently."""
     if name not in _SERVICE_MODULES:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value: object = getattr(import_module(_SERVICE_MODULES[name], __name__), name)
+    value = cast(type[object], getattr(import_module(_SERVICE_MODULES[name], __name__), name))
     globals()[name] = value
     return value
 

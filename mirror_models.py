@@ -8,7 +8,7 @@ import urllib.parse
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 from _json_data import is_dict
 
@@ -81,7 +81,7 @@ class MirrorArchiveLimits:
 
     def __post_init__(self) -> None:
         for field in dataclasses.fields(self):
-            value = getattr(self, field.name)
+            value = cast(object, getattr(self, field.name))
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{field.name} must be positive.")
 
@@ -296,14 +296,13 @@ class MirrorProject:
             "publish_root": self.publish_root,
             "sync_state": self.sync_state.value,
         }
-        for field_name in (
-            "status_detail",
-            "published_revision",
-            "published_at",
-            "last_checked_at",
-            "next_check_at",
+        for field_name, value in (
+            ("status_detail", self.status_detail),
+            ("published_revision", self.published_revision),
+            ("published_at", self.published_at),
+            ("last_checked_at", self.last_checked_at),
+            ("next_check_at", self.next_check_at),
         ):
-            value = getattr(self, field_name)
             if value is not None:
                 payload[field_name] = value
         return payload

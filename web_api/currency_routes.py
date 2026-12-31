@@ -104,7 +104,7 @@ def _comparison(source: Currency, parsed: CurrencyAmount, batch: CurrencyConvers
 
 def create_currency_router(backend: ProfileUtilityBackend | None = None) -> APIRouter:
     router = APIRouter(prefix=CURRENCY_PREFIX, tags=["currency"], route_class=BrowserFormRoute)
-    access = Depends(calculation_access(backend))
+    access = [Depends(calculation_access(backend))]
 
     @router.get("/config", operation_id="currency_configuration")
     async def configuration(request: Request) -> CurrencyConfiguration:
@@ -131,14 +131,14 @@ def create_currency_router(backend: ProfileUtilityBackend | None = None) -> APIR
             cached=_comparison(source, initial, batch) if batch or not refresh_required else None,
         )
 
-    @router.post("/calculate", operation_id="calculate_currency", dependencies=[access])
+    @router.post("/calculate", operation_id="calculate_currency", dependencies=access)
     async def calculate(payload: CurrencyRequest) -> CurrencyComparison:
         from currency_conversion import convert_currency
 
         batch = await convert_currency(amount=payload.amount.amount, src=payload.source)
         return _comparison(payload.source, payload.amount, batch)
 
-    @router.post("/quote", operation_id="currency_backup_quote", dependencies=[access])
+    @router.post("/quote", operation_id="currency_backup_quote", dependencies=access)
     async def quote(payload: CurrencyQuoteRequest) -> str:
         from currency_conversion import convert_currency
 

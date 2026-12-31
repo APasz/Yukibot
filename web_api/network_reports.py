@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import cast
 from uuid import UUID
 
-from diskcache import Cache
 from pydantic import ConfigDict
 
-from cache_safety import prepare_disk_cache_directory
+from cache_safety import open_disk_cache
 
 from .browser import BrowserIdentity
 from .network_models import (
@@ -33,10 +31,7 @@ class _StoredReportSummary(NetworkModel):
 
 class NetworkReportStore:
     def __init__(self, directory: Path) -> None:
-        self._cache = Cache(
-            directory=prepare_disk_cache_directory(directory),
-            size_limit=64 * 1024 * 1024,
-        )
+        self._cache = open_disk_cache(directory, size_limit=64 * 1024 * 1024)
 
     def close(self) -> None:
         self._cache.close()
@@ -45,7 +40,7 @@ class NetworkReportStore:
         self._cache.expire()
         summaries: list[NetworkReportSummary] = []
         for key in self._cache.iterkeys():
-            raw = cast(object, self._cache.get(key))
+            raw = self._cache.get(key)
             if isinstance(raw, str):
                 summaries.append(_StoredReportSummary.model_validate_json(raw).summary)
         return sorted(summaries, key=lambda summary: summary.saved_at_ms, reverse=True)
@@ -58,7 +53,7 @@ class NetworkReportStore:
         ]
 
     def get(self, report_id: UUID, identity: BrowserIdentity) -> NetworkReport | None:
-        raw = cast(object, self._cache.get(str(report_id)))
+        raw = self._cache.get(str(report_id))
         if not isinstance(raw, str):
             return None
         report = NetworkReport.model_validate_json(raw)

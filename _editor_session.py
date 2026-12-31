@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from secrets import token_hex
 
+from _json_data import is_integer
+
 
 @dataclass(frozen=True, slots=True)
 class EditorSessionNamespace:
@@ -22,3 +24,8 @@ _STARTUP_EDITOR_SESSION_NAMESPACE = EditorSessionNamespace(token=token_hex(1))
 
 def startup_editor_prefix(base: str) -> str:
     return _STARTUP_EDITOR_SESSION_NAMESPACE.prefix(base)
+
+
+def editor_action_page(action: object) -> int | None:
+    page: object = getattr(action, "page", None)
+    return page if is_integer(page) and page >= 0 else None

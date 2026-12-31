@@ -10,7 +10,9 @@ from pydantic import BaseModel
 from apps._console import ConsoleResponseSource
 from apps._console_hints import UNSPECIFIED, ConsoleHints
 from apps._node_api import (
+    optional_record,
     optional_string as _optional_string,
+    parse_record_sequence,
     required_bool as _required_bool,
     required_int as _required_int,
     required_string as _required_string,
@@ -32,17 +34,14 @@ class NodeConsoleActionParameter:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeConsoleActionParameter":
-        raw_choices = payload.get("choices")
+        choices = parse_record_sequence(
+            NodeSettingChoice, payload.get("choices"),
+            error="Node console action parameter choices are invalid.",
+            item_error="Node console action parameter contains an invalid choice.",
+        )
         raw_recent_inputs = payload.get("recent_inputs")
-        if not isinstance(raw_choices, Sequence) or isinstance(raw_choices, (str, bytes)):
-            raise ValueError("Node console action parameter choices are invalid.")
         if not isinstance(raw_recent_inputs, Sequence) or isinstance(raw_recent_inputs, (str, bytes)):
             raise ValueError("Node console action parameter recent_inputs are invalid.")
-        choices: list[NodeSettingChoice] = []
-        for raw_choice in raw_choices:
-            if not isinstance(raw_choice, Mapping):
-                raise ValueError("Node console action parameter contains an invalid choice.")
-            choices.append(NodeSettingChoice.from_mapping(raw_choice))
         recent_inputs: list[str] = []
         for raw_recent_input in raw_recent_inputs:
             if not isinstance(raw_recent_input, str):
@@ -57,7 +56,7 @@ class NodeConsoleActionParameter:
             multiline=_required_bool(payload, "multiline"),
             strict_choice=_required_bool(payload, "strict_choice"),
             allows_text_input=_required_bool(payload, "allows_text_input"),
-            choices=tuple(choices),
+            choices=choices,
             recent_inputs=tuple(recent_inputs),
         )
 
@@ -91,9 +90,9 @@ class NodeConsoleActionEntry:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeConsoleActionEntry":
-        raw_parameter = payload.get("parameter")
-        if raw_parameter is not None and not isinstance(raw_parameter, Mapping):
-            raise ValueError("Node console action entry parameter is invalid.")
+        parameter = optional_record(
+            NodeConsoleActionParameter, payload.get("parameter"), error="Node console action entry parameter is invalid."
+        )
         raw_runtime_running = payload.get("runtime_running")
         if raw_runtime_running is not None and not isinstance(raw_runtime_running, bool):
             raise ValueError("Node console action entry runtime_running is invalid.")
@@ -105,11 +104,7 @@ class NodeConsoleActionEntry:
             power_level_label=_required_string(payload, "power_level_label"),
             requires_running=_required_bool(payload, "requires_running"),
             can_run=_required_bool(payload, "can_run"),
-            parameter=(
-                NodeConsoleActionParameter.from_mapping(raw_parameter)
-                if raw_parameter is not None
-                else None
-            ),
+            parameter=parameter,
             runtime_running=raw_runtime_running,
             hints=ConsoleHints.model_validate(payload["hints"]) if "hints" in payload else UNSPECIFIED,
         )
@@ -138,19 +133,16 @@ class NodeConsoleActionList:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeConsoleActionList":
-        raw_actions = payload.get("actions")
-        if not isinstance(raw_actions, Sequence) or isinstance(raw_actions, (str, bytes)):
-            raise ValueError("Node console action list actions are invalid.")
-        actions: list[NodeConsoleActionEntry] = []
-        for raw_action in raw_actions:
-            if not isinstance(raw_action, Mapping):
-                raise ValueError("Node console action list contains an invalid action.")
-            actions.append(NodeConsoleActionEntry.from_mapping(raw_action))
+        actions = parse_record_sequence(
+            NodeConsoleActionEntry, payload.get("actions"),
+            error="Node console action list actions are invalid.",
+            item_error="Node console action list contains an invalid action.",
+        )
         return cls(
             app_name=_required_string(payload, "app_name"),
             app_friendly=_required_string(payload, "app_friendly"),
             node=_required_string(payload, "node"),
-            actions=tuple(actions),
+            actions=actions,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -244,9 +236,9 @@ class NodeConsoleStdoutStreamEvent:
             kind = NodeConsoleStdoutStreamEventKind(_required_string(payload, "kind"))
         except ValueError as xcp:
             raise ValueError("Console stdout stream event kind is invalid.") from xcp
-        raw_snapshot = payload.get("snapshot")
-        if raw_snapshot is not None and not isinstance(raw_snapshot, Mapping):
-            raise ValueError("Console stdout stream snapshot is invalid.")
+        snapshot = optional_record(
+            NodeConsoleStdoutSnapshot, payload.get("snapshot"), error="Console stdout stream snapshot is invalid."
+        )
         raw_appended_lines = payload.get("appended_lines", ())
         if not isinstance(raw_appended_lines, Sequence) or isinstance(raw_appended_lines, (str, bytes)):
             raise ValueError("Console stdout appended lines are invalid.")
@@ -256,7 +248,7 @@ class NodeConsoleStdoutStreamEvent:
         return cls(
             kind=kind,
             app_name=_required_string(payload, "app_name"),
-            snapshot=NodeConsoleStdoutSnapshot.from_mapping(raw_snapshot) if raw_snapshot is not None else None,
+            snapshot=snapshot,
             appended_lines=cast(tuple[str, ...], appended_lines),
             truncated=_required_bool(payload, "truncated"),
             running=_required_bool(payload, "running"),

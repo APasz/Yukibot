@@ -134,6 +134,10 @@ class _ChatUpdates:
             if len(self.events) > CHAT_HISTORY_LIMIT:
                 del self.events[next(iter(self.events))]
 
+    def endpoints_changed(self, previous: NodeAppRuntimeSummary | None) -> bool:
+        """Starting or stopping changes the endpoints even at the same chat revision."""
+        return previous is not None and self.stats is not None and previous.running != self.stats.running
+
     def merge(self, base: NodeChatRoomSnapshot) -> NodeChatRoomSnapshot:
         snapshot = self.snapshot or base
         if not self.events:
@@ -396,14 +400,11 @@ class ModWebChatMixin(ModWebServiceSupport):
                 elif batch.refresh_chat or batch.runtime_changed:
                     with node_request():
                         if batch.runtime_changed:
-                            latest = batch.stats or await self._remote_app_runtime_summary_async(node, app_name, user)
-                            # Starting or stopping changes the endpoints even at the same chat revision.
-                            if (
-                                batch.snapshot is None and stats is not None and latest is not None
-                                and stats.running != latest.running
-                            ):
+                            if batch.stats is None:
+                                batch.stats = await self._remote_app_runtime_summary_async(node, app_name, user)
+                            if batch.snapshot is None and batch.endpoints_changed(stats):
                                 batch.refresh_chat = True
-                            stats = latest
+                            stats = batch.stats
                         if batch.refresh_chat:
                             snapshot = await self._remote_chat_snapshot_async(node, app_name, user)
                 snapshot = batch.merge(snapshot)

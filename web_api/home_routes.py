@@ -35,7 +35,7 @@ LEGACY_UTILITIES_PATH = "/mod-web/legacy-utilities"
 TRAINING_ROUTE = "/api/home/training.mp4"
 TRAINING_VIDEO = Path(__file__).resolve().parents[1] / TRAINING_VIDEO_RELATIVE_PATH
 _MAX_DEV_API_LENGTH = 16
-type DeveloperApiQuery = Annotated[str | None, Query(max_length=_MAX_DEV_API_LENGTH)]
+type DeveloperApiQuery = Annotated[str | None, Query(alias="dev_api", max_length=_MAX_DEV_API_LENGTH)]
 
 
 def _config_query(request: Request) -> str | None:
@@ -103,7 +103,7 @@ def create_home_router(
 
     @router.get(assets.config, operation_id="home_configuration")
     async def configuration(
-        request: Request, dev_api: DeveloperApiQuery = None
+        request: Request, _dev_api: DeveloperApiQuery = None
     ) -> HomeConfiguration:
         return await service().home_configuration(request)
 
@@ -122,7 +122,7 @@ def create_home_router(
 
     @router.get("/api/home/events", include_in_schema=False)
     async def events(
-        request: Request, dev_api: DeveloperApiQuery = None,
+        request: Request, _dev_api: DeveloperApiQuery = None,
         revision: HomeRevision | None = None, resume: HomeRevision | None = None,
     ) -> EventStream:
         # A native EventSource cannot read HTTP error codes. Resumes report access

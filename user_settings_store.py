@@ -7,6 +7,7 @@ from pathlib import Path
 import authority_service
 import config
 from _authority import read_json_object, write_json_object
+from _errors import require_type
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
     ModWebUserSettings,
@@ -46,8 +47,7 @@ class ModWebUserSettingsStore:
         expected_revision: str | None = None,
     ) -> bool:
         validated_user_id: int = validate_user_settings_user_id(user_id)
-        if not isinstance(settings, ModWebUserSettings):
-            raise TypeError("settings must be a ModWebUserSettings instance.")
+        require_type(settings, ModWebUserSettings, "settings must be a ModWebUserSettings instance.")
         # model_copy(update=...) bypasses Pydantic validation, including for nested fields.
         if ModWebUserSettings.model_validate(settings.model_dump(warnings="error")) != settings:
             raise ValueError("Settings must be valid and normalized before saving.")

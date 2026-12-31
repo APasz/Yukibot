@@ -164,7 +164,7 @@ async def install_releases() -> tuple[BeamMPRelease, ...]:
 
 
 @lru_cache(maxsize=64)
-def _binary_digest(path: Path, stamp: FileStamp) -> str:
+def _binary_digest(path: Path, _stamp: FileStamp) -> str:
     """Hash an existing installation once per file change without executing it."""
     with path.open("rb") as binary:
         return "sha256:" + hashlib.file_digest(binary, "sha256").hexdigest()

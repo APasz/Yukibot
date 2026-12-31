@@ -57,6 +57,11 @@ class ArchiveSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "member path is invalid"):
                 validated_zip_entries(path, archive_label="Mod", limits=ZipArchiveLimits(), allow_windows_separators=True)
 
+    def test_zip_limits_require_positive_integers(self) -> None:
+        for limit in (True, 0, -1, 1.5, "2"):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "file_count must be a positive integer"):
+                ZipArchiveLimits(file_count=limit)
+
     def test_zip_limits_reject_excessive_file_count(self) -> None:
         with TemporaryDirectory() as directory:
             archive_path = Path(directory) / "save.zip"

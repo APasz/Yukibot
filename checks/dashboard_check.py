@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import unittest
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 
@@ -22,10 +23,11 @@ from cmd_dashboard import (
     DashboardEditorState,
     DashboardSection,
     _dashboard_embed_color,
+    _directory_file_lines,
+    _extract_user_id,
 )
 from identity import Name_Cache
 from maintenance import MaintenanceService
-from online import Online_Tracker
 from restart_targets import RestartTarget
 
 
@@ -118,11 +120,6 @@ class _FakeNameCache(Name_Cache):
 
 
 class _FakeStatsSystem(Stats_System):
-    def __init__(self) -> None:
-        pass
-
-
-class _FakeOnlineTracker(Online_Tracker):
     def __init__(self) -> None:
         pass
 
@@ -308,7 +305,6 @@ class DashboardOAuthTests(unittest.TestCase):
                 names_cache=_FakeNameCache(),
                 stats=_FakeStatsSystem(),
                 state=DashboardEditorState(section=DashboardSection.HOME, page=0),
-                tracker=_FakeOnlineTracker(),
             )
 
         self.assertEqual(embed.url, "https://wakusei.apasz.com")
@@ -352,21 +348,60 @@ class DashboardOAuthTests(unittest.TestCase):
             ],
         )
 
-    def test_maintenance_modal_values_leave_disabled_fields_blank(self) -> None:
-        maintenance = MaintenanceService()
-        maintenance._restart_schedules = {  # type: ignore[attr-defined]
-            RestartTarget.BOT: config.PersistedRestartSchedule(
-                enabled=True,
-                interval_minutes=270,
-                anchor_timestamp=int(datetime.fromisoformat("2026-05-27T04:30:00+10:00").timestamp()),
-            ),
-            RestartTarget.SYSTEM: config.PersistedRestartSchedule(enabled=False),
-        }
+    def test_old_maintenance_forms_direct_the_user_to_the_web_dashboard(self) -> None:
+        service = DashboardEditorService()
+        maintenance = Mock(spec=MaintenanceService)
+        acl = Mock(spec=Access_Control, LvL=Power_Level, perm_check=AsyncMock())
+        for modal in (service._maintenance_modal, service._maintenance_warning_modal):
+            interaction = SimpleNamespace(
+                custom_id=modal.build_id("legacy", scope_id=1, user_id=42),
+                user=SimpleNamespace(id=42),
+                components=(),
+                create_initial_response=AsyncMock(),
+            )
+            handled = asyncio.run(service.route_modal(
+                interaction, acl=acl, bot=Mock(), maintenance=maintenance,
+                manager=_FakeAppManager(), names_cache=_FakeNameCache(), stats=_FakeStatsSystem(),
+            ))
+            self.assertTrue(handled)
+            response = interaction.create_initial_response
+            response.assert_awaited_once()
+            self.assertIn("web dashboard", response.await_args.args[1])
+            self.assertEqual(response.await_args.kwargs["flags"], hikari.MessageFlag.EPHEMERAL)
+        self.assertFalse(maintenance.mock_calls)
 
-        values = DashboardEditorService._maintenance_modal_values(maintenance)
+    def test_user_selection_accepts_ids_and_rejects_invalid_digits_and_flags(self) -> None:
+        for value in (123, "123", hikari.Snowflake(123), SimpleNamespace(id=123)):
+            with self.subTest(value=value):
+                self.assertEqual(_extract_user_id(value), hikari.Snowflake(123))
+        for value in (None, True, SimpleNamespace(id=False), "²", "user", 0, -1, hikari.Snowflake.max() + 1, "9" * 5000):
+            with self.subTest(value=value):
+                self.assertIsNone(_extract_user_id(value))
 
-        self.assertEqual(values["bot"], "270")
-        self.assertEqual(values["system"], "")
+    def test_dashboard_state_validates_page_and_user_id(self) -> None:
+        service = DashboardEditorService()
+        for target in (None, hikari.Snowflake(42)):
+            state = DashboardEditorState(DashboardSection.PRIVILEGES, page=0, selected_target_id=target)
+            action = SimpleNamespace(page=state.page, value=service._pack_state(state))
+            self.assertEqual(service._state_from_action(action), state)
+        for page, target_id in ((False, "1"), (-1, "1"), (0, "²"), (0, "00"), (0, "9" * 5000)):
+            self.assertIsNone(service._state_from_action(SimpleNamespace(page=page, value=f"pv,{target_id}")))
+
+    def test_directory_preview_lists_newest_files_and_counts_remaining_files(self) -> None:
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.assertEqual(_directory_file_lines(directory / "missing"), ["Missing"])
+            (directory / "folder").mkdir()
+            self.assertEqual(_directory_file_lines(directory), ["Empty"])
+            for index in range(4):
+                path = directory / f"{index}.txt"
+                path.write_bytes(b"x")
+                os.utime(path, (index, index))
+            self.assertEqual(_directory_file_lines(directory / "0.txt"), ["Not a directory"])
+            with patch("cmd_dashboard.time.time", return_value=10):
+                self.assertEqual(_directory_file_lines(directory, max_entries=2), [
+                    "3.txt | 1 B | 7s", "2.txt | 1 B | 8s", "...and 2 more",
+                ])
 
     def test_privileges_render_adds_visitor_button_without_guild_context(self) -> None:
         service = DashboardEditorService()
@@ -384,8 +419,7 @@ class DashboardOAuthTests(unittest.TestCase):
             can=lambda _user_id, _level: True,
             LvL=SimpleNamespace(admin=object(), sudo=object()),
             highest_manageable_level=lambda _user_id: SimpleNamespace(name="user"),
-            serializable=lambda: {"visitor": [], "user": [], "admin": [], "sudo": [], "root": []},
-            explicit_roles=lambda: {},
+            explicit_roles=lambda: {123: Power_Level.admin, 456: Power_Level.admin},
             next_promoted_level=lambda *_args: None,
             next_demoted_level=lambda *_args: None,
         )
@@ -401,9 +435,12 @@ class DashboardOAuthTests(unittest.TestCase):
             names_cache=_FakeNameCache(),
             stats=_FakeStatsSystem(),
             state=DashboardEditorState(section=DashboardSection.PRIVILEGES, page=0),
-            tracker=_FakeOnlineTracker(),
         )
 
+        counts = next(field for field in embed.fields if field.name == "Counts")
+        self.assertIn("admin: 2", counts.value)
+        self.assertIn("visitor: 0", counts.value)
+        self.assertNotIn("guest", counts.value)
         selection_field = next(field for field in embed.fields if field.name == "Selection")
         self.assertIn("Use Add Visitor to grant manual visitor access by Discord ID.", selection_field.value)
         first_row_labels = [component.label for component in components[0]._components]
@@ -441,7 +478,6 @@ class DashboardOAuthTests(unittest.TestCase):
                 "manager": _FakeAppManager(),
                 "names_cache": names_cache,
                 "stats": _FakeStatsSystem(),
-                "tracker": _FakeOnlineTracker(),
             }
 
             with (

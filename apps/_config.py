@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import zip_longest
+from operator import not_
 from pathlib import Path
 from re import Pattern
 from uuid import UUID, uuid4
@@ -16,6 +17,7 @@ import hikari
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 import config
+from _errors import is_nonempty_text
 from _json_data import is_dict
 from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, AppInstallProfile as AppInstallProfile
 from _resolator import Resolutator
@@ -826,7 +828,7 @@ def app_title_font_options(*, custom_font_families: Iterable[str] = (), selected
     known_labels = {font.label.casefold() for font in AppTitleFont}
     extra_families: set[str] = set()
     for family_name in custom_font_families:
-        if not isinstance(family_name, str):
+        if not is_nonempty_text(family_name):
             continue
         cleaned_name = family_name.strip()
         if not cleaned_name or cleaned_name.casefold() in known_labels:
@@ -1021,7 +1023,7 @@ class AppResourcePointProfile(BaseModel):
     running: config.ResourcePointSet = Field(default_factory=config.ResourcePointSet)
     startup: config.ResourcePointSet | None = None
     # Preserve explicit overrides that would otherwise be indistinguishable from inheritance.
-    startup_pins: StartupPins = Field(default=frozenset(), exclude_if=lambda pins: not pins)
+    startup_pins: StartupPins = Field(default=frozenset(), exclude_if=not_)
 
     model_config = ConfigDict(extra="forbid")
 

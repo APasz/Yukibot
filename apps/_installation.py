@@ -371,7 +371,7 @@ class AppInstanceInstaller:
         configured_template = self._find_instance_template(
             read_json_object(scope_path / "instances.json"), builtin=template
         )
-        template_payload = {} if configured_template is None else configured_template[1]
+        template_payload: Mapping[str, object] = {} if configured_template is None else configured_template[1]
         return AppSteamInstallRecipe(
             scope=scope_key,
             label=template.label or scope_key.replace("_", " ").title(),

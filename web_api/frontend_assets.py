@@ -3,12 +3,12 @@
 import logging
 import re
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from mimetypes import guess_file_type
 from os import stat_result
 from pathlib import Path
-from typing import Annotated, Literal, NamedTuple
+from typing import Annotated, Literal, NamedTuple, cast
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
@@ -36,9 +36,8 @@ class PageAssets(NamedTuple):
         query = self.query(request) if self.query else ""
         if query is None:
             return None
-        path = self.config.format_map({
-            key: quote(value, safe="") for key, value in request.path_params.items()
-        })
+        params = cast(Mapping[str, str], request.path_params)
+        path = self.config.format_map({key: quote(value, safe="") for key, value in params.items()})
         return f"{path}?{query}" if query else path
 
 

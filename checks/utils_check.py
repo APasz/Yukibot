@@ -46,6 +46,14 @@ class ByteFormattingTests(unittest.TestCase):
         self.assertEqual(Utilities.humanise_bytes(2847540397), "2.65GiB")
         self.assertEqual(Utilities.humanise_bytes(2847540397, separator=" "), "2.65 GiB")
 
+    def test_explicit_units_accept_one_case_insensitive_prefix(self) -> None:
+        self.assertEqual(Utilities.humanise_bytes("1024", magnitude="k"), "1.0KiB")
+        self.assertEqual(Utilities.humanise_bytes(1.6, magnitude="b", precision=0), "2B")
+        self.assertEqual(Utilities.humanise_bytes(8, is_bit=True, convert=True, precision=0), "1B")
+        for invalid in ("", "KM", "X", 1):
+            with self.subTest(magnitude=invalid), self.assertRaises(ValueError):
+                Utilities.humanise_bytes(1, magnitude=invalid)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,13 @@ def resolve(value: str, mode: TimeInputMode = "exact", *, start: datetime = _STA
     return calculate_time(value, mode=mode, timezone_name="Melbourne", reference=start)
 
 
+def test_invalid_modes_and_rounding_units_are_rejected() -> None:
+    with pytest.raises(ValueError, match="Unknown time input mode"):
+        resolve("1 hour", mode="later")
+    with pytest.raises(ValueError, match="Unknown timestamp rounding unit"):
+        round_wallclock(_START, "invalid")
+
+
 def test_all_styles_are_named_and_previewed() -> None:
     assert [item.style for item in TIMESTAMP_FORMATS] == list(TimestampStyle)
     assert len(TIMESTAMP_FORMATS) == 9

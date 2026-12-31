@@ -10,6 +10,7 @@ from pathlib import Path
 from requests import HTTPError
 
 import config
+from _errors import require_type
 from file_locking import exclusive_file_lock
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
@@ -97,16 +98,16 @@ def authority_client() -> AuthorityClient | None:
 
 
 def authority_cache_path(resource: AuthorityResource) -> Path:
-    if resource is AuthorityResource.NAMES:
-        filename = "discord_names.json"
-    elif resource is AuthorityResource.USERS:
-        filename = "users.json"
-    elif resource is AuthorityResource.USER_SETTINGS:
-        filename = "user_settings.json"
-    elif resource is AuthorityResource.BOTS:
-        filename = "bot_registry.json"
-    else:
-        raise ValueError(f"Unsupported authority resource: {resource!r}")
+    require_type(resource, AuthorityResource, "Invalid authority resource.", error=ValueError)
+    match resource:
+        case AuthorityResource.NAMES:
+            filename = "discord_names.json"
+        case AuthorityResource.USERS:
+            filename = "users.json"
+        case AuthorityResource.USER_SETTINGS:
+            filename = "user_settings.json"
+        case AuthorityResource.BOTS:
+            filename = "bot_registry.json"
     return config.DATA_AUTHORITY_CACHE_DIR / filename
 
 

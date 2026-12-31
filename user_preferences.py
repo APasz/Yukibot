@@ -10,6 +10,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from _json_data import is_mapping
 from country import Country
 from currency_definitions import Currency
 from discord_time import RoundingUnit, TimestampStyle
@@ -270,7 +271,7 @@ def parse_user_settings_payload(payload: Mapping[str, object]) -> dict[int, ModW
         raise ValueError("User settings payload version must be an integer.")
     if version not in (1, USER_SETTINGS_SCHEMA_VERSION):
         raise ValueError(f"Unsupported user settings payload version: {version}.")
-    if not isinstance(users, Mapping):
+    if not is_mapping(users):
         raise ValueError("User settings payload users must be an object.")
 
     parsed: dict[int, ModWebUserSettings] = {}
@@ -280,11 +281,11 @@ def parse_user_settings_payload(payload: Mapping[str, object]) -> dict[int, ModW
         user_id = validate_user_settings_user_id(int(raw_user_id))
         if str(user_id) != raw_user_id:
             raise ValueError("User settings payload user ids must use canonical decimal strings.")
-        if not isinstance(raw_settings, Mapping):
+        if not is_mapping(raw_settings):
             raise ValueError(f"User settings for {user_id} must be an object.")
         if version == 1:
             timestamp = raw_settings.get("timestamp")
-            if isinstance(timestamp, Mapping) and "format_template" in timestamp:
+            if is_mapping(timestamp) and "format_template" in timestamp:
                 legacy = dict(timestamp)
                 template = legacy.pop("format_template")
                 style = _LEGACY_TIMESTAMP_STYLES.get(template) if isinstance(template, str) else None

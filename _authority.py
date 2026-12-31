@@ -15,6 +15,7 @@ from typing import Literal, TypeAlias, cast
 from pydantic import BaseModel, ConfigDict
 
 from file_locking import exclusive_file_lock
+from host_platform import IS_POSIX
 from http_sessions import ThreadLocalHttpSessions
 
 _http_sessions = ThreadLocalHttpSessions()
@@ -163,7 +164,7 @@ def read_pending(path: Path) -> list[dict[str, object]]:
 @contextmanager
 def pending_file_lock(path: Path, *, operation: Literal["queue", "flush"]) -> Generator[None]:
     """Coordinate queue operations across the local processes sharing an authority cache."""
-    if os.name != "posix":
+    if not IS_POSIX:
         raise NotImplementedError("Authority queue locking requires POSIX file locks")
     with exclusive_file_lock(path.with_name(f".{path.name}.{operation}.lock")):
         yield

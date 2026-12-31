@@ -344,6 +344,14 @@ class DevClusterManagerTests(unittest.TestCase):
                     + [ClusterMember.PORTAL],
                 )
 
+    def test_stop_reports_unavailable_process_group_support(self) -> None:
+        manager = DevClusterManager(base_env=self.base_env, settings=self.settings, printer=_RecordingPrinter())
+        with (
+            patch("dev_cluster.os.killpg", None, create=True),
+            self.assertRaisesRegex(NotImplementedError, "POSIX process groups"),
+        ):
+            manager._terminate_process_group(member=ClusterMember.PORTAL, pid=4321)
+
     def test_stop_uses_recorded_stale_process_when_member_is_untracked(self) -> None:
         with TemporaryDirectory() as temp_dir:
             printer = _RecordingPrinter()

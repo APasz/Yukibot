@@ -8635,6 +8635,14 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(getattr(raised.exception, "status_code"), 403)
 
+    def test_relay_rejects_invalid_ids_as_validation_errors(self) -> None:
+        for value in (False, 1.5, -1, "bad"):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                NodeRelayTTSRequest.model_validate({
+                    "guild_id": value, "channel_id": 456, "message_id": 789, "text": "Hello",
+                    "source_app": "minecraft_survival", "player_name": "Alice",
+                })
+
     def test_queue_relay_tts_returns_skipped_reason_for_runtime_error(self) -> None:
         service = NodeApiService()
         relay_tts = Mock()
@@ -8657,6 +8665,23 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertFalse(result.queued)
         self.assertEqual(result.reason, "Relay author is not listening to TTS.")
+
+    def test_remote_relay_tts_rejects_malformed_results_and_reports_skipped_messages(self) -> None:
+        response = Mock(status_code=200)
+        with patch("node_api.relay.requests.post", return_value=response):
+            for payload, reason in (
+                ({"queued": "false", "spoken": "Hello", "queue_size": 1}, "invalid"),
+                ({"queued": True, "spoken": "Hello", "queue_size": False}, "invalid"),
+                ({"queued": True, "spoken": "Hello", "queue_size": -1}, "invalid"),
+                ({"queued": False, "reason": "No listeners"}, "No listeners"),
+                ([], "not a JSON object"),
+            ):
+                response.json.return_value = payload
+                with self.subTest(payload=payload), self.assertRaisesRegex(RuntimeError, reason):
+                    RemoteRelayTTSForwarder._post_relay_tts("https://example.invalid", "token", {})
+            response.json.side_effect = ValueError("invalid JSON")
+            with self.assertRaisesRegex(RuntimeError, "not valid JSON"):
+                RemoteRelayTTSForwarder._post_relay_tts("https://example.invalid", "token", {})
 
     def test_remote_relay_tts_forwarder_posts_signed_request_for_yuki(self) -> None:
         yuki_snapshot = config.BotMetadataSnapshot(

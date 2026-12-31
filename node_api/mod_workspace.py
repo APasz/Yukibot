@@ -11,7 +11,6 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, supp
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import assert_never
 from weakref import ref
 
 from fastapi import HTTPException
@@ -64,7 +63,6 @@ from apps._mod_workspace import (
     ModUploadResult,
     WorkshopAdd,
     WorkshopAutoUpdate,
-    WorkshopClientContent,
     WorkshopCollection,
     WorkshopEdit,
     WorkshopSaved,
@@ -420,13 +418,11 @@ class NodeModWorkspace:
                     app, actor, "gmod.workshop_client_content_added",
                     lambda game: game.add_client_content_workshop_item(edit.item_reference), items=(edit.item_reference,),
                 )
-            elif isinstance(edit, WorkshopClientContent):
+            else:
                 await self.service.write_workshop(
                     app, actor, "gmod.workshop_client_content_updated",
                     lambda game: game.update_client_content_workshop_ids(edit.client_content_ids),
                 )
-            else:
-                assert_never(edit)
             return WorkshopSaved(message="Workshop client content saved and download manifest updated.")
 
     async def edit(self, app: App, actor: int, edit: ModEdit) -> ModOutcome:

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import enum
+import heapq
 import logging
-from collections.abc import Mapping, Sequence
+import os
+import time
+from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Generic, Protocol, TypeVar
+from typing import Generic, TypeVar
 
 import hikari
 import lightbulb
@@ -29,15 +33,13 @@ from hikari_ui import (
 
 import config
 from _discord import cached_top_role_color
-from _editor_session import startup_editor_prefix
+from _editor_session import editor_action_page, startup_editor_prefix
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from _sys import Stats_Disk, Stats_System
 from cmd_ops import available_maintenance_restart_targets
 from identity import Name_Cache
-from maintenance import MaintenanceService
-from online import Online_Tracker
-from restart_targets import RestartTarget
+from maintenance import FINAL_RESTART_WARNING_MINUTES, RESTART_WARNING_TARGETS, MaintenanceService
 
 log = logging.getLogger(__name__)
 
@@ -50,12 +52,7 @@ _DEFAULT_DASHBOARD_EMBED_COLOR = 0xB00F0F
 _PAGE_SIZE = 25
 _DISK_PAGE_SIZE = 24
 _PRIVILEGE_PAGE_SIZE = 15
-_MAINTENANCE_SCHEDULE_FIELD_IDS: dict[RestartTarget, str] = {
-    RestartTarget.BOT: "bot",
-    RestartTarget.VOICE: "voice",
-    RestartTarget.SYSTEM: "system",
-}
-_MAINTENANCE_WARNING_FIELD_ID = "warning"
+_MAINTENANCE_EDIT_HINT = "To change restart settings, open the System page for this node in the web dashboard."
 _PRIMARY_DISK_DEFAULT_VALUE = "__default__"
 _STORAGE_LABELS_FIELD_ID = "labels"
 _VISITOR_DISPLAY_NAME_FIELD_ID = "display"
@@ -114,23 +111,21 @@ class PrivilegeEntry:
     label: str
     level: Power_Level
 
+    @classmethod
+    def for_user(
+        cls,
+        user_id: hikari.Snowflake,
+        level: Power_Level,
+        *,
+        bot: hikari.GatewayBot,
+        names_cache: Name_Cache,
+        guild_id: hikari.Snowflake | None,
+    ) -> PrivilegeEntry:
+        label = _user_label(bot=bot, names_cache=names_cache, user_id=user_id, guild_id=guild_id)
+        return cls(user_id=user_id, label=label, level=level)
 
-@dataclass(frozen=True, slots=True)
-class UnknownPrivilegeEntry:
-    user_id: hikari.Snowflake
-    label: str
-    level: Power_Level
-
-
-class PrivilegedUserEntry(Protocol):
-    @property
-    def user_id(self) -> hikari.Snowflake: ...
-
-    @property
-    def label(self) -> str: ...
-
-    @property
-    def level(self) -> Power_Level: ...
+    def sort_key(self) -> tuple[int, str, int]:
+        return -self.level, self.label.casefold(), self.user_id
 
 
 def _editor_flags(is_public: bool) -> hikari.MessageFlag | hikari.UndefinedType:
@@ -171,20 +166,8 @@ def _paginate(values: Sequence[ValueT], page: int, *, page_size: int = _PAGE_SIZ
     )
 
 
-def _extract_user_id(value: object | None) -> hikari.Snowflake | None:
-    if value is None:
-        return None
-    if isinstance(value, hikari.Snowflake):
-        return value
-    if isinstance(value, int):
-        return hikari.Snowflake(value)
-    if hasattr(value, "id"):
-        ident = getattr(value, "id")
-        if isinstance(ident, (int, hikari.Snowflake)):
-            return hikari.Snowflake(ident)
-    if isinstance(value, str) and value.isdigit():
-        return hikari.Snowflake(value)
-    return None
+def _extract_user_id(value: object) -> hikari.Snowflake | None:
+    return config.parse_discord_snowflake(getattr(value, "id", value))
 
 
 def _format_bytes(size_bytes: int) -> str:
@@ -225,35 +208,23 @@ def _truncate_text(value: str, /, *, limit: int) -> str:
     return stripped[: limit - 3].rstrip() + "..."
 
 
-def _role_count_lines(acl: Access_Control) -> list[str]:
-    payload = acl.serializable()
-    lines: list[str] = []
-    for level in (Power_Level.visitor, Power_Level.user, Power_Level.admin, Power_Level.sudo, Power_Level.root):
-        entries = payload.get(level.name, [])
-        count = len(entries) if isinstance(entries, list) else 0
-        lines.append(f"{level.name}: {count}")
-    return lines
+def _role_count_lines(entries: Sequence[PrivilegeEntry]) -> list[str]:
+    counts = Counter(entry.level for entry in entries)
+    return [f"{level.name}: {counts[level]}" for level in Power_Level if level is not Power_Level.guest]
 
 
 def _level_letter(level: Power_Level) -> str:
     return level.name[:1].upper()
 
 
-def _format_user_block(entries: Sequence[PrivilegedUserEntry]) -> str:
+def _format_user_block(entries: Sequence[PrivilegeEntry]) -> str:
     if not entries:
         return "None"
 
-    lines = []
+    lines: list[str] = []
     for entry in entries:
         safe_label = _truncate_text(entry.label.replace("`", "'"), limit=64)
-        lines.append(
-            "\n".join(
-                [
-                    f"`{_level_letter(entry.level)}` {safe_label}",
-                    f"{_EMBED_SUBTEXT}{_EMBED_SPACER * 2}{entry.user_id}",
-                ]
-            )
-        )
+        lines.append(f"`{_level_letter(entry.level)}` {safe_label}\n{_EMBED_SUBTEXT}{_EMBED_SPACER * 2}{entry.user_id}")
     return "\n".join(lines)
 
 
@@ -295,40 +266,43 @@ def _storage_label_modal_value(stats: Stats_System) -> str:
 
 
 def _directory_file_lines(path: Path, *, max_entries: int = 6) -> list[str]:
-    if not path.exists():
-        return ["Missing"]
-    if not path.is_dir():
-        return ["Not a directory"]
+    if max_entries < 1:
+        raise ValueError("max_entries must be positive.")
+    count = 0
+    unreadable = False
+
+    def files() -> Iterator[tuple[str, os.stat_result]]:
+        nonlocal count, unreadable
+        with os.scandir(path) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_symlink() and not entry.is_file():
+                        continue
+                    stat = entry.stat()
+                except OSError:
+                    unreadable = True
+                    continue
+                count += 1
+                yield entry.name, stat
 
     try:
-        files = [entry for entry in path.iterdir() if entry.is_file() or entry.is_symlink()]
+        newest = heapq.nlargest(max_entries, files(), key=lambda item: item[1].st_mtime_ns)
+    except FileNotFoundError:
+        return ["Missing"]
+    except NotADirectoryError:
+        return ["Not a directory"]
     except OSError as xcp:
         return [f"Error: {type(xcp).__name__}"]
 
-    if not files:
-        return ["Empty"]
-
-    sortable_files: list[tuple[int, Path]] = []
-    for entry in files:
-        try:
-            sortable_files.append((entry.stat().st_mtime_ns, entry))
-        except OSError:
-            continue
-    if not sortable_files:
-        return ["Unreadable"]
-    sortable_files.sort(key=lambda item: item[0], reverse=True)
-    lines: list[str] = []
-    for _, entry in sortable_files[:max_entries]:
-        try:
-            stat = entry.stat()
-        except OSError:
-            continue
-        age = datetime.now(timezone.utc) - datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
-        lines.append(
-            f"{_truncate_text(entry.name, limit=34)} | {_format_bytes(stat.st_size)} | {_format_duration(age.total_seconds())}"
-        )
-    if len(sortable_files) > max_entries:
-        lines.append(f"...and {len(sortable_files) - max_entries} more")
+    if not newest:
+        return ["Unreadable" if unreadable else "Empty"]
+    now = time.time()
+    lines = [
+        f"{_truncate_text(name, limit=34)} | {_format_bytes(stat.st_size)} | {_format_duration(now - stat.st_mtime)}"
+        for name, stat in newest
+    ]
+    if count > max_entries:
+        lines.append(f"...and {count - max_entries} more")
     return lines
 
 
@@ -369,49 +343,10 @@ def _dashboard_embed_color(bot: hikari.GatewayBot, current_guild_id: hikari.Snow
 class DashboardEditorService:
     def __init__(self) -> None:
         self._action_codec = PagedActionCodec(DashboardActionKind)
-        self._pending_unknown_demotions: dict[hikari.Snowflake, tuple[UnknownPrivilegeEntry, ...]] = {}
-        self._maintenance_modal = ModalKit(
-            prefix=startup_editor_prefix(_DASHBOARD_MAINTENANCE_MODAL_PREFIX),
-            schema=ModalSchema(
-                [
-                    ModalTextField(
-                        id=_MAINTENANCE_SCHEDULE_FIELD_IDS[RestartTarget.BOT],
-                        label="Bot Schedule",
-                        style=hikari.TextInputStyle.SHORT,
-                        required=False,
-                        max_length=16,
-                    ),
-                    ModalTextField(
-                        id=_MAINTENANCE_SCHEDULE_FIELD_IDS[RestartTarget.VOICE],
-                        label="Voice Schedule",
-                        style=hikari.TextInputStyle.SHORT,
-                        required=False,
-                        max_length=16,
-                    ),
-                    ModalTextField(
-                        id=_MAINTENANCE_SCHEDULE_FIELD_IDS[RestartTarget.SYSTEM],
-                        label="System Schedule",
-                        style=hikari.TextInputStyle.SHORT,
-                        required=False,
-                        max_length=16,
-                    ),
-                ]
-            ),
-        )
-        self._maintenance_warning_modal = ModalKit(
-            prefix=startup_editor_prefix(_DASHBOARD_MAINTENANCE_WARNING_MODAL_PREFIX),
-            schema=ModalSchema(
-                [
-                    ModalTextField(
-                        id=_MAINTENANCE_WARNING_FIELD_ID,
-                        label="Warning Minutes (0 or 5-180)",
-                        style=hikari.TextInputStyle.SHORT,
-                        required=True,
-                        max_length=3,
-                    )
-                ]
-            ),
-        )
+        self._pending_unknown_demotions: dict[hikari.Snowflake, tuple[PrivilegeEntry, ...]] = {}
+        # Accept old modal IDs so users can still get directions to the web dashboard.
+        self._maintenance_modal = ModalKit(prefix=startup_editor_prefix(_DASHBOARD_MAINTENANCE_MODAL_PREFIX))
+        self._maintenance_warning_modal = ModalKit(prefix=startup_editor_prefix(_DASHBOARD_MAINTENANCE_WARNING_MODAL_PREFIX))
         self._storage_label_modal = ModalKit(
             prefix=startup_editor_prefix(_DASHBOARD_STORAGE_LABEL_MODAL_PREFIX),
             schema=ModalSchema(
@@ -447,10 +382,16 @@ class DashboardEditorService:
                 ]
             ),
         )
+        self._modal_routes = (
+            (self._maintenance_modal, self._redirect_maintenance, _MAINTENANCE_EDIT_HINT),
+            (self._maintenance_warning_modal, self._redirect_maintenance, _MAINTENANCE_EDIT_HINT),
+            (self._visitor_modal, self._on_visitor_modal_submit, "Visitor input is invalid."),
+            (self._storage_label_modal, self._on_storage_label_modal_submit, "Storage label input is invalid."),
+        )
         self._editor = Editor(
             prefix=startup_editor_prefix(_DASHBOARD_EDITOR_PREFIX),
             on_action=self._on_editor_action,
-            authoriser=self._authorise_editor_action,
+            authoriser=self._authorise_action,
             defer_resolver=self._defer_editor_action,
         )
 
@@ -464,7 +405,6 @@ class DashboardEditorService:
         manager: App_Manager,
         names_cache: Name_Cache,
         stats: Stats_System,
-        tracker: Online_Tracker,
         is_public: bool = False,
         status: str = "Dashboard opened.",
     ) -> None:
@@ -481,7 +421,6 @@ class DashboardEditorService:
             names_cache=names_cache,
             stats=stats,
             state=DashboardEditorState(section=DashboardSection.HOME, page=0),
-            tracker=tracker,
         )
         await ctx.respond(
             status,
@@ -500,7 +439,6 @@ class DashboardEditorService:
         manager: App_Manager,
         names_cache: Name_Cache,
         stats: Stats_System,
-        tracker: Online_Tracker,
     ) -> bool:
         return await self._editor.route(
             interaction,
@@ -510,7 +448,6 @@ class DashboardEditorService:
             manager=manager,
             names_cache=names_cache,
             stats=stats,
-            tracker=tracker,
         )
 
     async def route_modal(
@@ -523,77 +460,25 @@ class DashboardEditorService:
         manager: App_Manager,
         names_cache: Name_Cache,
         stats: Stats_System,
-        tracker: Online_Tracker,
     ) -> bool:
-        if await self._maintenance_modal.route(
-            interaction,
-            on_submit=self._on_maintenance_modal_submit,
-            authoriser=self._authorise_modal_action,
-            unauthorised_message="You are not authorised to use this dashboard modal.",
-            invalid_message="Maintenance input is invalid.",
-            acl=acl,
-            bot=bot,
-            maintenance=maintenance,
-            manager=manager,
-            names_cache=names_cache,
-            stats=stats,
-            tracker=tracker,
-        ):
-            return True
-        if await self._maintenance_warning_modal.route(
-            interaction,
-            on_submit=self._on_maintenance_warning_modal_submit,
-            authoriser=self._authorise_modal_action,
-            unauthorised_message="You are not authorised to use this dashboard modal.",
-            invalid_message="Maintenance input is invalid.",
-            acl=acl,
-            bot=bot,
-            maintenance=maintenance,
-            manager=manager,
-            names_cache=names_cache,
-            stats=stats,
-            tracker=tracker,
-        ):
-            return True
-        if await self._visitor_modal.route(
-            interaction,
-            on_submit=self._on_visitor_modal_submit,
-            authoriser=self._authorise_modal_action,
-            unauthorised_message="You are not authorised to use this dashboard modal.",
-            invalid_message="Visitor input is invalid.",
-            acl=acl,
-            bot=bot,
-            maintenance=maintenance,
-            manager=manager,
-            names_cache=names_cache,
-            stats=stats,
-            tracker=tracker,
-        ):
-            return True
-        return await self._storage_label_modal.route(
-            interaction,
-            on_submit=self._on_storage_label_modal_submit,
-            authoriser=self._authorise_modal_action,
-            unauthorised_message="You are not authorised to use this dashboard modal.",
-            invalid_message="Storage label input is invalid.",
-            acl=acl,
-            bot=bot,
-            maintenance=maintenance,
-            manager=manager,
-            names_cache=names_cache,
-            stats=stats,
-            tracker=tracker,
-        )
+        for modal, submit, invalid_message in self._modal_routes:
+            if await modal.route(
+                interaction,
+                on_submit=submit,
+                authoriser=self._authorise_action,
+                unauthorised_message="You cannot use this dashboard form.",
+                invalid_message=invalid_message,
+                acl=acl,
+                bot=bot,
+                maintenance=maintenance,
+                manager=manager,
+                names_cache=names_cache,
+                stats=stats,
+            ):
+                return True
+        return False
 
-    async def _authorise_editor_action(self, req: EditorRequest, deps: Mapping[str, object]) -> bool:
-        acl = self._require_acl(deps)
-        try:
-            await acl.perm_check(req.user_id, acl.LvL.guest)
-        except Exception:
-            return False
-        return True
-
-    async def _authorise_modal_action(self, req: ModalRequest, deps: Mapping[str, object]) -> bool:
+    async def _authorise_action(self, req: EditorRequest | ModalRequest, deps: Mapping[str, object]) -> bool:
         acl = self._require_acl(deps)
         try:
             await acl.perm_check(req.user_id, acl.LvL.guest)
@@ -610,7 +495,6 @@ class DashboardEditorService:
         action = self._action_codec.parse(req.action)
         if action is None:
             return None
-        state = self._state_from_action(action)
         if action.kind in {
             DashboardActionKind.CONFIRM_DEMOTE_UNKNOWN,
             DashboardActionKind.DEMOTE,
@@ -623,15 +507,10 @@ class DashboardEditorService:
             DashboardActionKind.SHOW_STORAGE,
         }:
             return InteractionDeferral.update()
-        if (
-            action.kind
-            in {
-                DashboardActionKind.REFRESH,
-            }
-            and state is not None
-            and state.section is DashboardSection.PRIVILEGES
-        ):
-            return InteractionDeferral.update()
+        if action.kind is DashboardActionKind.REFRESH:
+            state = self._state_from_action(action)
+            if state is not None and state.section is DashboardSection.PRIVILEGES:
+                return InteractionDeferral.update()
         return None
 
     async def _on_editor_action(self, req: EditorRequest, deps: Mapping[str, object]) -> EditorResponse | None:
@@ -641,7 +520,6 @@ class DashboardEditorService:
         manager = self._require_manager(deps)
         names_cache = self._require_names_cache(deps)
         stats = self._require_stats(deps)
-        tracker = self._require_tracker(deps)
 
         action = self._action_codec.parse(req.action)
         if action is None:
@@ -654,32 +532,8 @@ class DashboardEditorService:
             self._pending_unknown_demotions.pop(hikari.Snowflake(actor_user_id), None)
             return EditorResponse.close("Dashboard closed.")
 
-        if (
-            action.kind
-            in {
-                DashboardActionKind.DEMOTE,
-                DashboardActionKind.DEMOTE_UNKNOWN,
-                DashboardActionKind.OPEN_MAINTENANCE_MODAL,
-                DashboardActionKind.OPEN_MAINTENANCE_WARNING_MODAL,
-                DashboardActionKind.OPEN_LABEL_MODAL,
-                DashboardActionKind.OPEN_VISITOR_MODAL,
-                DashboardActionKind.PAGE,
-                DashboardActionKind.PROMOTE,
-                DashboardActionKind.REFRESH,
-                DashboardActionKind.SELECT_ACTIVITY_DISKS,
-                DashboardActionKind.SELECT_PRIMARY_DISK,
-                DashboardActionKind.SELECT_TARGET,
-                DashboardActionKind.SHOW_HOME,
-                DashboardActionKind.SHOW_MAINTENANCE,
-                DashboardActionKind.SHOW_PRIVILEGES,
-                DashboardActionKind.SHOW_STORAGE,
-                DashboardActionKind.CONFIRM_DEMOTE_UNKNOWN,
-            }
-            and state is None
-        ):
+        if state is None:
             return EditorResponse.ephemeral("Dashboard state is invalid.")
-
-        assert state is not None
 
         if state.section is DashboardSection.PRIVILEGES or action.kind is DashboardActionKind.SHOW_PRIVILEGES:
             if not self._privileges_enabled():
@@ -743,7 +597,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=status,
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.PAGE:
@@ -759,7 +612,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status="Page updated.",
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.SHOW_HOME:
@@ -778,7 +630,6 @@ class DashboardEditorService:
                     section=DashboardSection.HOME, page=0, selected_target_id=state.selected_target_id
                 ),
                 status="Showing dashboard home.",
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.SHOW_PRIVILEGES:
@@ -798,7 +649,6 @@ class DashboardEditorService:
                     section=DashboardSection.PRIVILEGES, page=0, selected_target_id=state.selected_target_id
                 ),
                 status="Showing privileges." if reloaded else "Showing privileges with cached authority data.",
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.SHOW_MAINTENANCE:
@@ -818,7 +668,6 @@ class DashboardEditorService:
                     selected_target_id=state.selected_target_id,
                 ),
                 status="Showing maintenance.",
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.SHOW_STORAGE:
@@ -838,14 +687,10 @@ class DashboardEditorService:
                     selected_target_id=state.selected_target_id,
                 ),
                 status="Showing storage.",
-                tracker=tracker,
             )
 
-        if action.kind is DashboardActionKind.OPEN_MAINTENANCE_MODAL:
-            return EditorResponse.ephemeral("Restart schedules are managed from the web dashboard.")
-
-        if action.kind is DashboardActionKind.OPEN_MAINTENANCE_WARNING_MODAL:
-            return EditorResponse.ephemeral("Maintenance settings are read-only here.")
+        if action.kind in (DashboardActionKind.OPEN_MAINTENANCE_MODAL, DashboardActionKind.OPEN_MAINTENANCE_WARNING_MODAL):
+            return EditorResponse.ephemeral(_MAINTENANCE_EDIT_HINT)
 
         if action.kind is DashboardActionKind.OPEN_LABEL_MODAL:
             try:
@@ -909,7 +754,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=f"Updated activity disks ({len(stats.activity_disks)} selected).",
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.SELECT_PRIMARY_DISK:
@@ -937,7 +781,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=status,
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.SELECT_TARGET:
@@ -971,7 +814,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=next_state,
                 status=f"Selected {label}.",
-                tracker=tracker,
             )
 
         if action.kind in {DashboardActionKind.PROMOTE, DashboardActionKind.DEMOTE}:
@@ -1010,7 +852,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=f"{verb} {label} to {new_level.name.title()}.",
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.DEMOTE_UNKNOWN:
@@ -1054,7 +895,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=status,
-                tracker=tracker,
             )
 
         if action.kind is DashboardActionKind.CONFIRM_DEMOTE_UNKNOWN:
@@ -1094,7 +934,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=status,
-                tracker=tracker,
             )
 
         return EditorResponse.ephemeral("Unsupported dashboard action.")
@@ -1110,7 +949,6 @@ class DashboardEditorService:
         manager = self._require_manager(deps)
         names_cache = self._require_names_cache(deps)
         stats = self._require_stats(deps)
-        tracker = self._require_tracker(deps)
 
         actor_user_id = int(req.user_id)
         try:
@@ -1127,10 +965,9 @@ class DashboardEditorService:
             return EditorResponse.ephemeral("Dashboard state is invalid.")
 
         try:
-            target_user_id = self._parse_discord_user_id(
-                req.values.get(_VISITOR_USER_ID_FIELD_ID, ""),
-                source="visitor user id",
-            )
+            target_user_id = config.parse_discord_snowflake(req.values.get(_VISITOR_USER_ID_FIELD_ID, "").strip())
+            if target_user_id is None:
+                raise ValueError("Enter a valid Discord user ID.")
             display_name = self._normalise_optional_single_line_text(
                 req.values.get(_VISITOR_DISPLAY_NAME_FIELD_ID, ""),
                 source="visitor display name",
@@ -1153,7 +990,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=f"Error: visitor add failed: {xcp}",
-                tracker=tracker,
             )
 
         label = _user_label(
@@ -1179,7 +1015,6 @@ class DashboardEditorService:
             stats=stats,
             state=next_state,
             status=f"Added visitor access for {label}.",
-            tracker=tracker,
         )
 
     async def _on_storage_label_modal_submit(
@@ -1193,7 +1028,6 @@ class DashboardEditorService:
         manager = self._require_manager(deps)
         names_cache = self._require_names_cache(deps)
         stats = self._require_stats(deps)
-        tracker = self._require_tracker(deps)
 
         try:
             await acl.perm_check(int(req.user_id), acl.LvL.sudo)
@@ -1227,7 +1061,6 @@ class DashboardEditorService:
                 stats=stats,
                 state=state,
                 status=f"Error: label update failed: {xcp}",
-                tracker=tracker,
             )
 
         return self._build_editor_response(
@@ -1242,142 +1075,11 @@ class DashboardEditorService:
             stats=stats,
             state=state,
             status="Disk labels updated.",
-            tracker=tracker,
         )
 
-    async def _on_maintenance_modal_submit(
-        self,
-        req: ModalRequest,
-        deps: Mapping[str, object],
-    ) -> EditorResponse | None:
-        return EditorResponse.ephemeral("Restart schedules are managed from the web dashboard.")
-
-        # Reject stale modal interactions from messages created by older builds.
-        acl = self._require_acl(deps)
-        bot = self._require_bot(deps)
-        maintenance = self._require_maintenance(deps)
-        manager = self._require_manager(deps)
-        names_cache = self._require_names_cache(deps)
-        stats = self._require_stats(deps)
-        tracker = self._require_tracker(deps)
-
-        try:
-            await acl.perm_check(int(req.user_id), acl.LvL.sudo)
-        except Exception:
-            return EditorResponse.ephemeral("Sudo access is required to edit maintenance schedules.")
-
-        action = self._action_codec.parse(req.action)
-        if action is None:
-            return EditorResponse.ephemeral("Unknown dashboard modal action.")
-
-        state = self._state_from_action(action)
-        if state is None or state.section is not DashboardSection.MAINTENANCE:
-            return EditorResponse.ephemeral("Dashboard state is invalid.")
-
-        try:
-            available_targets = set(available_maintenance_restart_targets(config.ACTIVE_BOT_PROFILE))
-            updates: dict[RestartTarget, tuple[int, int] | None] = {}
-            for target, field_id in _MAINTENANCE_SCHEDULE_FIELD_IDS.items():
-                raw_value = req.values.get(field_id, "")
-                if target not in available_targets:
-                    if raw_value.strip():
-                        raise ValueError(f"{target.value.title()} restarts are unavailable for this bot profile.")
-                    continue
-                updates[target] = maintenance.parse_schedule_text(raw_value)
-            maintenance.update_restart_schedules(updates)
-        except Exception as xcp:
-            return self._build_editor_response(
-                acl=acl,
-                actor_user_id=int(req.user_id),
-                bot=bot,
-                guild_id=req.interaction.guild_id,
-                locale=self._editor.resolve_locale(req.interaction),
-                maintenance=maintenance,
-                manager=manager,
-                names_cache=names_cache,
-                stats=stats,
-                state=state,
-                status=f"Error: maintenance update failed: {xcp}",
-                tracker=tracker,
-            )
-
-        return self._build_editor_response(
-            acl=acl,
-            actor_user_id=int(req.user_id),
-            bot=bot,
-            guild_id=req.interaction.guild_id,
-            locale=self._editor.resolve_locale(req.interaction),
-            maintenance=maintenance,
-            manager=manager,
-            names_cache=names_cache,
-            stats=stats,
-            state=state,
-            status="Maintenance schedules updated.",
-            tracker=tracker,
-        )
-
-    async def _on_maintenance_warning_modal_submit(
-        self,
-        req: ModalRequest,
-        deps: Mapping[str, object],
-    ) -> EditorResponse | None:
-        return EditorResponse.ephemeral("Maintenance settings are read-only here.")
-
-        # Reject stale modal interactions from messages created by older builds.
-        acl = self._require_acl(deps)
-        bot = self._require_bot(deps)
-        maintenance = self._require_maintenance(deps)
-        manager = self._require_manager(deps)
-        names_cache = self._require_names_cache(deps)
-        stats = self._require_stats(deps)
-        tracker = self._require_tracker(deps)
-
-        try:
-            await acl.perm_check(int(req.user_id), acl.LvL.sudo)
-        except Exception:
-            return EditorResponse.ephemeral("Sudo access is required to edit maintenance warnings.")
-
-        action = self._action_codec.parse(req.action)
-        if action is None:
-            return EditorResponse.ephemeral("Unknown dashboard modal action.")
-
-        state = self._state_from_action(action)
-        if state is None or state.section is not DashboardSection.MAINTENANCE:
-            return EditorResponse.ephemeral("Dashboard state is invalid.")
-
-        try:
-            lead_minutes = maintenance.parse_warning_minutes_text(req.values.get(_MAINTENANCE_WARNING_FIELD_ID, ""))
-            maintenance.update_restart_warning_minutes(lead_minutes)
-        except Exception as xcp:
-            return self._build_editor_response(
-                acl=acl,
-                actor_user_id=int(req.user_id),
-                bot=bot,
-                guild_id=req.interaction.guild_id,
-                locale=self._editor.resolve_locale(req.interaction),
-                maintenance=maintenance,
-                manager=manager,
-                names_cache=names_cache,
-                stats=stats,
-                state=state,
-                status=f"Error: maintenance warning update failed: {xcp}",
-                tracker=tracker,
-            )
-
-        return self._build_editor_response(
-            acl=acl,
-            actor_user_id=int(req.user_id),
-            bot=bot,
-            guild_id=req.interaction.guild_id,
-            locale=self._editor.resolve_locale(req.interaction),
-            maintenance=maintenance,
-            manager=manager,
-            names_cache=names_cache,
-            stats=stats,
-            state=state,
-            status="Maintenance warning updated.",
-            tracker=tracker,
-        )
+    @staticmethod
+    def _redirect_maintenance(_req: ModalRequest, _deps: Mapping[str, object]) -> EditorResponse:
+        return EditorResponse.ephemeral(_MAINTENANCE_EDIT_HINT)
 
     def _build_editor_response(
         self,
@@ -1393,7 +1095,6 @@ class DashboardEditorService:
         stats: Stats_System,
         state: DashboardEditorState,
         status: str,
-        tracker: Online_Tracker,
     ) -> EditorResponse:
         embed, components = self._render_editor(
             acl=acl,
@@ -1406,7 +1107,6 @@ class DashboardEditorService:
             names_cache=names_cache,
             stats=stats,
             state=state,
-            tracker=tracker,
         )
         return EditorResponse.update(status, components=components, embeds=[embed])
 
@@ -1423,7 +1123,6 @@ class DashboardEditorService:
         names_cache: Name_Cache,
         stats: Stats_System,
         state: DashboardEditorState,
-        tracker: Online_Tracker,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
         editor_ctx = self._editor.context(
             scope_id=actor_user_id,
@@ -1507,7 +1206,7 @@ class DashboardEditorService:
         )
         embed.add_field(
             name="Runtime",
-            value=_display_value(self._runtime_lines(bot, acl, actor_user_id)),
+            value=_display_value(self._runtime_lines(bot)),
             inline=True,
         )
         embed.add_field(
@@ -1743,8 +1442,8 @@ class DashboardEditorService:
             name="Notes",
             value=_display_value(
                 [
-                    "Schedules are managed from the node system page in the web dashboard.",
-                    "If multiple targets match the same minute, broader restarts supersede narrower ones.",
+                    _MAINTENANCE_EDIT_HINT,
+                    "If restarts are set for the same minute, only the broadest restart runs.",
                 ]
             ),
             inline=True,
@@ -1789,13 +1488,12 @@ class DashboardEditorService:
         page = _paginate(entries, state.page, page_size=_PRIVILEGE_PAGE_SIZE)
         pending_unknown = self._pending_unknown_demotions.get(hikari.Snowflake(actor_user_id), ())
 
-        embed.add_field(name="Counts", value=_display_value(_role_count_lines(acl)), inline=True)
+        embed.add_field(name="Counts", value=_display_value(_role_count_lines(entries)), inline=True)
         embed.add_field(
             name="Selected",
             value=_display_value(
                 self._selected_target_lines(
                     acl=acl,
-                    actor_user_id=actor_user_id,
                     bot=bot,
                     guild_id=guild_id,
                     names_cache=names_cache,
@@ -1917,27 +1615,9 @@ class DashboardEditorService:
         )
 
     @staticmethod
-    def _maintenance_modal_values(maintenance: MaintenanceService) -> dict[str, str]:
-        return {
-            field_id: maintenance.format_schedule_input(maintenance.schedule_for(target))
-            for target, field_id in _MAINTENANCE_SCHEDULE_FIELD_IDS.items()
-        }
-
-    @staticmethod
-    def _maintenance_warning_modal_values(maintenance: MaintenanceService) -> dict[str, str]:
-        return {
-            _MAINTENANCE_WARNING_FIELD_ID: maintenance.format_warning_minutes_input(
-                maintenance.restart_warning_lead_minutes
-            )
-        }
-
-    @staticmethod
     def _maintenance_schedule_lines(maintenance: MaintenanceService) -> list[str]:
         lines: list[str] = []
-        available_targets = set(available_maintenance_restart_targets(config.ACTIVE_BOT_PROFILE))
-        for target in _MAINTENANCE_SCHEDULE_FIELD_IDS:
-            if target not in available_targets:
-                continue
+        for target in available_maintenance_restart_targets(config.ACTIVE_BOT_PROFILE):
             schedule = maintenance.schedule_for(target)
             lines.append(f"{target.value}: {maintenance.format_schedule_text(schedule)}")
         if not lines:
@@ -1949,12 +1629,12 @@ class DashboardEditorService:
         available_targets = [
             target.value
             for target in available_maintenance_restart_targets(config.ACTIVE_BOT_PROFILE)
-            if target in {RestartTarget.BOT, RestartTarget.SYSTEM}
+            if target in RESTART_WARNING_TARGETS
         ]
         applies_to = ", ".join(available_targets) if available_targets else "none"
         return [
             f"configured: {maintenance.format_warning_minutes_display(maintenance.restart_warning_lead_minutes)}",
-            "final: 1m",
+            f"final: {maintenance.format_warning_minutes_display(FINAL_RESTART_WARNING_MINUTES)}",
             f"applies to: {applies_to}",
             "delivery: running apps with inbound relay",
         ]
@@ -1972,7 +1652,7 @@ class DashboardEditorService:
         return f"{tz_name} (UTC{sign}{hours:02d}:{minutes:02d})"
 
     @staticmethod
-    def _runtime_lines(bot: hikari.GatewayBot, acl: Access_Control, actor_user_id: int) -> list[str]:
+    def _runtime_lines(bot: hikari.GatewayBot) -> list[str]:
         process = psutil.Process()
         started_at = datetime.fromtimestamp(process.create_time(), tz=timezone.utc)
         uptime = datetime.now(timezone.utc) - started_at
@@ -2121,8 +1801,8 @@ class DashboardEditorService:
 
         return f"Bot {bot_id}"
 
+    @staticmethod
     def _privilege_entries(
-        self,
         *,
         acl: Access_Control,
         bot: hikari.GatewayBot,
@@ -2130,24 +1810,13 @@ class DashboardEditorService:
         names_cache: Name_Cache,
     ) -> tuple[PrivilegeEntry, ...]:
         entries = [
-            PrivilegeEntry(
-                user_id=hikari.Snowflake(user_id),
-                label=_user_label(
-                    bot=bot,
-                    names_cache=names_cache,
-                    user_id=hikari.Snowflake(user_id),
-                    guild_id=guild_id,
-                ),
-                level=level,
+            PrivilegeEntry.for_user(
+                hikari.Snowflake(user_id), level, bot=bot, names_cache=names_cache, guild_id=guild_id,
             )
             for user_id, level in acl.explicit_roles().items()
         ]
-        return tuple(
-            sorted(
-                entries,
-                key=lambda entry: (-int(entry.level), entry.label.casefold(), int(entry.user_id)),
-            )
-        )
+        entries.sort(key=PrivilegeEntry.sort_key)
+        return tuple(entries)
 
     async def _scan_unknown_privileged_users(
         self,
@@ -2157,10 +1826,10 @@ class DashboardEditorService:
         bot: hikari.GatewayBot,
         names_cache: Name_Cache,
         guild_id: hikari.Snowflake | None,
-    ) -> tuple[UnknownPrivilegeEntry, ...]:
+    ) -> tuple[PrivilegeEntry, ...]:
         acl.reload()
         guild_ids = await self._guild_ids_for_membership_scan(bot)
-        unresolved: list[UnknownPrivilegeEntry] = []
+        unresolved: list[PrivilegeEntry] = []
         for user_id, level in acl.explicit_roles().items():
             if level is Power_Level.guest:
                 continue
@@ -2172,23 +1841,10 @@ class DashboardEditorService:
             if await self._user_is_resolvable(bot=bot, guild_ids=guild_ids, user_id=snowflake):
                 continue
             unresolved.append(
-                UnknownPrivilegeEntry(
-                    user_id=snowflake,
-                    label=_user_label(
-                        bot=bot,
-                        names_cache=names_cache,
-                        user_id=snowflake,
-                        guild_id=guild_id,
-                    ),
-                    level=level,
-                )
+                PrivilegeEntry.for_user(snowflake, level, bot=bot, names_cache=names_cache, guild_id=guild_id)
             )
-        return tuple(
-            sorted(
-                unresolved,
-                key=lambda entry: (-int(entry.level), entry.label.casefold(), int(entry.user_id)),
-            )
-        )
+        unresolved.sort(key=PrivilegeEntry.sort_key)
+        return tuple(unresolved)
 
     @staticmethod
     async def _guild_ids_for_membership_scan(bot: hikari.GatewayBot) -> tuple[hikari.Snowflake, ...]:
@@ -2226,11 +1882,10 @@ class DashboardEditorService:
     def _privileges_enabled() -> bool:
         return config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.YUKI
 
+    @staticmethod
     def _selected_target_lines(
-        self,
         *,
         acl: Access_Control,
-        actor_user_id: int,
         bot: hikari.GatewayBot,
         guild_id: hikari.Snowflake | None,
         names_cache: Name_Cache,
@@ -2289,10 +1944,6 @@ class DashboardEditorService:
         return lines
 
     @staticmethod
-    def _parse_discord_user_id(value: object, *, source: str) -> hikari.Snowflake:
-        return hikari.Snowflake(config.normalise_discord_id_text(value, source=source))
-
-    @staticmethod
     def _normalise_optional_single_line_text(value: object, *, source: str) -> str | None:
         text = str(value).strip()
         if not text:
@@ -2336,18 +1987,20 @@ class DashboardEditorService:
         return f"{state.section.value},{target_id}"
 
     def _state_from_action(self, action: object) -> DashboardEditorState | None:
-        page = getattr(action, "page", None)
+        page = editor_action_page(action)
         raw_value = getattr(action, "value", None)
-        if not isinstance(page, int) or not isinstance(raw_value, str):
+        if page is None or not isinstance(raw_value, str):
             return None
         parts = raw_value.split(",", 1)
-        if len(parts) != 2 or not parts[1].isdigit():
+        if len(parts) != 2:
             return None
         try:
             section = DashboardSection(parts[0])
         except ValueError:
             return None
-        target_user_id = hikari.Snowflake(parts[1]) if parts[1] != "0" else None
+        target_user_id = config.parse_discord_snowflake(parts[1])
+        if target_user_id is None and parts[1] != "0":
+            return None
         return DashboardEditorState(section=section, page=page, selected_target_id=target_user_id)
 
     @staticmethod
@@ -2392,13 +2045,6 @@ class DashboardEditorService:
             raise TypeError("Dashboard editor requires Stats_System")
         return value
 
-    @staticmethod
-    def _require_tracker(deps: Mapping[str, object]) -> Online_Tracker:
-        value = deps.get("tracker")
-        if not isinstance(value, Online_Tracker):
-            raise TypeError("Dashboard editor requires Online_Tracker")
-        return value
-
 
 class CMD_Dashboard(
     lightbulb.SlashCommand,
@@ -2418,7 +2064,6 @@ class CMD_Dashboard(
         manager: App_Manager,
         names_cache: Name_Cache,
         stats: Stats_System,
-        tracker: Online_Tracker,
     ) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
         await dashboard_editor.open_editor(
@@ -2430,7 +2075,6 @@ class CMD_Dashboard(
             manager=manager,
             names_cache=names_cache,
             stats=stats,
-            tracker=tracker,
         )
 
 

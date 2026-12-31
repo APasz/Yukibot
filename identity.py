@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 import authority_service
 import config
 from _authority import AuthorityResource, NameMutationKind, write_json_object
+from _errors import require_type
 from _json_data import is_dict, is_list
 from config import Singleton
 
@@ -1243,14 +1244,13 @@ class Name_Cache(metaclass=Singleton):
         default: str | None = None,
         fallback_display_name: str | None = None,
     ) -> str | None:
-        scope_alias = cls._persona_scope_alias(
-            persona,
-            scope=scope,
-            platforms=platforms,
-            preferred_platform=preferred_platform,
-        )
-        discord_identity = cls.discord_identity_label(persona.discord_global, persona.discord_username)
+        require_type(surface, PersonaSurface, "Invalid persona surface.", error=ValueError)
         manual_alias = persona.aliases[0] if persona.aliases else None
+        scope_alias = None
+        if surface is not PersonaSurface.DISCORD:
+            scope_alias = cls._persona_scope_alias(
+                persona, scope=scope, platforms=platforms, preferred_platform=preferred_platform,
+            )
 
         if surface is PersonaSurface.APP:
             return (
@@ -1262,20 +1262,14 @@ class Name_Cache(metaclass=Singleton):
                 or default
             )
 
-        if surface is PersonaSurface.WEB:
-            return (
-                persona.display_override
-                or scope_alias
-                or discord_identity
-                or manual_alias
-                or fallback_display_name
-                or default
-            )
-
-        if surface is PersonaSurface.DISCORD:
-            return persona.display_override or discord_identity or manual_alias or fallback_display_name or default
-
-        raise ValueError(f"Unsupported persona surface `{surface}`.")
+        return (
+            persona.display_override
+            or scope_alias
+            or cls.discord_identity_label(persona.discord_global, persona.discord_username)
+            or manual_alias
+            or fallback_display_name
+            or default
+        )
 
     @staticmethod
     def _preferred_guild_display_name(

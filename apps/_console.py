@@ -3,7 +3,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar, cast
+from typing import Generic, TypeVar, cast
 
 from _security import Power_Level
 from apps._console_hints import UNSPECIFIED, ConsoleHints
@@ -35,7 +35,7 @@ ConsoleExecutor = Callable[[object, object | None], Awaitable[ConsoleActionResul
 class ConsoleActionParameter(Generic[T_co]):
     key: str
     label: str
-    value_type: Callable[[Any], T_co]
+    value_type: Callable[[str], T_co]
     choices: ChoiceSpec | None = None
     validator: Callable[[str], bool] | None = None
     desc: str | None = None

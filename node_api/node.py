@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import config
@@ -79,20 +79,15 @@ class NodeDiskManagementState:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeDiskManagementState":
-        raw_disks = payload.get("disks", ())
-        if not isinstance(raw_disks, Sequence) or isinstance(raw_disks, (str, bytes)):
-            raise ValueError("Node disk management disks are invalid.")
-        disks: list[NodeDiskEntry] = []
-        for raw_disk in raw_disks:
-            if not isinstance(raw_disk, Mapping):
-                raise ValueError("Node disk management disks are invalid.")
-            disks.append(NodeDiskEntry.from_mapping(raw_disk))
+        disks = app_node_api.parse_record_sequence(
+            NodeDiskEntry, payload.get("disks", ()), error="Node disk management disks are invalid."
+        )
         raw_preferences = payload.get("preferences")
         if not isinstance(raw_preferences, Mapping):
             raise ValueError("Node disk management preferences are invalid.")
         return cls(
             node=app_node_api.required_string(payload, "node"),
-            disks=tuple(disks),
+            disks=disks,
             preferences=config.PersistedDiskPreferences.model_validate(raw_preferences),
         )
 
@@ -114,9 +109,9 @@ class NodeDiskSettingsMutationResult:
     def from_mapping(
         cls, payload: Mapping[str, object]
     ) -> "NodeDiskSettingsMutationResult":
-        raw_settings = payload.get("settings")
-        if not isinstance(raw_settings, Mapping):
-            raise ValueError("Node disk settings mutation settings are invalid.")
+        raw_settings = app_node_api.mapping_object(
+            payload.get("settings"), error="Node disk settings mutation settings are invalid."
+        )
         return cls(
             node=app_node_api.required_string(payload, "node"),
             message=app_node_api.required_string(payload, "message"),

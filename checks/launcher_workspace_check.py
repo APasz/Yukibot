@@ -635,7 +635,7 @@ def test_bulk_skips_directories_and_does_not_apply_ambiguous_fingerprints(worksp
         if request.url.path == "/v2/version_files":
             return httpx2.Response(200, json={})
         if request.url.path == "/v1/fingerprints/432":
-            fingerprint = launcher._curseforge_fingerprint(b"original")
+            fingerprint = 463203730  # CurseForge fingerprint of the fixture's original file.
             return httpx2.Response(
                 200,
                 json={

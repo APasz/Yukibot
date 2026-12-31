@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Annotated, Protocol, Self, cast
+from typing import Annotated, cast
 
 from pydantic import (
     AfterValidator,
@@ -20,14 +20,14 @@ from pydantic import (
 from pydantic_core import core_schema
 
 from _security import Power_Level
-from apps._node_api import node_sequence, power_level
-
-
-class MappingContract(Protocol):
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> Self: ...
-
-    def to_mapping(self) -> Mapping[str, object]: ...
+from apps._node_api import (
+    MappingContract as MappingContract,
+    mapping_object as mapping_object,
+    node_sequence,
+    optional_record as optional_record,
+    parse_record_sequence,
+    power_level,
+)
 
 
 def _nonblank(value: str) -> str:
@@ -36,24 +36,10 @@ def _nonblank(value: str) -> str:
     return value
 
 
-def mapping_object(value: object, *, error: str = "Value must be an object.") -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(error)
-    return cast(Mapping[str, object], value)
-
-
-def optional_record[T: MappingContract](model: type[T], value: object, *, error: str) -> T | None:
-    if value is None:
-        return None
-    return model.from_mapping(mapping_object(value, error=error))
-
-
 def parse_records[T: MappingContract](
     model: type[T], value: object, *, error: str, item_error: str | None = None,
 ) -> tuple[T, ...]:
-    records = node_sequence(value, error=error)
-    entry_error = item_error or error
-    return tuple(model.from_mapping(mapping_object(item, error=entry_error)) for item in records)
+    return parse_record_sequence(model, node_sequence(value, error=error), error=error, item_error=item_error)
 
 
 def _mapping_schema(

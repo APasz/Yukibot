@@ -566,7 +566,7 @@ class _GmodWorkshopItemListSettingSpec(SettingSpec[tuple[str, ...]]):
             return ""
         if not isinstance(value, (list, tuple)):
             raise TypeError("Workshop IDs must be a list or tuple.")
-        return ", ".join(workshop_ids(value))
+        return ", ".join(workshop_ids(cast(Sequence[object], value)))
 
     def display_value(self, value: tuple[str, ...] | hikari.UndefinedType) -> str:
         serialised_value = self.serialise_value(value)

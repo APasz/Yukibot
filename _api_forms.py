@@ -22,6 +22,7 @@ class PrivateFormRoute(APIRoute):
     """Keep the raw request body and confidential values out of validation failures and caches."""
 
     def validation_detail(self, error: RequestValidationError) -> object:
+        del error
         return "Invalid request."
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:

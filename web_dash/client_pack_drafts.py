@@ -4,9 +4,7 @@ from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
-from diskcache import Cache
-
-from cache_safety import prepare_disk_cache_directory
+from cache_safety import open_disk_cache
 from web_api.mod_models import DraftRevision, ModPackDraft
 
 type ClientPackDraftKey = tuple[str, str, str]
@@ -16,7 +14,7 @@ class ClientPackDraftStore:
     """Persistent shared client-pack changelog drafts owned by the dashboard."""
 
     def __init__(self, directory: Path | None) -> None:
-        self._cache = Cache(directory=prepare_disk_cache_directory(directory))
+        self._cache = open_disk_cache(directory)
 
     @staticmethod
     def _key(node_name: str, app_name: str) -> ClientPackDraftKey:
