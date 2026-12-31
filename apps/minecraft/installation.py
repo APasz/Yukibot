@@ -1,6 +1,7 @@
 """Curated Java Edition releases and first-start configuration."""
 
 import shlex
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
@@ -11,7 +12,7 @@ from _async_utils import run_blocking_owned
 from _file import atomic_write_bytes
 from apps._config import AppVersion
 from apps._install_types import (
-    DEFAULT_MINECRAFT_SERVER_PORT, PINNED_MINECRAFT_RELEASES, AppInstallInput, MinecraftInstallOptions,
+    DEFAULT_MINECRAFT_SERVER_PORT, PINNED_MINECRAFT_RELEASES, AppInstallInput, MinecraftInstallOptions, MinecraftLoader,
     require_minecraft_options,
 )
 from apps._installation_models import AppInstanceCreateRequest, NativeInstallProgress
@@ -65,17 +66,35 @@ def validate_install_request(request: AppInstanceCreateRequest) -> None:
         rcon_password()
 
 
+def _configure_forge_logging(path: Path) -> None:
+    """Remove the GUI appender that legacy Forge cannot load. Keep Mojang's no-lookup layouts."""
+    root = ET.parse(path).getroot()
+    for parent, child in (
+        ("Appenders", "Queue[@name='ServerGuiConsole']"),
+        ("Loggers/Root", "AppenderRef[@ref='ServerGuiConsole']"),
+    ):
+        container = root.find(parent)
+        element = container.find(child) if container is not None else None
+        if container is None or element is None:
+            raise ValueError("Unexpected Minecraft logging configuration.")
+        container.remove(element)
+    atomic_write_bytes(path, ET.tostring(root, encoding="unicode").encode("utf-8"))
+
+
 async def _logging_arguments(version: AppVersion, directory: Path) -> tuple[str, ...]:
     """Apply Mojang's dedicated-server Log4j mitigations before the first JVM launch."""
     if version.is_at_least(AppVersion(main="1.18.1")):
         return ()
     if version.is_at_least(AppVersion(main="1.17")):
         return ("-Dlog4j2.formatMsgNoLookups=true",)
+    path = managed_path(directory, Path(_LEGACY_LOG_CONFIG))
     await download_release(
-        directory / _LEGACY_LOG_CONFIG,
+        path,
         url=f"https://launcher.mojang.com/v1/objects/{_LEGACY_LOG_SHA1}/{_LEGACY_LOG_CONFIG}",
         label="Minecraft logging configuration", expected_sha1=_LEGACY_LOG_SHA1, expected_size=_LEGACY_LOG_BYTES,
     )
+    if version.loader == MinecraftLoader.FORGE:
+        await run_blocking_owned(_configure_forge_logging, path)
     return (f"-Dlog4j.configurationFile={_LEGACY_LOG_CONFIG}",)
 
 

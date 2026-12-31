@@ -4,7 +4,7 @@ import enum
 import re
 from dataclasses import dataclass
 from operator import is_none
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
@@ -49,9 +49,12 @@ class MinecraftLoader(enum.StrEnum):
         return self.title()
 
 
-InstallableLoader = Literal[MinecraftLoader.FABRIC, MinecraftLoader.NEOFORGE]
-type LoaderVersionKey = tuple[int, int, int]
-_LOADER_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$")
+InstallableLoader = Literal[MinecraftLoader.FABRIC, MinecraftLoader.FORGE, MinecraftLoader.NEOFORGE]
+type LoaderVersionKey = tuple[int, int, int] | tuple[int, int, int, int]
+_VERSION_NUMBER = r"(?:0|[1-9][0-9]*)"
+_LOADER_VERSION = re.compile(
+    rf"^{_VERSION_NUMBER}(?:\.{_VERSION_NUMBER}){{2,3}}(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$"
+)
 _MAX_LOADER_VERSION_LENGTH = 64
 type LoaderVersion = Annotated[str, Field(pattern=_LOADER_VERSION.pattern, max_length=_MAX_LOADER_VERSION_LENGTH)]
 
@@ -61,7 +64,13 @@ class LoaderRange:
     """Builds available for one Minecraft release, shared by discovery and request validation."""
 
     minimum: LoaderVersionKey | None = None
+    maximum: LoaderVersionKey | None = None
     prefix: str = ""
+
+    def __post_init__(self) -> None:
+        if self.minimum is not None and self.maximum is not None:
+            if len(self.minimum) != len(self.maximum) or self.minimum > self.maximum:
+                raise ValueError("Loader version bounds must have the same length and be in ascending order.")
 
     def version_key(self, version: str) -> LoaderVersionKey | None:
         if self.prefix and not version.startswith(self.prefix):
@@ -69,9 +78,13 @@ class LoaderRange:
         if len(version) > _MAX_LOADER_VERSION_LENGTH or not _LOADER_VERSION.fullmatch(version):
             return None
         core, _, prerelease = version.partition("-")
-        major, minor, patch = core.split(".")
-        key = int(major), int(minor), int(patch)
+        bound = self.minimum or self.maximum
+        key = cast(LoaderVersionKey, tuple(map(int, core.split("."))))
+        if len(key) != (len(bound) if bound else 3):
+            return None
         if self.minimum is not None and (key < self.minimum or (key == self.minimum and prerelease)):
+            return None
+        if self.maximum is not None and key > self.maximum:
             return None
         return key
 
@@ -83,11 +96,27 @@ PINNED_MINECRAFT_RELEASES: Final[dict[str, _LoaderSupport]] = {
         MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 15, 11)),
         MinecraftLoader.NEOFORGE: LoaderRange(prefix="21.1."),
     },
-    "1.20.1": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 14, 19))},
-    "1.19.2": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 14, 6))},
-    "1.18.2": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 13, 3))},
-    "1.16.5": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 12, 12))},
-    "1.12.2": {},
+    "1.20.1": {
+        MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 14, 19)),
+        MinecraftLoader.FORGE: LoaderRange(prefix="47."),
+    },
+    "1.19.2": {
+        MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 14, 6)),
+        MinecraftLoader.FORGE: LoaderRange(prefix="43."),
+    },
+    "1.18.2": {
+        MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 13, 3)),
+        MinecraftLoader.FORGE: LoaderRange(prefix="40."),
+    },
+    "1.16.5": {
+        MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 12, 12)),
+        # ModLauncher 8.1.3 is required on current Java 8 runtimes.
+        MinecraftLoader.FORGE: LoaderRange(prefix="36.", minimum=(36, 2, 26)),
+    },
+    "1.12.2": {
+        # Earlier builds lack the executable launcher. Later installers lack a published SHA-256.
+        MinecraftLoader.FORGE: LoaderRange(minimum=(14, 23, 5, 2854), maximum=(14, 23, 5, 2860)),
+    },
 }
 MINECRAFT_LOADERS: Final[dict[str, _LoaderSupport]] = {
     # Offer this build only while Mojang lists it as the latest stable release.
@@ -126,6 +155,9 @@ class MinecraftLoaderCatalog(BaseModel):
         if len(set(versions)) != len(versions):
             raise ValueError("Loader builds must be unique.")
         support = require_loader_support(self.game_version, self.loader)
+        if self.loader is MinecraftLoader.FORGE and not self.stable:
+            raise ValueError("Forge requires a recommended build.")
+        newest: LoaderVersionKey | None = None
         previous: LoaderVersionKey | None = None
         for version in self.stable:
             key = support.version_key(version)
@@ -133,9 +165,13 @@ class MinecraftLoaderCatalog(BaseModel):
                 raise ValueError("Invalid stable loader build.")
             if previous is not None and key > previous:
                 raise ValueError("Stable builds must list the newest version first.")
+            if newest is None:
+                newest = key
             previous = key
-        if any(support.version_key(version) is None for version in self.prereleases):
-            raise ValueError("Invalid loader prerelease.")
+        for version in self.prereleases:
+            key = support.version_key(version)
+            if key is None or ("-" not in version and newest is not None and key <= newest):
+                raise ValueError("Expected a newer build or prerelease.")
         return self
 
 

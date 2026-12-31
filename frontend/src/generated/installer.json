@@ -7,6 +7,7 @@
   },
   "minecraftLoaders": {
     "fabric": "Fabric",
+    "forge": "Forge",
     "neoforge": "NeoForge"
   }
 }

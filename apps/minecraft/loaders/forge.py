@@ -1,0 +1,144 @@
+"""Minecraft Forge releases and executable server launchers for Java 8."""
+
+import asyncio
+import hashlib
+import zipfile
+from pathlib import Path
+from threading import Event
+from typing import Final, override
+
+from pydantic import BaseModel, TypeAdapter
+
+from _async_utils import run_blocking_owned
+from apps._install_types import MINECRAFT_LOADERS, MinecraftLoader, MinecraftLoaderCatalog
+from apps._release_cache import ReleaseCache
+from apps._release_download import release_metadata
+from apps.minecraft.files import managed_path, manifest_attributes
+from apps.minecraft.loaders.base import build_catalog, classpath_library, verify_library
+from apps.minecraft.loaders.forge_base import ForgeServerInstall
+
+_VERSIONS = TypeAdapter(dict[str, tuple[str, ...]])
+_catalogs = ReleaseCache[dict[str, MinecraftLoaderCatalog]]()
+_HASH_CHUNK_BYTES = 256 * 1024
+_LAUNCH_WRAPPER = "net.minecraftforge.fml.relauncher.ServerLaunchWrapper"
+_LEGACY_LAUNCHERS: Final = {
+    "1.12.2": _LAUNCH_WRAPPER,
+    "1.16.5": "net.minecraftforge.server.ServerMain",
+}
+
+
+class _Promotions(BaseModel):
+    promos: dict[str, str]
+
+
+class ForgeInstall(ForgeServerInstall):
+    __slots__ = ()
+    loader = MinecraftLoader.FORGE
+    repository = "https://maven.minecraftforge.net"
+    artifact = "net/minecraftforge/forge"
+
+    @classmethod
+    @override
+    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
+        catalogs = await _catalogs.for_install(
+            cls._fetch_catalogs, name="minecraft-forge", accepts=lambda cached: game_version in cached,
+        )
+        if game_version not in catalogs:
+            raise ValueError(f"Forge has no valid recommended build for Minecraft {game_version}.")
+        return catalogs[game_version]
+
+    @classmethod
+    async def _fetch_catalogs(cls) -> dict[str, MinecraftLoaderCatalog]:
+        files = f"https://files.minecraftforge.net/{cls.artifact}"
+        try:
+            async with asyncio.TaskGroup() as group:
+                releases = group.create_task(release_metadata(
+                    _VERSIONS.validate_json, url=f"{files}/maven-metadata.json", label="Forge",
+                ))
+                promotions = group.create_task(release_metadata(
+                    _Promotions.model_validate_json, url=f"{files}/promotions_slim.json", label="Forge",
+                ))
+        except* ValueError as errors:
+            raise ValueError(str(errors.exceptions[0])) from errors
+        return await run_blocking_owned(cls._parse_catalogs, releases.result(), promotions.result())
+
+    @classmethod
+    def _parse_catalogs(
+        cls, releases: dict[str, tuple[str, ...]], promotions: _Promotions,
+    ) -> dict[str, MinecraftLoaderCatalog]:
+        """Keep valid game releases available if a different recommendation is missing."""
+        catalogs: dict[str, MinecraftLoaderCatalog] = {}
+        for game, loaders in MINECRAFT_LOADERS.items():
+            if cls.loader not in loaders:
+                continue
+            recommended = promotions.promos.get(f"{game}-recommended")
+            if not recommended or "-" in recommended:
+                continue
+            prefix = f"{game}-"
+            versions = cls.supported_builds(game, (
+                release.removeprefix(prefix) for release in releases.get(game, ()) if release.startswith(prefix)
+            ))
+            if recommended in versions:
+                catalogs[game] = build_catalog(game, cls.loader, versions, stable_through=versions[recommended])
+        return catalogs
+
+    @property
+    @override
+    def artifact_version(self) -> str:
+        return f"{self.game_version}-{self.version}"
+
+    @property
+    @override
+    def profile_version(self) -> str:
+        return f"{self.game_version}-forge-{self.version}"
+
+    @property
+    @override
+    def server_jar(self) -> Path:
+        if self.game_version in _LEGACY_LAUNCHERS:
+            return managed_path(self.directory, Path(f"minecraft_server.{self.game_version}.jar"))
+        return super().server_jar
+
+    @override
+    def install(self, installer: Path, cancelled: Event) -> tuple[str, ...]:
+        main_class = _LEGACY_LAUNCHERS.get(self.game_version)
+        if main_class is None:
+            return super().install(installer, cancelled)
+
+        name = f"{self._artifact_name}.jar"
+        with zipfile.ZipFile(installer) as archive:
+            profile = self._read_profile(archive)
+            if profile.server_jar_path is not None or profile.path != f"net.minecraftforge:forge:{self.artifact_version}":
+                raise ValueError("Unexpected Forge server installer profile.")
+            with archive.open(f"maven/{self.artifact}/{self.artifact_version}/{name}") as embedded:
+                expected = hashlib.sha256()
+                while chunk := embedded.read(_HASH_CHUNK_BYTES):
+                    expected.update(chunk)
+
+        self._run_installer(installer, ("--installServer",), cancelled)
+        launcher = managed_path(self.directory, Path(name))
+        with launcher.open("rb") as installed:
+            if hashlib.file_digest(installed, "sha256").digest() != expected.digest():
+                raise ValueError("The Forge launcher does not match the installer.")
+        self._verify_launcher(launcher, main_class)
+        return "-jar", name
+
+    def _verify_launcher(self, launcher: Path, main_class: str) -> None:
+        with zipfile.ZipFile(launcher) as archive:
+            attributes = manifest_attributes(archive)
+            entry_point = main_class.replace(".", "/") + ".class"
+            if attributes.get("main-class") != main_class or not archive.getinfo(entry_point).file_size:
+                raise ValueError("Invalid Forge server entry point.")
+        classpath = attributes.get("class-path", "").split()
+        if main_class == _LAUNCH_WRAPPER:
+            server_name = self.server_jar.name
+            if server_name not in classpath:
+                raise ValueError("The Forge launcher does not reference the selected Minecraft server.")
+            classpath.remove(server_name)
+        else:
+            # ServerMain loads the patched server and universal JARs outside the manifest class path.
+            self._verify_libraries()
+        if not classpath:
+            raise ValueError("The Forge launcher has no libraries.")
+        for entry in classpath:
+            verify_library(self.directory, classpath_library(entry))

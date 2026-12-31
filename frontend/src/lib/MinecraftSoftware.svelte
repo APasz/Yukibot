@@ -2,10 +2,11 @@
   import Icon, { type IconName } from './Icon.svelte';
   import { softwareNames, type ServerSoftware, type SoftwareChoice } from './installer';
 
-  const details: Record<ServerSoftware, { icon: IconName; description: string }> = {
-    vanilla: { icon: 'package', description: 'Run the original Minecraft server without mods.' },
-    fabric: { icon: 'fabric', description: 'Use mods and modpacks made for Fabric.' },
-    neoforge: { icon: 'anvil', description: 'Use mods and modpacks made for NeoForge.' },
+  const icons: Record<ServerSoftware, IconName> = {
+    vanilla: 'package',
+    fabric: 'fabric',
+    forge: 'hammer',
+    neoforge: 'anvil',
   };
 </script>
 
@@ -20,25 +21,29 @@
   const prefix = $props.id();
 </script>
 
-<div class="software">
+<div class="software" class:four={choices.length === 4}>
   {#each choices as choice (choice.id)}
-    {@const detail = details[choice.id]}
+    {@const name = softwareNames[choice.id]}
     {@const id = prefix + choice.id}
     <button
       type="button"
-      aria-label={softwareNames[choice.id]}
+      aria-label={name}
       aria-describedby={`${id}-description ${id}-versions`}
       onclick={() => onselect(choice)}
     >
       <span class="title">
-        <span class="art"><Icon name={detail.icon} /></span>
-        {softwareNames[choice.id]}
+        <span class="art"><Icon name={icons[choice.id]} /></span>
+        {name}
         <Icon name="arrow-right" />
       </span>
-      <span id={`${id}-description`} class="description">{detail.description}</span>
+      <span id={`${id}-description`} class="description">
+        {choice.id === 'vanilla'
+          ? 'Run the original Minecraft server without mods.'
+          : `Use mods and modpacks made for ${name}.`}
+      </span>
       <span id={`${id}-versions`} class="releases">
         <span class="muted">Minecraft versions</span>
-        <span>{choice.releases.map((release) => release.branch_id).join(' · ')}</span>
+        <span>{choice.releases.map((release) => release.branch_id).join('\u00a0· ')}</span>
       </span>
     </button>
   {/each}
@@ -52,10 +57,17 @@
     background: var(--mod-border);
     border: 1px solid var(--mod-border);
   }
+  @media (max-width: 68rem) {
+    .software.four {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, max(15rem, 40%)), 1fr));
+    }
+  }
   button {
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
     grid-template-columns: minmax(0, 1fr);
+    align-items: start;
     gap: var(--wizard-padding);
     padding: var(--wizard-padding);
     border: 0;
@@ -87,7 +99,6 @@
     height: 24px;
   }
   .description {
-    align-self: start;
     font-size: 0.875rem;
     font-weight: 400;
   }

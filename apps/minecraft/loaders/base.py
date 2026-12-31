@@ -13,17 +13,32 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from _async_utils import run_blocking_cancellable
 from apps._install_types import InstallableLoader, LoaderVersionKey, MinecraftLoaderCatalog
 from apps._process import signal_app_process
+from apps._release_cache import ReleaseCache
 from apps._release_download import download_release, release_metadata
 from apps.minecraft.files import managed_path
 
 _MAX_INSTALLER_BYTES = 32 * 1024 * 1024
 _INSTALL_TIMEOUT_SECONDS = 600
 _CANCEL_POLL_SECONDS = 0.2
+_cache: dict[tuple[str, InstallableLoader], ReleaseCache[MinecraftLoaderCatalog]] = {}
+
+
+async def cached_catalog(
+    game_version: str, loader: InstallableLoader, url: str, parse: Callable[[bytes, str], MinecraftLoaderCatalog],
+) -> MinecraftLoaderCatalog:
+    """Cache a publisher's build list for a single Minecraft release."""
+    key = game_version, loader
+    if key not in _cache:
+        _cache[key] = ReleaseCache()
+    return await _cache[key].for_install(
+        lambda: release_metadata(lambda data: parse(data, game_version), url=url, label=loader.display_name),
+        name=f"minecraft-{game_version}-{loader}",
+    )
 
 
 def _suffix_key(version: str) -> tuple[tuple[str, int], ...]:
@@ -37,12 +52,13 @@ def _suffix_key(version: str) -> tuple[tuple[str, int], ...]:
 
 def build_catalog(
     game_version: str, loader: InstallableLoader, versions: dict[str, LoaderVersionKey],
-    *, stable_build: Callable[[LoaderVersionKey], bool] | None = None,
+    *, stable_through: LoaderVersionKey | Literal["all"] | None = "all",
 ) -> MinecraftLoaderCatalog:
+    """Keep older finals selectable. A missing recommendation requires explicit opt-in."""
     stable: list[str] = []
     prereleases: list[str] = []
     for version, number in versions.items():
-        if "-" in version or (stable_build is not None and not stable_build(number)):
+        if "-" in version or stable_through is None or (stable_through != "all" and number > stable_through):
             prereleases.append(version)
         else:
             stable.append(version)
@@ -57,15 +73,27 @@ def java_environment(directory: Path) -> dict[str, str]:
     return {"PATH": os.defpath, "HOME": str(directory), "LANG": "C.UTF-8"}
 
 
-def verify_library(directory: Path, relative: Path, *, required_member: str | None = None) -> None:
+def classpath_library(entry: str) -> Path:
+    """Accept only local library JARs in a launcher's Class-Path."""
+    if not re.fullmatch(r"libraries/[\w./+-]+\.jar", entry, re.ASCII) or ".." in entry.split("/"):
+        raise ValueError("Invalid Minecraft launcher class path.")
+    return Path(entry)
+
+
+def verify_library(
+    directory: Path, relative: Path, *, required_member: str | None = None, allow_resources: bool = False,
+) -> None:
     """Reject empty or corrupt loader JARs even when an installer exits successfully."""
     path = managed_path(directory, relative)
     with zipfile.ZipFile(path) as archive:
         if required_member is not None:
             if not archive.getinfo(required_member).file_size:
                 raise ValueError(f"Empty {required_member} in Minecraft library: {path.name}")
-        elif not any(item.file_size and item.filename.endswith(".class") for item in archive.infolist()):
-            raise ValueError(f"No classes in Minecraft library: {path.name}")
+        elif not any(
+            item.file_size and (allow_resources or item.filename.endswith(".class")) for item in archive.infolist()
+        ):
+            missing = "No content" if allow_resources else "No classes"
+            raise ValueError(f"{missing} in Minecraft library: {path.name}")
         if archive.testzip() is not None:
             raise ValueError(f"Invalid Minecraft library: {path.name}")
 
@@ -75,22 +103,14 @@ class LoaderInstall(ABC):
     """Stage a loader and return launch arguments that survive the instance rename."""
 
     loader: ClassVar[InstallableLoader]
-    catalog_url: ClassVar[str]
     version: str
     game_version: str
     directory: Path
     java: Path
 
     @classmethod
-    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
-        return await release_metadata(
-            lambda data: cls.parse_catalog(data, game_version),
-            url=cls.catalog_url.format(game_version=game_version), label=cls.loader.display_name,
-        )
-
-    @classmethod
     @abstractmethod
-    def parse_catalog(cls, data: bytes, game_version: str) -> MinecraftLoaderCatalog: ...
+    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog: ...
 
     @property
     @abstractmethod

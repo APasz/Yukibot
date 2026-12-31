@@ -1124,18 +1124,26 @@
                       >
                     {:else if loaderLookup?.state === 'ready'}
                       {@const loaderCatalog = loaderLookup.catalog}
+                      {@const forge = loaderCatalog.loader === 'forge'}
                       <label class="step-field">
                         <span>Loader version</span>
                         <select bind:value={modLoader.version}>
                           {#if !loaderCatalog.stable.length}<option value="" disabled
                               >No stable builds</option
                             >{/if}
-                          {#each loaderCatalog.stable as version}
-                            <option value={version}>{version}</option>
+                          {#each loaderCatalog.stable as version, index}
+                            <option value={version}
+                              >{version}{forge && index === 0 ? ' (recommended)' : ''}</option
+                            >
                           {/each}
                           {#if showPrereleases}
                             {#each loaderCatalog.prereleases as version}
-                              <option value={version}>{version} (prerelease)</option>
+                              <option value={version}
+                                >{version}
+                                {forge && !version.includes('-')
+                                  ? '(newer)'
+                                  : '(prerelease)'}</option
+                              >
                             {/each}
                           {/if}
                         </select>
@@ -1146,7 +1154,7 @@
                             type="checkbox"
                             bind:checked={() => showPrereleases, setPrereleases}
                           />
-                          Show prereleases
+                          {forge ? 'Show newer builds and prereleases' : 'Show prereleases'}
                         </label>
                       {/if}
                     {:else}

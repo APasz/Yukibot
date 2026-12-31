@@ -23,15 +23,19 @@ from _security import Power_Level
 from apps import _release_download
 from apps._config import AppVersion
 from apps._config_files import ConfigAccessError
-from apps._install_types import InstallableLoader, MinecraftInstallOptions, MinecraftLoader
+from apps._install_types import (
+    InstallableLoader, LoaderRange, MinecraftInstallOptions, MinecraftLoader, MinecraftLoaderCatalog,
+)
 from apps._java_properties import parse_properties
 from apps._release_cache import ReleaseCache
 from apps.minecraft import (
     Minecraft, Minecraft_Settings, MinecraftServerPropertiesSnapshot, _detect_minecraft_runtime, installation, java, loaders,
 )
-from apps.minecraft.loaders import base, fabric as fabric_loader
+from apps.minecraft.loaders import base, fabric as fabric_loader, forge
 from apps.minecraft.loaders.base import LoaderInstall
 from apps.minecraft.loaders.fabric import FabricInstall
+from apps.minecraft.loaders.forge import ForgeInstall
+from apps.minecraft.loaders.forge_base import ForgeServerInstall
 from apps.minecraft.loaders.neoforge import NeoForgeInstall
 from checks.installer_helpers import STATUS, InstallerFixture, installer_service, mock_download, run_install, wait_for_install
 from checks.installer_helpers import installer as installer
@@ -99,10 +103,15 @@ echo 'openjdk version "{reported or major}.0.1"' >&2
     return release, content
 
 
+@pytest.fixture(autouse=True)
+def _reset_loader_catalogs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(base, "_cache", {})
+    monkeypatch.setattr(forge, "_catalogs", ReleaseCache[dict[str, MinecraftLoaderCatalog]]())
+
+
 @pytest.fixture
 def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NodeAppInstallerService:
     monkeypatch.setenv("APP_COMM_PASS", _SECRET)
-    monkeypatch.setattr(loaders, "_cache", {})
     for major in (8, 17):
         monkeypatch.setitem(java._releases, major, ReleaseCache())
     monkeypatch.setattr(installation, "_cache", ReleaseCache[tuple[installation.MinecraftRelease, ...]]())
@@ -165,7 +174,10 @@ def test_catalog_and_preflight(service: NodeAppInstallerService, monkeypatch: py
         recipe = await service.build_recipe(scope=catalog.scope)
         assert recipe.default_branch_id == "26.4.1"
         assert [branch.branch_id for branch in recipe.branches] == ["26.4.1", _RELEASE, "1.16.5", "1.12.2"]
-        assert [branch.minecraft_loaders for branch in recipe.branches] == [(MinecraftLoader.FABRIC,)] * 3 + [()]
+        assert [branch.minecraft_loaders for branch in recipe.branches] == [
+            (MinecraftLoader.FABRIC,), (MinecraftLoader.FABRIC, MinecraftLoader.FORGE),
+            (MinecraftLoader.FABRIC, MinecraftLoader.FORGE), (MinecraftLoader.FORGE,),
+        ]
         assert NodeAppInstallRecipe.from_mapping(recipe.to_mapping()) == recipe
         ready = await service.preflight_install(actor_user_id=42, request=_request())
         assert _SECRET not in str(ready.to_mapping())
@@ -197,7 +209,7 @@ def test_remote_loader_choices(installer: InstallerFixture, advertised: list[str
     assert response.json()["branches"][0]["minecraft_loaders"] == advertised
 
 
-@pytest.mark.parametrize("advertised", [["fabric", "fabric"], ["neoforge"], ["forge"], "fabric"])
+@pytest.mark.parametrize("advertised", [["fabric", "fabric"], ["neoforge"], ["quilt"], "fabric"])
 def test_invalid_node_software_choices(installer: InstallerFixture, advertised: object) -> None:
     client, portal = installer
     recipe = {
@@ -514,6 +526,8 @@ _FABRIC_LIST = json.dumps([
     for version in ("0.20.2-beta", "0.20.1", "0.19.9", "0.19.10", "0.3.6+build.147", "0.2.0.56")
 ]).encode()
 _NEO_LIST = b'{"versions":["21.10.1","21.1.9","21.1.10","21.1.11-beta","20.1.1"]}'
+_FORGE_LIST = b'{"1.20.1":["1.20.1-47.0.9","1.20.1-47.0.10","1.20.1-47.0.11","1.20.1-47.0.12-beta"]}'
+_FORGE_PROMOS = b'{"promos":{"1.20.1-recommended":"47.0.10","1.20.1-latest":"47.0.11"}}'
 
 
 def test_loader_catalog_permissions_and_identity(installer: InstallerFixture) -> None:
@@ -523,7 +537,8 @@ def test_loader_catalog_permissions_and_identity(installer: InstallerFixture) ->
     reply = {"game_version": "1.21.1", "loader": "fabric", "stable": ["0.20.1"], "prereleases": []}
     with patch.object(portal, "_remote_json_async", return_value=reply) as remote:
         assert client.get(url, headers={"x-test-level": "admin"}).status_code == 403
-        assert client.get(url.replace("1.21.1", "1.12.2"), headers={"x-test-level": "sudo"}).status_code == 422
+        assert client.get(url.replace("1.21.1", "1.12.1"), headers={"x-test-level": "sudo"}).status_code == 422
+        assert client.get(url.replace("1.21.1", "1.12.2"), headers={"x-test-level": "sudo"}).status_code == 400
         unsupported = url.replace("1.21.1/loaders/fabric", "1.20.1/loaders/neoforge")
         assert client.get(unsupported, headers={"x-test-level": "sudo"}).status_code == 400
         remote.assert_not_called()
@@ -627,6 +642,25 @@ def test_fabric_builds_are_scoped_to_the_selected_game(
     assert not config.APP_PATH.exists()
 
 
+@pytest.mark.parametrize("stable,previews", [
+    ((), ("47.0.11",)), (("47.0.10",), ("47.0.9",)), (("47.0.010", "47.0.10"), ()),
+])
+def test_forge_rejects_misleading_catalog(stable: tuple[str, ...], previews: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError):
+        MinecraftLoaderCatalog(loader=MinecraftLoader.FORGE, game_version=_RELEASE, stable=stable, prereleases=previews)
+
+
+def test_loader_range_bounds() -> None:
+    maximum = (14, 23, 5, 2860)
+    support = LoaderRange(maximum=maximum)
+    assert support.version_key("14.23.5.2860") == maximum
+    assert support.version_key("14.23.5") is None
+    with pytest.raises(ValueError, match="bounds"):
+        LoaderRange(minimum=(14, 23, 5), maximum=maximum)
+    with pytest.raises(ValueError, match="bounds"):
+        LoaderRange(minimum=(14, 23, 5, 2861), maximum=maximum)
+
+
 def test_loader_catalog_natural_order_and_no_stable_builds() -> None:
     releases = b'{"versions":["21.1.1-beta.2","21.1.1-beta.10","21.1.1-beta.2","21.1.1-dev+build.2"]}'
     catalog = NeoForgeInstall.parse_catalog(releases, _DUAL_RELEASE)
@@ -648,20 +682,173 @@ def test_oversized_loader_versions_cannot_break_discovery() -> None:
     assert NeoForgeInstall.parse_catalog(neo, _DUAL_RELEASE).stable == ("21.1.9",)
 
 
-def _neo_installer() -> bytes:
+@pytest.mark.parametrize("game,major", [("1.20.1", 47), ("1.19.2", 43), ("1.18.2", 40)])
+def test_forge_recommendations(monkeypatch: pytest.MonkeyPatch, game: str, major: int) -> None:
+    builds = ["0.9", "0.10", "0.11", "0.10-beta", "0.11", "invalid"]
+    versions = [f"{game}-{major}.{build}" for build in builds] + [f"{game}-99.0.1", f"1.16.5-{major}.0.7"]
+    get = mock_download(
+        monkeypatch, json.dumps({game: versions}).encode(),
+        json.dumps({"promos": {f"{game}-recommended": f"{major}.0.10", f"{game}-latest": f"{major}.0.11"}}).encode(),
+    )
+    catalog = asyncio.run(ForgeInstall.discover(game))
+    assert get.call_count == 2
+    assert catalog.stable == (f"{major}.0.10", f"{major}.0.9")
+    assert catalog.prereleases == (f"{major}.0.11", f"{major}.0.10-beta")
+    with pytest.raises(ValidationError, match="unavailable"):
+        _modded_request("forge", "99.0.1", game)
+
+
+@pytest.mark.parametrize("game,minimum,recommended,latest,invalid", [
+    ("1.12.2", "14.23.5.2854", "14.23.5.2859", "14.23.5.2860",
+     ("14.23.5.2852", "14.23.5.2861", "14.23.5.2864", "14.23.5", "14.23.5.2854-beta")),
+    ("1.16.5", "36.2.26", "36.2.34", "36.2.42", ("36.2.25", "36.2.26-beta", "36.2.33.1", "37.0.0")),
+])
+def test_legacy_forge_limits(
+    monkeypatch: pytest.MonkeyPatch, game: str, minimum: str, recommended: str, latest: str, invalid: tuple[str, ...],
+) -> None:
+    releases = [f"{game}-{build}" for build in (*invalid, latest, minimum, recommended)]
+    mock_download(
+        monkeypatch, json.dumps({game: releases}).encode(),
+        json.dumps({"promos": {f"{game}-recommended": recommended}}).encode(),
+    )
+    catalog = asyncio.run(ForgeInstall.discover(game))
+    assert catalog.stable == (recommended, minimum)
+    assert catalog.prereleases == (latest,)
+    for build in invalid:
+        with pytest.raises(ValidationError):
+            _modded_request("forge", build, game)
+
+
+def test_forge_retries_invalid_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    get = mock_download(monkeypatch, b"{}", b"invalid", _FORGE_LIST, _FORGE_PROMOS)
+    with pytest.raises(ValueError, match="Forge returned invalid release data"):
+        asyncio.run(ForgeInstall.discover(_RELEASE))
+    assert asyncio.run(ForgeInstall.discover(_RELEASE)).stable[0] == "47.0.10"
+    assert get.call_count == 4
+
+
+def test_forge_shares_metadata_across_games(monkeypatch: pytest.MonkeyPatch) -> None:
+    releases = b'{"1.20.1":["1.20.1-47.0.10"],"1.19.2":["1.19.2-43.5.0"]}'
+    promos = b'{"promos":{"1.20.1-recommended":"47.0.10","1.19.2-recommended":"43.5.0"}}'
+    get = mock_download(monkeypatch, releases, promos)
+
+    async def check() -> None:
+        first, second = await asyncio.gather(
+            loaders.loader_catalog(_RELEASE, MinecraftLoader.FORGE),
+            loaders.loader_catalog("1.19.2", MinecraftLoader.FORGE),
+        )
+        assert first.stable == ("47.0.10",)
+        assert second.stable == ("43.5.0",)
+        assert await loaders.loader_catalog(_RELEASE, MinecraftLoader.FORGE) is first
+
+    asyncio.run(check())
+    assert get.call_count == 2
+
+
+def test_forge_retries_missing_game_without_blocking_other_games(monkeypatch: pytest.MonkeyPatch) -> None:
+    get = mock_download(monkeypatch, _FORGE_LIST, _FORGE_PROMOS, _FORGE_LIST, _FORGE_PROMOS)
+    with pytest.raises(ValueError, match="recommended build"):
+        asyncio.run(ForgeInstall.discover("1.19.2"))
+    assert asyncio.run(ForgeInstall.discover(_RELEASE)).stable[0] == "47.0.10"
+    assert get.call_count == 2
+    with pytest.raises(ValueError, match="recommended build"):
+        asyncio.run(ForgeInstall.discover("1.19.2"))
+    assert get.call_count == 4
+
+
+@pytest.mark.parametrize("recommended", ["", "47.0.13", "47.0.12-beta", "43.5.0"])
+def test_forge_rejects_invalid_recommendation(monkeypatch: pytest.MonkeyPatch, recommended: str) -> None:
+    promos = {"1.20.1-recommended": recommended} if recommended else {}
+    mock_download(monkeypatch, _FORGE_LIST, json.dumps({"promos": promos}).encode())
+    with pytest.raises(ValueError, match="recommended build"):
+        asyncio.run(ForgeInstall.discover(_RELEASE))
+
+
+_FORGE_ARGS = (
+    "-p libraries/bootstrap.jar\n"
+    "-DlegacyClassPath=libraries/bootstrap.jar:libraries/resources.jar\n"
+    "cpw.mods.bootstraplauncher.BootstrapLauncher\n--launchTarget forgeserver\n"
+)
+
+
+def _forge_installer(game: str, profile: str | None, arguments: str = _FORGE_ARGS) -> bytes:
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("install_profile.json", json.dumps({
-            "minecraft": _DUAL_RELEASE, "version": "neoforge-21.1.10",
+            "minecraft": game, "version": profile,
             "serverJarPath": "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar",
         }))
-        archive.writestr("data/unix_args.txt", "args")
+        archive.writestr("data/unix_args.txt", arguments)
     return data.getvalue()
+
+
+@pytest.mark.parametrize("profile", [None, "1.20.1-forge-47.0.11", "neoforge-47.0.10", "1.19.2-forge-47.0.10"])
+def test_forge_checks_profile_before_execution(tmp_path: Path, profile: str | None) -> None:
+    plan = ForgeInstall("47.0.10", _RELEASE, tmp_path, tmp_path / "java")
+    jar = tmp_path / "installer.jar"
+    jar.write_bytes(_forge_installer(_RELEASE, profile))
+    with patch.object(LoaderInstall, "_run_installer") as run, pytest.raises(ValueError, match="installer profile"):
+        plan.install(jar, Event())
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("arguments", ["", "-p libraries/bootstrap.jar", _FORGE_ARGS.replace("resources", "../external")])
+def test_forge_checks_launch_paths_before_execution(tmp_path: Path, arguments: str) -> None:
+    plan = ForgeInstall("47.0.10", _RELEASE, tmp_path, tmp_path / "java")
+    jar = tmp_path / "installer.jar"
+    jar.write_bytes(_forge_installer(_RELEASE, "1.20.1-forge-47.0.10", arguments))
+    with patch.object(LoaderInstall, "_run_installer") as run, pytest.raises(ValueError, match="class path"):
+        plan.install(jar, Event())
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("failure,error", [
+    ("arguments", ValueError), ("module", FileNotFoundError), ("resource", zipfile.BadZipFile), ("empty", ValueError),
+])
+def test_forge_rejects_incomplete_launch_files(
+    tmp_path: Path, failure: Literal["arguments", "module", "resource", "empty"], error: type[Exception],
+) -> None:
+    java = tmp_path / "java"
+    java.touch()
+    plan = ForgeInstall("47.0.10", _RELEASE, tmp_path, java)
+    jar = tmp_path / "installer.jar"
+    jar.write_bytes(_forge_installer(_RELEASE, "1.20.1-forge-47.0.10"))
+    _fake_installer(plan, jar, ("--installServer",), Event())
+    if failure == "arguments":
+        next(tmp_path.rglob("unix_args.txt")).write_text("other")
+    elif failure == "module":
+        (tmp_path / "libraries/bootstrap.jar").unlink()
+    elif failure == "resource":
+        (tmp_path / "libraries/resources.jar").write_bytes(b"corrupt")
+    else:
+        _write_library(tmp_path / "libraries/resources.jar", data=b"")
+    with patch.object(LoaderInstall, "_run_installer"), pytest.raises(error):
+        plan.install(jar, Event())
 
 
 def _write_library(path: Path, member: str = "Example.class", data: bytes = b"fixture") -> None:
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(member, data)
+
+
+def _legacy_installer(game: str, build: str) -> bytes:
+    coordinate = f"{game}-{build}"
+    main = "net.minecraftforge.server.ServerMain"
+    libraries = "libraries/dependency.jar"
+    if game == "1.12.2":
+        main = "net.minecraftforge.fml.relauncher.ServerLaunchWrapper"
+        libraries += f" minecraft_server.{game}.jar"
+    launcher = io.BytesIO()
+    with zipfile.ZipFile(launcher, "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", f"Main-Class: {main}\nClass-Path: {libraries}\n")
+        archive.writestr(main.replace(".", "/") + ".class", b"launcher")
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("install_profile.json", json.dumps({
+            "minecraft": game, "version": f"{game}-forge-{build}", "path": f"net.minecraftforge:forge:{coordinate}",
+        }))
+        archive.writestr(f"maven/net/minecraftforge/forge/{coordinate}/forge-{coordinate}.jar", launcher.getvalue())
+    return data.getvalue()
 
 
 def _fabric_launcher(directory: Path, version: str, dependency: str) -> None:
@@ -689,14 +876,50 @@ def _fake_installer(
         (directory / dependency).parent.mkdir()
         _write_library(directory / dependency, "mappings/mappings.tiny")
     else:
+        assert isinstance(plan, ForgeServerInstall)
         assert arguments == ("--installServer",)
-        path = directory / "libraries/net/neoforged/neoforge/21.1.10/unix_args.txt"
-        path.parent.mkdir(parents=True)
-        path.write_text("args")
+        libraries = directory / "libraries" / plan.artifact / plan.artifact_version
+        libraries.mkdir(parents=True)
+        if plan.game_version in ("1.16.5", "1.12.2"):
+            assert (directory / f"minecraft_server.{plan.game_version}.jar").read_bytes() == _SERVER
+            name = f"forge-{plan.artifact_version}.jar"
+            with zipfile.ZipFile(installer) as archive:
+                (directory / name).write_bytes(archive.read(f"maven/{plan.artifact}/{plan.artifact_version}/{name}"))
+            _write_library(directory / "libraries/dependency.jar")
+            if plan.game_version == "1.12.2":
+                return
+        else:
+            (libraries / "unix_args.txt").write_text(_FORGE_ARGS)
+            _write_library(directory / "libraries/bootstrap.jar")
+            _write_library(directory / "libraries/resources.jar", "data/pack.mcmeta")
+            (directory / "user_jvm_args.txt").touch()
+            (directory / "run.sh").write_text("java")
         for kind in ("server", "universal"):
-            _write_library(path.parent / f"neoforge-21.1.10-{kind}.jar")
-        (directory / "user_jvm_args.txt").touch()
-        (directory / "run.sh").write_text("java")
+            _write_library(libraries / f"{plan.loader}-{plan.artifact_version}-{kind}.jar")
+
+
+@pytest.mark.parametrize("failure", ["launcher", "dependency", "patched_server"])
+def test_legacy_forge_rejects_incomplete_install(
+    tmp_path: Path, failure: Literal["launcher", "dependency", "patched_server"],
+) -> None:
+    game, build = "1.16.5", "36.2.34"
+    java = tmp_path / "java"
+    java.touch()
+    plan = ForgeInstall(build, game, tmp_path, java)
+    plan.server_jar.write_bytes(_SERVER)
+    installer = tmp_path / "installer.jar"
+    installer.write_bytes(_legacy_installer(game, build))
+    _fake_installer(plan, installer, ("--installServer",), Event())
+    if failure == "launcher":
+        (tmp_path / f"forge-{game}-{build}.jar").write_bytes(b"changed")
+    elif failure == "dependency":
+        (tmp_path / "libraries/dependency.jar").unlink()
+    else:
+        next(tmp_path.rglob("*-server.jar")).unlink()
+    with patch.object(LoaderInstall, "_run_installer"), pytest.raises(
+        ValueError if failure == "launcher" else FileNotFoundError,
+    ):
+        plan.install(installer, Event())
 
 
 @pytest.mark.parametrize("dependency,error", [
@@ -714,16 +937,22 @@ def test_fabric_rejects_invalid_classpath(tmp_path: Path, dependency: str, error
         plan.install(tmp_path / "installer.jar", Event())
 
 
-@pytest.mark.parametrize("loader", [MinecraftLoader.FABRIC, MinecraftLoader.NEOFORGE])
+@pytest.mark.parametrize("loader,release,version,catalog,profile,launch", [
+    (MinecraftLoader.FABRIC, _DUAL_RELEASE, "0.20.1", (_FABRIC_LIST,), None, ("-jar", "fabric-server-launch.jar")),
+    (MinecraftLoader.FORGE, _RELEASE, "47.0.10", (_FORGE_LIST, _FORGE_PROMOS), "1.20.1-forge-47.0.10",
+     ("@user_jvm_args.txt", "@libraries/net/minecraftforge/forge/1.20.1-47.0.10/unix_args.txt")),
+    (MinecraftLoader.NEOFORGE, _DUAL_RELEASE, "21.1.10", (_NEO_LIST,), "neoforge-21.1.10",
+     ("@user_jvm_args.txt", "@libraries/net/neoforged/neoforge/21.1.10/unix_args.txt")),
+])
 @pytest.mark.parametrize("failure", [None, "checksum", "library", "classes", "server"])
 def test_loader_installation(
     service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch, loader: InstallableLoader,
+    release: str, version: str, catalog: tuple[bytes, ...], profile: str | None, launch: tuple[str, ...],
     failure: Literal["checksum", "library", "classes", "server"] | None,
 ) -> None:
-    game = _version(game=_DUAL_RELEASE)
+    game = _version(game=release)
     fabric = loader is MinecraftLoader.FABRIC
-    version = "0.20.1" if fabric else "21.1.10"
-    installer = b"fabric" if fabric else _neo_installer()
+    installer = _forge_installer(release, profile) if profile else b"fabric"
     digest = hashlib.sha256(installer).hexdigest()
     monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", digest)
 
@@ -740,10 +969,10 @@ def test_loader_installation(
 
     monkeypatch.setattr(LoaderInstall, "_run_installer", install)
     mock_download(
-        monkeypatch, _manifest(game, _DUAL_RELEASE), _FABRIC_LIST if fabric else _NEO_LIST,
+        monkeypatch, _manifest(game, release), *catalog,
         game, *_runtime(), _SERVER, *(() if fabric else (digest.encode(),)), b"corrupt" if failure == "checksum" else installer,
     )
-    request = _modded_request(loader, version)
+    request = _modded_request(loader, version, release)
     status = asyncio.run(run_install(service, request))
     directory = config.APP_PATH / request.subfolder
     assert not tuple(config.APP_PATH.glob(".*.install-*"))
@@ -760,18 +989,14 @@ def test_loader_installation(
     assert status.app_name
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft) and app.cfg.managed_modded
-    assert app.cfg.version == AppVersion(main=_DUAL_RELEASE, loader=loader, framework=version)
+    assert app.cfg.version == AppVersion(main=release, loader=loader, framework=version)
     assert app.mods is not None and app.mod_catalog is not None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
     assert "APP_COMM_PASS" not in app._process_environment()
     assert not tuple(directory.rglob("installer.jar"))
     command = shlex.split((directory / "run.sh").read_text(), comments=True)
     assert command[0] == "exec" and Path(command[1]).is_file()
-    assert command[2:] == [
-        "-Xmx6G", *(["-jar", "fabric-server-launch.jar"] if fabric else [
-            "@user_jvm_args.txt", "@libraries/net/neoforged/neoforge/21.1.10/unix_args.txt",
-        ]), "nogui",
-    ]
+    assert command[2:] == ["-Xmx6G", *launch, "nogui"]
     (directory / "libraries/net/minecraftforge/forge/1.21.1-52.1.10").mkdir(parents=True)
     runtime = _detect_minecraft_runtime(directory=directory, server_log=None, cfg=app.cfg)
     assert runtime and runtime.version == app.cfg.version
@@ -779,30 +1004,55 @@ def test_loader_installation(
     assert app.cfg.version == runtime.version
 
 
-def test_legacy_fabric_install(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
-    version = _version(game="1.16.5", major=8)
-    installer = b"fabric"
-    logging = bytes(installation._LEGACY_LOG_BYTES)
-    monkeypatch.setattr(installation, "_LEGACY_LOG_SHA1", hashlib.sha1(logging).hexdigest())
-    monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", hashlib.sha256(installer).hexdigest())
-    monkeypatch.setattr(LoaderInstall, "_run_installer", _fake_installer)
-    catalog = b'[{"loader":{"version":"0.12.12","stable":true}}]'
-    get = mock_download(
-        monkeypatch, _manifest(version), catalog, version, *_runtime(8, reported="1.8"), _SERVER, installer, logging,
+@pytest.mark.parametrize("game,loader,build", [
+    ("1.16.5", MinecraftLoader.FABRIC, "0.12.12"),
+    ("1.16.5", MinecraftLoader.FORGE, "36.2.26"),
+    ("1.12.2", MinecraftLoader.FORGE, "14.23.5.2860"),
+])
+def test_legacy_loader_install(
+    service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch, game: str, loader: InstallableLoader, build: str,
+) -> None:
+    version = _version(game=game, major=8)
+    logging = (
+        b'<Configuration><Appenders><Console pattern="%msg{nolookups}"/><Queue name="ServerGuiConsole"/>'
+        b'</Appenders><Loggers><Root><AppenderRef ref="ServerGuiConsole"/></Root></Loggers></Configuration>'
     )
-    request = _modded_request("fabric", "0.12.12", "1.16.5")
+    monkeypatch.setattr(installation, "_LEGACY_LOG_BYTES", len(logging))
+    monkeypatch.setattr(installation, "_LEGACY_LOG_SHA1", hashlib.sha1(logging).hexdigest())
+    monkeypatch.setattr(LoaderInstall, "_run_installer", _fake_installer)
+    catalog: tuple[bytes, ...]
+    downloads: tuple[bytes, ...]
+    if loader == MinecraftLoader.FABRIC:
+        downloads = (b"fabric",)
+        monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", hashlib.sha256(downloads[0]).hexdigest())
+        catalog = (b'[{"loader":{"version":"0.12.12","stable":true}}]',)
+        launcher = "fabric-server-launch.jar"
+    else:
+        installer = _legacy_installer(game, build)
+        downloads = (hashlib.sha256(installer).hexdigest().encode(), installer)
+        catalog = (
+            json.dumps({game: [f"{game}-{build}"]}).encode(),
+            json.dumps({"promos": {f"{game}-recommended": build}}).encode(),
+        )
+        launcher = f"forge-{game}-{build}.jar"
+    get = mock_download(
+        monkeypatch, _manifest(version), *catalog, version, *_runtime(8, reported="1.8"), _SERVER, *downloads, logging,
+    )
+    request = _modded_request(loader, build, game)
     status = asyncio.run(run_install(service, request))
     assert status.state is NodeAppInstallState.READY, status.detail
-    get.assert_any_call(f"{fabric_loader._FABRIC_META}/1.16.5", allow_redirects=False)
+    if loader == MinecraftLoader.FABRIC:
+        get.assert_any_call(f"{fabric_loader._FABRIC_META}/{game}", allow_redirects=False)
     assert status.app_name
     app = service._resolve_manager(None).apps[status.app_name]
-    assert app.cfg.version == AppVersion(main="1.16.5", loader="fabric", framework="0.12.12")
+    assert app.cfg.version == AppVersion(main=game, loader=loader, framework=build)
     directory = config.APP_PATH / request.subfolder
+    config_xml = (directory / installation._LEGACY_LOG_CONFIG).read_bytes()
+    assert b"%msg{nolookups}" in config_xml
+    assert (b"ServerGuiConsole" in config_xml) == (loader == MinecraftLoader.FABRIC)
     command = shlex.split((directory / "run.sh").read_text(), comments=True)
     assert "temurin-8-" in command[1]
-    assert command[2:] == [
-        "-Xmx6G", "-Dlog4j.configurationFile=log4j2_112-116.xml", "-jar", "fabric-server-launch.jar", "nogui",
-    ]
+    assert command[2:] == ["-Xmx6G", "-Dlog4j.configurationFile=log4j2_112-116.xml", "-jar", launcher, "nogui"]
 
 
 def test_legacy_managed_vanilla_config(tmp_path: Path) -> None:

@@ -1,6 +1,5 @@
 """Fabric Meta discovery and server launcher installation."""
 
-import re
 import zipfile
 from pathlib import Path
 from threading import Event
@@ -10,7 +9,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, TypeAdapter
 
 from apps._install_types import LoaderVersionKey, MinecraftLoader, MinecraftLoaderCatalog, require_loader_support
 from apps.minecraft.files import managed_path, manifest_attributes
-from apps.minecraft.loaders.base import LoaderInstall, build_catalog, verify_library
+from apps.minecraft.loaders.base import LoaderInstall, build_catalog, cached_catalog, classpath_library, verify_library
 
 _FABRIC_META = "https://meta.fabricmc.net/v2/versions/loader"
 _FABRIC_INSTALLER = "https://maven.fabricmc.net/net/fabricmc/fabric-installer/2.0.1/fabric-installer-2.0.1.jar"
@@ -29,10 +28,13 @@ _FABRIC_VERSIONS = TypeAdapter(tuple[_FabricVersion, ...])
 class FabricInstall(LoaderInstall):
     __slots__ = ()
     loader = MinecraftLoader.FABRIC
-    catalog_url = _FABRIC_META + "/{game_version}"
 
     @classmethod
     @override
+    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
+        return await cached_catalog(game_version, cls.loader, f"{_FABRIC_META}/{game_version}", cls.parse_catalog)
+
+    @classmethod
     def parse_catalog(cls, data: bytes, game_version: str) -> MinecraftLoaderCatalog:
         support = require_loader_support(game_version, cls.loader)
         recommended: LoaderVersionKey | None = None
@@ -46,10 +48,7 @@ class FabricInstall(LoaderInstall):
             if entry.stable and "-" not in entry.version and (recommended is None or key > recommended):
                 recommended = key
 
-        def stable_build(number: LoaderVersionKey) -> bool:
-            return recommended is not None and number <= recommended
-
-        return build_catalog(game_version, cls.loader, versions, stable_build=stable_build)
+        return build_catalog(game_version, cls.loader, versions, stable_through=recommended)
 
     @property
     @override
@@ -73,13 +72,11 @@ class FabricInstall(LoaderInstall):
         if not main_class or library not in classpath:
             raise ValueError("The Fabric launcher does not use the selected loader.")
         for entry in classpath:
-            if not re.fullmatch(r"libraries/[\w./+-]+\.jar", entry, re.ASCII):
-                raise ValueError("Invalid Fabric launcher class path.")
             required_member = None
             if entry == library:
                 required_member = main_class.replace(".", "/") + ".class"
             elif entry.startswith("libraries/net/fabricmc/intermediary/"):
                 # Older releases ship a mapping resource instead of Java classes.
                 required_member = "mappings/mappings.tiny"
-            verify_library(self.directory, Path(entry), required_member=required_member)
+            verify_library(self.directory, classpath_library(entry), required_member=required_member)
         return "-jar", launcher.name

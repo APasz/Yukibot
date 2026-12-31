@@ -5453,7 +5453,7 @@ export interface components {
              * Loader
              * @enum {string}
              */
-            loader: "fabric" | "neoforge";
+            loader: "fabric" | "forge" | "neoforge";
             version: components["schemas"]["LoaderVersion"];
         };
         /** MinecraftLoaderCatalog */
@@ -5462,7 +5462,7 @@ export interface components {
              * Loader
              * @enum {string}
              */
-            loader: "fabric" | "neoforge";
+            loader: "fabric" | "forge" | "neoforge";
             /** Game Version */
             game_version: string;
             /** Stable */
@@ -6871,7 +6871,7 @@ export interface components {
             /** Label */
             label: string;
             /** Minecraft Loaders */
-            minecraft_loaders?: ("fabric" | "neoforge")[];
+            minecraft_loaders?: ("fabric" | "forge" | "neoforge")[];
         };
         /** NodeAppInstallCatalog */
         NodeAppInstallCatalog: {
@@ -10408,7 +10408,7 @@ export interface operations {
             path: {
                 node_name: string;
                 game_version: string;
-                loader: "fabric" | "neoforge";
+                loader: "fabric" | "forge" | "neoforge";
             };
             cookie?: never;
         };

@@ -188,6 +188,7 @@ def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[d
         }]}],
         "preflight": {"node": "erin", "scope": scope, "message": "Ready."},
         "fabric": {"game_version": "1.16.5", "loader": "fabric", "stable": ["0.20.1", "0.12.12"], "prereleases": []},
+        "forge": {"game_version": "1.20.1", "loader": "forge", "stable": ["47.4.10", "47.4.9"], "prereleases": ["47.4.11"]},
         "neoforge": {"game_version": "1.21.1", "loader": "neoforge", "stable": ["21.1.9"], "prereleases": ["21.1.10-beta"]},
     }
     requests: list[dict[str, object]] = []
@@ -204,16 +205,21 @@ def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[d
     return requests
 
 
+def _open_minecraft(page: Page, *pinned: str) -> list[dict[str, object]]:
+    requests = _native_preview(page, "minecraft", "26.4.1", *pinned)
+    page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
+    page.get_by_role("button", name="Erin", exact=True).click()
+    page.get_by_role("button", name="Minecraft", exact=True).click()
+    return requests
+
+
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("width", [320, 1280])
 def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
     from playwright.sync_api import expect
 
     with browser.new_page(viewport={"width": width, "height": 900}) as page:
-        requests = _native_preview(page, "minecraft", "26.4.1", "1.21.1", "1.16.5", "1.12.2")
-        page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
-        page.get_by_role("button", name="Erin", exact=True).click()
-        page.get_by_role("button", name="Minecraft", exact=True).click()
+        requests = _open_minecraft(page, "1.21.1", "1.16.5", "1.12.2")
         release = page.get_by_label("Release version")
         expect(page.get_by_role("heading", name="Server software")).to_be_visible()
         fabric = page.get_by_role("button", name="Fabric", exact=True)
@@ -284,15 +290,60 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+@pytest.mark.parametrize("width", [320, 880, 1280])
+def test_forge_recommended_build(browser: Browser, width: int) -> None:
+    from playwright.sync_api import expect
+
+    with browser.new_page(viewport={"width": width, "height": 900}) as page:
+        requests = _open_minecraft(page, "1.21.1", "1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2")
+        forge = page.get_by_role("button", name="Forge", exact=True)
+        expect(forge).to_be_visible()
+        releases = ["1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2"]
+        expect(forge).to_contain_text(" · ".join(releases))
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            page.screenshot(path=str(Path(directory) / f"forge-{width}.png"), full_page=True)
+        forge.click()
+        release = page.get_by_label("Release version")
+        expect(release).to_have_value("1.20.1")
+        expect(release.locator("option")).to_have_text(releases)
+        build = page.get_by_label("Loader version")
+        expect(build).to_have_value("47.4.10")
+        expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
+        toggle = page.get_by_label("Show newer builds and prereleases")
+        toggle.check()
+        build.select_option("47.4.11")
+        toggle.uncheck()
+        expect(build).to_have_value("47.4.10")
+        build.select_option("47.4.9")
+        page.route("**/1.12.2/loaders/forge", lambda route: route.fulfill(json={
+            "game_version": "1.12.2", "loader": "forge",
+            "stable": ["14.23.5.2859", "14.23.5.2854"], "prereleases": ["14.23.5.2860"],
+        }))
+        release.select_option("1.12.2")
+        expect(build).to_have_value("14.23.5.2859")
+        expect(build.locator("option")).to_have_count(2)
+        toggle.check()
+        build.select_option("14.23.5.2860")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
+        page.get_by_role("button", name="Review install").click()
+        expect(page.locator("dl")).to_contain_text("Forge 14.23.5.2860")
+        assert requests[-1]["branch_id"] == "1.12.2"
+        assert requests[-1]["minecraft"] == {
+            "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
+            "mod_loader": {"loader": "forge", "version": "14.23.5.2860"},
+        }
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("width", [320, 1280])
 def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
     from playwright.sync_api import expect
 
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
-        requests = _native_preview(page, "minecraft", "26.4.1", "1.12.2")
-        page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
-        page.get_by_role("button", name="Erin", exact=True).click()
-        page.get_by_role("button", name="Minecraft", exact=True).click()
+        requests = _open_minecraft(page, "1.12.2")
         vanilla = page.get_by_role("button", name="Vanilla", exact=True)
         expect(vanilla).to_be_visible()
         expect(page.get_by_role("button", name="NeoForge", exact=True)).to_have_count(0)
