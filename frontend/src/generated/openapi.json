@@ -8893,6 +8893,17 @@
         ],
         "title": "AddRecipe"
       },
+      "Adjustment": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0.0
+          },
+          {
+            "$ref": "#/components/schemas/Rule"
+          }
+        ]
+      },
       "AdminLevel": {
         "type": "integer",
         "maximum": 1000.0,
@@ -10322,6 +10333,65 @@
         },
         "type": "array",
         "maxItems": 128
+      },
+      "BiomeRules": {
+        "properties": {
+          "replacement": {
+            "$ref": "#/components/schemas/Policy",
+            "default": "inherit"
+          },
+          "families": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Adjustment"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Families"
+          },
+          "entities": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Adjustment"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Entities"
+          },
+          "groups": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Scope"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Groups"
+          },
+          "spawners": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Scope"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Spawners"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BiomeRules"
       },
       "BlueprintIcon": {
         "properties": {
@@ -13683,6 +13753,22 @@
         "type": "number",
         "maximum": 1.0,
         "minimum": 0.0
+      },
+      "FromGroup": {
+        "properties": {
+          "group": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "title": "Group"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group"
+        ],
+        "title": "FromGroup"
       },
       "FrontendFailurePhase": {
         "type": "string",
@@ -23597,38 +23683,14 @@
             "type": "array",
             "title": "Enemies"
           },
-          "family": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SpawnAbundanceKey"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "family_enemies": {
+          "spawners": {
             "items": {
               "type": "string",
               "maxLength": 128,
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
             },
             "type": "array",
-            "title": "Family Enemies",
-            "default": []
-          },
-          "replacement": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128,
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Replacement"
+            "title": "Spawners"
           }
         },
         "additionalProperties": false,
@@ -23636,7 +23698,8 @@
         "required": [
           "biome",
           "group",
-          "enemies"
+          "enemies",
+          "spawners"
         ],
         "title": "OutdoorPool"
       },
@@ -24039,6 +24102,16 @@
           "left"
         ],
         "title": "PlayerSessionAction"
+      },
+      "Policy": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Replacement"
+          },
+          {
+            "$ref": "#/components/schemas/FromGroup"
+          }
+        ]
       },
       "PowerAction": {
         "type": "string",
@@ -25501,6 +25574,16 @@
         ],
         "title": "ReplaceRecipe"
       },
+      "Replacement": {
+        "type": "string",
+        "enum": [
+          "inherit",
+          "none",
+          "redistribute",
+          "standard"
+        ],
+        "title": "Replacement"
+      },
       "ResourceId": {
         "type": "string"
       },
@@ -25590,6 +25673,30 @@
           "S"
         ],
         "title": "RoundingUnit"
+      },
+      "Rule": {
+        "properties": {
+          "percent": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          },
+          "replacement": {
+            "$ref": "#/components/schemas/Policy",
+            "default": "inherit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Rule",
+        "description": "Each omitted property inherits independently from the enclosing rule."
       },
       "SandboxCodeEdit": {
         "properties": {
@@ -26077,6 +26184,41 @@
         "type": "integer",
         "maximum": 1.0,
         "minimum": 1.0
+      },
+      "Scope": {
+        "properties": {
+          "replacement": {
+            "$ref": "#/components/schemas/Policy",
+            "default": "inherit"
+          },
+          "families": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Adjustment"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Families"
+          },
+          "entities": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Adjustment"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Entities"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Scope"
       },
       "SetToken": {
         "properties": {
@@ -27492,14 +27634,6 @@
       "SingleIngredient": {
         "$ref": "#/components/schemas/RecipeIngredient"
       },
-      "SpawnAbundanceKey": {
-        "type": "string",
-        "enum": [
-          "ChuckAbundance",
-          "RancherAbundance"
-        ],
-        "title": "SpawnAbundanceKey"
-      },
       "SpawnBiome": {
         "type": "string",
         "enum": [
@@ -27511,55 +27645,76 @@
         ],
         "title": "SpawnBiome"
       },
-      "SpawnPoolRule": {
+      "SpawnConfig": {
         "properties": {
-          "biome": {
-            "$ref": "#/components/schemas/SpawnBiome"
+          "replacement": {
+            "$ref": "#/components/schemas/Policy",
+            "default": "inherit"
           },
-          "group": {
-            "type": "string",
-            "maxLength": 128,
-            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
-            "title": "Group"
-          },
-          "replacement_group": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128,
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Replacement Group"
-          },
-          "enemies": {
+          "families": {
             "patternProperties": {
               "^[A-Za-z_][A-Za-z0-9_]*$": {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "minimum": 0.0
+                "$ref": "#/components/schemas/Adjustment"
               }
             },
             "propertyNames": {
               "maxLength": 128
             },
             "type": "object",
-            "minProperties": 1,
-            "title": "Enemies"
+            "title": "Families"
+          },
+          "entities": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "$ref": "#/components/schemas/Adjustment"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Entities"
+          },
+          "version": {
+            "type": "integer",
+            "const": 2,
+            "title": "Version"
+          },
+          "custom_families": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "items": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Custom Families"
+          },
+          "biomes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BiomeRules"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpawnBiome"
+            },
+            "type": "object",
+            "title": "Biomes"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "biome",
-          "group",
-          "enemies"
+          "version"
         ],
-        "title": "SpawnPoolRule",
-        "description": "Simple group overrides. A missing replacement inherits the default policy."
+        "title": "SpawnConfig"
       },
       "SpawnPoolsField": {
         "properties": {
@@ -27620,11 +27775,7 @@
             "default": "spawn-pools"
           },
           "value": {
-            "items": {
-              "$ref": "#/components/schemas/SpawnPoolRule"
-            },
-            "type": "array",
-            "title": "Value"
+            "$ref": "#/components/schemas/SpawnConfig"
           },
           "pools": {
             "items": {
@@ -27641,6 +27792,23 @@
             },
             "type": "array",
             "title": "Replacements"
+          },
+          "families": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]*$": {
+                "items": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "type": "array"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "type": "object",
+            "title": "Families"
           }
         },
         "additionalProperties": false,
@@ -27654,7 +27822,8 @@
           "shape",
           "value",
           "pools",
-          "replacements"
+          "replacements",
+          "families"
         ],
         "title": "SpawnPoolsField"
       },

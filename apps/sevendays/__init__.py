@@ -165,7 +165,8 @@ from apps.sevendays.profiles import (
     recover_profile_migrations,
     sync_profile_migration_mod,
 )
-from apps._spawn_models import SpawnAbundanceKey, SpawnPoolRule, SpawnPoolsField
+from apps._spawn_models import SpawnPoolsField
+from spawn_abundance.models import SpawnConfig
 from apps._structured_settings import SettingChange
 from apps.sevendays.sandbox import (
     SANDBOX_ACTION,
@@ -178,21 +179,15 @@ from apps.sevendays.sandbox import (
     supports_sandbox,
 )
 from apps.sevendays.spawn_abundance import (
-    DEFAULT_ABUNDANCE,
-    SPAWN_ABUNDANCE_KEYS,
     SPAWN_ABUNDANCE_MOD,
     SPAWN_POOLS_KEY,
     configuration_revision,
-    edited_spawn_pools,
     load_spawn_abundance,
     spawn_abundance_files,
-    spawn_abundance_settings,
     spawn_catalogue_revision,
     spawn_pools_field,
     sync_spawn_abundance_mod,
     watch_spawn_sources,
-    with_workspace_settings,
-    workspace_abundance,
 )
 from apps._save_models import SaveDestination, SaveFormat, SaveKind, SavePolicy, TerrainImport
 from apps._save_transactions import RECOVERY_REQUIRED, SaveRecoveryError, commit_saves, pending_import, require_save_path
@@ -1619,7 +1614,7 @@ _SEVENDAYS_MOD_INFO_FILENAMES: Mapping[ModPlacement, str] = {
 _SEVENDAYS_MANAGED_MODS = {
     definition.directory_name: definition for definition in (BAG_TIMER_MOD, SPAWN_ABUNDANCE_MOD, PROFILE_MIGRATION_MOD)
 }
-_NON_SERVERCONFIG_KEYS = TRADER_BIOME_KEYS | BAG_TIMER_KEYS | SPAWN_ABUNDANCE_KEYS
+_NON_SERVERCONFIG_KEYS = TRADER_BIOME_KEYS | BAG_TIMER_KEYS
 
 
 class Mod_7D2D(Mod):
@@ -1910,7 +1905,6 @@ class SevenDays_Settings(App_Settings):
         self._undead_legacy = load_undead_legacy_installation(pointer.parent) is not None
         self._maintenance_lock = maintenance_lock
         self._loaded_timers: dict[BagTimerKey, int] = {}
-        self._loaded_abundance: dict[SpawnAbundanceKey, int] = {}
         self._world_catalogue: _WorldCatalogue | None = None
         self.rwgmixer_pointer = rwgmixer_pointer or pointer.parent / "Data" / "Config" / "rwgmixer.xml"
         ul = self._undead_legacy
@@ -2641,7 +2635,6 @@ class SevenDays_Settings(App_Settings):
         ]
         if self._undead_legacy:
             options.extend(undead_legacy_settings())
-        options.extend(spawn_abundance_settings())
         options.extend(bag_timer_settings())
         super().__init__(pointer, options, version_getter=version_getter, allow_incompatible=allow_incompatible)
         config_dir = pointer.parent / "Data" / "Config"
@@ -2903,13 +2896,7 @@ class SevenDays_Settings(App_Settings):
             setting = self._setting_for_exact_key(key)
             if setting is not None:
                 setting.value = timers.get(key, USE_GAME_DEFAULT)
-        abundance = workspace_abundance(load_spawn_abundance(self.pointer.parent))
-        for key in SPAWN_ABUNDANCE_KEYS:
-            setting = self._setting_for_exact_key(key)
-            if setting is not None:
-                setting.value = abundance.get(key, DEFAULT_ABUNDANCE)
         self._loaded_timers = timers
-        self._loaded_abundance = abundance
 
     def _validate_undead_legacy_settings(self, drafts: Mapping[str, DraftSettingValue]) -> None:
         if not self._undead_legacy:
@@ -2973,10 +2960,10 @@ class SevenDays_Settings(App_Settings):
         field = snapshot.structured_field(SPAWN_POOLS_KEY) if snapshot else next(iter(self.structured_fields()), None)
         if not isinstance(field, SpawnPoolsField):
             raise ValueError("Outdoor pools are unavailable.")
-        self.save(pools=edited_spawn_pools(field, changes[SPAWN_POOLS_KEY]), pools_revision=field.source_revision, access=access)
+        self.save(pools=field.parse_change(changes[SPAWN_POOLS_KEY]), pools_revision=field.source_revision, access=access)
 
     def save(
-        self, *, pools: tuple[SpawnPoolRule, ...] | None = None, pools_revision: str | None = None,
+        self, *, pools: SpawnConfig | None = None, pools_revision: str | None = None,
         access: SettingsFiles | None = None,
     ) -> list[ET.Element]:
         self._require_no_maintenance()
@@ -3030,9 +3017,8 @@ class SevenDays_Settings(App_Settings):
         check = watch_spawn_sources(self.pointer.parent, self.pointer.parent / BAG_TIMER_MOD.configuration_path)
         saved_timers = load_bag_timers(self.pointer.parent)
         abundance = load_spawn_abundance(self.pointer.parent)
-        saved_abundance = workspace_abundance(abundance)
-        if saved_timers != self._loaded_timers or saved_abundance != self._loaded_abundance:
-            raise SettingsConflictError("Bag timers or spawn abundance changed on disk. Reload settings before saving.")
+        if saved_timers != self._loaded_timers:
+            raise SettingsConflictError("Bag timers changed on disk. Reload settings before saving.")
         if pools_revision is not None:
             try:
                 current = configuration_revision(abundance, spawn_catalogue_revision(self.pointer.parent))
@@ -3041,16 +3027,9 @@ class SevenDays_Settings(App_Settings):
             if current != pools_revision:
                 raise SettingsConflictError("Outdoor pools changed on disk. Reload settings before saving.")
         timers = self._managed_integer_overrides(BAG_TIMER_KEYS, saved_timers, default=USE_GAME_DEFAULT)
-        percentages = self._managed_integer_overrides(
-            SPAWN_ABUNDANCE_KEYS, saved_abundance, default=DEFAULT_ABUNDANCE,
-        )
         mod_files = {
             **bag_timer_files(self.pointer.parent, timers),
-            **spawn_abundance_files(
-                self.pointer.parent,
-                with_workspace_settings(abundance, percentages, pools),
-                submitted_pools=pools,
-            ),
+            **spawn_abundance_files(self.pointer.parent, pools if pools is not None else abundance),
         }
         for path in mod_files:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -3062,7 +3041,6 @@ class SevenDays_Settings(App_Settings):
         }, check_merged=check, extra=access)
         name_setting.value = game_name
         self._loaded_timers = timers
-        self._loaded_abundance = percentages
         return root.findall("property")
 
 

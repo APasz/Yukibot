@@ -476,7 +476,9 @@ function searchableText(item: Field): string {
   if ('extra' in item && item.extra)
     terms.push(item.extra.label, item.extra.key, item.extra.description);
   if ('pools' in item) {
-    for (const pool of item.pools) terms.push(pool.biome, pool.group, ...pool.enemies);
+    terms.push('outdoor pools', ...Object.keys(item.families));
+    for (const pool of item.pools)
+      terms.push(pool.biome, pool.group, ...pool.spawners, ...pool.enemies);
   }
   const text = terms.join(' ').toLowerCase();
   searchIndex.set(item, text);

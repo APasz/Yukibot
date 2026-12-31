@@ -14,11 +14,13 @@ import {
   type PlayerAccess,
 } from './player-access';
 import {
-  poolIssues,
-  replaceRule,
-  rulesByPool,
-  poolId,
-  setEnemy,
+  catalogue,
+  editRule,
+  editScope,
+  rejectedPolicy,
+  resolve,
+  ruleCount,
+  spawnIssue,
   type Pool,
   type PoolsField,
 } from './spawn-pools';
@@ -60,8 +62,7 @@ const snow: Pool = {
   biome: 'snow',
   group: 'ZombiesAll',
   enemies: ['zombieBoe', 'zombieMoe'],
-  family_enemies: [],
-  replacement: 'ZombiesNight',
+  spawners: ['night'],
 };
 const desert: Pool = { ...snow, biome: 'desert' };
 const metadata = {
@@ -77,8 +78,16 @@ const pools: PoolsField = {
   renderer: 'spawn-pools',
   pools: [snow, desert],
   replacements: ['ZombiesNight'],
-  shape: { ...base, kind: 'list', ordered: false, optional: true },
-  value: [],
+  shape: { ...base, kind: 'object' },
+  families: { locals: ['zombieBoe'] },
+  value: {
+    version: 2,
+    replacement: 'inherit',
+    entities: {},
+    families: {},
+    biomes: {},
+    custom_families: { locals: ['zombieBoe'] },
+  },
 };
 
 const alex = {
@@ -258,47 +267,102 @@ test('a partially applied player save keeps only outstanding changes on the new 
   });
 });
 
-test('a pool keeps explicit no-spawn until the last enemy inherits', () => {
-  const saved = setEnemy([], snow, 'zombieBoe', 100);
-  const rule = saved[0]!;
-  expect(rule.replacement_group).toBeNull();
-  expect(setEnemy(saved, desert, 'zombieBoe')).toBe(saved);
-  expect(setEnemy(saved, snow, 'zombieMoe')).toBe(saved);
-  expect(setEnemy(saved, snow, 'zombieBoe', 100)).toBe(saved);
-  const noSpawn = replaceRule(saved, { ...rule, replacement_group: 'none' });
-  const both = setEnemy(noSpawn, snow, 'zombieMoe', 0);
-  const second = setEnemy(both, desert, 'zombieMoe', 70);
-  const rules = rulesByPool(second);
-  expect(rulesByPool(second)).toBe(rules);
-  expect(rules.get(poolId(snow))).toEqual({
-    ...rule,
-    replacement_group: 'none',
-    enemies: { zombieBoe: 100, zombieMoe: 0 },
+test('spawn properties inherit independently across scopes and exact pins override family weights', () => {
+  const { root, nodes, memberships } = catalogue(pools.pools, pools.families);
+  const leaf = nodes.get('snow/spawners/night')!;
+  const group = nodes.get('snow/groups/ZombiesAll')!;
+  const base = editRule(pools.value, root.location, 'entities', 'zombieBoe', { percent: 250 });
+  const region = editScope(base, nodes.get('snow')!.location, { replacement: 'none' });
+  const family = editRule(region, group.location, 'families', 'locals', { percent: 0 });
+  const pinned = editRule(family, group.location, 'entities', 'zombieBoe', { percent: 100 });
+  expect(resolve(pinned, group, 'entities', 'zombieBoe', memberships)).toMatchObject({
+    weight: 100,
+    percent: 0,
+    source: 'Locals family',
+    replacement: 'none',
   });
-  const firstRemoved = setEnemy(second, snow, 'zombieBoe');
-  expect(firstRemoved[0]?.enemies).toEqual({ zombieMoe: 0 });
-  const lastRemoved = setEnemy(firstRemoved, snow, 'zombieMoe');
-  expect(lastRemoved).toEqual([rules.get(poolId(desert))]);
-  expect(unchanged({ ...pools, value: second }, { ...pools, value: [...second].reverse() })).toBe(
-    true,
+  expect(resolve(pinned, leaf, 'entities', 'zombieBoe', memberships)).toMatchObject({
+    weight: 100,
+    source: 'ZombiesAll',
+  });
+  expect(
+    resolve(pinned, nodes.get('desert/spawners/night')!, 'entities', 'zombieBoe', memberships)
+      .weight,
+  ).toBe(250);
+  expect(ruleCount(pinned)).toBe(4);
+  expect(editRule(pinned, group.location, 'entities', 'zombieBoe', { percent: null })).toEqual(
+    family,
   );
-  expect(saved[0]?.enemies).toEqual({ zombieBoe: 100 });
+  expect(pinned.custom_families).toBe(pools.value.custom_families);
+  expect(spawnIssue({ ...pools, value: pinned })).toBeUndefined();
 });
 
-test('changed installations flag incompatible rules without changing them', () => {
-  const value = setEnemy(setEnemy([], snow, 'zombieBoe', 0), desert, 'zombieMoe', 25);
-  const issues = poolIssues({ ...pools, pools: [{ ...snow, enemies: ['zombieMoe'] }], value });
-  expect(issues.get('snow/ZombiesAll')?.message).toContain('zombieBoe');
-  expect(issues.get('desert/ZombiesAll')?.message).toContain('no longer installed');
-  expect(issues.get('snow/ZombiesAll')?.kind).toBe('catalogue');
-  const invalid = setEnemy([], snow, 'zombieBoe', -1);
-  expect(poolIssues({ ...pools, value: invalid }).get('snow/ZombiesAll')?.kind).toBe('weight');
-  expect(structuredError({ ...pools, pools: [snow], value })).toContain('desert/ZombiesAll');
-  expect(setEnemy(value, snow, 'zombieBoe')).toEqual([value[1]]);
-  expect(poolIssues({ ...pools, value }).size).toBe(0);
-  const named = value.map((rule) => ({ ...rule, replacement_group: 'ZombiesNight' }));
-  expect(poolIssues({ ...pools, replacements: [], value: named }).size).toBe(2);
-  expect(poolIssues({ ...pools, value: setEnemy([], snow, 'zombieBoe', 250) }).size).toBe(0);
+test('clearing an invalid percentage keeps policy until the final override is removed', () => {
+  const loc = catalogue(pools.pools, pools.families).nodes.get('snow/spawners/night')!.location;
+  const value = editRule(pools.value, loc, 'entities', 'zombieBoe', {
+    replacement: 'none',
+    percent: NaN,
+  });
+  expect(structuredError({ ...pools, value })).toContain('whole percentage');
+  const policy = editRule(value, loc, 'entities', 'zombieBoe', { percent: null });
+  expect(ruleCount(policy)).toBe(1);
+  const cleared = editRule(policy, loc, 'entities', 'zombieBoe', { replacement: 'inherit' });
+  expect(unchanged(pools, { ...pools, value: cleared })).toBe(true);
+});
+
+test('undo keeps explicitly empty scopes and prunes only new branches', () => {
+  const { nodes } = catalogue(pools.pools, pools.families);
+  const group = nodes.get('snow/groups/ZombiesAll')!.location;
+  const spawner = nodes.get('desert/spawners/night')!.location;
+  const empty = { replacement: 'inherit', entities: {}, families: {} } as const;
+  const saved = {
+    ...pools.value,
+    biomes: {
+      snow: { ...empty, groups: { ZombiesAll: empty }, spawners: {} },
+      desert: { ...empty, groups: {}, spawners: {} },
+    },
+  };
+  const first = editScope(saved, group, { replacement: 'none' }, saved);
+  const second = editRule(first, spawner, 'entities', 'zombieBoe', { percent: 0 }, saved);
+  const third = editScope(second, group, { replacement: 'inherit' }, saved);
+  expect(editRule(third, spawner, 'entities', 'zombieBoe', { percent: null }, saved)).toStrictEqual(
+    saved,
+  );
+});
+
+test('replacement errors identify the supplying scope and optional rule', () => {
+  expect(rejectedPolicy(['replacement'])).toEqual({ id: 'global' });
+  expect(rejectedPolicy(['biomes', 'snow', 'replacement'])).toEqual({ id: 'snow' });
+  expect(
+    rejectedPolicy(['biomes', 'snow', 'spawners', 'night', 'entities', 'zombieBoe', 'replacement']),
+  ).toEqual({
+    id: 'snow/spawners/night',
+    targets: 'entities',
+    name: 'zombieBoe',
+  });
+  expect(rejectedPolicy(['families', 'locals', 'percent'])).toBeUndefined();
+});
+
+test('a removed group or replacement can be cleared without dropping unrelated rules', () => {
+  const { root, nodes } = catalogue(pools.pools, pools.families);
+  const group = nodes.get('snow/groups/ZombiesAll')!;
+  const base = editRule(pools.value, root.location, 'entities', 'zombieBoe', { percent: 50 });
+  const policy = editRule(base, root.location, 'entities', 'zombieBoe', {
+    replacement: { group: 'Missing' },
+  });
+  const value = editRule(policy, group.location, 'entities', 'zombieMoe', { percent: 50 });
+  const repaired = spawnIssue({ ...pools, value })!.repair!.apply();
+  expect(spawnIssue({ ...pools, value: repaired })).toBeUndefined();
+  const missing = spawnIssue({ ...pools, value: repaired, pools: [desert] });
+  expect(missing?.id).toBe('snow');
+  expect(missing?.repair?.apply()).toEqual(base);
+  expect(value.biomes?.snow?.groups?.ZombiesAll?.entities?.zombieMoe).toBe(50);
+});
+
+test('overlapping family rules report the shared entity only where it spawns', () => {
+  const families = { ...pools.families, visitors: ['zombieBoe'] };
+  const value = { ...pools.value, families: { locals: 50, visitors: 20 } };
+  expect(structuredError({ ...pools, families, value })).toContain('Boe has two family rules');
 });
 
 test('no change, removal and explicit null, empty or falsy values stay distinct', () => {

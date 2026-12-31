@@ -21,7 +21,6 @@
     reset,
     children,
     details,
-    editor,
   }: {
     item: Field;
     saved: string | Snippet;
@@ -32,7 +31,6 @@
     reset?: { label: string; disabled: boolean; apply: () => void };
     children: Snippet;
     details?: Snippet;
-    editor?: Snippet;
   } = $props();
 
   const id = $props.id();
@@ -56,7 +54,7 @@
 <section
   data-setting={item.key}
   class="setting validated-fields"
-  class:compact={!expanded && !editor && !dependency}
+  class:compact={!expanded && !dependency}
   class:changed
   data-editor={hints.editor}
   data-invalid={error ? '' : undefined}
@@ -107,7 +105,7 @@
         >
       </div>
     {/if}
-    {#if error && editor}
+    {#if error && 'renderer' in item}
       <div class="note" role="alert">{error}</div>
     {/if}
   </div>
@@ -146,7 +144,6 @@
       </div>
     </div>
   {/if}
-  {@render editor?.()}
 </section>
 
 <style>

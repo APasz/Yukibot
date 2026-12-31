@@ -9,7 +9,7 @@ import {
   type StructuredSetting,
 } from './settings';
 import { endpointLabels } from '../slider';
-import { poolId, poolIssues, rulesByPool } from './spawn-pools';
+import { spawnIssue } from './spawn-pools';
 import { playerIssue } from './player-access';
 
 type Schemas = components['schemas'];
@@ -63,11 +63,8 @@ export function withEntry(
 export function unchanged(before: StructuredSetting, next: StructuredSetting) {
   if (before.renderer === 'player-access' && next.renderer === 'player-access')
     return !next.value.changes.length;
-  if (before.renderer === 'spawn-pools' && next.renderer === 'spawn-pools') {
-    if (before.value.length !== next.value.length) return false;
-    const rules = rulesByPool(before.value);
-    return next.value.every((rule) => sameValue(rules.get(poolId(rule)), rule));
-  }
+  if (before.renderer === 'spawn-pools' && next.renderer === 'spawn-pools')
+    return sameValue(before.value, next.value);
   if (before.renderer === 'generic' && next.renderer === 'generic')
     return (
       before.present === next.present && (!next.present || sameValue(before.value, next.value))
@@ -78,7 +75,7 @@ export function unchanged(before: StructuredSetting, next: StructuredSetting) {
 function operation(field: StructuredSetting, confirmed: string[]): Schemas['SettingChange'] {
   if (field.renderer === 'player-access')
     return { op: 'set', value: { ...field.value, confirmed } };
-  const remove = field.renderer === 'spawn-pools' ? !field.value.length : !field.present;
+  const remove = field.renderer === 'generic' && !field.present;
   return remove ? { op: 'remove' } : { op: 'set', value: field.value };
 }
 
@@ -102,9 +99,7 @@ export function structuredError(field: StructuredSetting): string | undefined {
     return issue && issue.change.name + ' · ' + issue.message;
   }
   if (field.renderer === 'spawn-pools') {
-    const issue = poolIssues(field).entries().next().value;
-    if (issue) return issue[0] + ' · ' + issue[1].message;
-    return;
+    return spawnIssue(field)?.message;
   }
   if (!formErrors.has(field))
     formErrors.set(
@@ -245,6 +240,10 @@ export function fieldProblems(
     ) {
       const field = drafts.get(key) ?? config.structured?.fields.find((item) => item.key === key);
       if (!field) continue;
+      if (field.renderer === 'spawn-pools') {
+        problems.set(key, { path: parts, message });
+        continue;
+      }
       let shape: Shape | undefined = field.shape;
       let value = field.renderer === 'generic' ? field.value : undefined;
       const location = parts

@@ -7,28 +7,30 @@ from itertools import groupby
 import xml.etree.ElementTree as ET
 
 from .catalogue import Catalogue, SpawnWeights, Spawner, require_game_weight
-from .models import DEFAULT_ABUNDANCE, Adjustment, FromGroup, Policy, Replacement, Scope, SpawnBiome, SpawnConfig
+from .models import DEFAULT_ABUNDANCE, Adjustment, FromGroup, Policy, Replacement, Scope, SpawnBiome, SpawnConfig, valid_game_name
 
 _VARIANTS = ("", "Feral", "Radiated", "Infernal", "Charged")
 STANDARD_FAMILIES = {"chuck": "zombieChuck", "rancher": "zombieRancher"}
 
 
 class ReplacementError(ValueError):
-    """A valid replacement group has no eligible weight for this pool."""
+    """A replacement policy cannot supply the removed weight for this pool."""
 
-    def __init__(self, spawn: Spawner, group: str) -> None:
+    def __init__(self, spawn: Spawner, group: str, path: tuple[str, ...], *, missing: bool = False) -> None:
         self.spawn = spawn
-        super().__init__(
-            f"No eligible replacements for {spawn.biome}/{spawn.group} in {group}. "
-            "Choose a different pool or No spawn."
+        self.path = (*path, "replacement")
+        reason = (
+            f"Missing replacement group {group}." if missing
+            else f"No eligible replacements for {spawn.biome}/{spawn.group} in {group}."
         )
+        super().__init__(f"{reason} Choose a different pool or No spawn.")
 
 
 def family_members(base: str, names: set[str]) -> set[str]:
     return names.intersection(base + suffix for suffix in _VARIANTS)
 
 
-def _families(config: SpawnConfig, names: set[str]) -> dict[str, set[str]]:
+def _named_families(config: SpawnConfig, names: set[str]) -> dict[str, set[str]]:
     families = {key: family_members(base, names) for key, base in STANDARD_FAMILIES.items()}
     families["scorpions"] = {name for name in names if name.startswith("ulmAnimalScorpion")}
     for family, members in config.custom_families.items():
@@ -46,65 +48,88 @@ def _families(config: SpawnConfig, names: set[str]) -> dict[str, set[str]]:
     return families
 
 
+def available_families(config: SpawnConfig, names: set[str]) -> dict[str, tuple[str, ...]]:
+    """Expose installed families and variant sets using the generator's matching rules."""
+    families = _named_families(config, names)
+    bases = {name.removesuffix(suffix) for name in names for suffix in _VARIANTS if suffix and name.endswith(suffix)}
+    bases.difference_update(STANDARD_FAMILIES.values())
+    bases.update(key for scope in config.scopes() for key in scope.families)
+    for base in sorted(bases):
+        if base not in families and valid_game_name(base):
+            families[base] = family_members(base, names)
+    return {family: tuple(sorted(members)) for family, members in families.items() if members}
+
+
 @dataclass(frozen=True, slots=True)
 class _Layer:
-    replacement: Policy
-    members: dict[str, Adjustment]
-    entities: dict[str, Adjustment]
+    """Compile each scope once. Weights and replacement policies inherit independently."""
+
+    default: tuple[Policy, tuple[str, ...]] | None
+    percentages: dict[str, int]
+    policies: dict[str, tuple[Policy, tuple[str, ...]]]
 
 
 @dataclass(frozen=True, slots=True)
 class _Selection:
     percent: int
     replacement: Policy
+    policy_path: tuple[str, ...] | None
 
 
 def _layer(
-    scope: Scope, path: str, names: set[str], families: dict[str, set[str]], catalogue: Catalogue,
+    scope: Scope, path: tuple[str, ...], names: set[str], families: dict[str, set[str]], catalogue: Catalogue,
 ) -> _Layer:
+    label = "/".join(path[1::2]) or "global"
+
     def validate_policy(policy: Policy) -> None:
         if isinstance(policy, FromGroup) and policy.group not in catalogue.groups:
-            raise ValueError(f"{path}: unknown replacement group {policy.group}.")
+            raise ValueError(f"{label}: unknown replacement group {policy.group}.")
 
     validate_policy(scope.replacement)
-    for value in (*scope.families.values(), *scope.entities.values()):
-        if not isinstance(value, int):
-            validate_policy(value.replacement)
     if missing := scope.entities.keys() - names:
-        raise ValueError(f"Enemies are absent from {path}: {', '.join(sorted(missing))}")
-    members: dict[str, Adjustment] = {}
-    for family, value in scope.families.items():
+        raise ValueError(f"Enemies are absent from {label}: {', '.join(sorted(missing))}")
+    default = None if scope.replacement == Replacement.INHERIT else (scope.replacement, path)
+    layer = _Layer(default, {}, {})
+
+    def apply(targets: set[str] | tuple[str], rule: Adjustment, selector: tuple[str, ...]) -> None:
+        percent = rule if isinstance(rule, int) else rule.percent
+        policy = None
+        if not isinstance(rule, int) and rule.replacement != Replacement.INHERIT:
+            validate_policy(rule.replacement)
+            policy = (rule.replacement, selector)
+        for name in targets:
+            if percent is not None:
+                layer.percentages[name] = percent
+            if policy is not None:
+                layer.policies[name] = policy
+
+    members: set[str] = set()
+    for family, rule in scope.families.items():
         targets = families[family] & names if family in families else family_members(family, names)
         if not targets:
-            raise ValueError(f"{path}: family {family} matches no outdoor entities.")
-        if overlap := targets & members.keys():
-            raise ValueError(f"{path}: overlapping family rules for {', '.join(sorted(overlap))}.")
-        members.update(dict.fromkeys(targets, value))
-    return _Layer(scope.replacement, members, scope.entities)
+            raise ValueError(f"{label}: family {family} matches no outdoor entities.")
+        if overlap := targets & members:
+            raise ValueError(f"{label}: overlapping family rules for {', '.join(sorted(overlap))}.")
+        members.update(targets)
+        apply(targets, rule, (*path, "families", family))
+    for name, rule in scope.entities.items():
+        apply((name,), rule, (*path, "entities", name))
+    return layer
 
 
 def _resolve(names: SpawnWeights, layers: list[_Layer], standard: set[str]) -> dict[str, _Selection]:
     selected: dict[str, _Selection] = {}
     for name in names:
-        if name == "none":
-            continue
         percent: int | None = None
         policy: Policy = Replacement.STANDARD if name in standard else Replacement.REDISTRIBUTE
+        policy_path: tuple[str, ...] | None = None
         for layer in layers:
-            if layer.replacement != Replacement.INHERIT:
-                policy = layer.replacement
-            for adjustment in (layer.members.get(name), layer.entities.get(name)):
-                if adjustment is None:
-                    continue
-                if isinstance(adjustment, int):
-                    percent = adjustment
-                else:
-                    if adjustment.percent is not None:
-                        percent = adjustment.percent
-                    if adjustment.replacement != Replacement.INHERIT:
-                        policy = adjustment.replacement
+            if name in layer.percentages:
+                percent = layer.percentages[name]
+            if override := layer.policies.get(name, layer.default):
+                policy, policy_path = override
         if percent is not None:
-            selected[name] = _Selection(percent, policy)
+            selected[name] = _Selection(percent, policy, policy_path)
     return selected
 
 
@@ -119,6 +144,7 @@ def _apply(
     original = catalogue.groups[spawn.group]
     result = original.copy()
     removed: dict[str | None, Decimal] = defaultdict(Decimal)
+    origins: dict[str, tuple[str, ...]] = {}
     for name, selection in selected.items():
         result[name] = _scaled(original[name], selection.percent)
         if result[name] >= original[name]:
@@ -135,16 +161,19 @@ def _apply(
             case Replacement.INHERIT:
                 raise ValueError("Unresolved replacement policy.")
         removed[source] += original[name] - result[name]
+        if source is not None and selection.policy_path is not None:
+            origins.setdefault(source, selection.policy_path)
 
     for source, weight in removed.items():
         if source is None:
             result["none"] = result.get("none", Decimal(0)) + weight
             continue
-        if source not in catalogue.groups:
-            raise ValueError(f"Missing replacement group {source}.")
+        path = origins.get(source, ("biomes", spawn.biome.value, "groups", spawn.group))
+        mix = catalogue.groups.get(source)
+        if mix is None:
+            raise ReplacementError(spawn, source, path, missing=True)
         # Apply donor restrictions once. Never recursively refill donors or feed a
         # controlled target back into its own pool, even through a different group.
-        mix = catalogue.groups[source]
         restrictions = {} if source == spawn.group else _resolve(mix, donor_layers.get(source, inherited), standard)
         donors: SpawnWeights = {}
         for name, value in mix.items():
@@ -156,7 +185,7 @@ def _apply(
                 donors[name] = value
         total = sum(donors.values(), start=Decimal(0))
         if total <= 0:
-            raise ReplacementError(spawn, source)
+            raise ReplacementError(spawn, source, path)
         for name, value in donors.items():
             result[name] = result.get(name, Decimal(0)) + weight * value / total
     for name, value in result.items():
@@ -177,9 +206,9 @@ def resolve_weights(catalogue: Catalogue, config: SpawnConfig) -> dict[Spawner, 
         return {name for group in groups for name in catalogue.groups[group] if name != "none"}
 
     names = entities({spawn.group for spawn in catalogue.spawners})
-    families = _families(config, names)
+    families = _named_families(config, names)
     standard = {member for family in STANDARD_FAMILIES for member in families[family]}
-    global_layer = _layer(config, "global", names, families, catalogue)
+    global_layer = _layer(config, (), names, families, catalogue)
     weights: dict[Spawner, SpawnWeights] = {}
     for biome, spawners in by_biome.items():
         groups = {spawn.group for spawn in spawners.values()}
@@ -187,16 +216,18 @@ def resolve_weights(catalogue: Catalogue, config: SpawnConfig) -> dict[Spawner, 
         group_layers: dict[str, list[_Layer]] = {}
         overrides: dict[str, _Layer] = {}
         if local := config.biomes.get(biome):
-            layers.append(_layer(local, biome, entities(groups), families, catalogue))
+            path = ("biomes", biome.value)
+            layers.append(_layer(local, path, entities(groups), families, catalogue))
             for group, scope in local.groups.items():
                 if group not in groups:
                     raise ValueError(f"No outdoor spawner uses {group} in {biome}.")
-                group_layers[group] = [*layers, _layer(scope, f"{biome}/{group}", entities({group}), families, catalogue)]
+                layer = _layer(scope, (*path, "groups", group), entities({group}), families, catalogue)
+                group_layers[group] = [*layers, layer]
             for identifier, scope in local.spawners.items():
                 if identifier not in spawners:
                     raise ValueError(f"Unknown outdoor spawner {biome}/{identifier}.")
                 overrides[identifier] = _layer(
-                    scope, f"{biome}/{identifier}", entities({spawners[identifier].group}), families, catalogue,
+                    scope, (*path, "spawners", identifier), entities({spawners[identifier].group}), families, catalogue,
                 )
         for spawn in spawners.values():
             active = group_layers.get(spawn.group, layers)

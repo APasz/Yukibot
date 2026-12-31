@@ -421,7 +421,7 @@ The colour picker's hue slider uses the `spectrum` variant. Its 12px rail shows 
 
 Override `--slider-grip-width`, `--slider-rail-height` and `--slider-borders` on a containing element to fit the layout. The pointer follows the rendered grip width. Use `--slider-fill-strength` and `--slider-fade-height` for both styles, `--slider-fade-outset` for Wide fade and `--slider-glow-radius` for Local glow.
 
-The Portal requests settings directly from the node, which checks the instance ID and settings access. Search, filtering and paging use the returned snapshot. The browser loads the nested form and outdoor pool editors separately on first use, including when **Review invalid settings** opens one for you.
+The Portal requests settings directly from the node, which checks the instance ID and settings access. Search, filtering and paging use the returned snapshot. **Player Access**, **Spawn Abundance** and **ComputerCraft HTTP rules** each open in a dedicated editor. Select **All settings** to return to the table. Your filters, page and unsaved edits stay in place. **Save** applies the full Settings draft. The browser loads each editor on first use, including when you select **Review invalid settings**.
 
 Click the setting name, an ordinary saved value or space around the controls to open details. **Reset to** stages the adapter default as a draft. The row’s Undo restores the value from before local edits. The connected cells along the bottom show the key, group, source, edit permission and when the change applies. Hover, focus or tap a cell for its label.
 
@@ -433,7 +433,7 @@ Activate the mask or eye to request the saved value. The node checks reveal acce
 
 Settings list and edit responses omit `revealed_value_text`, including on the node and browser proxy. Direct node clients can POST the setting `key` and list `revision` to `/apps/{app_name}/settings/reveal` under the node API prefix with the settings read scope and an authorised actor. The response contains `app_name`, `key`, `revision` and `value`.
 
-Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, **Spawning** brings together the base game’s population limits, Undead Legacy’s Heat Map Screamers and the Spawn Abundance sliders and outdoor pools. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.
+Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, **Spawning** brings together the base game’s population limits, Undead Legacy’s Heat Map Screamers and Spawn Abundance rules. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.
 
 **Changed** shows local edits and your pending node settings. **Discard** only removes browser edits. **Save all** also writes your existing pending changes on the node. **Reload** reads from disk and clears both sets of changes after confirmation. A stale revision blocks writes. **Discard & load latest** fetches current values without reloading the node from disk.
 
@@ -465,7 +465,7 @@ Satisfactory stores autosave intervals in seconds. Zero disables automatic saves
 
 Yukibot sends only the advanced rules you edit. Offline edits are queued for startup. Before sending any rules, Yukibot checks Creative Mode on the live save and uses the key format the server returns. On 1.2.6 the server can ignore a reset to phase 0 or switching No Power off. Yukibot keeps the values the server reports and logs a warning.
 
-On vanilla and managed Undead Legacy installations, expand **Outdoor pools** under **Spawning**. The editor disables pool edits when the configuration contains advanced rules. The [pool browser](src/lib/workspace/SpawnPools.svelte) keeps an independent draft for each installed biome and group. On save, the node combines family sliders with enemy overrides. If a replacement pool cannot receive the removed weight, the editor returns to that pool’s rule and marks the replacement selector. Changes to the underlying spawn XML invalidate the revision. See [outdoor enemy abundance](../apps/sevendays/spawn_abundance.md) for the weighting and replacement rules.
+For vanilla and managed Undead Legacy, select **Spawning → Spawn Abundance → Edit spawn rules**. Choose a scope and edit **Entities** or **Families**. Use **Rule matrix** to compare a spawner with its group, biome and global settings. Select a cell to edit the rule. If the replacement group has no eligible members, the editor marks the affected scope. Changes to the installed spawn XML invalidate the revision. See [Spawn Abundance](../apps/sevendays/spawn_abundance.md) for weights and replacements.
 
 **Minecraft → Server & Access → Player Access** shows the whitelist, player bans and operators. Admins can select **View players**. Sudo and Root can select **Manage players** and change **Whitelist** and **Enforce Whitelist**. Player lists are read-only when `online-mode=false`.
 

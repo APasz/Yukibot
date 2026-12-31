@@ -1,5 +1,7 @@
 <script lang="ts">
-  import type { Dependency, Setting, StructuredSetting, EditValues } from './settings';
+  import type { Snippet } from 'svelte';
+  import { ruleCount } from './spawn-pools';
+  import type { Dependency, StructuredSetting } from './settings';
   import SettingRow from './SettingRow.svelte';
   import Icon from '../Icon.svelte';
   import DeferredPanel from './DeferredPanel.svelte';
@@ -14,8 +16,7 @@
     open,
     review,
     toggle,
-    settings,
-    edits,
+    reload,
     error,
     invalidPath,
     dependency,
@@ -28,8 +29,7 @@
     open: boolean;
     review?: (element: HTMLElement) => void;
     toggle: () => void;
-    settings: ReadonlyMap<string, Setting>;
-    edits: EditValues;
+    reload: Snippet;
     error?: string;
     invalidPath?: readonly (string | number)[];
     dependency?: Dependency;
@@ -37,13 +37,13 @@
   } = $props();
 
   const field = $derived(draft ?? item);
-  const id = $props.id();
+
   const accessWarning = $derived(field.renderer === 'player-access' && whitelistWarning(field));
   const action = $derived(
     item.renderer === 'player-access'
       ? 'players'
       : item.renderer === 'spawn-pools'
-        ? 'pools'
+        ? 'spawn rules'
         : item.shape.item_label
           ? item.shape.item_label.toLowerCase() + 's'
           : item.label,
@@ -52,10 +52,10 @@
   function summary(data: StructuredSetting): string {
     if (data.unavailable) return 'Unavailable';
     if (data.renderer === 'player-access') return accessSummary(data);
-    if (data.renderer === 'spawn-pools')
-      return data.value.length
-        ? data.value.length + ' / ' + data.pools.length + ' overridden'
-        : 'Inherit family values';
+    if (data.renderer === 'spawn-pools') {
+      const count = ruleCount(data.value);
+      return count ? count + (count === 1 ? ' rule' : ' rules') : 'Stock weights';
+    }
     if (!data.present) return 'Unset';
     if (Array.isArray(data.value)) {
       const noun = data.shape.item_label?.toLowerCase() ?? 'item';
@@ -67,123 +67,226 @@
   }
 </script>
 
-<SettingRow
-  {item}
-  {error}
-  {dependency}
-  saved={item.renderer === 'player-access' && !item.unavailable
-    ? item.players.length + (item.players.length === 1 ? ' player' : ' players')
-    : summary(item)}
-  changed={!!draft}
-  undo={() => update(item)}
->
-  <div class="summary" class:players={field.renderer === 'player-access'}>
-    {#if accessWarning}
-      <span class="warning" role="status">{accessWarning}</span>
-    {:else}
-      <span class="muted">{summary(field)}</span>
-    {/if}
-    <button
-      type="button"
-      aria-expanded={open}
-      aria-controls={open ? id : undefined}
-      onclick={toggle}
-    >
-      {open
-        ? 'Close'
-        : !field.can_edit || field.unavailable
+{#snippet status()}
+  {#if accessWarning}
+    <span class="warning" role="status">{accessWarning}</span>
+  {:else}
+    <span class="muted">{summary(field)}</span>
+  {/if}
+{/snippet}
+{#snippet emptyWarning()}
+  {#if field.renderer === 'generic' && !field.unavailable && field.empty_warning && Array.isArray(field.value) && !field.value.length}
+    <span class="warning" role="status">{field.empty_warning}</span>
+  {/if}
+{/snippet}
+
+{#if !open}
+  <SettingRow
+    {item}
+    {error}
+    {dependency}
+    saved={item.renderer === 'player-access' && !item.unavailable
+      ? item.players.length + (item.players.length === 1 ? ' player' : ' players')
+      : summary(item)}
+    changed={!!draft}
+    undo={() => update(item)}
+  >
+    <div class="summary" class:players={field.renderer === 'player-access'}>
+      {#if draft || field.renderer === 'player-access'}{@render status()}{:else}<span></span>{/if}
+      <button type="button" data-open onclick={toggle}>
+        {!field.can_edit || field.unavailable
           ? 'View'
           : field.renderer === 'player-access'
             ? 'Manage'
             : 'Edit'}
-      {action}
-      <Icon name={open ? 'chevron-down' : 'arrow-right'} />
-    </button>
-  </div>
-  {#if field.renderer === 'generic' && !field.unavailable && field.empty_warning && Array.isArray(field.value) && !field.value.length}
-    <span class="warning" role="status">{field.empty_warning}</span>
-  {/if}
-  {#snippet details()}
-    {#if field.renderer === 'spawn-pools'}<span>Inherit follows the family slider or stock.</span
-      >{/if}
-  {/snippet}
-  {#snippet editor()}
-    {#if open}
-      <div class="nested" {id}>
-        {#if field.unavailable}<p role="status">{field.unavailable}</p>{/if}
-        {#if field.renderer === 'player-access'}
-          {@const current = field}
-          {#if !current.unavailable}
-            <DeferredPanel
-              active
-              label={current.label}
-              load={() => import('./PlayerAccess.svelte')}
-            >
-              {#snippet children(PlayerAccess)}
-                <fieldset aria-label="Player Access" {@attach review}>
-                  <PlayerAccess field={current} reviewing={!!review} {path} {online} {update} />
-                </fieldset>
-              {/snippet}
-            </DeferredPanel>
-          {/if}
-        {:else if field.renderer === 'spawn-pools'}
-          {@const current = field}
-          <DeferredPanel active label={current.label} load={() => import('./SpawnPools.svelte')}>
-            {#snippet children(SpawnPools)}
-              <fieldset disabled={!!dependency} {@attach review}>
-                <SpawnPools
-                  field={current}
-                  reviewing={!!review}
-                  {invalidPath}
-                  {settings}
-                  {edits}
-                  update={(value) => update({ ...current, value })}
-                />
-              </fieldset>
-            {/snippet}
-          </DeferredPanel>
-        {:else if field.unavailable || (!field.can_edit && !field.shape.item_label)}
-          <pre {@attach review}>{field.present
-              ? JSON.stringify(field.value, null, 2)
-              : 'Unset'}</pre>
-        {:else}
-          {@const current = field}
-          <DeferredPanel
-            active
-            label={current.label}
-            load={() => import('./StructuredInput.svelte')}
-          >
-            {#snippet children(StructuredInput)}
-              <fieldset
-                disabled={!current.can_edit || !!dependency}
-                aria-label={current.label + ' editor'}
-                {@attach review}
-              >
-                <StructuredInput
-                  label={current.label}
-                  {invalidPath}
-                  shape={current.shape}
-                  value={current.present ? current.value : undefined}
-                  update={(value) =>
-                    update({ ...current, value: value ?? null, present: value !== undefined })}
-                />
-              </fieldset>
-            {/snippet}
-          </DeferredPanel>
+        {action}<Icon name="arrow-right" />
+      </button>
+    </div>
+    {@render emptyWarning()}
+  </SettingRow>
+{:else}
+  <section
+    class="focus validated-fields"
+    class:spawn={field.renderer === 'spawn-pools' && !field.unavailable}
+    data-setting={item.key}
+  >
+    <div class="focus-head">
+      <button type="button" data-back aria-label="All settings" onclick={toggle}
+        ><Icon name="arrow-left" />All settings</button
+      >
+      <h3>{item.label}</h3>
+      <div data-draft class:access={field.renderer === 'player-access'}>{@render status()}</div>
+      {#if draft}
+        <button
+          type="button"
+          aria-label={'Undo ' + item.label}
+          data-tooltip="Undo edit"
+          onclick={() => update(item)}><Icon name="undo" /></button
+        >
+      {/if}
+      {@render reload()}
+    </div>
+    {@render emptyWarning()}
+    {#if dependency}<div class="notice">
+        {dependency.reason}<button onclick={dependency.show}>{dependency.label}</button>
+      </div>{/if}
+    {#if error}<div class="issue" role="alert">{error}</div>{/if}
+    <div class="nested">
+      {#if field.unavailable}<p role="status">{field.unavailable}</p>{/if}
+      {#if field.unavailable && field.renderer !== 'generic'}
+        {#if field.renderer === 'spawn-pools' && ruleCount(field.value)}
+          <pre {@attach review}>{JSON.stringify(field.value, null, 2)}</pre>
         {/if}
-      </div>
-    {/if}
-  {/snippet}
-</SettingRow>
+      {:else if field.renderer === 'player-access'}
+        {@const current = field}
+        <DeferredPanel active label={current.label} load={() => import('./PlayerAccess.svelte')}>
+          {#snippet children(PlayerAccess)}
+            <fieldset aria-label="Player Access" {@attach review}>
+              <PlayerAccess field={current} reviewing={!!review} {path} {online} {update} />
+            </fieldset>
+          {/snippet}
+        </DeferredPanel>
+      {:else if field.renderer === 'spawn-pools'}
+        {@const saved = item.renderer === 'spawn-pools' ? item.value : field.value}
+        {@const current = field}
+        <DeferredPanel active label={current.label} load={() => import('./SpawnPools.svelte')}>
+          {#snippet children(SpawnPools)}
+            <fieldset aria-label={current.label} disabled={!!dependency} {@attach review}>
+              <SpawnPools
+                {saved}
+                field={current}
+                reviewing={!!review}
+                {invalidPath}
+                update={(value) => update({ ...current, value })}
+              />
+            </fieldset>
+          {/snippet}
+        </DeferredPanel>
+      {:else if field.unavailable || (!field.can_edit && !field.shape.item_label)}
+        <pre {@attach review}>{field.present ? JSON.stringify(field.value, null, 2) : 'Unset'}</pre>
+      {:else}
+        {@const current = field}
+        <DeferredPanel active label={current.label} load={() => import('./StructuredInput.svelte')}>
+          {#snippet children(StructuredInput)}
+            <fieldset
+              disabled={!current.can_edit || !!dependency}
+              aria-label={current.label + ' editor'}
+              {@attach review}
+            >
+              <StructuredInput
+                label={current.label}
+                {invalidPath}
+                shape={current.shape}
+                value={current.present ? current.value : undefined}
+                update={(value) =>
+                  update({ ...current, value: value ?? null, present: value !== undefined })}
+              />
+            </fieldset>
+          {/snippet}
+        </DeferredPanel>
+      {/if}
+    </div>
+  </section>
+{/if}
 
 <style>
-  .nested {
-    container-type: inline-size;
-    background: var(--mod-card-2);
-    border: 1px solid var(--mod-border-hot);
-    border-left: 3px solid var(--mod-accent);
-    margin: 4px var(--row-pad) 12px var(--indent);
+  .focus {
     min-width: 0;
+    background: var(--mod-card);
+    border-top: 1px solid var(--mod-border);
+    --focus-outline-offset: -2px;
+  }
+  .spawn {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(
+      100dvh - var(--panel-scroll-margin) - var(--save-bar-height) - 2 * var(--layout-gap) - 12px
+    );
+  }
+  .spawn .nested {
+    flex: 1;
+    container-type: size;
+    min-height: 390px;
+  }
+  .spawn fieldset {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .focus-head {
+    position: sticky;
+    top: var(--below-tabs);
+    z-index: 3;
+    display: flex;
+    align-items: stretch;
+    flex-wrap: wrap;
+    background: var(--mod-card-2);
+    border-bottom: 1px solid var(--mod-border-hot);
+  }
+  .focus-head :global(button) {
+    border: 0;
+    border-inline-start: 1px solid var(--mod-border);
+    min-height: 44px;
+  }
+  .focus-head button[data-back] {
+    color: var(--mod-accent-text);
+    border-width: 0 1px 0 0;
+  }
+  h3,
+  [data-draft] {
+    display: flex;
+    align-items: center;
+    padding: 4px 12px;
+    margin: 0;
+  }
+  h3 {
+    flex: 1;
+    font-size: 0.94rem;
+    overflow-wrap: anywhere;
+  }
+  [data-draft] {
+    font-size: 0.78rem;
+  }
+  .nested {
+    --sidebar-width: clamp(180px, 21%, 264px);
+    container: subview / inline-size;
+    min-width: 0;
+  }
+  .issue,
+  .focus > .warning {
+    display: block;
+    padding: 6px 12px;
+    background: var(--mod-card-2);
+  }
+  .issue {
+    color: var(--mod-negative-text);
+    font-size: 0.82rem;
+  }
+  .focus:has(:global(.field-error)) .issue {
+    display: none;
+  }
+  @container settings (width < 760px) {
+    [data-draft] {
+      order: 1;
+      flex-basis: 100%;
+      border-top: 1px solid var(--mod-border);
+    }
+    .focus-head :global(button span) {
+      display: none;
+    }
+  }
+  @container settings (width < 450px) {
+    .access {
+      min-height: calc(2lh + 11px);
+    }
+    .focus-head button[data-back] {
+      font-size: 0;
+      gap: 0;
+    }
+    h3 {
+      padding-inline: 6px;
+      font-size: 0.84rem;
+    }
   }
   fieldset {
     border: 0;
@@ -211,17 +314,15 @@
     white-space: normal;
     padding-inline: 8px;
   }
-  button[aria-expanded='true'],
   .warning {
     color: var(--mod-accent-text);
-  }
-  .warning {
     font-size: 0.8rem;
   }
   p,
   pre {
     padding: 8px 12px;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
     color: var(--mod-negative-text);
   }
 </style>

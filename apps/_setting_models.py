@@ -56,6 +56,9 @@ def validate_change(field: StructuredSetting, change: SettingChange, resolve: Re
         if not field.shape.optional:
             raise SettingValidationError.structured(field.key, f"{field.key} is required.")
         return
+    if isinstance(field, SpawnPoolsField):
+        field.parse_change(change)
+        return
     field.shape.validate_value(
         change.value, field.key, field.label, editing=True, resolve=resolve,
         previous=field.value if field.renderer == "generic" and field.present else None,

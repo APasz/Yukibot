@@ -90,9 +90,11 @@ A reduction with no eligible replacements fails validation. Choose another group
 
 The [generator](../../spawn_abundance/) has no Yukibot imports. Its input catalogue supports vanilla text and compact XML entries, plus the supported UL 2.7.40 patches on 2.6. Other add-ons' edits to shared groups are outside this catalogue. Changed XML formats and missing referenced entities or groups can prevent generation. Keep the first entry even at zero weight because the game uses it to classify the pool.
 
-The workspace supports Chuck, Rancher and per-group entity percentages. Type an exact value to go above the slider's 200% range. Returning a family slider to 100% clears its percentage override and preserves any replacement policy. In a pool, **100%** pins an enemy and **Inherit** removes its override.
+Open **Settings → Spawning → Spawn Abundance**. Choose **All biomes**, a biome, a group or a spawner. Select **Entities** for one class or **Families** for a set such as Chuck or Rancher. Define custom family members in the JSON file. The editor uses these definitions and keeps them when you save.
 
-Automatic replacement inherits the defaults. A named group or No spawn applies to that whole group. For advanced hierarchies, edit the JSON directly. The pool editor disables itself to prevent loss of rules it cannot represent. Other settings saves preserve advanced data.
+In **List**, move a slider or type a whole percentage to override the inherited weight. Type an exact value to exceed 200%. **Override** pins the displayed value, including 100%. **Inherit** clears only the percentage. Select the row name to change the replacement policy. Use **Default replacement** to set the policy for the scope.
+
+In **Rule matrix**, select a spawner. Each column shows the weight at one scope. Select a cell to edit that rule below the matrix. The two views share one draft.
 
 Unversioned Yukibot settings migrate on the next successful save or launch. Old pool rules with an omitted replacement retain their previous no-spawn behaviour as an explicit `"none"`. New v2 rules inherit by default. The managed file limit is 256 KiB. Use `{"version": 2}` to clear overrides. Generated XML is disposable.
 

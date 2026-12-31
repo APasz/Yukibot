@@ -6626,20 +6626,22 @@ def test_settings_load_only_the_requested_editor(workspace_preview: str, page: P
     page.on("request", lambda request: scripts.append(request.url) if request.url.endswith(".js") else None)
     page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=abundance")
     editor = page.get_by_role("tabpanel", name="Settings")
-    exact = editor.get_by_label("Chuck Abundance numeric value")
-    exact.fill("25")
+    exact = editor.get_by_label("Loot Abundance numeric value")
+    exact.fill("75")
     assert not any("/assets/SpawnPools-" in url or "/assets/StructuredInput-" in url for url in scripts)
-    open_pools = editor.get_by_role("button", name="Edit pools")
+    open_pools = editor.get_by_role("button", name="Edit spawn rules")
     script = "**/assets/SpawnPools-*.js"
     pending = _hold_request(page, script, open_pools.click)
     expect(editor.locator(".nested").get_by_role("status")).to_contain_text("Loading")
-    editor.get_by_role("button", name="Close pools").click()
+    editor.get_by_role("button", name="All settings").click()
     with page.expect_response(script):
         pending.continue_()
     expect(editor.locator(".nested")).to_have_count(0)
     open_pools.click()
-    expect(editor.get_by_role("combobox", name="Biome", exact=True)).to_be_visible()
-    expect(exact).to_have_value("25")
+    expect(editor.get_by_role("button", name="Rule matrix")).to_be_visible()
+    expect(exact).to_have_count(0)
+    editor.get_by_role("button", name="All settings").click()
+    expect(exact).to_have_value("75")
     assert sum("/assets/SpawnPools-" in url for url in scripts) == 1
     assert not any("/assets/StructuredInput-" in url for url in scripts)
 
@@ -7080,7 +7082,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     source = editor.get_by_label("Source", exact=True)
     group = editor.get_by_label("Settings group")
     group.select_option(label="Spawning")
-    expect(rows).to_have_count(7)
+    expect(rows).to_have_count(5)
     expect(headings).to_have_count(0)
     source.select_option(label="Undead Legacy")
     expect(group).to_have_value("Spawning")
@@ -7090,9 +7092,11 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     group.select_option(label="Loot & Drops")
     source.select_option(label="Spawn Abundance")
     expect(group).to_have_count(0)
-    expect(rows).to_have_count(3)
-    row = editor.locator('[data-setting="ChuckAbundance"]')
-    exact = row.get_by_label("Chuck Abundance numeric value")
+    expect(rows).to_have_count(1)
+    expect(rows.get_by_role("button", name="Edit spawn rules")).to_be_visible()
+    source.select_option(label="All sources")
+    row = editor.locator('[data-setting="LootAbundance"]')
+    exact = row.get_by_label("Loot Abundance numeric value")
     expect(row.locator(".saved")).to_have_text("100%")
     assert_connected(row.locator(".track"), exact)
     before = row.bounding_box()
@@ -7112,7 +7116,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
         assert before["x"] + before["width"] - control["x"] - control["width"] == pytest.approx(9, abs=0.5)
     exact.fill("0a")
     expect(row.get_by_role("alert")).to_be_visible()
-    undo = row.get_by_role("button", name="Undo Chuck Abundance")
+    undo = row.get_by_role("button", name="Undo Loot Abundance")
     expect(undo).to_have_css("width", f'{control["height"]:g}px')
     after = row.bounding_box()
     assert after and before["height"] == after["height"]
@@ -7123,7 +7127,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     expect(reset).to_be_enabled()
     cells = row.locator(".facts").get_by_role("button")
     expect(cells).to_have_text([
-        "ChuckAbundance", "Spawning", "Spawn Abundance", "Admin to edit", "On restart",
+        "LootAbundance", "Loot & Drops", "Base game", "Admin to edit", "On restart",
     ])
     tooltip = row.get_by_role("tooltip")
     expect(tooltip).to_have_count(0)
@@ -7186,7 +7190,7 @@ def test_settings_filters_keep_an_active_edit_mounted(workspace_preview: str, pa
     assert _submit_settings(page, save).values == {"xp": "125"}
 
 
-@pytest.mark.parametrize("key", ["ChuckAbundance", "WanderingHordeEnemyCount"])
+@pytest.mark.parametrize("key", ["LootAbundance", "WanderingHordeEnemyCount"])
 def test_settings_touch_sliders_distinguish_scrolling_from_edits(
     workspace_preview: str, browser: Browser, key: str,
 ) -> None:
@@ -7211,7 +7215,10 @@ def test_settings_touch_sliders_distinguish_scrolling_from_edits(
             if dy:
                 page.wait_for_function("before => scrollY > before", arg=before)
 
-        track.tap()
+        if key == "LootAbundance":
+            track.tap(position={"x": 30, "y": 15})
+        else:
+            track.tap()
         expect(exact).not_to_have_value(saved)
         tapped = exact.input_value()
         swipe_track(32, 0)
@@ -7650,25 +7657,36 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
     expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
 
 
-@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("width", [320, 360, 820, 1280])
 def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
     from apps.sevendays.spawn_abundance import SPAWN_POOLS_KEY
+    from spawn_abundance.models import SpawnConfig
 
     page.set_viewport_size({"width": width, "height": 820})
     page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_label("Search settings").fill("abundance")
-    editor.get_by_label("Chuck Abundance numeric value").fill("25")
-    editor.get_by_role("button", name="Edit pools").click()
-    biome = editor.get_by_role("combobox", name="Biome", exact=True)
-    group = editor.get_by_role("combobox", name="Outdoor group")
-    replacement = editor.get_by_role("combobox", name="Pool replacement")
+    open_rules = editor.get_by_role("button", name="Edit spawn rules")
+    open_rules.click()
+    expect(editor.get_by_label("Search settings")).to_have_count(0)
+    editor.get_by_role("button", name="Families", exact=True).click()
+    editor.get_by_label("Chuck weight percentage", exact=True).fill("25")
+    editor.get_by_role("button", name="Entities", exact=True).click()
+
+    def scope(biome: str, name: str) -> None:
+        expect(editor.get_by_role("button", name="Rule matrix")).to_be_visible()
+        picker = editor.get_by_role("combobox", name="Scope", exact=True)
+        if picker.is_visible():
+            picker.select_option(f"{biome}/groups/{name}")
+        else:
+            tree = editor.get_by_role("group", name="Scope", exact=True)
+            tree.locator(f'button[data-tooltip="{biome.title()} / {name}"]').click()
+
+    replacement = editor.get_by_role("combobox", name="Default replacement")
     save = editor.get_by_role("button", name="Save", exact=True)
-    biome.select_option("snow")
-    group.select_option("snow/ZombiesSnowNight")
-    expect(replacement).to_be_disabled()
+    scope("snow", "ZombiesSnowNight")
     feral = editor.get_by_label("Chuck Feral weight percentage")
     expect(feral).to_have_value("25")
     slider = editor.get_by_role("slider", name="Chuck Feral weight slider", exact=True)
@@ -7681,11 +7699,24 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     slider.press("ArrowRight")
     expect(feral).to_have_value("250")
     expect(save).to_be_enabled()
-    actions = editor.get_by_role("group", name="Chuck Feral", exact=True)
-    actions.get_by_role("button", name="100%").click()
-    expect(replacement).to_have_value("")
+    actions = editor.get_by_role("radiogroup", name="Chuck Feral weight")
+    actions.get_by_role("radio", name="Inherit").click()
+    expect(feral).to_have_value("25")
+    actions.get_by_role("radio", name="Override").click()
+    feral.fill("100")
     replacement.select_option(label="No spawn")
-    group.select_option("snow/ZombiesAll")
+    editor.get_by_role("button", name="Rule matrix").click()
+    expect(editor.get_by_label("Spawner", exact=True)).to_have_value("snow/spawners/night")
+    editor.get_by_role("button", name="Chuck Feral · night · 100%").click()
+    feral.fill("150")
+    editor.get_by_role("button", name="Undo Chuck Feral rule").click()
+    expect(feral).to_have_value("100")
+    feral.fill("150")
+    editor.get_by_role("button", name="Chuck Feral · ZombiesSnowNight · 100%").click()
+    expect(feral).to_have_value("100")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    editor.get_by_role("button", name="List", exact=True).click()
+    scope("snow", "ZombiesAll")
     boe = editor.get_by_label("Boe weight percentage")
     boe.focus()
     before = boe.bounding_box()
@@ -7695,44 +7726,55 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
         expect(editor.get_by_role("alert")).to_contain_text("Boe needs a whole percentage")
     after = boe.bounding_box()
     assert before and after and before["y"] == after["y"]
-    biome.select_option("desert")
-    group.select_option("desert/ZombiesAll")
+    scope("desert", "ZombiesAll")
     expect(boe).to_have_value("100")
     expect(save).to_be_disabled()
     boe.fill("44")
     editor.get_by_role("button", name="Review invalid settings").click()
-    expect(group).to_have_value("snow/ZombiesAll")
     expect(boe).to_be_focused()
     expect(boe).to_have_value("1.5")
     boe.fill("0")
     page.get_by_role("tab", name="Console").click()
     page.get_by_role("tab", name="Settings").click()
-    group.select_option("snow/ZombiesSnowNight")
+    scope("snow", "ZombiesSnowNight")
     expect(feral).to_have_value("100")
     expect(replacement).to_have_value("none")
     expect(editor.get_by_label("Chuck weight percentage", exact=True)).to_have_value("25")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     edit = _submit_settings(page, save)
-    assert edit.values == {"ChuckAbundance": "25"}
-    assert edit.structured and edit.structured.model_dump() == {"version": 1, "changes": {SPAWN_POOLS_KEY: {"op": "set", "value": [
-        {"biome": "snow", "group": "ZombiesSnowNight", "replacement_group": "none", "enemies": {"zombieChuckFeral": 100}},
-        {"biome": "snow", "group": "ZombiesAll", "replacement_group": None, "enemies": {"zombieBoe": 0}},
-        {"biome": "desert", "group": "ZombiesAll", "replacement_group": None, "enemies": {"zombieBoe": 44}},
-    ]}}}
+    assert not edit.values and edit.structured
+    change = edit.structured.changes[SPAWN_POOLS_KEY]
+    assert change.op == "set"
+    config = SpawnConfig.model_validate(change.value)
+    assert config.model_dump(exclude_defaults=True) == {
+        "version": 2, "families": {"chuck": 25},
+        "biomes": {
+            "snow": {
+                "groups": {
+                    "ZombiesSnowNight": {"replacement": "none", "entities": {"zombieChuckFeral": 100}},
+                    "ZombiesAll": {"entities": {"zombieBoe": 0}},
+                },
+                "spawners": {"night": {"entities": {"zombieChuckFeral": 150}}},
+            },
+            "desert": {"groups": {"ZombiesAll": {"entities": {"zombieBoe": 44}}}},
+        },
+    }
     expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
-    expect(actions.get_by_role("button", name="100%")).to_have_attribute("aria-pressed", "true")
-    actions.get_by_role("button", name="Inherit").click()
+    actions.get_by_role("radio", name="Inherit").click()
     expect(feral).to_have_value("25")
-    expect(replacement).to_be_disabled()
-    for name in ("snow", "desert"):
-        biome.select_option(name)
-        group.select_option(f"{name}/ZombiesAll")
-        editor.get_by_role("group", name="Boe", exact=True).get_by_role("button", name="Inherit").click()
+    expect(replacement).to_have_value("none")
+    editor.get_by_role("button", name="All settings").click()
+    expect(open_rules).to_be_focused()
+    expect(editor.get_by_label("Search settings")).to_have_value("abundance")
     editor.get_by_label("Filter settings").select_option("changed")
-    expect(editor.get_by_text("Outdoor pools", exact=True)).to_be_visible()
-    removed = _submit_settings(page, save)
-    assert removed.structured and removed.structured.changes[SPAWN_POOLS_KEY].op == "remove"
-    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("[data-setting]")).to_have_count(1)
+    open_rules.click()
+    scope("snow", "ZombiesSnowNight")
+    expect(feral).to_have_value("25")
+    editor.get_by_role("button", name="Undo Spawn Abundance").click()
+    editor.get_by_role("button", name="All settings").click()
+    expect(editor.get_by_label("Filter settings")).to_have_value("all")
+    expect(open_rules).to_be_focused()
 
 
 def _player_responses(page: Page, responses: list[PlayerAccessField]) -> None:
@@ -7749,7 +7791,7 @@ def _player_responses(page: Page, responses: list[PlayerAccessField]) -> None:
     page.route("**/settings", respond)
 
 
-@pytest.mark.parametrize("width", [320, 360, 690, 1280])
+@pytest.mark.parametrize("width", [320, 360, 690, 820, 1280])
 def test_sevendays_player_access_draft(workspace_preview: str, page: Page, width: int, tmp_path: Path) -> None:
     from playwright.sync_api import expect
 
@@ -7808,6 +7850,11 @@ def test_sevendays_player_access_draft(workspace_preview: str, page: Page, width
     level.fill("1001")
     expect(save).to_be_disabled()
     level.fill("20")
+    if width == 820:
+        expect(players.get_by_text("Access lists", exact=True)).to_be_visible()
+        identity = players.locator(".identity").first.bounding_box()
+        flags = players.locator(".flags").first.bounding_box()
+        assert identity and flags and flags["y"] >= identity["y"] + identity["height"]
     assert players.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     players.get_by_role("button", name="Add player").click()
     player_id = players.get_by_label("Steam or EOS ID")
@@ -8046,32 +8093,52 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     expect(warning).to_have_count(0)
 
 
+def test_rejected_spawn_family_reopens_its_replacement(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=abundance")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.get_by_role("button", name="Edit spawn rules").click()
+    editor.get_by_role("button", name="Families", exact=True).click()
+    editor.get_by_label("Scorpions weight percentage").fill("0")
+    editor.get_by_role("button", name="Scorpions", exact=True).click()
+    replacement = editor.get_by_label("Scorpions replacement")
+    replacement.select_option(label="ulmScorpions")
+    editor.get_by_role("button", name="Entities", exact=True).click()
+    editor.get_by_role("button", name="Rule matrix").click()
+    save = editor.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(replacement).to_have_attribute("aria-invalid", "true")
+    expect(editor.get_by_label("Default replacement")).to_have_attribute("aria-invalid", "false")
+    editor.get_by_role("button", name="All settings").click()
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(replacement).to_be_focused()
+    replacement.select_option(label="No spawn")
+    save.click()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
+
+
 def test_rejected_spawn_replacement_returns_to_the_affected_pool(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
     editor = _all_settings(page)
-    editor.get_by_role("button", name="Edit pools").click()
-    editor.get_by_role("combobox", name="Biome", exact=True).select_option("snow")
-    group = editor.get_by_role("combobox", name="Outdoor group")
-    group.select_option("snow/EnemyAnimalsSnow")
+    editor.get_by_role("button", name="Edit spawn rules").click()
+    group = editor.get_by_role("button", name="EnemyAnimalsSnow")
+    group.click()
     editor.get_by_label("Scorpion Frostbite weight percentage", exact=False).fill("0")
-    replacement = editor.get_by_role("combobox", name="Pool replacement")
-    replacement.select_option("ulmScorpions")
-    group.select_option("snow/ZombiesAll")
+    replacement = editor.get_by_role("combobox", name="Default replacement")
+    replacement.select_option(label="ulmScorpions")
+    editor.get_by_role("button", name="All biomes").click()
     save = editor.get_by_role("button", name="Save", exact=True)
     save.click()
-    expect(group).to_have_value("snow/EnemyAnimalsSnow")
+    expect(group).to_have_attribute("aria-pressed", "true")
     expect(replacement).to_have_attribute("aria-invalid", "true")
     expect(editor.get_by_text("No eligible replacements for snow/EnemyAnimalsSnow", exact=False)).to_be_visible()
     expect(save).to_be_disabled()
-    # Re-selecting the active override doesn't change the rejected draft.
-    editor.get_by_role("button", name="0%", exact=True, pressed=True).click()
-    expect(replacement).to_have_attribute("aria-invalid", "true")
-    expect(save).to_be_disabled()
-    group.select_option("snow/ZombiesAll")
+    editor.get_by_role("button", name="All biomes").click()
     editor.get_by_role("button", name="Review invalid settings").click()
-    expect(group).to_have_value("snow/EnemyAnimalsSnow")
+    expect(group).to_have_attribute("aria-pressed", "true")
     expect(replacement).to_be_focused()
     replacement.select_option(label="No spawn")
     save.click()
@@ -8329,33 +8396,44 @@ def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview:
     enabled.press("Space")
     editor.get_by_role("button", name="Edit rules").click()
     host = editor.get_by_role("group", name="Rule 1", exact=True).get_by_label("host")
+    back = editor.get_by_role("button", name="All settings")
+    rules = editor.get_by_role("button", name="Edit rules")
     host.fill("bad host")
+    back.click()
     level.fill("other")
     editor.get_by_role("button", name="Review invalid settings").click()
     expect(level).to_be_focused()
     level.fill("world")
+    rules.click()
     expect(host).to_have_value("bad host")
     host.fill("example.test")
+    back.click()
     level.fill("other")
+    rules.click()
     expect(host).to_be_disabled()
+    back.click()
     expect(enabled).to_be_disabled()
     expect(save).to_be_disabled()
     expect(editor.get_by_text("Resolve edits tied to Level Name", exact=False)).to_be_visible()
     editor.get_by_role("button", name="Undo Level Name change").click()
     expect(level).to_have_value("world")
+    rules.click()
     expect(host).to_have_value("example.test")
+    back.click()
     expect(enabled).not_to_be_checked()
     expect(save).to_be_enabled()
     level.fill("other")
     editor.get_by_role("button", name="Discard conflicting edits").click()
+    rules.click()
     expect(host).to_have_value("$private")
+    back.click()
     expect(enabled).to_be_checked()
     source = editor.get_by_label("Source", exact=True)
     group = editor.get_by_label("Settings group")
     source.select_option(label="ComputerCraft")
     group.select_option(label="HTTP & Proxy")
     expect(enabled).to_be_visible()
-    expect(host).to_be_visible()
+    expect(rules).to_be_visible()
     edit = _submit_settings(page, save)
     assert edit.values == {"level-name": "other", "max-players": "25"} and edit.structured is None
     expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()

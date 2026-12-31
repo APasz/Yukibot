@@ -86,6 +86,13 @@ def test_automatic_variants_and_exact_exceptions(catalogue: Catalogue, family: s
     assert result["zombieBoe"] == result["zombieDog"] == Decimal("0.5")
 
 
+def test_missing_standard_group_identifies_the_policy(catalogue: Catalogue) -> None:
+    config = SpawnConfig(version=2, entities={"wolf": Rule(percent=0, replacement=Replacement.STANDARD)})
+    with pytest.raises(ReplacementError, match="Missing replacement group ZombiesAll") as error:
+        resolve_weights(catalogue, config)
+    assert error.value.path == ("entities", "wolf", "replacement")
+
+
 def test_no_eligible_replacements_requires_explicit_no_spawn(catalogue: Catalogue) -> None:
     entities = {"wolf": 0, "bear": 0, "stag": 0}
     with pytest.raises(ReplacementError, match="No eligible replacements"):

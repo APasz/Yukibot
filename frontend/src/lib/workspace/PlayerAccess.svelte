@@ -152,8 +152,9 @@
   }
 </script>
 
-<div class="toolbar">
+<div class="access">
   <div class="filters" role="group" aria-label="Player lists">
+    <strong>Access lists</strong>
     <button
       type="button"
       aria-pressed={filter === 'all'}
@@ -173,267 +174,272 @@
       >
     {/each}
   </div>
-  <label class="search">
-    <Icon name="search" />
-    <input
-      type="search"
-      aria-label="Search players"
-      placeholder={options ? 'Name or ID' : 'Name or UUID'}
-      bind:value={search}
-      oninput={() => (page = 0)}
-    />
-  </label>
-  {#if field.can_edit}
-    <button type="button" class="add" aria-expanded={adding} onclick={toggleAdd}>
-      {#if adding}Cancel{:else}<Icon name="plus" />Add player{/if}
-    </button>
-  {/if}
-</div>
-{#if adding && field.can_edit}
-  <form onsubmit={find}>
-    <input
-      aria-label={options ? 'Steam or EOS ID' : 'Minecraft username'}
-      placeholder={options ? 'Steam or EOS ID' : 'Minecraft username'}
-      required
-      pattern={options ? undefined : field.name_pattern}
-      disabled={!!lookup}
-      bind:this={nameInput}
-      bind:value={username}
-    />
-    <button type="submit" class="primary" disabled={!!lookup || !username.trim()}
-      >{options ? 'Select player' : lookup ? 'Checking…' : 'Verify name'}</button
-    >
-    {#if options}<small>Check the ID before you save. Yukibot checks the format only.</small>{/if}
-    {#if lookupError}<span role="alert">{lookupError}</span>{/if}
-  </form>
-{/if}
-{#if field.read_only_reason}
-  <p>{field.read_only_reason}</p>
-{:else if !field.can_edit}
-  <p>Only Sudo and Root can change player access.</p>
-{/if}
-
-{#each matches.slice(start, start + pageSize) as player (playerId(player))}
-  {@const key = playerId(player)}
-  {@const label = options && player.name !== key ? player.name + ' · ' + key : player.name}
-  {@const draft = changes.get(key)}
-  {@const invalid = issue && playerId(issue.change) === key ? issue.control : undefined}
-  {@const admin = draft?.operator}
-  {@const level = admin && 'level' in admin ? admin.level : player.operator_level}
-  {@const ban = draft?.ban}
-  {@const minutes = ban && 'minutes' in ban ? ban.minutes : undefined}
-  {@const open = expanded === key}
-  {@const active = connected.has(key)}
-  {@const banConflict = !!player.ban && !!draft?.ban?.enabled}
-  <div class="player" class:edited={!!draft}>
-    <div class="identity">
-      <span class="head" aria-hidden="true">
-        <Avatar src={'avatar' in player ? player.avatar : undefined} loading="lazy"
-          >{player.name[0]?.toUpperCase()}</Avatar
-        >
-      </span>
-      <div>
-        {#if options && player.name === key}
-          <code>{key}</code>
-        {:else}
-          <strong>{player.name}</strong>
-          {#if options}<small>{key}</small>{/if}
-        {/if}
-        {#if active}<span class="online">Online</span>{/if}
-        {#if player.discord_name}<small>Discord · {player.discord_name}</small>{/if}
-      </div>
-    </div>
-    <div class="flags">
-      {#each roles as role}
-        {@const edit = draft?.[role.key]}
-        {@const saved = member(player, role.key)}
-        {#if saved || edit}
-          <span
-            class:banned={role.key === 'ban'}
-            class:changed={!!edit}
-            class:removed={edit?.enabled === false}
-          >
-            {#if edit && edit.enabled !== saved}{edit.enabled ? '+' : '−'}{/if}{role.flag}
-            {#if options && role.key === 'operator' && level != null && Number.isInteger(level)}
-              · {level}{/if}
-          </span>
-        {/if}
-      {/each}
-    </div>
-    <button
-      class="manage"
-      type="button"
-      aria-label={`${open ? 'Close' : field.can_edit ? 'Manage' : 'View'} ${label}`}
-      aria-expanded={open}
-      aria-controls={open ? id + '-details' : undefined}
-      onclick={() => (expanded = open ? undefined : key)}
-    >
-      {open ? 'Close' : field.can_edit ? 'Manage' : 'View'}
-      <Icon name={open ? 'chevron-down' : 'arrow-right'} />
-    </button>
-  </div>
-  {#if open}
-    <div class="details" id={id + '-details'}>
-      {#if !options}<code>{key}</code>{/if}
-      {#if player.operator_level != null}<span
-          >{options ? 'Admin' : 'Operator'} level {player.operator_level}</span
-        >{/if}
-      {#if player.ban}
-        <div class="ban">
-          <strong>{player.ban.reason || 'No reason given'}</strong>
-          {#if player.ban.source}<span>By {player.ban.source}</span>{/if}
-          {#if player.ban.created}<span>On {player.ban.created}</span>{/if}
-          <span
-            >{player.ban.expires && player.ban.expires !== 'forever'
-              ? 'Expires ' + player.ban.expires
-              : 'Permanent'}</span
-          >
-        </div>
-      {/if}
+  <div class="players">
+    <div class="toolbar">
+      <label class="search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label="Search players"
+          placeholder={options ? 'Name or ID' : 'Name or UUID'}
+          bind:value={search}
+          oninput={() => (page = 0)}
+        />
+      </label>
       {#if field.can_edit}
-        <div class="roles" role="group" aria-label={'Access for ' + label}>
-          {#each roles as role}
-            <label>
-              <input
-                type="checkbox"
-                disabled={role.key === 'ban' && banConflict}
-                checked={draft?.[role.key]?.enabled ?? member(player, role.key)}
-                onchange={(event) => {
-                  if (role.key === 'ban') selectedUnits.delete(key);
-                  update(changeRole(field, player, role.key, event.currentTarget.checked));
-                  if (found && playerId(found) === key) selection = undefined;
-                }}
-              />
-              {role.flag}
-            </label>
-          {/each}
-          {#if draft}
-            <button type="button" onclick={() => update(undoPlayer(field, key))}>
-              <Icon name="undo" />Undo player
-            </button>
-          {/if}
-        </div>
-        {#if options && levels && (admin?.enabled ?? player.operator_level != null)}
-          <div class="admin">
-            <label for={id + '-level'}>{levels.label}</label>
-            <div class="numeric">
-              <PresetSlider
-                item={levels}
-                text={level != null && Number.isFinite(level) ? String(level) : ''}
-                update={(next) => setLevel(player, Number(next))}
-              />
-              <input
-                id={id + '-level'}
-                type="number"
-                min="0"
-                max={options.max_level}
-                step="1"
-                required
-                aria-label={levels.label + ' numeric value'}
-                aria-invalid={invalid === 'level'}
-                {@attach showNumber(level ?? null)}
-                oninput={(event) => setLevel(player, readNumber(event.currentTarget) ?? NaN)}
-              />
-            </div>
+        <button type="button" class="add" aria-expanded={adding} onclick={toggleAdd}>
+          {#if adding}Cancel{:else}<Icon name="plus" />Add player{/if}
+        </button>
+      {/if}
+    </div>
+    {#if adding && field.can_edit}
+      <form onsubmit={find}>
+        <input
+          aria-label={options ? 'Steam or EOS ID' : 'Minecraft username'}
+          placeholder={options ? 'Steam or EOS ID' : 'Minecraft username'}
+          required
+          pattern={options ? undefined : field.name_pattern}
+          disabled={!!lookup}
+          bind:this={nameInput}
+          bind:value={username}
+        />
+        <button type="submit" class="primary" disabled={!!lookup || !username.trim()}
+          >{options ? 'Select player' : lookup ? 'Checking…' : 'Verify name'}</button
+        >
+        {#if options}<small>Check the ID before you save. Yukibot checks the format only.</small
+          >{/if}
+        {#if lookupError}<span role="alert">{lookupError}</span>{/if}
+      </form>
+    {/if}
+    {#if field.read_only_reason}
+      <p>{field.read_only_reason}</p>
+    {:else if !field.can_edit}
+      <p>Only Sudo and Root can change player access.</p>
+    {/if}
+
+    {#each matches.slice(start, start + pageSize) as player (playerId(player))}
+      {@const key = playerId(player)}
+      {@const label = options && player.name !== key ? player.name + ' · ' + key : player.name}
+      {@const draft = changes.get(key)}
+      {@const invalid = issue && playerId(issue.change) === key ? issue.control : undefined}
+      {@const admin = draft?.operator}
+      {@const level = admin && 'level' in admin ? admin.level : player.operator_level}
+      {@const ban = draft?.ban}
+      {@const minutes = ban && 'minutes' in ban ? ban.minutes : undefined}
+      {@const open = expanded === key}
+      {@const active = connected.has(key)}
+      {@const banConflict = !!player.ban && !!draft?.ban?.enabled}
+      <div class="player" class:edited={!!draft}>
+        <div class="identity">
+          <span class="head" aria-hidden="true">
+            <Avatar src={'avatar' in player ? player.avatar : undefined} loading="lazy"
+              >{player.name[0]?.toUpperCase()}</Avatar
+            >
+          </span>
+          <div>
+            {#if options && player.name === key}
+              <code>{key}</code>
+            {:else}
+              <strong>{player.name}</strong>
+              {#if options}<small>{key}</small>{/if}
+            {/if}
+            {#if active}<span class="online">Online</span>{/if}
+            {#if player.discord_name}<small>Discord · {player.discord_name}</small>{/if}
           </div>
-          <span>0 gives full access. {options.max_level} gives standard player access.</span>
-        {/if}
-        {#if ban?.enabled}
-          {#if options && minutes != null}
-            {@const unit =
-              selectedUnits.get(key) ?? (minutes ? durationFactor(minutes) : dayMinutes)}
-            <div class="duration">
-              <label
-                >Ban duration
+        </div>
+        <div class="flags">
+          {#each roles as role}
+            {@const edit = draft?.[role.key]}
+            {@const saved = member(player, role.key)}
+            {#if saved || edit}
+              <span
+                class:banned={role.key === 'ban'}
+                class:changed={!!edit}
+                class:removed={edit?.enabled === false}
+              >
+                {#if edit && edit.enabled !== saved}{edit.enabled ? '+' : '−'}{/if}{role.flag}
+                {#if options && role.key === 'operator' && level != null && Number.isInteger(level)}
+                  · {level}{/if}
+              </span>
+            {/if}
+          {/each}
+        </div>
+        <button
+          class="manage"
+          type="button"
+          aria-label={`${open ? 'Close' : field.can_edit ? 'Manage' : 'View'} ${label}`}
+          aria-expanded={open}
+          aria-controls={open ? id + '-details' : undefined}
+          onclick={() => (expanded = open ? undefined : key)}
+        >
+          {open ? 'Close' : field.can_edit ? 'Manage' : 'View'}
+          <Icon name={open ? 'chevron-down' : 'arrow-right'} />
+        </button>
+      </div>
+      {#if open}
+        <div class="details" id={id + '-details'}>
+          {#if !options}<code>{key}</code>{/if}
+          {#if player.operator_level != null}<span
+              >{options ? 'Admin' : 'Operator'} level {player.operator_level}</span
+            >{/if}
+          {#if player.ban}
+            <div class="ban">
+              <strong>{player.ban.reason || 'No reason given'}</strong>
+              {#if player.ban.source}<span>By {player.ban.source}</span>{/if}
+              {#if player.ban.created}<span>On {player.ban.created}</span>{/if}
+              <span
+                >{player.ban.expires && player.ban.expires !== 'forever'
+                  ? 'Expires ' + player.ban.expires
+                  : 'Permanent'}</span
+              >
+            </div>
+          {/if}
+          {#if field.can_edit}
+            <div class="roles" role="group" aria-label={'Access for ' + label}>
+              {#each roles as role}
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={role.key === 'ban' && banConflict}
+                    checked={draft?.[role.key]?.enabled ?? member(player, role.key)}
+                    onchange={(event) => {
+                      if (role.key === 'ban') selectedUnits.delete(key);
+                      update(changeRole(field, player, role.key, event.currentTarget.checked));
+                      if (found && playerId(found) === key) selection = undefined;
+                    }}
+                  />
+                  {role.flag}
+                </label>
+              {/each}
+              {#if draft}
+                <button type="button" onclick={() => update(undoPlayer(field, key))}>
+                  <Icon name="undo" />Undo player
+                </button>
+              {/if}
+            </div>
+            {#if options && levels && (admin?.enabled ?? player.operator_level != null)}
+              <div class="admin">
+                <label for={id + '-level'}>{levels.label}</label>
+                <div class="numeric">
+                  <PresetSlider
+                    item={levels}
+                    text={level != null && Number.isFinite(level) ? String(level) : ''}
+                    update={(next) => setLevel(player, Number(next))}
+                  />
+                  <input
+                    id={id + '-level'}
+                    type="number"
+                    min="0"
+                    max={options.max_level}
+                    step="1"
+                    required
+                    aria-label={levels.label + ' numeric value'}
+                    aria-invalid={invalid === 'level'}
+                    {@attach showNumber(level ?? null)}
+                    oninput={(event) => setLevel(player, readNumber(event.currentTarget) ?? NaN)}
+                  />
+                </div>
+              </div>
+              <span>0 gives full access. {options.max_level} gives standard player access.</span>
+            {/if}
+            {#if ban?.enabled}
+              {#if options && minutes != null}
+                {@const unit =
+                  selectedUnits.get(key) ?? (minutes ? durationFactor(minutes) : dayMinutes)}
+                <div class="duration">
+                  <label
+                    >Ban duration
+                    <input
+                      type="number"
+                      min={1 / unit}
+                      max={options.max_minutes / unit}
+                      step="any"
+                      aria-label="Ban duration"
+                      readonly={banConflict}
+                      aria-invalid={invalid === 'minutes'}
+                      value={minutes / unit}
+                      oninput={(event) => {
+                        selectedUnits.set(key, unit);
+                        update(
+                          changeRole(field, player, 'ban', true, {
+                            minutes: banMinutes(event.currentTarget.valueAsNumber, unit),
+                            reason: ban.reason,
+                          }),
+                        );
+                      }}
+                    />
+                  </label>
+                  <select
+                    aria-label="Ban duration unit"
+                    disabled={banConflict}
+                    value={unit}
+                    onchange={(event) => {
+                      const factor = Number(event.currentTarget.value);
+                      const amount = minutes / unit;
+                      selectedUnits.set(key, factor);
+                      update(
+                        changeRole(field, player, 'ban', true, {
+                          minutes: banMinutes(amount, factor),
+                          reason: ban.reason,
+                        }),
+                      );
+                    }}
+                  >
+                    {#each durationUnits as option}
+                      <option value={option.factor}>{option.label}</option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+              <label class="reason"
+                >{options ? 'Ban reason' : 'Permanent ban'}
                 <input
-                  type="number"
-                  min={1 / unit}
-                  max={options.max_minutes / unit}
-                  step="any"
-                  aria-label="Ban duration"
+                  aria-label="Ban reason"
+                  placeholder="Reason (optional)"
                   readonly={banConflict}
-                  aria-invalid={invalid === 'minutes'}
-                  value={minutes / unit}
-                  oninput={(event) => {
-                    selectedUnits.set(key, unit);
+                  maxlength={field.reason_limit}
+                  aria-invalid={invalid === 'reason'}
+                  value={ban.reason}
+                  oninput={(event) =>
                     update(
                       changeRole(field, player, 'ban', true, {
-                        minutes: banMinutes(event.currentTarget.valueAsNumber, unit),
-                        reason: ban.reason,
+                        reason: event.currentTarget.value,
+                        minutes,
                       }),
-                    );
-                  }}
+                    )}
                 />
+                {#if banConflict}
+                  <button type="button" onclick={() => update(undoPlayer(field, key, 'ban'))}>
+                    <Icon name="undo" />Undo ban edit
+                  </button>
+                {/if}
               </label>
-              <select
-                aria-label="Ban duration unit"
-                disabled={banConflict}
-                value={unit}
-                onchange={(event) => {
-                  const factor = Number(event.currentTarget.value);
-                  const amount = minutes / unit;
-                  selectedUnits.set(key, factor);
-                  update(
-                    changeRole(field, player, 'ban', true, {
-                      minutes: banMinutes(amount, factor),
-                      reason: ban.reason,
-                    }),
-                  );
-                }}
-              >
-                {#each durationUnits as option}
-                  <option value={option.factor}>{option.label}</option>
-                {/each}
-              </select>
-            </div>
-          {/if}
-          <label class="reason"
-            >{options ? 'Ban reason' : 'Permanent ban'}
-            <input
-              aria-label="Ban reason"
-              placeholder="Reason (optional)"
-              readonly={banConflict}
-              maxlength={field.reason_limit}
-              aria-invalid={invalid === 'reason'}
-              value={ban.reason}
-              oninput={(event) =>
-                update(
-                  changeRole(field, player, 'ban', true, {
-                    reason: event.currentTarget.value,
-                    minutes,
-                  }),
-                )}
-            />
-            {#if banConflict}
-              <button type="button" onclick={() => update(undoPlayer(field, key, 'ban'))}>
-                <Icon name="undo" />Undo ban edit
-              </button>
+            {:else if !draft && found && playerId(found) === key}
+              <span>Select access, then save Settings.</span>
             {/if}
-          </label>
-        {:else if !draft && found && playerId(found) === key}
-          <span>Select access, then save Settings.</span>
-        {/if}
+          {/if}
+        </div>
       {/if}
-    </div>
-  {/if}
-{:else}
-  <p>
-    {search.trim()
-      ? 'No players match your search.'
-      : filter !== 'all'
-        ? 'This list is empty.'
-        : 'No known players.'}
-  </p>
-{/each}
-{#if last}
-  <div class="pages">
-    <span>{start + 1}–{Math.min(start + pageSize, matches.length)} of {matches.length}</span>
-    <button type="button" disabled={!start} onclick={() => (page = start / pageSize - 1)}
-      >Previous</button
-    >
-    <button type="button" disabled={page >= last} onclick={() => page++}>Next</button>
+    {:else}
+      <p>
+        {search.trim()
+          ? 'No players match your search.'
+          : filter !== 'all'
+            ? 'This list is empty.'
+            : 'No known players.'}
+      </p>
+    {/each}
+    {#if last}
+      <div class="pages">
+        <span>{start + 1}–{Math.min(start + pageSize, matches.length)} of {matches.length}</span>
+        <button type="button" disabled={!start} onclick={() => (page = start / pageSize - 1)}
+          >Previous</button
+        >
+        <button type="button" disabled={page >= last} onclick={() => page++}>Next</button>
+      </div>
+    {/if}
   </div>
-{/if}
+</div>
 
 <style>
   .toolbar,
@@ -461,11 +467,39 @@
   p {
     padding: 8px 12px;
   }
+
+  .access {
+    display: grid;
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+  .players {
+    container-type: inline-size;
+    min-width: 0;
+  }
   .filters {
     gap: 0;
+    flex-direction: column;
+    align-items: stretch;
+    background: var(--mod-card-2);
+    border-right: 1px solid var(--mod-border-hot);
   }
-  .filters button + button {
-    margin-left: -1px;
+  .filters strong,
+  .filters button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.8rem;
+    border: 0;
+    border-bottom: 1px solid var(--mod-border);
+    min-height: 44px;
+    padding: 4px 12px;
+  }
+  .filters small {
+    font-size: 0.75rem;
+    color: var(--mod-accent-text);
+  }
+  .filters button[aria-pressed='true'] {
+    box-shadow: inset 3px 0 var(--mod-accent);
   }
   .filters button[aria-pressed='true'],
   .manage[aria-expanded='true'] {
@@ -613,14 +647,24 @@
   .pages {
     justify-content: end;
   }
-  @container (max-width:680px) {
+  @container subview (max-width:730px) {
+    .access {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .filters strong {
+      display: none;
+    }
     .filters {
-      width: 100%;
+      flex-direction: row;
+      border: 0;
     }
     .filters button {
+      justify-content: center;
       flex: 1;
       padding-inline: 5px;
     }
+  }
+  @container (max-width:730px) {
     .player {
       grid-template-columns: minmax(0, 1fr) auto;
       gap: 6px;

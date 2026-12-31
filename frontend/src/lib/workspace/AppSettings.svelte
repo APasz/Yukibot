@@ -1,7 +1,7 @@
 <script lang="ts">
   import ErrorToast from '../notifications/ErrorToast.svelte';
   import { getAbortSignal, tick, untrack } from 'svelte';
-  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap } from 'svelte/reactivity';
   import Icon from '../Icon.svelte';
   import Dialog from '../Dialog.svelte';
   import {
@@ -91,10 +91,11 @@
   let order = $state<Order>('group');
   let pageSize = $state(untrack(() => defaultPageSize));
   let page = $state(0);
-  const openEditors = new SvelteSet<string>();
+  let focusedKey = $state<string>();
   let reviewing = $state<string>();
   let lifetime: AbortSignal;
   let editor = $state<HTMLFieldSetElement>();
+  let saveBarHeight = $state(0);
   const snapshot = $derived(config?.settings ?? []);
   const snapshotByKey = $derived(indexSettings(snapshot));
   const rangeBases = $derived(indexRangeBases(snapshot));
@@ -111,6 +112,7 @@
   const limits = $derived(linkedMaximums(byKey, edits));
   const editors = $derived(pairRanges(fields, byKey, rangeBases));
   const nested = $derived(config?.structured?.fields ?? []);
+  const focused = $derived(nested.find((item) => item.key === focusedKey));
   const playerAccess = $derived(nested.find((item) => item.renderer === 'player-access'));
   const { conflicts, notices } = $derived.by(() => {
     const conflicts: Condition[] = [];
@@ -158,7 +160,7 @@
     const issues = new Map<string, string>();
     for (const item of nested) {
       const draft = nestedEdits.get(item.key);
-      // Pool overrides are reapplied even when the user only changes a family slider.
+      // The server validates the installed spawn rules on every save.
       if (!draft && (item.renderer !== 'spawn-pools' || item.unavailable)) continue;
       const issue = structuredError(draft ?? item);
       if (issue) issues.set(item.key, issue);
@@ -258,8 +260,7 @@
     config = data;
     clearDrafts();
     clearUnavailableFilters();
-    for (const key of openEditors)
-      if (!nested.some((field) => field.key === key)) openEditors.delete(key);
+    if (!focused) focusedKey = undefined;
   }
 
   function staleRevision(reason: unknown) {
@@ -453,6 +454,7 @@
   }
 
   function showSettings(next: Filter) {
+    focusedKey = undefined;
     setSearch('');
     group = null;
     source = null;
@@ -470,16 +472,33 @@
     };
   }
 
+  async function toggleFocus(key: string) {
+    cancelReview();
+    focusedKey = focusedKey === key ? undefined : key;
+    if (!focusedKey) clearEmptyFilter();
+    await tick();
+    const target = focused
+      ? editor?.querySelector<HTMLButtonElement>('[data-back]')
+      : (editor?.querySelector<HTMLButtonElement>(
+          `[data-setting="${CSS.escape(key)}"] [data-open]`,
+        ) ?? editor?.querySelector<HTMLButtonElement>('button:enabled'));
+    target?.focus({ preventScroll: true });
+    (target ?? editor)?.scrollIntoView({ block: focused ? 'start' : 'nearest' });
+  }
+
   function revealField(key?: string) {
-    // Keep a row mounted while the user corrects an error, even if it stops matching.
-    showSettings('all');
     if (key === undefined) {
-      const invalid = visible.find((item) => problems.has(item.key));
+      const invalid = allRows.find((item) => problems.has(item.key));
       if (!invalid) return;
       // A blocked draft stays intact, but only its selector can re-enable it.
       const selector = inactive.get(invalid.key)?.source;
       key = selector ? (rangeBases.get(selector) ?? selector) : invalid.key;
     }
+    if (nested.some((item) => item.key === key)) {
+      focusedKey = reviewing = key;
+      return;
+    }
+    showSettings('all');
     void showRow(
       visible.findIndex((item) => item.key === key),
       'input',
@@ -490,10 +509,6 @@
     const item = visible[index];
     if (!item) return;
     page = Math.floor(index / limit);
-    if (focus === 'input' && 'renderer' in item) {
-      openEditors.add(item.key);
-      reviewing = item.key;
-    }
     await tick();
     const field = editor?.querySelector<HTMLElement>(`[data-setting="${CSS.escape(item.key)}"]`);
     if (!field) return;
@@ -502,11 +517,6 @@
       field
         .querySelector<HTMLButtonElement>('button[aria-expanded]')
         ?.focus({ preventScroll: true });
-      return;
-    }
-    if ('renderer' in item) {
-      // Keep loading and failure feedback visible before the editor can receive focus.
-      if (reviewing === item.key) field.scrollIntoView({ block: 'nearest' });
       return;
     }
     focusInput(field);
@@ -531,7 +541,7 @@
     const target =
       field.querySelector<HTMLElement>('[aria-invalid="true"]:enabled') ??
       field.querySelector<HTMLElement>(
-        '[data-draft] :is(input:not([type=range]), select, button, textarea):enabled',
+        ':is([data-draft],.nested) :is(input:not([type=range]), select, button, textarea):enabled',
       ) ??
       field.querySelector<HTMLElement>('button:enabled');
     (target ?? field).scrollIntoView({ block: 'center' });
@@ -560,6 +570,7 @@
   onpointercancel={releasePress}
   onpopstate={() => {
     cancelReview();
+    focusedKey = undefined;
     page = 0;
     search = readSearch();
   }}
@@ -568,7 +579,12 @@
   }}
 />
 
-<div class="editor" aria-busy={!!pending} onpointerdowncapture={() => (pressedKey = editingKey)}>
+<div
+  class="editor"
+  style:--save-bar-height={saveBarHeight + 'px'}
+  aria-busy={!!pending}
+  onpointerdowncapture={() => (pressedKey = editingKey)}
+>
   {#if !config}
     <div class="panel" role="status">
       {#if error}{error}
@@ -580,27 +596,7 @@
       {:else}{disabledReason ?? 'Loading settings…'}{/if}
     </div>
   {:else}
-    <SettingsToolbar {search} onsearch={setSearch} {groups} bind:group resetPage={() => (page = 0)}>
-      {#snippet sourcesFilter()}
-        {#if sources.length > 1}
-          <select aria-label="Source" bind:value={() => source, setSource}>
-            <option value={null}>All sources</option>
-            {#each sources as name}<option>{name}</option>{/each}
-          </select>
-        {/if}
-      {/snippet}
-      <select aria-label="Filter settings" bind:value={filter} onchange={() => (page = 0)}>
-        <option value="all">All settings</option>
-        <option value="changed">Changed</option>
-        <option value="editable">Editable</option>
-        <option value="restricted">Restricted</option>
-        <option value="errors">Errors</option>
-      </select>
-      <select aria-label="Order" bind:value={order} onchange={() => (page = 0)}>
-        <option value="group">By group</option>
-        <option value="label">Name A–Z</option>
-        <option value="source">By source</option>
-      </select>
+    {#snippet reload()}
       <button
         disabled={!!reloadBlock}
         aria-label="Reload"
@@ -609,7 +605,38 @@
       >
         <Icon name="refresh" /><span>Reload</span>
       </button>
-    </SettingsToolbar>
+    {/snippet}
+    {#if !focused}
+      <SettingsToolbar
+        {search}
+        onsearch={setSearch}
+        {groups}
+        bind:group
+        resetPage={() => (page = 0)}
+      >
+        {#snippet sourcesFilter()}
+          {#if sources.length > 1}
+            <select aria-label="Source" bind:value={() => source, setSource}>
+              <option value={null}>All sources</option>
+              {#each sources as name}<option>{name}</option>{/each}
+            </select>
+          {/if}
+        {/snippet}
+        <select aria-label="Filter settings" bind:value={filter} onchange={() => (page = 0)}>
+          <option value="all">All settings</option>
+          <option value="changed">Changed</option>
+          <option value="editable">Editable</option>
+          <option value="restricted">Restricted</option>
+          <option value="errors">Errors</option>
+        </select>
+        <select aria-label="Order" bind:value={order} onchange={() => (page = 0)}>
+          <option value="group">By group</option>
+          <option value="label">Name A–Z</option>
+          <option value="source">By source</option>
+        </select>
+        {@render reload()}
+      </SettingsToolbar>
+    {/if}
     <fieldset
       bind:this={editor}
       disabled={!!pending || unavailable}
@@ -617,14 +644,15 @@
       onfocusin={keepEditing}
       onfocusout={() => (editingKey = undefined)}
     >
-      <div class="heading" aria-hidden="true">
-        <span>Setting</span><span>Saved</span><span>Draft</span>
-      </div>
-      {#each pageRows as item, index (item.key)}
+      {#if !focused}<div class="heading" aria-hidden="true">
+          <span>Setting</span><span>Saved</span><span>Draft</span>
+        </div>
+      {/if}
+      {#each focused ? [focused] : pageRows as item, index (item.key)}
         {@const previous = pageRows[index - 1]}
         {@const error = problems.get(item.key)}
         {@const restriction = dependency(item.key)}
-        {#if showGroups && (!previous || settingGroup(item) !== settingGroup(previous))}
+        {#if !focused && showGroups && (!previous || settingGroup(item) !== settingGroup(previous))}
           <h3 class="group-heading">{settingGroup(item)}</h3>
         {/if}
         {#if 'renderer' in item}
@@ -633,14 +661,12 @@
             {path}
             {online}
             draft={nestedEdits.get(item.key)}
-            open={openEditors.has(item.key)}
+            open={!!focused}
+            {reload}
             review={reviewing === item.key ? reviewEditor : undefined}
-            toggle={() =>
-              openEditors.has(item.key) ? openEditors.delete(item.key) : openEditors.add(item.key)}
+            toggle={() => toggleFocus(item.key)}
             invalidPath={rejected?.get(item.key)?.path}
             dependency={restriction}
-            settings={byKey}
-            {edits}
             {error}
             update={(next) => {
               if (unchanged(item, next)) nestedEdits.delete(item.key);
@@ -674,9 +700,19 @@
           {:else}No settings are available for this app.{/if}
         </div>
       {/each}
-      <SettingsPages total={visible.length} {start} bind:pageSize {limit} onpage={showRow} />
+      {#if !focused}<SettingsPages
+          total={visible.length}
+          {start}
+          bind:pageSize
+          {limit}
+          onpage={showRow}
+        />{/if}
     </fieldset>
-    <footer class="save-bar" {@attach active ? notificationBar : undefined}>
+    <footer
+      class="save-bar"
+      bind:offsetHeight={saveBarHeight}
+      {@attach active ? notificationBar : undefined}
+    >
       <div class="save-bar-status" aria-live="polite">
         {#if pending}<Icon name="spinner" />{pending === 'save' ? 'Saving…' : 'Loading…'}
         {:else if disabledReason}{disabledReason}

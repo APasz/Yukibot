@@ -1,5 +1,6 @@
 """Portable, versioned rules for the outdoor spawn generator."""
 
+from collections.abc import Iterator
 from enum import StrEnum
 import json
 import re
@@ -107,6 +108,13 @@ class SpawnConfig(Scope):
     version: Literal[2]
     custom_families: dict[GameName, Annotated[tuple[GameName, ...], Field(min_length=1)]] = Field(default_factory=dict)
     biomes: dict[SpawnBiome, BiomeRules] = Field(default_factory=dict)
+
+    def scopes(self) -> Iterator[Scope]:
+        yield self
+        for biome in self.biomes.values():
+            yield biome
+            yield from biome.groups.values()
+            yield from biome.spawners.values()
 
     @field_validator("version", mode="before")
     @classmethod

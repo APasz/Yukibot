@@ -2658,6 +2658,7 @@ export interface components {
             action: "add";
             mutation: components["schemas"]["RecipeMutation"];
         };
+        Adjustment: number | components["schemas"]["Rule"];
         AdminLevel: number;
         /**
          * AlcoholAmountRange
@@ -3136,6 +3137,27 @@ export interface components {
             alcohol_by_volume_percent: string;
         };
         Bindings: components["schemas"]["ArtworkBinding"][];
+        /** BiomeRules */
+        BiomeRules: {
+            /** @default inherit */
+            replacement: components["schemas"]["Policy"];
+            /** Families */
+            families?: {
+                [key: string]: components["schemas"]["Adjustment"];
+            };
+            /** Entities */
+            entities?: {
+                [key: string]: components["schemas"]["Adjustment"];
+            };
+            /** Groups */
+            groups?: {
+                [key: string]: components["schemas"]["Scope"];
+            };
+            /** Spawners */
+            spawners?: {
+                [key: string]: components["schemas"]["Scope"];
+            };
+        };
         /**
          * BlueprintIcon
          * @description A base-game icon and its configured sRGB background colour.
@@ -4275,6 +4297,11 @@ export interface components {
             urls: string;
         };
         Fraction: number;
+        /** FromGroup */
+        FromGroup: {
+            /** Group */
+            group: string;
+        };
         /** @enum {string} */
         FrontendFailurePhase: "startup" | "chunk" | "render" | "effect";
         /** FrontendFailurePreview */
@@ -7604,14 +7631,8 @@ export interface components {
             group: string;
             /** Enemies */
             enemies: string[];
-            family?: components["schemas"]["SpawnAbundanceKey"] | null;
-            /**
-             * Family Enemies
-             * @default []
-             */
-            family_enemies: string[];
-            /** Replacement */
-            replacement?: string | null;
+            /** Spawners */
+            spawners: string[];
         };
         /** PageNotificationScope */
         PageNotificationScope: {
@@ -7756,6 +7777,7 @@ export interface components {
          * @enum {string}
          */
         PlayerSessionAction: "joined" | "left";
+        Policy: components["schemas"]["Replacement"] | components["schemas"]["FromGroup"];
         /** @enum {string} */
         PowerAction: "start" | "stop";
         /** PowerButtonSettings */
@@ -8239,6 +8261,11 @@ export interface components {
             index: components["schemas"]["NonNegativeInt"];
             mutation: components["schemas"]["RecipeMutation"];
         };
+        /**
+         * Replacement
+         * @enum {string}
+         */
+        Replacement: "inherit" | "none" | "redistribute" | "standard";
         ResourceId: string;
         ResourcePointValue: number;
         /**
@@ -8268,6 +8295,16 @@ export interface components {
          * @enum {string}
          */
         RoundingUnit: "Y" | "MO" | "W" | "D" | "H" | "MI" | "S";
+        /**
+         * Rule
+         * @description Each omitted property inherits independently from the enclosing rule.
+         */
+        Rule: {
+            /** Percent */
+            percent?: number | null;
+            /** @default inherit */
+            replacement: components["schemas"]["Policy"];
+        };
         /** SandboxCodeEdit */
         SandboxCodeEdit: {
             /** Revision */
@@ -8434,6 +8471,19 @@ export interface components {
             plan?: components["schemas"]["RestartPlan"] | null;
         };
         SchemaVersion: number;
+        /** Scope */
+        Scope: {
+            /** @default inherit */
+            replacement: components["schemas"]["Policy"];
+            /** Families */
+            families?: {
+                [key: string]: components["schemas"]["Adjustment"];
+            };
+            /** Entities */
+            entities?: {
+                [key: string]: components["schemas"]["Adjustment"];
+            };
+        };
         /** SetToken */
         SetToken: {
             /**
@@ -8916,28 +8966,34 @@ export interface components {
         };
         SingleIngredient: components["schemas"]["RecipeIngredient"];
         /**
-         * SpawnAbundanceKey
-         * @enum {string}
-         */
-        SpawnAbundanceKey: "ChuckAbundance" | "RancherAbundance";
-        /**
          * SpawnBiome
          * @enum {string}
          */
         SpawnBiome: "pine_forest" | "burnt_forest" | "desert" | "snow" | "wasteland";
-        /**
-         * SpawnPoolRule
-         * @description Simple group overrides. A missing replacement inherits the default policy.
-         */
-        SpawnPoolRule: {
-            biome: components["schemas"]["SpawnBiome"];
-            /** Group */
-            group: string;
-            /** Replacement Group */
-            replacement_group?: string | null;
-            /** Enemies */
-            enemies: {
-                [key: string]: number;
+        /** SpawnConfig */
+        SpawnConfig: {
+            /** @default inherit */
+            replacement: components["schemas"]["Policy"];
+            /** Families */
+            families?: {
+                [key: string]: components["schemas"]["Adjustment"];
+            };
+            /** Entities */
+            entities?: {
+                [key: string]: components["schemas"]["Adjustment"];
+            };
+            /**
+             * Version
+             * @constant
+             */
+            version: 2;
+            /** Custom Families */
+            custom_families?: {
+                [key: string]: string[];
+            };
+            /** Biomes */
+            biomes?: {
+                [key: string]: components["schemas"]["BiomeRules"];
             };
         };
         /** SpawnPoolsField */
@@ -8966,12 +9022,15 @@ export interface components {
              * @enum {string}
              */
             renderer: "spawn-pools";
-            /** Value */
-            value: components["schemas"]["SpawnPoolRule"][];
+            value: components["schemas"]["SpawnConfig"];
             /** Pools */
             pools: components["schemas"]["OutdoorPool"][];
             /** Replacements */
             replacements: string[];
+            /** Families */
+            families: {
+                [key: string]: string[];
+            };
         };
         StackCount: number;
         /** StandardDrinkCalculation */
