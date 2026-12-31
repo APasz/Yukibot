@@ -3,11 +3,12 @@
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from hashlib import sha256
+from operator import is_none, not_
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator, model_validator
 
-from apps._install_types import InstallableLoader
+from apps._install_types import InstallableLoader, MinecraftHeapGiB
 
 
 # The catalogue also supports explicit Refresh (true) and local-only progress reads (false).
@@ -126,15 +127,15 @@ class AppUpdateBranchState(UpdateModel):
     password_required: bool = False
     password_saved: bool = False
     confirm_downgrade: bool = False
-    opt_in: bool = False
+    opt_in: StrictBool = Field(default_factory=bool, exclude_if=not_)
     verify_blocked: str | None = None
 
 
 class MinecraftUpdateDetails(UpdateModel):
     game_version: str
     loader: InstallableLoader
-    max_heap_gib: int = Field(ge=1)
-    default_heap: bool
+    max_heap_gib: MinecraftHeapGiB
+    default_heap: StrictBool
 
 
 class AppUpdateInfo(UpdateModel):
@@ -143,13 +144,19 @@ class AppUpdateInfo(UpdateModel):
     selected_branch_id: str
     branches: tuple[AppUpdateBranchState, ...]
     installed_version: str | None = None
-    minecraft: MinecraftUpdateDetails | None = None
+    minecraft: MinecraftUpdateDetails | None = Field(default=None, exclude_if=is_none)
     app_id: int | None = None
     installed_build_id: int | None = None
     installed_branch_id: str | None = None
     allows_custom_branch: bool = False
     custom_verify_available: bool = False
     recovery_required: bool = False
+
+    @model_validator(mode="after")
+    def validate_provider(self) -> "AppUpdateInfo":
+        if (self.provider_kind is AppUpdateProviderKind.MINECRAFT) != (self.minecraft is not None):
+            raise ValueError("Minecraft settings must match the update provider.")
+        return self
 
     @property
     def revision(self) -> str:

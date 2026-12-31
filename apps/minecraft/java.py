@@ -1,5 +1,7 @@
 """Provision reusable Eclipse Temurin runtimes for Minecraft game nodes."""
 
+import asyncio
+import errno
 import re
 import subprocess
 import tarfile
@@ -7,6 +9,7 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 from threading import Event
+from weakref import WeakValueDictionary
 
 import config
 from _async_utils import run_blocking_cancellable, run_blocking_owned
@@ -21,6 +24,7 @@ _VERSION = re.compile(r'version "(?:1\.)?(\d+)[."]')
 _PROBE_TIMEOUT_SECONDS = 15
 JAVA_READY_PERCENT = 45
 _releases = defaultdict[int, ReleaseCache[tuple[str, GitHubAsset]]](ReleaseCache)
+_install_locks = WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path], asyncio.Lock]()
 
 
 def _runtime_asset(release: GitHubRelease, major: int) -> GitHubAsset:
@@ -70,8 +74,15 @@ def _publish_runtime(archive: Path, home: Path, major: int, heap_gib: int, cance
         if cancelled.is_set():
             return
         _check_java(roots[0], major, heap_gib)
-        if not cancelled.is_set():
+        if cancelled.is_set():
+            return
+        try:
             roots[0].rename(home)
+        except OSError as error:
+            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+            # A different process can publish the same build while we extract it.
+            _check_java(home, major, heap_gib)
 
 
 async def ensure_java(major: int, heap_gib: int, report: NativeInstallProgress) -> Path:
@@ -95,10 +106,8 @@ async def ensure_java(major: int, heap_gib: int, report: NativeInstallProgress) 
     cache = config.DIR_OPT.absolute() / "minecraft-java"
     await run_blocking_owned(prepare_private_cache_directory, cache)
     home = cache / f"temurin-{major}-{digest}"
-    if home.exists():
-        report(f"Checking cached Java {major}.", JAVA_READY_PERCENT)
-        await run_blocking_owned(_check_java, home, major, heap_gib)
-    else:
+
+    async def install() -> None:
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             archive = Path(temporary) / asset.name
             report(f"Downloading {label}.", 0)
@@ -110,4 +119,14 @@ async def ensure_java(major: int, heap_gib: int, report: NativeInstallProgress) 
             report(f"Installing {label}.", JAVA_READY_PERCENT)
             cancelled = Event()
             await run_blocking_cancellable(cancelled, _publish_runtime, archive, home, major, heap_gib, cancelled)
+
+    # Only publication needs exclusive access. Each server checks its own heap size.
+    if not home.exists():
+        key = asyncio.get_running_loop(), home
+        async with _install_locks.setdefault(key, asyncio.Lock()):
+            if not home.exists():
+                await install()
+                return home / _JAVA
+    report(f"Checking cached Java {major}.", JAVA_READY_PERCENT)
+    await run_blocking_owned(_check_java, home, major, heap_gib)
     return home / _JAVA

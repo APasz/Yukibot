@@ -7,17 +7,18 @@ from pathlib import Path
 from threading import Event
 from typing import Final, override
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, OnErrorOmit, TypeAdapter
 
 from _async_utils import run_blocking_owned
 from apps._install_types import MINECRAFT_LOADERS, MinecraftLoader, MinecraftLoaderCatalog
 from apps._release_cache import ReleaseCache
 from apps._release_download import release_metadata
 from apps.minecraft.files import managed_path, manifest_attributes
-from apps.minecraft.loaders.base import CatalogSnapshot, LaunchSpec, build_catalog, classpath_library, verify_library
+from apps.minecraft.loaders.base import CatalogSnapshot, LaunchSpec, build_catalog, classpath_library
 from apps.minecraft.loaders.forge_base import ForgeServerInstall
 
-_VERSIONS = TypeAdapter(dict[str, tuple[str, ...]])
+# A malformed entry must only disable its own game release.
+_VERSIONS = TypeAdapter(dict[str, OnErrorOmit[tuple[str, ...]]])
 _catalogs = ReleaseCache[dict[str, MinecraftLoaderCatalog]]()
 _HASH_CHUNK_BYTES = 256 * 1024
 _LAUNCH_WRAPPER = "net.minecraftforge.fml.relauncher.ServerLaunchWrapper"
@@ -28,7 +29,7 @@ _LEGACY_LAUNCHERS: Final = {
 
 
 class _Promotions(BaseModel):
-    promos: dict[str, str]
+    promos: dict[str, OnErrorOmit[str]]
 
 
 class ForgeInstall(ForgeServerInstall):
@@ -119,6 +120,7 @@ class ForgeInstall(ForgeServerInstall):
             with archive.open(f"maven/{self.artifact}/{self.artifact_version}/{name}") as embedded:
                 expected = hashlib.sha256()
                 while chunk := embedded.read(_HASH_CHUNK_BYTES):
+                    self._check_cancelled(cancelled)
                     expected.update(chunk)
 
         self._run_installer(installer, ("--installServer",), cancelled)
@@ -130,9 +132,9 @@ class ForgeInstall(ForgeServerInstall):
         if main_class == _LAUNCH_WRAPPER:
             libraries = tuple(sorted(classpath))
             for path in libraries:
-                verify_library(self.directory, path)
+                self._verify_library(path, cancelled)
         else:
-            libraries = self._verify_libraries(profile, classpath, set())
+            libraries = self._verify_libraries(profile, classpath, set(), cancelled)
         return LaunchSpec(("-jar", name), (Path(name), *libraries))
 
     def _launcher_classpath(self, launcher: Path, main_class: str) -> set[Path]:

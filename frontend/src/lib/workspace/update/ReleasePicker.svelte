@@ -11,6 +11,7 @@
     customError,
     installedValue,
     listedTarget,
+    loaderCatalog,
     matches,
     releaseValue,
     requiresConsent,
@@ -32,7 +33,7 @@
     choice,
     onselect,
   }: {
-    layout: Snippet<[Snippet, Snippet]>;
+    layout: Snippet<[Snippet, Snippet?]>;
     data: Catalogue;
     blocked: boolean;
     unavailable: boolean;
@@ -42,18 +43,11 @@
     onreview: (review: Review) => void;
   } = $props();
   const info = $derived(data.info);
-  const minecraft = $derived(info.minecraft);
-  const branches = $derived(minecraft ? info.branches : orderedBranches(info.branches));
-  const builds = $derived(
-    minecraft && {
-      loader: minecraft.loader,
-      game_version: minecraft.game_version,
-      stable: branches.filter((branch) => !branch.opt_in).map((branch) => branch.branch_id),
-      prereleases: branches.filter((branch) => branch.opt_in).map((branch) => branch.branch_id),
-    },
-  );
+  const builds = $derived(loaderCatalog(info));
+  const branches = $derived(builds ? info.branches : orderedBranches(info.branches));
+  const hasTargets = $derived(branches.length > 0 || info.allows_custom_branch);
   const word = $derived(
-    { factorio: 'channel', beammp: 'version', minecraft: 'version', steamcmd: 'branch' }[
+    { factorio: 'channel', beammp: 'version', minecraft: 'loader build', steamcmd: 'branch' }[
       info.provider_kind
     ],
   );
@@ -84,7 +78,7 @@
   }
 </script>
 
-{@render layout(content, actions)}
+{@render layout(content, hasTargets ? actions : undefined)}
 
 {#snippet content()}
   <div class="panel-heading">
@@ -104,22 +98,23 @@
       value: installed,
       branch: byVersion ? undefined : (info.installed_branch_id ?? null),
     }}
-    after={{ value, branch: byVersion ? undefined : target?.id || 'Choose a ' + word }}
+    after={hasTargets
+      ? { value, branch: byVersion ? undefined : target?.id || 'Choose a ' + word }
+      : { value: 'No releases available' }}
   />
-  {#if !verify}
+  {#if !verify && branches.length}
     <div class="message warning">
-      <Icon name="alert" />Installed {word} unknown or unavailable. Update to an available {word} before
-      verifying.
+      <Icon name="alert" />The installed {word} is unknown or unavailable. Run Update before you verify.
     </div>
   {/if}
-  {#if !builds && !saved && !target}
+  {#if hasTargets && !builds && !saved && !target}
     <div class="message warning">
       <Icon name="alert" />The saved {word} isn’t listed. Choose a target to continue.
     </div>
   {/if}
-  {#if builds}
+  {#if builds && branches.length}
     <LoaderBuildPicker catalog={builds} bind:value={() => target?.id ?? '', selectBuild} />
-  {:else}
+  {:else if hasTargets}
     <div role="radiogroup" aria-label="Release {word}">
       {#each branches as branch (branch.branch_id)}
         {@const id = branch.branch_id}
@@ -134,7 +129,8 @@
           />
           <ReleaseIndicator kind={branchKind(branch)} compact />
           <SelectionLabel text={branch.label} />
-          {#if !byVersion && !matches(id, branch.label)}<small class="branch-id">{id}</small>{/if}
+          {#if !byVersion && !matches(info, id, branch.label)}<small class="branch-id">{id}</small
+            >{/if}
           <span class="metadata">
             {#if branch.password_required}
               <span data-tooltip={branch.password_saved ? 'Saved password' : 'Password required'}
@@ -146,7 +142,7 @@
               <span class="warning" data-tooltip="Possible downgrade"
                 ><Icon name="alert" /><span class="optional">Downgrade</span></span
               >
-            {:else if available != null && available === installed && matches(id, info.installed_branch_id)}
+            {:else if available != null && available === installed && matches(info, id, info.installed_branch_id)}
               <span>Installed</span>
             {/if}
             {#if !byVersion}<code>{available ?? 'Unknown'}</code>{/if}
@@ -198,19 +194,21 @@
       >
     {:else if info.recovery_required}<span class="warning">Recovery required</span>
     {:else if byVersion && installed && value !== installed}<Icon name="download" />Update available
-    {:else if !matches(target.id, info.installed_branch_id)}<Icon
+    {:else if !matches(info, target.id, info.installed_branch_id)}<Icon
         name="branch"
       />{info.installed_branch_id ? 'Switch' : 'Install'}
       {word}
     {:else if value == null}Build unknown
-    {:else if byVersion && !matches(target.id, branches[0]?.branch_id)}Already installed
+    {:else if byVersion && !matches(info, target.id, first?.branch_id)}Already installed
     {:else if value === installed}<Icon name="check" /><span class="positive">Up to date</span>
     {:else}<Icon name="download" />Update available{/if}
   </div>
   <div class="save-bar-actions action-group">
     <button disabled={blocked || !verify} onclick={() => review('verify', verify)}
       ><Icon name="shield-check" />
-      {verify && !matches(verify.id, target?.id) ? 'Verify installed' : 'Verify / repair'}</button
+      {verify && !matches(info, verify.id, target?.id)
+        ? 'Verify installed'
+        : 'Verify / repair'}</button
     >
     <button
       class="primary"

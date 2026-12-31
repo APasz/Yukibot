@@ -9,8 +9,23 @@
     catalog: LoaderCatalog;
     value: string;
   } = $props();
-  const forge = $derived(catalog.loader === 'forge');
+  const toggleLabel = $derived.by(() => {
+    if (catalog.prereleases.every(isPrerelease)) return 'Show prereleases';
+    if (!catalog.stable.length) return 'Show other builds';
+    return catalog.prereleases.some(isPrerelease)
+      ? 'Show newer builds and prereleases'
+      : 'Show newer builds';
+  });
   let previews = $state(untrack(() => catalog.prereleases.includes(value)));
+
+  function isPrerelease(version: string): boolean {
+    return version.includes('-');
+  }
+
+  function previewLabel(version: string): string {
+    if (isPrerelease(version)) return `${version} (prerelease)`;
+    return catalog.stable.length ? `${version} (newer)` : version;
+  }
 
   function showPreviews(visible: boolean) {
     previews = visible;
@@ -21,15 +36,15 @@
 <label class="field-cell">
   <span class="field-label">Loader version</span>
   <select bind:value>
-    {#if !catalog.stable.length}<option value="" disabled>No stable builds</option>{/if}
+    {#if !catalog.stable.length}<option value="" disabled>No recommended build</option>{/if}
     {#each catalog.stable as version, index}
-      <option value={version}>{version}{forge && index === 0 ? ' (recommended)' : ''}</option>
+      <option value={version}
+        >{version}{catalog.loader === 'forge' && index === 0 ? ' (recommended)' : ''}</option
+      >
     {/each}
     {#if previews}
       {#each catalog.prereleases as version}
-        <option value={version}
-          >{version} {forge && !version.includes('-') ? '(newer)' : '(prerelease)'}</option
-        >
+        <option value={version}>{previewLabel(version)}</option>
       {/each}
     {/if}
   </select>
@@ -37,7 +52,7 @@
 {#if catalog.prereleases.length}
   <label class="selection-row">
     <input type="checkbox" bind:checked={() => previews, showPreviews} />
-    {forge ? 'Show newer builds and prereleases' : 'Show prereleases'}
+    {toggleLabel}
   </label>
 {/if}
 

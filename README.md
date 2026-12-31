@@ -301,9 +301,7 @@ The browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_
 
 #### App Installer
 
-Use **App Installer** for every app. Choose a new installation folder. Yukibot does not support manual installations or importing existing installations.
-
-Sudo or Root access is required. Select a node, game and release. Enter the required values and review the server settings. The node checks the request and allows one installation at a time.
+Use **App Installer** with Sudo or Root access. Select a node, game and release. Choose a new folder and review the server settings. Each node checks the request and runs one installation at a time. Yukibot does not support manual installations or imports of existing servers.
 
 Reload the job link to reconnect. Reloading clears unsent changes. The installer pauses checks in hidden tabs and retries temporary failures less often. It stops checking when the job ends or you lose access. The output panel follows new lines while open. It opens automatically if the installation fails.
 
@@ -331,17 +329,13 @@ Only one Factorio instance can run per scope.
 
 **Minecraft Java Edition**
 
-Select **Minecraft**. On the **Server software** screen, choose **Vanilla**, **Fabric**, **Forge** or **NeoForge**. Each card lists the Minecraft versions available on the selected node.
+Select **Minecraft**. Under **Server software**, choose **Vanilla** for a server without mods. For a modpack, choose **Fabric**, **Forge** or **NeoForge** and select the versions that the pack requires. Each card lists the [supported Minecraft releases](design/minecraft-server-loaders.md#supported-releases) on the node.
 
-The installer selects the newest compatible Minecraft release. For **Forge**, it selects the recommended build. Select **Show newer builds and prereleases** to see other builds. For **Fabric** and **NeoForge**, the installer selects the newest stable build.
+The installer selects the newest compatible Minecraft release. The default loader build is the recommended Forge build or the newest stable Fabric or NeoForge build. Use the checkbox below **Loader version** to show other builds. If no build is selected, choose one to continue.
 
-If you use a modpack, select the loader and versions it requires. See the [supported releases](design/minecraft-server-loaders.md#supported-releases).
+The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install. The installer does not install mods. Add them and their dependencies in **Mods** before you start the server.
 
-The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install.
-
-The installer saves the selected loader version. It does not install mods or change existing servers. Add compatible mods and their dependencies in **Mods** before you start the server.
-
-To change a loader build, stop the server and open **Update**. Select the build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you start the server.
+To change or repair a loader, stop the server and open **Update**. Select a build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build if the publisher still lists it. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you restart the server.
 
 The game and RCON need different TCP ports. The defaults are 25565 for the game and 25575 for RCON. Keep the RCON port private. You can reuse these ports because only one Minecraft instance can run per node.
 

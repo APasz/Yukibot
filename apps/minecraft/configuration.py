@@ -2,10 +2,10 @@
 
 import re
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from apps._config import App_Config, AppVersion, normalise_app_version, normalise_optional_text
-from apps._install_types import MINECRAFT_LOADERS, InstallableLoader, MinecraftLoader
+from apps._install_types import MINECRAFT_LOADERS, InstallableLoader, MinecraftHeapGiB, MinecraftLoader
 
 VERSION_PATTERN = re.compile(r"\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9_.-]+)?")
 
@@ -23,7 +23,7 @@ class Minecraft_Config(App_Config):
     # Older vanilla installations can have manually replaced launch scripts.
     managed_vanilla: bool = False
     managed_install: bool = False
-    max_heap_gib: int | None = Field(default=None, ge=1, strict=True)
+    max_heap_gib: MinecraftHeapGiB | None = None
     relay_advancements: bool = True
     pack_author: str = "Yukibot"
 

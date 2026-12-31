@@ -25,9 +25,10 @@ The first entry follows Mojang's latest stable release. A new release offers Van
 - The [software screen](../frontend/src/lib/MinecraftSoftware.svelte) groups releases by software and lists the newest compatible version first. The browser requests builds after the user selects a loader.
 - The [request](../apps/_install_types.py) keeps the game version in `branch_id`. An optional `mod_loader` contains the loader and exact build. Vanilla requests omit it.
 - The owning node lists builds for the selected release. The portal rejects incompatible builds and checks that stable builds are in descending version order. The node checks availability at preflight and job submission.
-- [Fabric Meta](https://meta.fabricmc.net/) marks the recommended build as stable. Include older final builds down to the tested minimum. Treat newer builds and versions with a prerelease suffix as previews. Exclude previews of the minimum build.
+- Sort prerelease numbers numerically for both the picker and downgrade checks. For example, `beta10` follows `beta.2`. Keep the exact build ID for selection and downloads.
+- [Fabric Meta](https://meta.fabricmc.net/) marks the recommended build as stable. Include older final builds down to the tested minimum. Newer builds and prereleases require opt-in. Exclude prereleases of the minimum build. If Fabric lists no recommendation, the user must select a build.
 - [Forge](../apps/minecraft/loaders/forge.py) matches the [recommended build](https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json) to the [version list](https://files.minecraftforge.net/net/minecraftforge/forge/maven-metadata.json) for each game release. Older finals stay visible. Newer builds and prereleases require opt-in.
-- The node caches both Forge lists together for 15 minutes. A missing or invalid recommendation blocks only the affected release. The next request for that release checks both lists again.
+- The installer reuses both Forge lists for up to 15 minutes. A missing or invalid recommendation blocks only the affected release. The next request for that release checks both lists again.
 - Filter [NeoForge Maven versions](https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge) by the game version. For Minecraft 1.21.1 the prefix is `21.1.`. Review [the version rules](https://docs.neoforged.net/docs/gettingstarted/versioning/) before adding other releases.
 
 ## Installation and startup
@@ -36,7 +37,7 @@ The first entry follows Mojang's latest stable release. A new release offers Van
 
 | Loader | Required checks | Launch files |
 | --- | --- | --- |
-| [Fabric](../apps/minecraft/loaders/fabric.py) | Pin the installer and SHA-256 together. Verify each JAR on the launcher's class path. Check that the selected loader contains the main class. | `fabric-server-launch.jar` uses `server.jar`. |
+| [Fabric](../apps/minecraft/loaders/fabric.py) | Pin the installer and SHA-256 together. Verify each JAR on the launcher's class path. The selected loader must be the first JAR that supplies the main class. | `fabric-server-launch.jar` uses `server.jar`. |
 | [Modern Forge and NeoForge](../apps/minecraft/loaders/forge_base.py) | Check the Maven SHA-256, game version, loader build and server path. Compare the installed arguments with the archive. Verify the server and universal JARs and all JARs on the module and class paths. | `user_jvm_args.txt` and the selected build's `unix_args.txt`. |
 | [Forge on Java 8](../apps/minecraft/loaders/forge.py) | Check the Maven SHA-256 and installer profile. Match the launcher to the embedded JAR. Verify the entry point and class path. On 1.16.5, also check the patched server and universal JARs. | Launch `forge-<game>-<build>.jar`. The installer uses `minecraft_server.<game>.jar`. |
 
@@ -50,6 +51,8 @@ Forge 1.16.5 and later and NeoForge also load files outside the Java class path.
 
 [Server preparation](../apps/minecraft/installation.py) writes a wrapper that runs the verified Java binary with `exec`, the selected heap and `nogui`. Keep instance paths relative so promotion preserves them.
 
+The node shares each [Java build](../apps/minecraft/java.py) across servers. Concurrent installations and updates on the same event loop share one download. Each server checks Java with its own heap size.
+
 New servers use `managed_install`. The saved `AppVersion.loader` and `AppVersion.framework` take precedence over old logs and libraries. Older servers with `managed_vanilla` keep runtime detection because their launch scripts may have changed. Both flags restrict access to `server.properties` to Root.
 
 ## Loader updates
@@ -62,7 +65,9 @@ The [Minecraft updater](../apps/minecraft/updates.py) requires a stopped server 
 
 The node prepares a separate runtime. If `run.sh` changes after review, review the update again. The node installs only the files listed by the loader and server preparation steps. It preserves existing `user_jvm_args.txt`, world data, mods, server settings and credentials. It leaves unrelated files and older libraries in place.
 
-The node keeps the previous files until it saves the instance settings. If replacement or saving fails, it restores the originals. If restoration fails, it retains the backup and blocks launch. After an interruption, run **Update** successfully to clear the launch block.
+The node keeps the previous files until it saves the instance settings. It uses hard links to publish new files. If another process creates a new file at the same path first, the update stops and leaves that file in place.
+
+If installation or saving fails, the node restores the originals. If restoration fails, it retains the backup and blocks launch. After an interruption, run **Update** successfully to clear the launch block.
 
 ## Adding a release or loader
 

@@ -9857,8 +9857,7 @@
           },
           "opt_in": {
             "type": "boolean",
-            "title": "Opt In",
-            "default": false
+            "title": "Opt In"
           },
           "verify_blocked": {
             "anyOf": [
@@ -17356,6 +17355,10 @@
       "MigrationPath": {
         "type": "string"
       },
+      "MinecraftHeapGiB": {
+        "type": "integer",
+        "minimum": 1.0
+      },
       "MinecraftInstallOptions": {
         "properties": {
           "mod_loader": {
@@ -17378,9 +17381,7 @@
             "default": 25575
           },
           "max_heap_gib": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Max Heap Gib",
+            "$ref": "#/components/schemas/MinecraftHeapGiB",
             "default": 4
           }
         },
@@ -17468,9 +17469,7 @@
             "title": "Loader"
           },
           "max_heap_gib": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Max Heap Gib"
+            "$ref": "#/components/schemas/MinecraftHeapGiB"
           },
           "default_heap": {
             "type": "boolean",

@@ -53,8 +53,8 @@ def build_order(version: str, key: LoaderVersionKey) -> BuildOrder:
     if not suffix:
         return key, True, ()
     return key, False, tuple(
-        (match[1].casefold(), int(match[2] or 0))
-        for match in re.finditer(r"([^0-9]*)([0-9]+|$)", suffix)
+        (match[1].casefold(), 0) if match[1] else ("", int(match[2]))
+        for match in re.finditer(r"([A-Za-z]+)|([0-9]+)", suffix)
     )
 
 
@@ -86,24 +86,6 @@ def classpath_library(entry: str) -> Path:
     if not re.fullmatch(r"libraries/[\w./+-]+\.jar", entry, re.ASCII) or ".." in entry.split("/"):
         raise ValueError("Invalid Minecraft launcher class path.")
     return Path(entry)
-
-
-def verify_library(
-    directory: Path, relative: Path, *, required_member: str | None = None, allow_resources: bool = False,
-) -> None:
-    """Reject empty or corrupt loader JARs even when an installer exits successfully."""
-    path = managed_path(directory, relative)
-    with zipfile.ZipFile(path) as archive:
-        if required_member is not None:
-            if not archive.getinfo(required_member).file_size:
-                raise ValueError(f"Empty {required_member} in Minecraft library: {path.name}")
-        elif not any(
-            item.file_size and (allow_resources or item.filename.endswith(".class")) for item in archive.infolist()
-        ):
-            missing = "No content" if allow_resources else "No classes"
-            raise ValueError(f"{missing} in Minecraft library: {path.name}")
-        if archive.testzip() is not None:
-            raise ValueError(f"Invalid Minecraft library: {path.name}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +147,7 @@ class LoaderInstall(ABC):
             def run() -> LaunchSpec:
                 try:
                     launch = self.install(installer, cancelled)
+                    self._check_cancelled(cancelled)
                     with self.server_jar.open("rb") as server:
                         if hashlib.file_digest(server, "sha1").hexdigest() != server_sha1:
                             raise ValueError(f"{label} server failed SHA-1 verification.")
@@ -174,10 +157,42 @@ class LoaderInstall(ABC):
 
             return await run_blocking_cancellable(cancelled, run)
 
+    def _check_cancelled(self, cancelled: Event) -> None:
+        if cancelled.is_set():
+            raise InterruptedError(f"{self.loader.display_name} installation cancelled.")
+
+    @staticmethod
+    def _reject_shadowed_class(archive: zipfile.ZipFile, entry_point: str) -> None:
+        try:
+            archive.getinfo(entry_point)
+        except KeyError:
+            return
+        raise ValueError(f"{entry_point} overrides the selected loader.")
+
+    def _verify_library(
+        self, relative: Path, cancelled: Event, *, required_member: str | None = None,
+        exclude_class: str | None = None, allow_resources: bool = False,
+    ) -> None:
+        """Reject empty or corrupt loader JARs even when an installer exits successfully."""
+        self._check_cancelled(cancelled)
+        path = managed_path(self.directory, relative)
+        with zipfile.ZipFile(path) as archive:
+            if exclude_class is not None:
+                self._reject_shadowed_class(archive, exclude_class)
+            if required_member is not None:
+                if not archive.getinfo(required_member).file_size:
+                    raise ValueError(f"Empty {required_member} in Minecraft library: {path.name}")
+            elif not any(
+                item.file_size and (allow_resources or item.filename.endswith(".class")) for item in archive.infolist()
+            ):
+                missing = "No content" if allow_resources else "No classes"
+                raise ValueError(f"{missing} in Minecraft library: {path.name}")
+            if archive.testzip() is not None:
+                raise ValueError(f"Invalid Minecraft library: {path.name}")
+
     def _run_installer(self, installer: Path, arguments: tuple[str, ...], cancelled: Event) -> None:
         label = self.loader.display_name
-        if cancelled.is_set():
-            raise InterruptedError(f"{label} installation cancelled.")
+        self._check_cancelled(cancelled)
         # Installers may fork Java processors. Own the group until staging can be removed.
         deadline = time.monotonic() + _INSTALL_TIMEOUT_SECONDS
         with subprocess.Popen(
@@ -188,8 +203,7 @@ class LoaderInstall(ABC):
         ) as process:
             try:
                 while process.poll() is None:
-                    if cancelled.is_set():
-                        raise InterruptedError(f"{label} installation cancelled.")
+                    self._check_cancelled(cancelled)
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError(f"{label} server installation timed out.")

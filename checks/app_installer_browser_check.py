@@ -187,7 +187,10 @@ def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[d
             "app_name": "beammp_alpha", "label": "Other server", "credential_kinds": ["beammp_auth_key"],
         }]}],
         "preflight": {"node": "erin", "scope": scope, "message": "Ready."},
-        "fabric": {"game_version": "1.16.5", "loader": "fabric", "stable": ["0.20.1", "0.12.12"], "prereleases": []},
+        "fabric": {
+            "game_version": "1.16.5", "loader": "fabric", "stable": ["0.20.1", "0.12.12"],
+            "prereleases": ["0.20.3-beta", "0.20.2"],
+        },
         "forge": {"game_version": "1.20.1", "loader": "forge", "stable": ["47.4.10", "47.4.9"], "prereleases": ["47.4.11"]},
         "neoforge": {"game_version": "1.21.1", "loader": "neoforge", "stable": ["21.1.9"], "prereleases": ["21.1.10-beta"]},
     }
@@ -241,6 +244,15 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         toggle.check()
         build.select_option("0.21.0-beta")
         expect(next_step).to_be_enabled()
+        page.route("**/1.21.1/loaders/fabric", lambda route: route.fulfill(json={
+            "game_version": "1.21.1", "loader": "fabric", "stable": [], "prereleases": ["0.21.0"],
+        }))
+        release.select_option("1.21.1")
+        expect(next_step).to_be_disabled()
+        page.get_by_label("Show other builds").check()
+        expect(build.locator("option")).to_have_text(["No recommended build", "0.21.0"])
+        build.select_option("0.21.0")
+        expect(next_step).to_be_enabled()
         page.route(
             "**/1.16.5/loaders/fabric",
             lambda route: route.fulfill(status=503, json={"detail": "Fabric offline."}), times=1,
@@ -250,6 +262,10 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         expect(next_step).to_be_disabled()
         page.get_by_role("button", name="Retry loader lookup").click()
         expect(build).to_have_value("0.20.1")
+        page.get_by_label("Show newer builds and prereleases").check()
+        expect(build.locator("option")).to_have_text([
+            "0.20.1", "0.12.12", "0.20.3-beta (prerelease)", "0.20.2 (newer)",
+        ])
         build.select_option("0.12.12")
         next_step.click()
         page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
@@ -310,7 +326,7 @@ def test_forge_recommended_build(browser: Browser, width: int) -> None:
         build = page.get_by_label("Loader version")
         expect(build).to_have_value("47.4.10")
         expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
-        toggle = page.get_by_label("Show newer builds and prereleases")
+        toggle = page.get_by_label("Show newer builds", exact=True)
         toggle.check()
         build.select_option("47.4.11")
         toggle.uncheck()

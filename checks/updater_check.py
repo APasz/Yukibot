@@ -599,9 +599,24 @@ class UpdaterTests(unittest.TestCase):
             branches=(AppUpdateBranchState(branch_id="v3.1.0", label="Version 3.1.0 Stable"),),
         )
 
+        self.assertNotIn("minecraft", update_info.model_dump())
+        self.assertNotIn("opt_in", update_info.branches[0].model_dump())
         restored = AppUpdateInfo.model_validate_json(update_info.model_dump_json())
 
         self.assertEqual(restored, update_info)
+
+    def test_update_info_requires_matching_minecraft_settings(self) -> None:
+        info = {
+            "provider_kind": "minecraft", "provider_label": "Fabric", "selected_branch_id": "0.20.1", "branches": [],
+        }
+        settings = {"game_version": "1.21.1", "loader": "fabric", "max_heap_gib": 4, "default_heap": False}
+        AppUpdateInfo.model_validate({**info, "minecraft": settings})
+        with self.assertRaisesRegex(ValueError, "Minecraft settings"):
+            AppUpdateInfo.model_validate(info)
+        with self.assertRaisesRegex(ValueError, "Minecraft settings"):
+            AppUpdateInfo.model_validate({**info, "provider_kind": "steamcmd", "minecraft": settings})
+        with self.assertRaisesRegex(ValueError, "max_heap_gib"):
+            AppUpdateInfo.model_validate({**info, "minecraft": {**settings, "max_heap_gib": True}})
 
     def test_steam_update_config_rejects_unknown_selected_branch(self) -> None:
         with self.assertRaisesRegex(ValueError, "selected steam branch"):

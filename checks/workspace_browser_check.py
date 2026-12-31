@@ -5238,7 +5238,7 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
     drawer.get_by_role("button", name="Verify installed").click()
     expect(drawer.get_by_role("cell", name="47.4.11", exact=True)).to_have_count(2)
-    expect(drawer.get_by_text("The original heap size", exact=False)).to_be_visible()
+    expect(drawer.get_by_text("The original heap limit is unknown. The new limit is 4 GiB.", exact=False)).to_be_visible()
     expect(drawer.get_by_role("button", name="Start verification")).to_be_enabled()
     back = drawer.get_by_role("button", name="Back", exact=True)
     back.click()
@@ -5258,6 +5258,13 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     drawer.get_by_role("checkbox", name="I accept").check()
     expect(start).to_be_enabled()
     assert drawer.evaluate("element => element.scrollWidth <= element.clientWidth")
+    back.click()
+    empty = info.model_copy(update={"branches": ()})
+    catalogue = catalogue.model_copy(update={"info": empty, "revision": empty.revision, "blocked": "Refresh to retry."})
+    drawer.get_by_role("button", name="Refresh", exact=True).click()
+    expect(drawer.get_by_text("No releases available")).to_be_visible()
+    expect(build).to_have_count(0)
+    expect(review).to_have_count(0)
 
 
 @pytest.mark.parametrize("width", [320, 1280])

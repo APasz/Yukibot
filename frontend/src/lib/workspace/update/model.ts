@@ -1,4 +1,5 @@
 import type { components } from '../../../generated/api';
+import type { LoaderCatalog } from '../../installer';
 
 type Schemas = components['schemas'];
 export type Catalogue = Schemas['UpdateCatalogue'];
@@ -14,14 +15,25 @@ export type Review = { action: Command['action']; target: Target; revision: stri
 export const recoveryMessage =
   'Launch blocked after an incomplete installation. Run Update successfully to enable launch.';
 
-export function matches(id: string, other?: string | null) {
-  return id.toLowerCase() === other?.toLowerCase();
+export function loaderCatalog(info: Info): LoaderCatalog | undefined {
+  if (!info.minecraft) return;
+  const { loader, game_version } = info.minecraft;
+  const stable: string[] = [];
+  const prereleases: string[] = [];
+  for (const branch of info.branches) {
+    (branch.opt_in ? prereleases : stable).push(branch.branch_id);
+  }
+  return { loader, game_version, stable, prereleases };
+}
+
+export function matches(info: Info, id: string, other?: string | null) {
+  return info.provider_kind === 'minecraft'
+    ? id === other
+    : id.toLowerCase() === other?.toLowerCase();
 }
 
 function listed(info: Info, id?: string | null) {
-  return info.branches.find((branch) =>
-    info.provider_kind === 'minecraft' ? branch.branch_id === id : matches(branch.branch_id, id),
-  );
+  return info.branches.find((branch) => matches(info, branch.branch_id, id));
 }
 
 export function listedTarget(branch: Branch): Target {

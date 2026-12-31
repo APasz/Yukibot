@@ -2985,11 +2985,8 @@ export interface components {
              * @default false
              */
             confirm_downgrade: boolean;
-            /**
-             * Opt In
-             * @default false
-             */
-            opt_in: boolean;
+            /** Opt In */
+            opt_in?: boolean;
             /** Verify Blocked */
             verify_blocked?: string | null;
         };
@@ -5434,6 +5431,7 @@ export interface components {
          */
         MetadataState: "running" | "cancel_requested" | "succeeded" | "cancelled" | "failed";
         MigrationPath: string;
+        MinecraftHeapGiB: number;
         /**
          * MinecraftInstallOptions
          * @description Public node inputs. The RCON password stays on the owning node.
@@ -5447,11 +5445,8 @@ export interface components {
             accept_eula: boolean;
             /** @default 25575 */
             rcon_port: components["schemas"]["InstallPort"];
-            /**
-             * Max Heap Gib
-             * @default 4
-             */
-            max_heap_gib: number;
+            /** @default 4 */
+            max_heap_gib: components["schemas"]["MinecraftHeapGiB"];
         };
         /** MinecraftLoaderBuild */
         MinecraftLoaderBuild: {
@@ -5485,8 +5480,7 @@ export interface components {
              * @enum {string}
              */
             loader: "fabric" | "forge" | "neoforge";
-            /** Max Heap Gib */
-            max_heap_gib: number;
+            max_heap_gib: components["schemas"]["MinecraftHeapGiB"];
             /** Default Heap */
             default_heap: boolean;
         };

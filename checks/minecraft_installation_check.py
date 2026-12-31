@@ -10,7 +10,7 @@ import zipfile
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
@@ -250,6 +250,54 @@ def test_invalid_java_release_is_not_cached(service: NodeAppInstallerService, mo
         asyncio.run(java.ensure_java(17, 6, Mock()))
     assert asyncio.run(java.ensure_java(17, 6, Mock())).is_file()
     assert get.call_count == 3
+
+
+def test_concurrent_java_requests_share_one_download(
+    service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release, archive = _runtime()
+    get = mock_download(monkeypatch, release, archive, archive)
+
+    async def check() -> None:
+        first, second = await asyncio.gather(*(java.ensure_java(17, 6, Mock()) for _ in range(2)))
+        assert first == second and first.is_file()
+        with pytest.raises(ValueError, match="heap size"):
+            await java.ensure_java(17, 8, Mock())
+
+    asyncio.run(check())
+    assert get.call_count == 2
+
+
+def test_cached_java_probes_run_independently(
+    service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_download(monkeypatch, *_runtime())
+    probes = Barrier(2, timeout=3)
+
+    def probe(*_args: object) -> None:
+        probes.wait()
+
+    async def check() -> None:
+        binary = await java.ensure_java(17, 6, Mock())
+        monkeypatch.setattr(java, "_check_java", probe)
+        paths = await asyncio.gather(*(java.ensure_java(17, heap, Mock()) for heap in (6, 8)))
+        assert paths == [binary, binary]
+
+    asyncio.run(check())
+
+
+def test_java_checks_a_runtime_published_by_another_process(tmp_path: Path) -> None:
+    home = tmp_path / "shared"
+    archive = tmp_path / "java.tar.gz"
+    archive.write_bytes(_runtime()[1])
+    java._publish_runtime(archive, home, 17, 6, Event())
+    binary = home / "bin/java"
+    original = binary.stat().st_ino
+    java._publish_runtime(archive, home, 17, 6, Event())
+    assert binary.stat().st_ino == original
+    binary.unlink()
+    with pytest.raises(ValueError, match="Invalid Java"):
+        java._publish_runtime(archive, home, 17, 6, Event())
 
 
 def test_cancel_during_java_probe_cleans_up_before_reporting_completion(
@@ -676,10 +724,10 @@ def test_loader_range_bounds() -> None:
 
 
 def test_loader_catalog_natural_order_and_no_stable_builds() -> None:
-    releases = b'{"versions":["21.1.1-beta.2","21.1.1-beta.10","21.1.1-beta.2","21.1.1-dev+build.2"]}'
+    releases = b'{"versions":["21.1.1-beta.2","21.1.1-beta.10","21.1.1-beta9","21.1.1-beta.2","21.1.1-dev+build.2"]}'
     catalog = NeoForgeInstall.parse_catalog(releases, _DUAL_RELEASE)
     assert catalog.stable == ()
-    assert catalog.prereleases == ("21.1.1-beta.10", "21.1.1-beta.2")
+    assert catalog.prereleases == ("21.1.1-beta.10", "21.1.1-beta9", "21.1.1-beta.2")
     fabric = b'[{"loader":{"version":"0.21.0-beta","stable":false}},{"loader":{"version":"0.21.0","stable":false}}]'
     catalog = FabricInstall.parse_catalog(fabric, _DUAL_RELEASE)
     assert catalog.stable == () and catalog.prereleases == ("0.21.0", "0.21.0-beta")
@@ -759,8 +807,13 @@ def test_forge_shares_metadata_across_games(monkeypatch: pytest.MonkeyPatch) -> 
     assert get.call_count == 2
 
 
-def test_forge_retries_missing_game_without_blocking_other_games(monkeypatch: pytest.MonkeyPatch) -> None:
-    get = mock_download(monkeypatch, _FORGE_LIST, _FORGE_PROMOS, _FORGE_LIST, _FORGE_PROMOS)
+@pytest.mark.parametrize("promotions", [
+    _FORGE_PROMOS, b'{"promos":{"1.20.1-recommended":"47.0.10","1.19.2-recommended":null}}',
+])
+def test_forge_retries_missing_game_without_blocking_other_games(
+    monkeypatch: pytest.MonkeyPatch, promotions: bytes,
+) -> None:
+    get = mock_download(monkeypatch, _FORGE_LIST, promotions, _FORGE_LIST, promotions)
     with pytest.raises(ValueError, match="recommended build"):
         asyncio.run(ForgeInstall.discover("1.19.2"))
     assert asyncio.run(ForgeInstall.discover(_RELEASE)).stable[0] == "47.0.10"
@@ -973,6 +1026,39 @@ def test_fabric_rejects_invalid_classpath(tmp_path: Path, dependency: str, error
         plan.install(tmp_path / "installer.jar", Event())
 
 
+@pytest.mark.parametrize("other", [
+    "libraries/net/fabricmc/fabric-loader/0.19.10/fabric-loader-0.19.10.jar",
+    "libraries/dependency.jar",
+    "fabric-server-launch.jar",
+])
+def test_fabric_rejects_a_shadowed_entry_point(tmp_path: Path, other: str) -> None:
+    plan = FabricInstall("0.20.1", _DUAL_RELEASE, tmp_path, tmp_path / "java")
+    if other == "fabric-server-launch.jar":
+        _fabric_launcher(tmp_path, plan.version, "")
+        with zipfile.ZipFile(tmp_path / other, "a") as archive:
+            archive.writestr("example/Launcher.class", b"other")
+    else:
+        _fabric_launcher(tmp_path, plan.version, other)
+        (tmp_path / other).parent.mkdir(exist_ok=True)
+        _write_library(tmp_path / other, "example/Launcher.class")
+    with patch.object(LoaderInstall, "_run_installer"), pytest.raises(ValueError, match="selected loader"):
+        plan.install(tmp_path / "installer.jar", Event())
+
+
+def test_cancellation_stops_library_checks(tmp_path: Path) -> None:
+    plan = FabricInstall("0.20.1", _DUAL_RELEASE, tmp_path, tmp_path / "java")
+    _fabric_launcher(tmp_path, plan.version, "libraries/dependency.jar")
+    _write_library(tmp_path / "libraries/dependency.jar")
+    cancelled = Event()
+    with (
+        patch.object(LoaderInstall, "_run_installer"),
+        patch.object(zipfile.ZipFile, "testzip", side_effect=cancelled.set) as check,
+        pytest.raises(InterruptedError),
+    ):
+        plan.install(tmp_path / "installer.jar", cancelled)
+    check.assert_called_once()
+
+
 def _check_runtime_repair(
     updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch, *downloads: bytes,
 ) -> None:
@@ -1085,6 +1171,17 @@ def fabric_updater(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyP
     return updater
 
 
+def test_mixed_prerelease_numbers_require_downgrade_consent(
+    fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = fabric_updater.app
+    app.cfg.version = AppVersion(main=_DUAL_RELEASE, loader="fabric", framework="0.20.2-beta10")
+    mock_download(monkeypatch, b'[{"loader":{"version":"0.20.2-beta.2","stable":false}}]')
+    asyncio.run(fabric_updater.refresh())
+    with pytest.raises(RuntimeError, match="downgrade"):
+        fabric_updater.review(AppUpdateOperationKind.UPDATE, reviewed_target(fabric_updater, "0.20.2-beta.2"))
+
+
 def test_loader_update_and_repair(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
     updater = fabric_updater
     app = updater.app
@@ -1175,6 +1272,31 @@ def test_loader_update_rolls_back(
     assert not app.update_guard.required
     assert {path: path.read_bytes() if path.is_file() else None for path in directory.rglob("*")} == original
     assert script.is_symlink() == (failure == "linked")
+
+
+def test_loader_update_preserves_a_concurrent_file(
+    fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = fabric_updater.app.directory
+    library = directory / "libraries/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar"
+    mkdir = Path.mkdir
+
+    def create_library(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        mkdir(path, mode, parents, exist_ok)
+        if path == library.parent:
+            library.write_bytes(b"other writer")
+
+    monkeypatch.setattr(Path, "mkdir", create_library)
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), _SERVER, b"fabric")
+
+    async def run() -> None:
+        with pytest.raises(RuntimeError, match="was created during installation"):
+            await start_update(fabric_updater, AppUpdateOperationKind.UPDATE, reviewed_target(fabric_updater, "0.20.1"))
+
+    asyncio.run(run())
+    assert library.read_bytes() == b"other writer"
+    assert fabric_updater.info().installed_version == "0.19.10"
+    assert not fabric_updater.app.update_guard.required
 
 
 def test_loader_review_tracks_script(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:

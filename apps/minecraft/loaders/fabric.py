@@ -10,12 +10,15 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, TypeAdapter
 from apps._install_types import LoaderVersionKey, MinecraftLoader, MinecraftLoaderCatalog, require_loader_support
 from apps.minecraft.files import managed_path, manifest_attributes
 from apps.minecraft.loaders.base import (
-    CatalogSnapshot, LaunchSpec, LoaderInstall, build_catalog, classpath_library, fetch_catalog, verify_library,
+    CatalogSnapshot, LaunchSpec, LoaderInstall, build_catalog, classpath_library, fetch_catalog,
 )
 
 _FABRIC_META = "https://meta.fabricmc.net/v2/versions/loader"
 _FABRIC_INSTALLER = "https://maven.fabricmc.net/net/fabricmc/fabric-installer/2.0.1/fabric-installer-2.0.1.jar"
 _FABRIC_INSTALLER_SHA256 = "156f5daf48d3a50157c79259cb5221ccb775a19ce7ccfb2ebc4c4284e2715f71"
+_FABRIC_LIBRARIES = Path("libraries/net/fabricmc")
+_LOADER = _FABRIC_LIBRARIES / "fabric-loader"
+_INTERMEDIARY = _FABRIC_LIBRARIES / "intermediary"
 
 
 class _FabricVersion(BaseModel):
@@ -68,20 +71,26 @@ class FabricInstall(LoaderInstall):
         launcher = managed_path(self.directory, Path("fabric-server-launch.jar"))
         with zipfile.ZipFile(launcher) as archive:
             attributes = manifest_attributes(archive)
-        library = f"libraries/net/fabricmc/fabric-loader/{self.version}/fabric-loader-{self.version}.jar"
-        main_class = attributes.get("main-class")
-        classpath = attributes.get("class-path", "").split()
-        if not main_class or library not in classpath:
+            main_class = attributes.get("main-class")
+            if not main_class:
+                raise ValueError("The Fabric launcher has no main class.")
+            entry_point = main_class.replace(".", "/") + ".class"
+            self._reject_shadowed_class(archive, entry_point)
+        library = _LOADER / self.version / f"fabric-loader-{self.version}.jar"
+        classpath = dict.fromkeys(map(classpath_library, attributes.get("class-path", "").split()))
+        if [path for path in classpath if path.is_relative_to(_LOADER)] != [library]:
             raise ValueError("The Fabric launcher does not use the selected loader.")
-        files = [Path(launcher.name)]
-        for entry in classpath:
+        # Java loads the first matching class in manifest order.
+        before_loader = True
+        for path in classpath:
             required_member = None
-            if entry == library:
-                required_member = main_class.replace(".", "/") + ".class"
-            elif entry.startswith("libraries/net/fabricmc/intermediary/"):
+            if path == library:
+                before_loader = False
+                required_member = entry_point
+            elif path.is_relative_to(_INTERMEDIARY):
                 # Older releases ship a mapping resource instead of Java classes.
                 required_member = "mappings/mappings.tiny"
-            path = classpath_library(entry)
-            verify_library(self.directory, path, required_member=required_member)
-            files.append(path)
-        return LaunchSpec(("-jar", launcher.name), tuple(files))
+            self._verify_library(
+                path, cancelled, required_member=required_member, exclude_class=entry_point if before_loader else None,
+            )
+        return LaunchSpec(("-jar", launcher.name), (Path(launcher.name), *classpath))

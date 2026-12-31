@@ -14,7 +14,7 @@ from pydantic import AliasPath, BaseModel, Field, ValidationError
 from apps._install_types import LoaderVersionKey, require_loader_support
 from apps._release_download import release_metadata
 from apps.minecraft.files import managed_path
-from apps.minecraft.loaders.base import LaunchSpec, LoaderInstall, classpath_library, verify_library
+from apps.minecraft.loaders.base import LaunchSpec, LoaderInstall, classpath_library
 
 _SERVER_PATH = "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar"
 USER_JVM_ARGS = Path("user_jvm_args.txt")
@@ -100,7 +100,7 @@ class ForgeServerInstall(LoaderInstall, ABC):
         return Path("libraries") / self.artifact / self.artifact_version
 
     def _verify_libraries(
-        self, profile: _InstallerProfile, modules: set[Path], libraries: set[Path],
+        self, profile: _InstallerProfile, modules: set[Path], libraries: set[Path], cancelled: Event,
     ) -> tuple[Path, ...]:
         """Forge loads patched classes, language providers and resources outside the class path."""
         modules.update(self._libraries / f"{self._artifact_name}-{kind}.jar" for kind in ("server", "universal"))
@@ -114,12 +114,11 @@ class ForgeServerInstall(LoaderInstall, ABC):
         classes, resources = profile.server_resources()
         modules.add(classes)
         libraries.add(resources)
-        for module in modules:
-            verify_library(self.directory, module)
-        for library in libraries - modules:
+        files = tuple(sorted(modules | libraries))
+        for library in files:
             # Native transports and Minecraft's extra resources ship without Java classes.
-            verify_library(self.directory, library, allow_resources=True)
-        return tuple(sorted(modules | libraries))
+            self._verify_library(library, cancelled, allow_resources=library not in modules)
+        return files
 
     def _read_profile(self, archive: zipfile.ZipFile) -> _InstallerProfile:
         try:
@@ -151,5 +150,5 @@ class ForgeServerInstall(LoaderInstall, ABC):
             or not managed_path(self.directory, USER_JVM_ARGS).is_file()
         ):
             raise ValueError(f"Unexpected {self.loader.display_name} launch arguments.")
-        files = self._verify_libraries(profile, modules, libraries)
+        files = self._verify_libraries(profile, modules, libraries, cancelled)
         return LaunchSpec((f"@{USER_JVM_ARGS}", f"@{args.as_posix()}"), (*files, args, USER_JVM_ARGS))

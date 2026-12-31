@@ -93,8 +93,8 @@
     {#if minecraft}
       {#if minecraft.default_heap}
         <div class="message warning">
-          <Icon name="alert" />{info.provider_label} · The original heap size is unavailable. The server
-          will use the default of {minecraft.max_heap_gib} GiB.
+          <Icon name="alert" />{info.provider_label} · The original heap limit is unknown. The new limit
+          is {minecraft.max_heap_gib} GiB.
         </div>
       {:else}
         <div class="message">{info.provider_label} · Maximum heap {minecraft.max_heap_gib} GiB</div>
@@ -115,9 +115,9 @@
       <span
         >{#if minecraft}
           {verify
-            ? 'Reinstall the current loader and repair its runtime files.'
-            : 'Install the selected loader build. Check that your mods support it.'}
-          The Minecraft version, worlds, mods and server properties stay the same.
+            ? 'Verify reinstalls the current loader build.'
+            : 'Check that your mods support the selected loader build.'}
+          The Minecraft version, worlds, mods and server settings stay the same.
         {:else if info.provider_kind === 'beammp'}
           {verify
             ? 'Verify reinstalls the installed version.'

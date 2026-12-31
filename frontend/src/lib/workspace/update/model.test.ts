@@ -3,6 +3,8 @@ import {
   customError,
   installedValue,
   listedTarget,
+  loaderCatalog,
+  matches,
   releaseValue,
   savedTarget,
   updateCommand,
@@ -19,7 +21,6 @@ const stable: Branch = {
   password_required: false,
   password_saved: false,
   confirm_downgrade: false,
-  opt_in: false,
 };
 const beta = {
   ...stable,
@@ -53,10 +54,19 @@ describe('game update targets', () => {
     const info: Info = {
       ...steam,
       provider_kind: 'minecraft',
-      branches: [branch],
+      minecraft: { game_version: '1.21.1', loader: 'fabric', max_heap_gib: 4, default_heap: false },
+      branches: [{ ...stable, branch_id: '0.20.1' }, branch],
       installed_branch_id: branch.branch_id,
     };
+    expect(loaderCatalog(info)).toEqual({
+      game_version: '1.21.1',
+      loader: 'fabric',
+      stable: ['0.20.1'],
+      prereleases: [branch.branch_id],
+    });
+    expect(loaderCatalog(steam)).toBeUndefined();
     expect(verifyTarget(info)?.id).toBe(branch.branch_id);
+    expect(matches(info, branch.branch_id, '0.20.2-BETA')).toBe(false);
     expect(verifyTarget({ ...info, installed_branch_id: '0.20.2-BETA' })).toBeUndefined();
   });
 

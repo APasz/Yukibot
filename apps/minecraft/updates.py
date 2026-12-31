@@ -123,15 +123,20 @@ class _RuntimeChange:
             destination = managed_path(self.directory, relative)
             if relative == LAUNCH_SCRIPT and _script_stamp(self.directory) != script_stamp:
                 raise UpdateBranchConflict("The launch script changed during installation.")
-            original = None
-            if destination.exists():
-                if relative == USER_JVM_ARGS:
-                    continue
-                original = self.backup / relative
-                original.parent.mkdir(parents=True, exist_ok=True)
-                destination.replace(original)
-            else:
+            if not destination.exists():
                 self._ensure_parent(destination.parent)
+                # Publish without overwriting a file created since the check. Cleanup removes the staging link.
+                try:
+                    destination.hardlink_to(incoming)
+                except FileExistsError:
+                    raise UpdateBranchConflict(f"{relative} was created during installation.") from None
+                self.files.append((destination, None))
+                continue
+            if relative == USER_JVM_ARGS:
+                continue
+            original = self.backup / relative
+            original.parent.mkdir(parents=True, exist_ok=True)
+            destination.replace(original)
             self.files.append((destination, original))
             incoming.replace(destination)
 

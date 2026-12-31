@@ -20,6 +20,7 @@ STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = (
 )
 
 type InstallPort = Annotated[int, Field(strict=True, ge=1, le=MAX_INSTALL_PORT)]
+type MinecraftHeapGiB = Annotated[int, Field(strict=True, ge=1)]
 _INSTALL_PORT = TypeAdapter(InstallPort)
 
 
@@ -183,7 +184,7 @@ class MinecraftInstallOptions(BaseModel):
     mod_loader: MinecraftLoaderBuild | None = Field(default=None, exclude_if=is_none)
     accept_eula: bool = False
     rcon_port: InstallPort = DEFAULT_MINECRAFT_RCON_PORT
-    max_heap_gib: int = Field(default=DEFAULT_MINECRAFT_HEAP_GIB, ge=1)
+    max_heap_gib: MinecraftHeapGiB = DEFAULT_MINECRAFT_HEAP_GIB
 
 
 def require_minecraft_options(
