@@ -661,7 +661,8 @@ class NodeAppInstallerService:
             )
         elif isinstance(recipe, AppNativeInstallRecipe):
             branches = tuple(
-                NodeAppInstallBranch(branch_id=release.branch_id, label=release.label) for release in recipe.releases
+                NodeAppInstallBranch.native(recipe.scope, release.branch_id, release.label)
+                for release in recipe.releases
             )
             selected_branch = branches[0].branch_id if branches else None
         elif isinstance(recipe, AppFactorioInstallRecipe):

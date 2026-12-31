@@ -1,0 +1,156 @@
+"""Shared catalog ordering, installer lifecycle and file checks."""
+
+import hashlib
+import os
+import re
+import subprocess
+import tempfile
+import time
+import zipfile
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
+from typing import ClassVar
+
+from _async_utils import run_blocking_cancellable
+from apps._install_types import InstallableLoader, LoaderVersionKey, MinecraftLoaderCatalog
+from apps._process import signal_app_process
+from apps._release_download import download_release, release_metadata
+from apps.minecraft.files import managed_path
+
+_MAX_INSTALLER_BYTES = 32 * 1024 * 1024
+_INSTALL_TIMEOUT_SECONDS = 600
+_CANCEL_POLL_SECONDS = 0.2
+
+
+def _suffix_key(version: str) -> tuple[tuple[str, int], ...]:
+    """Sort beta.10 after beta.2, including when the publisher omits the dot."""
+    suffix = version.partition("-")[2]
+    return tuple(
+        (match[1].casefold(), int(match[2] or 0))
+        for match in re.finditer(r"([^0-9]*)([0-9]+|$)", suffix)
+    )
+
+
+def build_catalog(
+    game_version: str, loader: InstallableLoader, versions: dict[str, LoaderVersionKey],
+    *, stable_build: Callable[[LoaderVersionKey], bool] | None = None,
+) -> MinecraftLoaderCatalog:
+    stable: list[str] = []
+    prereleases: list[str] = []
+    for version, number in versions.items():
+        if "-" in version or (stable_build is not None and not stable_build(number)):
+            prereleases.append(version)
+        else:
+            stable.append(version)
+    stable.sort(key=versions.__getitem__, reverse=True)
+    prereleases.sort(key=lambda v: (versions[v], _suffix_key(v)), reverse=True)
+    return MinecraftLoaderCatalog(
+        loader=loader, game_version=game_version, stable=tuple(stable), prereleases=tuple(prereleases),
+    )
+
+
+def java_environment(directory: Path) -> dict[str, str]:
+    return {"PATH": os.defpath, "HOME": str(directory), "LANG": "C.UTF-8"}
+
+
+def verify_library(directory: Path, relative: Path, *, required_member: str | None = None) -> None:
+    """Reject empty or corrupt loader JARs even when an installer exits successfully."""
+    path = managed_path(directory, relative)
+    with zipfile.ZipFile(path) as archive:
+        if required_member is not None:
+            if not archive.getinfo(required_member).file_size:
+                raise ValueError(f"Empty {required_member} in Minecraft library: {path.name}")
+        elif not any(item.file_size and item.filename.endswith(".class") for item in archive.infolist()):
+            raise ValueError(f"No classes in Minecraft library: {path.name}")
+        if archive.testzip() is not None:
+            raise ValueError(f"Invalid Minecraft library: {path.name}")
+
+
+@dataclass(frozen=True, slots=True)
+class LoaderInstall(ABC):
+    """Stage a loader and return launch arguments that survive the instance rename."""
+
+    loader: ClassVar[InstallableLoader]
+    catalog_url: ClassVar[str]
+    version: str
+    game_version: str
+    directory: Path
+    java: Path
+
+    @classmethod
+    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
+        return await release_metadata(
+            lambda data: cls.parse_catalog(data, game_version),
+            url=cls.catalog_url.format(game_version=game_version), label=cls.loader.display_name,
+        )
+
+    @classmethod
+    @abstractmethod
+    def parse_catalog(cls, data: bytes, game_version: str) -> MinecraftLoaderCatalog: ...
+
+    @property
+    @abstractmethod
+    def server_jar(self) -> Path: ...
+
+    @abstractmethod
+    async def installer_source(self) -> tuple[str, str]:
+        """Return the installer URL and its expected SHA-256 digest."""
+        ...
+
+    @abstractmethod
+    def install(self, installer: Path, cancelled: Event) -> tuple[str, ...]:
+        """Run the installer, check its output and return relative launch arguments."""
+        ...
+
+    async def prepare(self, server_sha1: str) -> tuple[str, ...]:
+        url, checksum = await self.installer_source()
+        label = self.loader.display_name
+        with tempfile.TemporaryDirectory(dir=self.directory.absolute()) as staging:
+            installer = Path(staging) / "installer.jar"
+            await download_release(
+                installer, url=url, label=f"{label} installer", expected_sha256=checksum, max_bytes=_MAX_INSTALLER_BYTES,
+            )
+            cancelled = Event()
+
+            def run() -> tuple[str, ...]:
+                try:
+                    launch = self.install(installer, cancelled)
+                    with self.server_jar.open("rb") as server:
+                        if hashlib.file_digest(server, "sha1").hexdigest() != server_sha1:
+                            raise ValueError(f"{label} server failed SHA-1 verification.")
+                except (KeyError, FileNotFoundError, zipfile.BadZipFile) as error:
+                    raise ValueError(f"The {label} installer or its output is incomplete.") from error
+                return launch
+
+            return await run_blocking_cancellable(cancelled, run)
+
+    def _run_installer(self, installer: Path, arguments: tuple[str, ...], cancelled: Event) -> None:
+        label = self.loader.display_name
+        if cancelled.is_set():
+            raise InterruptedError(f"{label} installation cancelled.")
+        # Installers may fork Java processors. Own the group until staging can be removed.
+        deadline = time.monotonic() + _INSTALL_TIMEOUT_SECONDS
+        with subprocess.Popen(
+            [str(self.java), "-jar", str(installer), *arguments], cwd=self.directory,
+            env=java_environment(self.directory),
+            start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+            text=True,
+        ) as process:
+            try:
+                while process.poll() is None:
+                    if cancelled.is_set():
+                        raise InterruptedError(f"{label} installation cancelled.")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(f"{label} server installation timed out.")
+                    cancelled.wait(min(remaining, _CANCEL_POLL_SECONDS))
+                if process.returncode:
+                    raise ValueError(f"{label} installer exited with status {process.returncode}.")
+            finally:
+                if process.returncode != 0:
+                    with suppress(ProcessLookupError):
+                        signal_app_process(process, group=True, force=True)

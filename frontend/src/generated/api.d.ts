@@ -6870,6 +6870,8 @@ export interface components {
             branch_id: string;
             /** Label */
             label: string;
+            /** Minecraft Loaders */
+            minecraft_loaders?: ("fabric" | "neoforge")[];
         };
         /** NodeAppInstallCatalog */
         NodeAppInstallCatalog: {

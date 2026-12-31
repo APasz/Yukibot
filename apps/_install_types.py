@@ -2,6 +2,7 @@
 
 import enum
 import re
+from dataclasses import dataclass
 from operator import is_none
 from typing import Annotated, Final, Literal
 
@@ -48,11 +49,60 @@ class MinecraftLoader(enum.StrEnum):
         return self.title()
 
 
-MINECRAFT_MOD_RELEASE: Final = "1.21.1"
 InstallableLoader = Literal[MinecraftLoader.FABRIC, MinecraftLoader.NEOFORGE]
-LOADER_VERSION_PATTERN: Final = r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$"
-type LoaderVersion = Annotated[str, Field(pattern=LOADER_VERSION_PATTERN, max_length=64)]
-type ModdedGameVersion = Annotated[str, Field(pattern=rf"^{re.escape(MINECRAFT_MOD_RELEASE)}$")]
+type LoaderVersionKey = tuple[int, int, int]
+_LOADER_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$")
+_MAX_LOADER_VERSION_LENGTH = 64
+type LoaderVersion = Annotated[str, Field(pattern=_LOADER_VERSION.pattern, max_length=_MAX_LOADER_VERSION_LENGTH)]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LoaderRange:
+    """Builds available for one Minecraft release, shared by discovery and request validation."""
+
+    minimum: LoaderVersionKey | None = None
+    prefix: str = ""
+
+    def version_key(self, version: str) -> LoaderVersionKey | None:
+        if self.prefix and not version.startswith(self.prefix):
+            return None
+        if len(version) > _MAX_LOADER_VERSION_LENGTH or not _LOADER_VERSION.fullmatch(version):
+            return None
+        core, _, prerelease = version.partition("-")
+        major, minor, patch = core.split(".")
+        key = int(major), int(minor), int(patch)
+        if self.minimum is not None and (key < self.minimum or (key == self.minimum and prerelease)):
+            return None
+        return key
+
+
+type _LoaderSupport = dict[InstallableLoader, LoaderRange]
+PINNED_MINECRAFT_RELEASES: Final[dict[str, _LoaderSupport]] = {
+    "1.21.11": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 18, 1))},
+    "1.21.1": {
+        MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 15, 11)),
+        MinecraftLoader.NEOFORGE: LoaderRange(prefix="21.1."),
+    },
+    "1.20.1": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 14, 19))},
+    "1.19.2": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 14, 6))},
+    "1.18.2": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 13, 3))},
+    "1.16.5": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 12, 12))},
+    "1.12.2": {},
+}
+MINECRAFT_LOADERS: Final[dict[str, _LoaderSupport]] = {
+    # Offer this build only while Mojang lists it as the latest stable release.
+    "26.4.1": {MinecraftLoader.FABRIC: LoaderRange(minimum=(0, 20, 1))},
+    **{game: loaders for game, loaders in PINNED_MINECRAFT_RELEASES.items() if loaders},
+}
+_MODDED_RELEASE_PATTERN = rf"^(?:{'|'.join(map(re.escape, MINECRAFT_LOADERS))})$"
+type ModdedGameVersion = Annotated[str, Field(pattern=_MODDED_RELEASE_PATTERN)]
+
+
+def require_loader_support(game_version: str, loader: InstallableLoader) -> LoaderRange:
+    try:
+        return MINECRAFT_LOADERS[game_version][loader]
+    except KeyError:
+        raise ValueError(f"{loader.display_name} is unavailable for Minecraft {game_version}.") from None
 
 
 class MinecraftLoaderBuild(BaseModel):
@@ -75,8 +125,17 @@ class MinecraftLoaderCatalog(BaseModel):
             raise ValueError(f"No {self.loader.display_name} builds available for Minecraft {self.game_version}.")
         if len(set(versions)) != len(versions):
             raise ValueError("Loader builds must be unique.")
-        if any("-" in version for version in self.stable):
-            raise ValueError("Stable builds cannot include prereleases.")
+        support = require_loader_support(self.game_version, self.loader)
+        previous: LoaderVersionKey | None = None
+        for version in self.stable:
+            key = support.version_key(version)
+            if key is None or "-" in version:
+                raise ValueError("Invalid stable loader build.")
+            if previous is not None and key > previous:
+                raise ValueError("Stable builds must list the newest version first.")
+            previous = key
+        if any(support.version_key(version) is None for version in self.prereleases):
+            raise ValueError("Invalid loader prerelease.")
         return self
 
 
@@ -91,12 +150,15 @@ class MinecraftInstallOptions(BaseModel):
 
 
 def require_minecraft_options(
-    options: MinecraftInstallOptions | None, game_port: int | None,
+    options: MinecraftInstallOptions | None, game_port: int | None, game_version: str,
 ) -> MinecraftInstallOptions:
     if options is None or not options.accept_eula:
         raise ValueError("Accept the Minecraft EULA before installing.")
     if options.rcon_port == (game_port or DEFAULT_MINECRAFT_SERVER_PORT):
         raise ValueError("Game and RCON ports must be different.")
+    build = options.mod_loader
+    if build and require_loader_support(game_version, build.loader).version_key(build.version) is None:
+        raise ValueError(f"{build.loader.display_name} {build.version} is unavailable for Minecraft {game_version}.")
     return options
 
 

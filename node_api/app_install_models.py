@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Final, cast
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationInfo,
+    field_validator, model_validator,
+)
 
 from _errors import require_type
 from apps._install_types import (
-    AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, CredentialScope, InstallCredentialKind,
-    InstallPort, MinecraftInstallOptions, optional_install_port, require_minecraft_options,
+    AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, MINECRAFT_LOADERS, CredentialScope, InstallCredentialKind,
+    InstallableLoader, InstallPort, MinecraftInstallOptions, optional_install_port, require_loader_support,
+    require_minecraft_options,
 )
+
+_LOADERS = TypeAdapter(tuple[InstallableLoader, ...])
 
 
 class NodeAppInstallState(enum.StrEnum):
@@ -48,16 +54,26 @@ class NodeAppInstallInputKind(enum.StrEnum):
 class NodeAppInstallBranch:
     branch_id: str
     label: str
+    minecraft_loaders: tuple[InstallableLoader, ...] = field(default_factory=tuple)
+
+    @classmethod
+    def native(cls, scope: str, branch_id: str, label: str) -> "NodeAppInstallBranch":
+        loaders = tuple(MINECRAFT_LOADERS.get(branch_id, ())) if scope == "minecraft" else ()
+        return cls(branch_id, label, loaders)
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeAppInstallBranch":
         return cls(
             branch_id=_required_text(payload, "branch_id", label="install branch id"),
             label=_required_text(payload, "label", label="install branch label"),
+            minecraft_loaders=_LOADERS.validate_python(payload["minecraft_loaders"]) if "minecraft_loaders" in payload else (),
         )
 
-    def to_mapping(self) -> dict[str, str]:
-        return {"branch_id": self.branch_id, "label": self.label}
+    def to_mapping(self) -> dict[str, object]:
+        payload: dict[str, object] = {"branch_id": self.branch_id, "label": self.label}
+        if self.minecraft_loaders:
+            payload["minecraft_loaders"] = [loader.value for loader in self.minecraft_loaders]
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +242,15 @@ class NodeAppInstallRecipe:
         }
         if len(branches_by_id) != len(self.branches):
             raise ValueError("Install recipe branches must be unique.")
+        for branch in self.branches:
+            if not branch.minecraft_loaders:
+                continue
+            if self.scope != "minecraft":
+                raise ValueError("Minecraft loaders require the Minecraft scope.")
+            if len(set(branch.minecraft_loaders)) != len(branch.minecraft_loaders):
+                raise ValueError("Minecraft loaders must be unique.")
+            for loader in branch.minecraft_loaders:
+                require_loader_support(branch.branch_id, loader)
         if self.default_branch_id is not None:
             default_branch = branches_by_id.get(self.default_branch_id.casefold())
             if default_branch is None:
@@ -520,7 +545,7 @@ class NodeAppInstallRequest(BaseModel):
     @model_validator(mode="after")
     def _validate_minecraft(self) -> "NodeAppInstallRequest":
         if self.scope.casefold() == "minecraft":
-            require_minecraft_options(self.minecraft, self.port)
+            require_minecraft_options(self.minecraft, self.port, self.branch_id)
         elif self.minecraft is not None:
             raise ValueError("Minecraft settings require the Minecraft scope.")
         return self

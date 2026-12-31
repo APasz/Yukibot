@@ -701,7 +701,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^1\\.21\\.1$",
+              "pattern": "^(?:26\\.4\\.1|1\\.21\\.11|1\\.21\\.1|1\\.20\\.1|1\\.19\\.2|1\\.18\\.2|1\\.16\\.5)$",
               "title": "Game Version"
             }
           },
@@ -21421,6 +21421,17 @@
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "minecraft_loaders": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "fabric",
+                "neoforge"
+              ]
+            },
+            "type": "array",
+            "title": "Minecraft Loaders"
           }
         },
         "type": "object",

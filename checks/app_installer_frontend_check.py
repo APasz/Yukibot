@@ -59,7 +59,13 @@ def test_reads_recheck_permissions(
     installer: InstallerFixture, level: str | None, code: int, path: str
 ) -> None:
     client, service = installer
-    with patch.object(service, "_remote_json_async", return_value={"node": "erin", "blocked": False}):
+    if path.endswith("/catalog"):
+        reply = NodeAppInstallCatalog(node="erin", recipes=(RECIPE,)).to_mapping()
+    elif path.endswith("/apps/gmod"):
+        reply = RECIPE.to_mapping()
+    else:
+        reply = {"node": "erin", "blocked": False}
+    with patch.object(service, "_remote_json_async", return_value=reply):
         response = client.get(
             f"/api/app-installer/{path}", headers={"x-test-level": level} if level else {}
         )

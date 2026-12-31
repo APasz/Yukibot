@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from apps import _map_models as maps  # noqa: E402
-from apps._install_types import MAX_INSTALL_PORT, MINECRAFT_MOD_RELEASE, InstallableLoader, MinecraftInstallOptions  # noqa: E402
+from apps._install_types import MAX_INSTALL_PORT, InstallableLoader, MinecraftInstallOptions  # noqa: E402
 from apps._artwork import ARTWORK_EXTENSIONS, MAX_BINDINGS, ArtworkSlot, validate_artwork  # noqa: E402
 from web_api.theme import DEFAULT_PALETTE  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
@@ -206,7 +206,6 @@ def main() -> None:
         ("installer.json", {
             "maxPort": MAX_INSTALL_PORT,
             "minecraft": MinecraftInstallOptions().model_dump(),
-            "minecraftModRelease": MINECRAFT_MOD_RELEASE,
             "minecraftLoaders": {loader.value: loader.display_name for loader in loaders},
         }),
         ("map-limits.json", {

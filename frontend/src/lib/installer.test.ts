@@ -10,6 +10,7 @@ import {
   installDraft,
   installFields,
   installerSteps,
+  softwareChoices,
   installRequest,
   refreshInstallDraft,
   releaseKind,
@@ -105,16 +106,52 @@ describe('installer drafts', () => {
     label: 'Minecraft',
     default_port: 25565,
     default_branch_id: '1.20.1',
-    branches: [{ branch_id: '1.20.1', label: '1.20.1' }],
+    branches: [{ branch_id: '1.20.1', label: '1.20.1', minecraft_loaders: ['fabric'] }],
     fields: [],
     profiles: [{ profile: 'standard', label: 'Standard' }],
   };
+  it('shows server software only for Minecraft and uses the selected node’s capabilities', () => {
+    expect(installerSteps(recipe)).not.toContain('software');
+    expect(installerSteps(minecraft)).toEqual([
+      'node',
+      'app',
+      'software',
+      'release',
+      'server',
+      'review',
+    ]);
+    const vanilla = { branch_id: '1.12.2', label: '1.12.2' };
+    const olderNode = { ...minecraft, branches: [vanilla] };
+    expect(softwareChoices(olderNode)).toEqual([{ id: 'vanilla', releases: [vanilla] }]);
+    expect(softwareChoices({ ...minecraft, branches: [...minecraft.branches, vanilla] })).toEqual([
+      { id: 'vanilla', releases: [...minecraft.branches, vanilla] },
+      { id: 'fabric', releases: minecraft.branches },
+    ]);
+  });
+  it('orders each software choice by version without changing the node response', () => {
+    const branches: InstallRecipe['branches'] = [
+      ...minecraft.branches,
+      { branch_id: '1.21.1', label: '1.21.1', minecraft_loaders: ['fabric', 'neoforge'] },
+      { branch_id: '26.4.1', label: 'Latest stable' },
+      { branch_id: '1.21.11', label: '1.21.11', minecraft_loaders: ['fabric'] },
+    ];
+    const choices = softwareChoices({ ...minecraft, branches });
+    expect(choices.map(({ id, releases }) => [id, releases.map((item) => item.branch_id)])).toEqual(
+      [
+        ['vanilla', ['26.4.1', '1.21.11', '1.21.1', '1.20.1']],
+        ['fabric', ['1.21.11', '1.21.1', '1.20.1']],
+        ['neoforge', ['1.21.1']],
+      ],
+    );
+    expect(branches[0]?.branch_id).toBe('1.20.1');
+  });
+
   it('clears a stale loader and keeps the requested build independent of the draft', () => {
     const release = '1.21.1';
-    const supported = {
+    const supported: InstallRecipe = {
       ...minecraft,
       default_branch_id: release,
-      branches: [{ branch_id: release, label: release }],
+      branches: [{ branch_id: release, label: release, minecraft_loaders: ['fabric', 'neoforge'] }],
     };
     const draft = installDraft(supported);
     draft.minecraft = { accept_eula: true, rcon_port: 25575, max_heap_gib: 4 };
@@ -126,7 +163,26 @@ describe('installer drafts', () => {
     expect(request.minecraft?.mod_loader?.version).toBe('0.19.5');
     const refreshed = refreshInstallDraft(minecraft, draft);
     expect(refreshed.minecraft?.mod_loader).toBeUndefined();
+    const vanillaOnly = { ...supported, branches: [{ branch_id: release, label: release }] };
+    expect(refreshInstallDraft(vanillaOnly, draft).minecraft?.mod_loader).toBeUndefined();
+    expect(() => installRequest(vanillaOnly, draft)).toThrow('loader build');
     expect(draft.minecraft.mod_loader.version).toBe('0.20.1');
+  });
+
+  it('allows Fabric and rejects NeoForge on Minecraft 1.20.1', () => {
+    const draft = installDraft(minecraft);
+    draft.minecraft = {
+      accept_eula: true,
+      rcon_port: 25575,
+      max_heap_gib: 4,
+      mod_loader: { loader: 'fabric', version: '0.14.19' },
+    };
+    expect(installRequest(minecraft, draft)).toMatchObject({
+      branch_id: '1.20.1',
+      minecraft: { mod_loader: { loader: 'fabric', version: '0.14.19' } },
+    });
+    draft.minecraft.mod_loader = { loader: 'neoforge', version: '21.1.9' };
+    expect(() => installRequest(minecraft, draft)).toThrow('loader build');
   });
 
   it('validates vanilla settings and requires consent for each new install', () => {

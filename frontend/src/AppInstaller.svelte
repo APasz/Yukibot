@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import AppShell from './lib/AppShell.svelte';
+  import MinecraftSoftware from './lib/MinecraftSoftware.svelte';
   import Avatar from './lib/Avatar.svelte';
   import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
   import { orderedBranches } from './lib/releases';
@@ -21,8 +22,9 @@
     installFields,
     installRequest,
     MAX_PORT,
-    MINECRAFT_MOD_RELEASE,
-    loaderNames,
+    softwareNames,
+    softwareChoices,
+    type SoftwareChoice,
     type InstallableLoader,
     type LoaderCatalog,
     refreshInstallDraft,
@@ -30,6 +32,7 @@
     releaseLabel,
     selectedProfile,
     selectCredentialSource,
+    stepHeadings,
     stepLabels,
     validateRequirements,
     type InstallerCredentialNode,
@@ -101,11 +104,15 @@
   const feedback = retryNotices(() => notifications, 'installer');
   const steps = $derived(installerSteps(recipe));
   const previousStep = $derived<InstallerStep | null>(steps[steps.indexOf(step) - 1] ?? null);
-  const fieldStep = $derived(step !== 'node' && step !== 'app');
+  const fieldStep = $derived(step !== 'node' && step !== 'app' && step !== 'software');
   const node = $derived(configuration?.nodes.find((node) => node.node_name === nodeName));
   const profile = $derived(recipe && draft ? selectedProfile(recipe, draft.profile) : null);
   const appLabel = $derived(
-    profile && profile.profile !== 'standard' ? profile.label : recipe?.label,
+    draft?.minecraft && step !== 'software'
+      ? softwareNames[modLoader?.loader ?? 'vanilla']
+      : profile && profile.profile !== 'standard'
+        ? profile.label
+        : recipe?.label,
   );
   const installLog = $derived(job?.status.log_lines.join('\n') ?? '');
   const installFailed = $derived(job?.status.state === 'failed');
@@ -144,9 +151,9 @@
       { label: 'Node', value: node?.label ?? nodeName },
       { label: 'Game', value: recipe.label },
       {
-        label: 'Installation',
+        label: draft.minecraft ? 'Server software' : 'Installation',
         value: modLoader
-          ? `${loaderNames[modLoader.loader]} ${modLoader.version}`
+          ? `${softwareNames[modLoader.loader]} ${modLoader.version}`
           : draft.minecraft
             ? 'Vanilla Java Edition'
             : profile.label,
@@ -189,7 +196,14 @@
     return items;
   });
 
-  const branches = $derived(recipe ? orderedBranches(recipe.branches) : []);
+  const software = $derived(recipe ? softwareChoices(recipe) : []);
+  const branches = $derived.by(() => {
+    if (!recipe) return [];
+    if (!draft?.minecraft) return orderedBranches(recipe.branches);
+    if (step === 'software') return recipe.branches;
+    const id = modLoader?.loader ?? 'vanilla';
+    return software.find((choice) => choice.id === id)?.releases ?? [];
+  });
   const branchKind = $derived(recipe && draft ? releaseKind(recipe, draft) : null);
   const releaseHintId = $props.id();
   type WizardStatus = {
@@ -208,7 +222,11 @@
     if (pending === 'preflight') return { tone: 'busy', label: 'Checking setup' };
     if (pending === 'start') return { tone: 'busy', label: 'Starting install' };
     if (notice) return { tone: 'error', label: 'Check setup', detail: notice };
-    if (step === 'release') {
+    if (step === 'software' || step === 'release') {
+      if (step === 'release' && loaderLookup?.state === 'loading')
+        return { tone: 'busy', label: 'Loading builds' };
+      if (step === 'release' && loaderLookup?.state === 'failed')
+        return { tone: 'error', label: 'Builds unavailable' };
       if (!releaseError) return { tone: 'ready', label: 'Releases loaded' };
       return branches.length
         ? { tone: 'warning', label: 'Cached releases', detail: releaseError }
@@ -425,7 +443,6 @@
 
   async function chooseRecipe(choice: InstallRecipe): Promise<void> {
     if (locked) return;
-    goTo('release');
     recipe = choice;
     draft = installDraft(choice);
     advanced = false;
@@ -445,7 +462,8 @@
 
   async function refreshRecipe(): Promise<void> {
     if (!recipe || !draft || locked || pending === 'release') return;
-    if (step !== 'release') goTo('release');
+    const target = draft.minecraft ? 'software' : 'release';
+    if (step !== target) goTo(target);
     const scope = recipe.scope;
     const requestId = ++generation;
     pending = 'release';
@@ -473,6 +491,20 @@
     }
   }
 
+  function chooseSoftware(choice: SoftwareChoice): void {
+    const latest = choice.releases[0];
+    if (locked || !draft?.minecraft || !latest) return;
+    goTo('release');
+    draft.branch = latest.branch_id;
+    void selectLoader(choice.id === 'vanilla' ? null : choice.id);
+  }
+
+  function changeRelease(branch: string): void {
+    if (!draft) return;
+    draft.branch = branch;
+    if (modLoader) void selectLoader(modLoader.loader);
+  }
+
   async function selectLoader(loader: InstallableLoader | null): Promise<void> {
     if (!draft?.minecraft) return;
     cancelChoices();
@@ -495,6 +527,8 @@
         ),
       );
       if (destroyed || generation !== requestId || !draft?.minecraft?.mod_loader) return;
+      if (result.game_version !== draft.branch || result.loader !== loader)
+        throw new Error('The node returned builds for a different release or loader.');
       loaderLookup = { state: 'ready', catalog: result };
       draft.minecraft.mod_loader.version = result.stable[0] ?? '';
     } catch (error) {
@@ -903,16 +937,10 @@
         <div class="wizard-header panel-heading">
           <div class="wizard-title">
             <h2 bind:this={heading} tabindex="-1">
-              {step === 'node'
-                ? 'Choose a node'
-                : step === 'app'
-                  ? 'Choose a game'
-                  : step === 'review'
-                    ? 'Review install'
-                    : stepLabels[step]}
+              {stepHeadings[step]}
             </h2>
           </div>
-          {#if headerStatus || (fieldStep && recipe)}
+          {#if headerStatus || recipe}
             <div class="wizard-meta heading-meta">
               <span class="muted wizard-node" data-tooltip={node?.label}>{node?.label}</span>
               {#if recipe}<p class="muted selected-app" data-tooltip={appLabel}>
@@ -1013,7 +1041,17 @@
                 >{/each}
             </div>{:else if catalog}<p class="muted">This node has no installable apps.</p>{/if}
         {:else if recipe && draft}
-          {#if step === 'release'}
+          {#if step === 'software'}
+            {#if pending === 'release'}
+              <p role="status">Loading server software…</p>
+            {:else if software.length}
+              <MinecraftSoftware choices={software} onselect={chooseSoftware} />
+            {:else if releaseError}
+              <button class="secondary" onclick={refreshRecipe}>
+                <Icon name="refresh" />Retry release lookup
+              </button>
+            {/if}
+          {:else if step === 'release'}
             <fieldset
               class="step-fields"
               class:two-columns={recipe.profiles.length > 1 && !profile?.steam_branch_id}
@@ -1066,10 +1104,8 @@
                   </div>
                   <select
                     id={`${releaseHintId}-branch`}
-                    bind:value={draft.branch}
-                    onchange={() => {
-                      if (draft?.minecraft) void selectLoader(null);
-                    }}
+                    value={draft.branch}
+                    onchange={(event) => changeRelease(event.currentTarget.value)}
                     aria-describedby={branchKind ? releaseHintId : undefined}
                   >
                     {#each branches as branch}<option value={branch.branch_id}
@@ -1078,68 +1114,48 @@
                   </select>
                 </div>
                 {#if draft.minecraft}
-                  {#if draft.branch === MINECRAFT_MOD_RELEASE}
-                    <label class="step-field">
-                      <span>Mod loader</span>
-                      <select
-                        bind:value={
-                          () => modLoader?.loader ?? '',
-                          (value: InstallableLoader | '') => void selectLoader(value || null)
-                        }
+                  {#if modLoader}
+                    {#if loaderLookup?.state === 'failed'}
+                      <p role="alert">{loaderLookup.message}</p>
+                      <button
+                        class="secondary"
+                        onclick={() => modLoader && selectLoader(modLoader.loader)}
+                        >Retry loader lookup</button
                       >
-                        <option value="">Vanilla</option>
-                        {#each Object.entries(loaderNames) as [key, label]}
-                          <option value={key}>{label}</option>
-                        {/each}
-                      </select>
-                    </label>
-                    {#if modLoader}
-                      {#if loaderLookup?.state === 'failed'}
-                        <p role="alert">{loaderLookup.message}</p>
-                        <button
-                          class="secondary"
-                          onclick={() => modLoader && selectLoader(modLoader.loader)}
-                          >Retry loader lookup</button
-                        >
-                      {:else if loaderLookup?.state === 'ready'}
-                        {@const loaderCatalog = loaderLookup.catalog}
-                        <label class="step-field">
-                          <span>Loader version</span>
-                          <select bind:value={modLoader.version}>
-                            {#if !loaderCatalog.stable.length}<option value="" disabled
-                                >No stable builds</option
-                              >{/if}
-                            {#each loaderCatalog.stable as version}
-                              <option value={version}>{version}</option>
+                    {:else if loaderLookup?.state === 'ready'}
+                      {@const loaderCatalog = loaderLookup.catalog}
+                      <label class="step-field">
+                        <span>Loader version</span>
+                        <select bind:value={modLoader.version}>
+                          {#if !loaderCatalog.stable.length}<option value="" disabled
+                              >No stable builds</option
+                            >{/if}
+                          {#each loaderCatalog.stable as version}
+                            <option value={version}>{version}</option>
+                          {/each}
+                          {#if showPrereleases}
+                            {#each loaderCatalog.prereleases as version}
+                              <option value={version}>{version} (prerelease)</option>
                             {/each}
-                            {#if showPrereleases}
-                              {#each loaderCatalog.prereleases as version}
-                                <option value={version}>{version} (prerelease)</option>
-                              {/each}
-                            {/if}
-                          </select>
+                          {/if}
+                        </select>
+                      </label>
+                      {#if loaderCatalog.prereleases.length}
+                        <label class="selection-row">
+                          <input
+                            type="checkbox"
+                            bind:checked={() => showPrereleases, setPrereleases}
+                          />
+                          Show prereleases
                         </label>
-                        {#if loaderCatalog.prereleases.length}
-                          <label class="selection-row">
-                            <input
-                              type="checkbox"
-                              bind:checked={() => showPrereleases, setPrereleases}
-                            />
-                            Show prereleases
-                          </label>
-                        {/if}
-                      {:else}
-                        <p role="status">Loading {loaderNames[modLoader.loader]} builds…</p>
                       {/if}
+                    {:else}
+                      <p role="status">Loading {softwareNames[modLoader.loader]} builds…</p>
                     {/if}
                   {/if}
                   <p class="muted">
                     {#if modLoader}
-                      Add mods in the Mods tab before you start the server.
-                    {:else if draft.branch !== MINECRAFT_MOD_RELEASE}
-                      Select Minecraft {MINECRAFT_MOD_RELEASE} to install a mod loader.
-                    {:else}
-                      Select a loader to use mods.
+                      Add compatible mods in the Mods tab before you start the server.
                     {/if}
                     The node installs Java. The server creates the world on first start.
                   </p>

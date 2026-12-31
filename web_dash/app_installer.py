@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import cast
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
-from pydantic import ValidationError
 
 from apps._install_types import (
     INSTALL_PREFLIGHT_SECRET, AppInstallInput, CredentialScope, InstallableLoader, MinecraftLoaderCatalog,
+    require_loader_support,
 )
 from apps.beammp.configuration import validate_auth_key
 from apps.factorio.installation import factorio_install_credentials
@@ -45,6 +45,14 @@ from .types import ModWebNodeLink
 
 _INSTALL_REQUEST_TIMEOUT_SECONDS = 45.0
 _CREDENTIAL_REQUEST_TIMEOUT_SECONDS = 10.0
+
+
+def _node_choices[T](payload: Mapping[str, object], parse: Callable[[Mapping[str, object]], T], label: str) -> T:
+    """Keep malformed node data out of user-facing validation errors."""
+    try:
+        return parse(payload)
+    except (TypeError, ValueError):
+        raise HTTPException(502, f"The node returned an invalid {label}.") from None
 
 
 def _redact_install_error_detail(
@@ -215,15 +223,13 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
         async with self._installer_errors():
             if node.is_current:
                 return await self._node_api.app_installer.minecraft_loaders(game_version, loader)
+            require_loader_support(game_version, loader)
             payload = await self._remote_json_async(
                 node=node, app_name=None,
                 path=f"/app-installer/minecraft/{quote(game_version, safe='')}/loaders/{loader.value}",
                 timeout=_INSTALL_REQUEST_TIMEOUT_SECONDS, scopes=(NodeApiScope.APP_MANAGE,), user=user,
             )
-            try:
-                catalog = MinecraftLoaderCatalog.model_validate(payload)
-            except ValidationError:
-                raise HTTPException(502, "The node returned an invalid loader list.") from None
+            catalog = _node_choices(payload, MinecraftLoaderCatalog.model_validate, "loader list")
             if catalog.game_version != game_version or catalog.loader != loader:
                 raise RuntimeError("The selected node returned builds for a different release or loader.")
             return catalog
@@ -405,7 +411,7 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
             scopes=(NodeApiScope.APP_MANAGE,),
             user=user,
         )
-        return NodeAppInstallCatalog.from_mapping(payload)
+        return _node_choices(payload, NodeAppInstallCatalog.from_mapping, "app catalog")
 
     async def _app_install_recipe(
         self,
@@ -426,7 +432,7 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
             scopes=(NodeApiScope.APP_MANAGE,),
             user=user,
         )
-        return NodeAppInstallRecipe.from_mapping(payload)
+        return _node_choices(payload, NodeAppInstallRecipe.from_mapping, "release list")
 
     async def _preflight_app_install(
         self,

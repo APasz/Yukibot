@@ -4,10 +4,15 @@ import defaults from '../generated/installer.json';
 
 const PREFLIGHT_SECRET = 'preflight-secret';
 export const MAX_PORT = defaults.maxPort;
-export const MINECRAFT_MOD_RELEASE = defaults.minecraftModRelease;
 export type InstallableLoader = components['schemas']['MinecraftLoaderBuild']['loader'];
 export type LoaderCatalog = components['schemas']['MinecraftLoaderCatalog'];
-export const loaderNames: Record<InstallableLoader, string> = defaults.minecraftLoaders;
+export type ServerSoftware = 'vanilla' | InstallableLoader;
+export const softwareNames: Record<ServerSoftware, string> = {
+  vanilla: 'Vanilla',
+  ...defaults.minecraftLoaders,
+};
+const softwareOptions = Object.keys(softwareNames) as ServerSoftware[];
+const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
 
 export type InstallerConfiguration = components['schemas']['InstallerConfiguration'];
 export type InstallAvailability = components['schemas']['InstallAvailability'];
@@ -21,7 +26,33 @@ export type CredentialSource = components['schemas']['NodeCredentialSource'];
 type CredentialReference = NonNullable<InstallRequest['credential_source']>;
 export type InstallProfile = components['schemas']['AppInstallProfile'];
 export type InstallInputs = Partial<Record<components['schemas']['AppInstallInput'], string>>;
-export type InstallerStep = 'node' | 'app' | 'release' | 'requirements' | 'server' | 'review';
+export type InstallerStep =
+  'node' | 'app' | 'software' | 'release' | 'requirements' | 'server' | 'review';
+
+export interface SoftwareChoice {
+  id: ServerSoftware;
+  releases: InstallRecipe['branches'];
+}
+
+function supportsLoader(
+  branch: InstallRecipe['branches'][number] | undefined,
+  id: InstallableLoader,
+): boolean {
+  return branch?.minecraft_loaders?.includes(id) ?? false;
+}
+
+export function softwareChoices(recipe: InstallRecipe): SoftwareChoice[] {
+  if (recipe.scope !== 'minecraft') return [];
+  const releases = [...recipe.branches].sort((a, b) => compareVersions(b.branch_id, a.branch_id));
+  return softwareOptions
+    .map((id) => ({
+      id,
+      releases:
+        id === 'vanilla' ? releases : releases.filter((branch) => supportsLoader(branch, id)),
+    }))
+    .filter((choice) => choice.releases.length);
+}
+
 export function releaseKind(recipe: InstallRecipe, draft: InstallDraft): ReleaseKind | null {
   if (selectedProfile(recipe, draft.profile).steam_branch_id) return 'pinned';
   const branch = recipe.branches.find((branch) => branch.branch_id === draft.branch);
@@ -54,16 +85,26 @@ export const credentialLabels: Record<CredentialReference['kind'], string> = {
 export const stepLabels: Record<InstallerStep, string> = {
   node: 'Node',
   app: 'Game',
+  software: 'Software',
   release: 'Release',
   requirements: 'Requirements',
   server: 'Server',
   review: 'Review',
 };
 
+export const stepHeadings: Record<InstallerStep, string> = {
+  ...stepLabels,
+  node: 'Choose a node',
+  app: 'Choose a game',
+  software: 'Server software',
+  review: 'Review install',
+};
+
 export function installerSteps(recipe: InstallRecipe | null): InstallerStep[] {
   return [
     'node',
     'app',
+    ...(recipe?.scope === 'minecraft' ? ['software' as const] : []),
     'release',
     ...(recipe?.fields?.length ? ['requirements' as const] : []),
     'server',
@@ -112,11 +153,8 @@ export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft):
   if (!profile) draft = changeInstallProfile(recipe, draft, 'standard');
   const inputs: InstallInputs = {};
   for (const field of recipe.fields) inputs[field.key] = draft.inputs[field.key] ?? '';
-  const branch =
-    profile?.steam_branch_id ??
-    (recipe.branches.some((branch) => branch.branch_id === draft.branch)
-      ? draft.branch
-      : (recipe.default_branch_id ?? ''));
+  const selected = recipe.branches.find((item) => item.branch_id === draft.branch);
+  const branch = profile?.steam_branch_id ?? selected?.branch_id ?? recipe.default_branch_id ?? '';
   const refreshed = {
     ...draft,
     inputs,
@@ -124,7 +162,12 @@ export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft):
     instanceKey: draft.identityCustomized ? draft.instanceKey : recipe.default_instance_key,
     subfolder: draft.identityCustomized ? draft.subfolder : recipe.default_subfolder,
   };
-  if (refreshed.minecraft && branch !== draft.branch) {
+  const loader = refreshed.minecraft?.mod_loader?.loader;
+  if (
+    refreshed.minecraft &&
+    loader &&
+    (branch !== draft.branch || !supportsLoader(selected, loader))
+  ) {
     refreshed.minecraft = { ...refreshed.minecraft };
     delete refreshed.minecraft.mod_loader;
   }
@@ -281,9 +324,10 @@ export function installRequest(
   validateRequirements(recipe, draft);
   const gamePort = draft.port.trim();
   const port = gamePort ? installPort(gamePort, 'Game') : null;
+  const branch = recipe.branches.find((item) => item.branch_id === draft.branch);
   if (draft.minecraft) {
     const { accept_eula, max_heap_gib, rcon_port, mod_loader } = draft.minecraft;
-    if (mod_loader && (draft.branch !== MINECRAFT_MOD_RELEASE || !mod_loader.version))
+    if (mod_loader && (!mod_loader.version || !supportsLoader(branch, mod_loader.loader)))
       throw new Error('Choose an available Minecraft loader build.');
     if (installPort(rcon_port, 'RCON') === (port ?? recipe.default_port))
       throw new Error('Game and RCON ports must be different.');
@@ -294,11 +338,7 @@ export function installRequest(
   if (![draft.instanceKey, draft.friendlyName, draft.subfolder].every((value) => value.trim()))
     throw new Error('Server name, instance ID and install folder are required.');
   const profile = selectedProfile(recipe, draft.profile);
-  if (
-    !profile.steam_branch_id &&
-    !recipe.branches.some((branch) => branch.branch_id === draft.branch)
-  )
-    throw new Error('Choose an available release.');
+  if (!profile.steam_branch_id && !branch) throw new Error('Choose an available release.');
   const inputs: InstallInputs = {};
   for (const field of installFields(recipe, draft)) {
     const value = installInputValue(field.key, draft.inputs[field.key]);

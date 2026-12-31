@@ -3,7 +3,7 @@
 import shlex
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Final
+from typing import Annotated
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, field_validator
 
@@ -11,7 +11,7 @@ from _async_utils import run_blocking_owned
 from _file import atomic_write_bytes
 from apps._config import AppVersion
 from apps._install_types import (
-    DEFAULT_MINECRAFT_SERVER_PORT, MINECRAFT_MOD_RELEASE, AppInstallInput, MinecraftInstallOptions, MinecraftLoader,
+    DEFAULT_MINECRAFT_SERVER_PORT, PINNED_MINECRAFT_RELEASES, AppInstallInput, MinecraftInstallOptions,
     require_minecraft_options,
 )
 from apps._installation_models import AppInstanceCreateRequest, NativeInstallProgress
@@ -21,9 +21,8 @@ from apps._release_cache import ReleaseCache
 from apps._release_download import download_progress, download_release, release_metadata
 from apps.minecraft.files import managed_path
 from apps.minecraft.java import JAVA_READY_PERCENT, ensure_java
-from apps.minecraft.loaders import LoaderInstall
+from apps.minecraft.loaders import server_install
 
-_PINNED: Final = ("1.21.11", MINECRAFT_MOD_RELEASE, "1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2")
 _MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 _MIN_VERSION = AppVersion(main="1.12")
 _SERVER_READY_PERCENT = 95
@@ -130,14 +129,12 @@ class MinecraftRelease(_PublisherData):
         inputs: Mapping[AppInstallInput, str], report: NativeInstallProgress,
     ) -> AppVersion:
         del inputs
-        options = require_minecraft_options(request.minecraft, request.port)
+        options = require_minecraft_options(request.minecraft, request.port, self.branch_id)
         version = await self._resolve()
         java = await ensure_java(version.java_major, options.max_heap_gib, report)
-        build = options.mod_loader
-        loader = build.loader if build else MinecraftLoader.VANILLA
-        runtime = AppVersion(main=self.branch_id, loader=loader.value, framework=build.version if build else None)
-        install = LoaderInstall(build, self.branch_id, directory, java) if build else None
-        jar = install.server_jar if install else directory / f"server-{self.branch_id}.jar"
+        install = server_install(options.mod_loader, self.branch_id, directory, java)
+        runtime = AppVersion(main=self.branch_id, loader=install.loader.value, framework=install.version)
+        jar = install.server_jar
         jar.parent.mkdir(parents=True, exist_ok=True)
         server = version.server
         label = f"Minecraft {self.branch_id}"
@@ -146,8 +143,8 @@ class MinecraftRelease(_PublisherData):
             jar, url=server.url, label=label, expected_size=server.size, expected_sha1=server.sha1,
             progress=download_progress(report, label, start=JAVA_READY_PERCENT, end=_SERVER_READY_PERCENT),
         )
-        report(f"Preparing the {loader.display_name} server.", _SERVER_READY_PERCENT)
-        launch = await install.prepare(server.sha1) if install else ("-jar", jar.name)
+        report(f"Preparing the {install.loader.display_name} server.", _SERVER_READY_PERCENT)
+        launch = await install.prepare(server.sha1)
         logging_args = await _logging_arguments(runtime, directory)
         command = [str(java), f"-Xmx{options.max_heap_gib}G", *logging_args, *launch, "nogui"]
         await run_blocking_owned(_configure_server, directory, request, options, command)
@@ -164,7 +161,7 @@ def _select_releases(manifest: _Manifest) -> tuple[MinecraftRelease, ...]:
             branch_id=version, label=f"Latest stable ({version})" if version == latest else version,
             metadata_sha1=available[version].sha1,
         )
-        for version in dict.fromkeys((latest, *_PINNED)) if version in available
+        for version in dict.fromkeys((latest, *PINNED_MINECRAFT_RELEASES)) if version in available
     )
 
 

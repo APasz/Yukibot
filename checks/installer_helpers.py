@@ -20,7 +20,6 @@ from apps._install_types import AppInstallInput
 from checks.browser_server import portal_service, request_viewer, stub_frontend
 from node_api.app_install_models import (
     NodeAppInstallBranch,
-    NodeAppInstallCatalog,
     NodeAppInstallField,
     NodeAppInstallInputKind,
     NodeAppInstallRecipe,
@@ -183,12 +182,6 @@ def installer(tmp_path: Path) -> Iterator[InstallerFixture]:
                 "_node_is_portal",
                 side_effect=is_portal,
             ),
-            patch.object(
-                service,
-                "_app_install_catalog",
-                new=AsyncMock(return_value=NodeAppInstallCatalog(node="erin", recipes=(RECIPE,))),
-            ),
-            patch.object(service, "_app_install_recipe", new=AsyncMock(return_value=RECIPE)),
             TestClient(app) as client,
         ):
             yield client, service

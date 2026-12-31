@@ -162,7 +162,7 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         )
 
 
-def _native_preview(page: Page, scope: str, latest: str, pinned: str) -> list[dict[str, object]]:
+def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[dict[str, object]]:
     from playwright.sync_api import Route
 
     template = load_app_registration(scope).template
@@ -175,7 +175,8 @@ def _native_preview(page: Page, scope: str, latest: str, pinned: str) -> list[di
         defaults=AppInstanceInstallDefaults(instance_key="alpha", subfolder=f"{scope}-alpha"),
     )
     releases = replace(recipe, default_branch_id=latest, branches=(
-        NodeAppInstallBranch(latest, f"Latest stable ({latest})"), NodeAppInstallBranch(pinned, pinned),
+        NodeAppInstallBranch.native(scope, latest, f"Latest stable ({latest})"),
+        *(NodeAppInstallBranch.native(scope, version, version) for version in pinned),
     ))
     replies = {
         "config": _configuration("erin").model_dump(mode="json"),
@@ -186,8 +187,8 @@ def _native_preview(page: Page, scope: str, latest: str, pinned: str) -> list[di
             "app_name": "beammp_alpha", "label": "Other server", "credential_kinds": ["beammp_auth_key"],
         }]}],
         "preflight": {"node": "erin", "scope": scope, "message": "Ready."},
-        "fabric": {"game_version": pinned, "loader": "fabric", "stable": ["0.20.1", "0.19.5"], "prereleases": []},
-        "neoforge": {"game_version": pinned, "loader": "neoforge", "stable": ["21.1.9"], "prereleases": ["21.1.10-beta"]},
+        "fabric": {"game_version": "1.16.5", "loader": "fabric", "stable": ["0.20.1", "0.12.12"], "prereleases": []},
+        "neoforge": {"game_version": "1.21.1", "loader": "neoforge", "stable": ["21.1.9"], "prereleases": ["21.1.10-beta"]},
     }
     requests: list[dict[str, object]] = []
 
@@ -209,30 +210,62 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
     from playwright.sync_api import expect
 
     with browser.new_page(viewport={"width": width, "height": 900}) as page:
-        requests = _native_preview(page, "minecraft", "26.4.1", "1.21.1")
+        requests = _native_preview(page, "minecraft", "26.4.1", "1.21.1", "1.16.5", "1.12.2")
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
         page.get_by_role("button", name="Erin", exact=True).click()
         page.get_by_role("button", name="Minecraft", exact=True).click()
         release = page.get_by_label("Release version")
-        loader = page.get_by_role("combobox", name="Mod loader", exact=True)
+        expect(page.get_by_role("heading", name="Server software")).to_be_visible()
+        fabric = page.get_by_role("button", name="Fabric", exact=True)
+        expect(fabric).to_be_visible()
+        expect(release).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            page.screenshot(path=str(Path(directory) / f"software-{width}.png"), full_page=True)
         build = page.get_by_role("combobox", name="Loader version", exact=True)
-        release.select_option("1.21.1")
-        expect(loader).to_have_value("")
-        page.route("**/loaders/fabric", lambda route: route.fulfill(status=503, json={"detail": "Fabric offline."}), times=1)
-        loader.select_option("fabric")
+        toggle = page.get_by_label("Show prereleases")
+        next_step = page.get_by_role("button", name="Next", exact=True)
+        page.route("**/26.4.1/loaders/fabric", lambda route: route.fulfill(json={
+            "game_version": "26.4.1", "loader": "fabric", "stable": [], "prereleases": ["0.21.0-beta"],
+        }))
+        fabric.click()
+        expect(release).to_have_value("26.4.1")
+        expect(release.locator("option")).to_have_text(["Latest stable (26.4.1)", "1.21.1", "1.16.5"])
+        expect(next_step).to_be_disabled()
+        toggle.check()
+        build.select_option("0.21.0-beta")
+        expect(next_step).to_be_enabled()
+        page.route(
+            "**/1.16.5/loaders/fabric",
+            lambda route: route.fulfill(status=503, json={"detail": "Fabric offline."}), times=1,
+        )
+        release.select_option("1.16.5")
         expect(page.get_by_text("Fabric offline.", exact=True)).to_be_visible()
-        expect(page.get_by_role("button", name="Next", exact=True)).to_be_disabled()
+        expect(next_step).to_be_disabled()
         page.get_by_role("button", name="Retry loader lookup").click()
         expect(build).to_have_value("0.20.1")
-        build.select_option("0.19.5")
-        release.select_option("26.4.1")
-        expect(loader).to_have_count(0)
-        release.select_option("1.21.1")
-        expect(loader).to_have_value("")
-        loader.select_option("neoforge")
+        build.select_option("0.12.12")
+        next_step.click()
+        page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
+        review = page.get_by_role("button", name="Review install")
+        review.click()
+        expect(page.locator("dl")).to_contain_text("Fabric 0.12.12")
+        assert requests[-1]["branch_id"] == "1.16.5"
+        assert requests[-1]["minecraft"] == {
+            "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
+            "mod_loader": {"loader": "fabric", "version": "0.12.12"},
+        }
+        back = page.get_by_role("button", name="Back", exact=True)
+        back.click()
+        back.click()
+        expect(build).to_have_value("0.12.12")
+        back.click()
+        expect(build).to_have_count(0)
+        page.get_by_role("button", name="NeoForge", exact=True).click()
+        expect(release.locator("option")).to_have_text(["1.21.1"])
         expect(build).to_have_value("21.1.9")
         expect(build.locator("option")).to_have_count(1)
-        toggle = page.get_by_label("Show prereleases")
+        expect(toggle).not_to_be_checked()
         toggle.check()
         build.select_option("21.1.10-beta")
         toggle.uncheck()
@@ -240,10 +273,10 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         toggle.check()
         build.select_option("21.1.10-beta")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        page.get_by_role("button", name="Next", exact=True).click()
-        page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
-        page.get_by_role("button", name="Review install").click()
+        next_step.click()
+        review.click()
         expect(page.locator("dl")).to_contain_text("NeoForge 21.1.10-beta")
+        assert requests[-1]["branch_id"] == "1.21.1"
         assert requests[-1]["minecraft"] == {
             "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
             "mod_loader": {"loader": "neoforge", "version": "21.1.10-beta"},
@@ -260,6 +293,11 @@ def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
         page.get_by_role("button", name="Erin", exact=True).click()
         page.get_by_role("button", name="Minecraft", exact=True).click()
+        vanilla = page.get_by_role("button", name="Vanilla", exact=True)
+        expect(vanilla).to_be_visible()
+        expect(page.get_by_role("button", name="NeoForge", exact=True)).to_have_count(0)
+        vanilla.click()
+        expect(page.get_by_label("Loader version")).to_have_count(0)
         release = page.get_by_label("Release version")
         expect(release).to_have_value("26.4.1")
         release.select_option("1.12.2")

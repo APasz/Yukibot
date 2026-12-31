@@ -7,9 +7,11 @@ import json
 import shlex
 import tarfile
 import zipfile
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -21,24 +23,27 @@ from _security import Power_Level
 from apps import _release_download
 from apps._config import AppVersion
 from apps._config_files import ConfigAccessError
-from apps._install_types import (
-    MINECRAFT_MOD_RELEASE, InstallableLoader, MinecraftInstallOptions, MinecraftLoader, MinecraftLoaderBuild,
-)
+from apps._install_types import InstallableLoader, MinecraftInstallOptions, MinecraftLoader
 from apps._java_properties import parse_properties
 from apps._release_cache import ReleaseCache
 from apps.minecraft import (
     Minecraft, Minecraft_Settings, MinecraftServerPropertiesSnapshot, _detect_minecraft_runtime, installation, java, loaders,
 )
+from apps.minecraft.loaders import base, fabric as fabric_loader
+from apps.minecraft.loaders.base import LoaderInstall
+from apps.minecraft.loaders.fabric import FabricInstall
+from apps.minecraft.loaders.neoforge import NeoForgeInstall
 from checks.installer_helpers import STATUS, InstallerFixture, installer_service, mock_download, run_install, wait_for_install
 from checks.installer_helpers import installer as installer
 from checks.storage_helpers import minecraft_with_mods
-from node_api.app_install_models import NodeAppInstallRequest, NodeAppInstallState
+from node_api.app_install_models import NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState
 from node_api.app_installer import NodeAppInstallerService
 from node_api.service import NodeApiService
 from web_api.workspace_shell import WorkspaceSection
 from web_dash.workspace import workspace_tabs
 
 _RELEASE = "1.20.1"
+_DUAL_RELEASE = "1.21.1"
 _SERVER = b"test server"
 _SECRET = r"test\pass:word=!"
 _REQUEST = {
@@ -47,10 +52,10 @@ _REQUEST = {
 }
 
 
-def _version(url: str | None = None, *, game: str = _RELEASE) -> bytes:
+def _version(url: str | None = None, *, game: str = _RELEASE, major: int = 17) -> bytes:
     checksum = hashlib.sha1(_SERVER).hexdigest()
     return json.dumps({
-        "id": game, "javaVersion": {"majorVersion": 17},
+        "id": game, "javaVersion": {"majorVersion": major},
         "downloads": {"server": {
             "url": url or f"https://piston-data.mojang.com/v1/objects/{checksum}/server.jar",
             "size": len(_SERVER), "sha1": checksum,
@@ -64,18 +69,18 @@ def _manifest(version: bytes, latest: str = "26.4.1") -> bytes:
         "versions": [
             {"id": name, "type": kind, "sha1": hashlib.sha1(version).hexdigest()}
             for name, kind in (
-                ("1.12.2", "release"), ("1.11.2", "release"),
-                (MINECRAFT_MOD_RELEASE, "release" if latest == MINECRAFT_MOD_RELEASE else "snapshot"),
+                ("1.12.2", "release"), ("1.11.2", "release"), ("1.16.5", "release"),
+                (_DUAL_RELEASE, "release" if latest == _DUAL_RELEASE else "snapshot"),
                 ("1.20.6", "release"), (_RELEASE, "release"), ("26.4.1", "release"),
             )
         ],
     }).encode()
 
 
-def _runtime(major: int = 17, *, heap_gib: int = 6) -> tuple[bytes, bytes]:
+def _runtime(major: int = 17, *, heap_gib: int = 6, reported: str | None = None) -> tuple[bytes, bytes]:
     script = f"""#!/bin/sh
 test "$1" = "-Xmx{heap_gib}G" && test "$2" = "-version" || exit 1
-echo 'openjdk version "{major}.0.1"' >&2
+echo 'openjdk version "{reported or major}.0.1"' >&2
 """.encode()
     binary = tarfile.TarInfo("temurin/bin/java")
     binary.size = len(script)
@@ -85,9 +90,9 @@ echo 'openjdk version "{major}.0.1"' >&2
         archive.addfile(binary, io.BytesIO(script))
     content = data.getvalue()
     release = json.dumps({
-        "tag_name": "jdk-17.0.1+2", "draft": False, "prerelease": False,
+        "tag_name": f"jdk-{major}.0.1+2", "draft": False, "prerelease": False,
         "assets": [{
-            "name": "OpenJDK17U-jre_x64_linux_hotspot_17.0.1_2.tar.gz",
+            "name": f"OpenJDK{major}U-jre_x64_linux_hotspot_{major}.0.1_2.tar.gz",
             "digest": "sha256:" + hashlib.sha256(content).hexdigest(), "size": len(content),
         }],
     }).encode()
@@ -98,7 +103,8 @@ echo 'openjdk version "{major}.0.1"' >&2
 def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NodeAppInstallerService:
     monkeypatch.setenv("APP_COMM_PASS", _SECRET)
     monkeypatch.setattr(loaders, "_cache", {})
-    monkeypatch.setitem(java._releases, 17, ReleaseCache())
+    for major in (8, 17):
+        monkeypatch.setitem(java._releases, major, ReleaseCache())
     monkeypatch.setattr(installation, "_cache", ReleaseCache[tuple[installation.MinecraftRelease, ...]]())
     return installer_service(tmp_path, monkeypatch, "minecraft")
 
@@ -158,7 +164,9 @@ def test_catalog_and_preflight(service: NodeAppInstallerService, monkeypatch: py
         assert catalog.default_port == 25565 and catalog.branches == ()
         recipe = await service.build_recipe(scope=catalog.scope)
         assert recipe.default_branch_id == "26.4.1"
-        assert [branch.branch_id for branch in recipe.branches] == ["26.4.1", _RELEASE, "1.12.2"]
+        assert [branch.branch_id for branch in recipe.branches] == ["26.4.1", _RELEASE, "1.16.5", "1.12.2"]
+        assert [branch.minecraft_loaders for branch in recipe.branches] == [(MinecraftLoader.FABRIC,)] * 3 + [()]
+        assert NodeAppInstallRecipe.from_mapping(recipe.to_mapping()) == recipe
         ready = await service.preflight_install(actor_user_id=42, request=_request())
         assert _SECRET not in str(ready.to_mapping())
         with pytest.raises(ValueError, match="unavailable"):
@@ -170,6 +178,35 @@ def test_catalog_and_preflight(service: NodeAppInstallerService, monkeypatch: py
         assert not config.APP_PATH.exists()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("advertised", [[], ["neoforge"], ["fabric", "neoforge"]])
+def test_remote_loader_choices(installer: InstallerFixture, advertised: list[str]) -> None:
+    client, portal = installer
+    url = "/api/app-installer/nodes/erin/apps/minecraft"
+    release: dict[str, object] = {"branch_id": _DUAL_RELEASE, "label": _DUAL_RELEASE}
+    if advertised:
+        release["minecraft_loaders"] = advertised
+    recipe = {
+        "scope": "minecraft", "label": "Minecraft", "default_port": 25565, "default_branch_id": _DUAL_RELEASE,
+        "branches": [release],
+    }
+    with patch.object(portal, "_remote_json_async", return_value=recipe):
+        response = client.get(url, headers={"x-test-level": "sudo"})
+    assert response.status_code == 200, response.text
+    assert response.json()["branches"][0]["minecraft_loaders"] == advertised
+
+
+@pytest.mark.parametrize("advertised", [["fabric", "fabric"], ["neoforge"], ["forge"], "fabric"])
+def test_invalid_node_software_choices(installer: InstallerFixture, advertised: object) -> None:
+    client, portal = installer
+    recipe = {
+        "scope": "minecraft", "label": "Minecraft", "default_branch_id": _RELEASE,
+        "branches": [{"branch_id": _RELEASE, "label": _RELEASE, "minecraft_loaders": advertised}],
+    }
+    with patch.object(portal, "_remote_json_async", return_value=recipe):
+        response = client.get("/api/app-installer/nodes/erin/apps/minecraft", headers={"x-test-level": "sudo"})
+    assert response.status_code == 502 and "invalid release list" in response.text
 
 
 def test_invalid_release_data_is_not_cached(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,7 +303,7 @@ def test_only_verified_installs_are_registered(
     service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch, failure: str | None,
 ) -> None:
     version = _version("https://example.org/server.jar" if failure == "url" else None)
-    release, runtime = _runtime(8 if failure == "java" else 17)
+    release, runtime = _runtime(reported="1.8" if failure == "java" else None)
     get = mock_download(
         monkeypatch, _manifest(version, latest=_RELEASE), version + b" " if failure == "metadata" else version,
         release, bytes(len(runtime)) if failure == "runtime" else runtime,
@@ -466,7 +503,7 @@ def test_version_defaults_and_properties(tmp_path: Path, release: str, whitelist
     )
 
 
-def _modded_request(loader: str, version: str, game: str = MINECRAFT_MOD_RELEASE) -> NodeAppInstallRequest:
+def _modded_request(loader: str, version: str, game: str = _DUAL_RELEASE) -> NodeAppInstallRequest:
     return _request(branch_id=game, minecraft={
         "accept_eula": True, "max_heap_gib": 6, "mod_loader": {"loader": loader, "version": version},
     })
@@ -486,18 +523,40 @@ def test_loader_catalog_permissions_and_identity(installer: InstallerFixture) ->
     reply = {"game_version": "1.21.1", "loader": "fabric", "stable": ["0.20.1"], "prereleases": []}
     with patch.object(portal, "_remote_json_async", return_value=reply) as remote:
         assert client.get(url, headers={"x-test-level": "admin"}).status_code == 403
-        assert client.get(url.replace("1.21.1", "1.20.1"), headers={"x-test-level": "sudo"}).status_code == 422
+        assert client.get(url.replace("1.21.1", "1.12.2"), headers={"x-test-level": "sudo"}).status_code == 422
+        unsupported = url.replace("1.21.1/loaders/fabric", "1.20.1/loaders/neoforge")
+        assert client.get(unsupported, headers={"x-test-level": "sudo"}).status_code == 400
         remote.assert_not_called()
         response = client.get(url, headers={"x-test-level": "sudo"})
         assert response.status_code == 200, response.text
         assert response.json() == reply
         assert remote.await_args and remote.await_args.kwargs["path"] == path
-        for stable in ([], ["0.20.1", "0.20.1"], ["0.20.1-beta"]):
+        for stable in ([], ["0.20.1", "0.20.1"], ["0.20.1-beta"], ["0.12.12"], ["0.19.9", "0.19.10"]):
             remote.return_value = {**reply, "stable": stable}
             invalid = client.get(url, headers={"x-test-level": "sudo"})
             assert invalid.status_code == 502 and "invalid loader list" in invalid.text
-        remote.return_value = {**reply, "loader": "neoforge"}
+        remote.return_value = {**reply, "loader": "neoforge", "stable": ["21.1.9"]}
         assert client.get(url, headers={"x-test-level": "sudo"}).status_code == 409
+        older = url.replace("1.21.1", "1.16.5")
+        remote.return_value = reply
+        assert client.get(older, headers={"x-test-level": "sudo"}).status_code == 409
+        remote.return_value = {**reply, "game_version": "1.16.5"}
+        assert client.get(older, headers={"x-test-level": "sudo"}).status_code == 200
+        remote.return_value = {**reply, "prereleases": ["0.15.11-beta"]}
+        assert client.get(url, headers={"x-test-level": "sudo"}).status_code == 502
+
+
+@pytest.mark.parametrize("endpoint", ["preflight", "jobs"])
+def test_incompatible_loader_never_reaches_remote_node(installer: InstallerFixture, endpoint: str) -> None:
+    client, portal = installer
+    payload = _modded_request("fabric", "0.12.12", "1.16.5").model_dump(mode="json")
+    payload["branch_id"] = "1.20.1"
+    with patch.object(portal, "_remote_json_async") as remote:
+        response = client.post(
+            f"/api/app-installer/nodes/erin/{endpoint}", json=payload, headers={"x-test-level": "sudo"},
+        )
+        assert response.status_code == 422
+        remote.assert_not_called()
 
 
 @pytest.mark.parametrize("loader,version", [("forge", "1.2.3"), ("vanilla", "1.2.3"), ("fabric", ""), ("neoforge", "../lib")])
@@ -507,22 +566,61 @@ def test_invalid_loader_request(loader: str, version: str) -> None:
 
 
 def test_loader_build_validation(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
-    get = mock_download(monkeypatch, _manifest(_version(), MINECRAFT_MOD_RELEASE), _FABRIC_LIST, _NEO_LIST)
+    get = mock_download(monkeypatch, _manifest(_version(), _DUAL_RELEASE), _FABRIC_LIST, _NEO_LIST)
 
     async def check() -> None:
-        with pytest.raises(ValueError, match="require Minecraft"):
-            await service.preflight_install(actor_user_id=42, request=_modded_request("fabric", "0.20.1", _RELEASE))
+        unsupported: tuple[tuple[InstallableLoader, str], ...] = (
+            (MinecraftLoader.NEOFORGE, _RELEASE), (MinecraftLoader.FABRIC, "1.12.2"),
+        )
+        for loader, game in unsupported:
+            with pytest.raises(ValueError, match="unavailable"):
+                await service.minecraft_loaders(game, loader)
         cases: tuple[tuple[InstallableLoader, tuple[str, ...], str], ...] = (
             (MinecraftLoader.FABRIC, ("0.20.1", "0.19.10", "0.19.9"), "0.20.2-beta"),
             (MinecraftLoader.NEOFORGE, ("21.1.10", "21.1.9"), "21.1.11-beta"),
         )
         for loader, stable, preview in cases:
-            catalog = await service.minecraft_loaders(MINECRAFT_MOD_RELEASE, loader)
+            catalog = await service.minecraft_loaders(_DUAL_RELEASE, loader)
             assert catalog.stable == stable and catalog.prereleases == (preview,)
             await service.preflight_install(actor_user_id=42, request=_modded_request(loader, preview))
+            missing = _modded_request(loader, "0.19.8" if loader is MinecraftLoader.FABRIC else "21.1.8")
             for submit in (service.preflight_install, service.start_install):
                 with pytest.raises(ValueError, match="unavailable"):
-                    await submit(actor_user_id=42, request=_modded_request(loader, "21.10.1"))
+                    await submit(actor_user_id=42, request=missing)
+
+    asyncio.run(check())
+    assert get.call_count == 3
+    assert not config.APP_PATH.exists()
+
+
+@pytest.mark.parametrize("game,minimum", [
+    ("1.16.5", "0.12.12"), ("1.18.2", "0.13.3"), ("1.19.2", "0.14.6"), ("1.20.1", "0.14.19"),
+    ("1.21.1", "0.15.11"), ("1.21.11", "0.18.1"), ("26.4.1", "0.20.1"),
+])
+def test_fabric_catalog_filters_older_builds(game: str, minimum: str) -> None:
+    prefix, _, patch_number = minimum.rpartition(".")
+    previous = f"{prefix}.{int(patch_number) - 1}"
+    data = json.dumps([
+        {"loader": {"version": version, "stable": version == minimum}}
+        for version in (previous, f"{minimum}-beta", minimum, "0.21.0-beta")
+    ]).encode()
+    catalog = FabricInstall.parse_catalog(data, game)
+    assert catalog.stable == (minimum,)
+    assert catalog.prereleases == ("0.21.0-beta",)
+
+
+def test_fabric_builds_are_scoped_to_the_selected_game(
+    service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = b'[{"loader":{"version":"0.12.12","stable":false}},{"loader":{"version":"0.20.1","stable":true}}]'
+    get = mock_download(monkeypatch, _manifest(_version()), catalog, catalog)
+
+    async def check() -> None:
+        await service.preflight_install(actor_user_id=42, request=_modded_request("fabric", "0.12.12", "1.16.5"))
+        newer = await service.minecraft_loaders("1.20.1", MinecraftLoader.FABRIC)
+        assert newer.stable == ("0.20.1",)
+        with pytest.raises(ValidationError, match="unavailable"):
+            _modded_request("fabric", "0.12.12", "1.20.1")
 
     asyncio.run(check())
     assert get.call_count == 3
@@ -531,46 +629,65 @@ def test_loader_build_validation(service: NodeAppInstallerService, monkeypatch: 
 
 def test_loader_catalog_natural_order_and_no_stable_builds() -> None:
     releases = b'{"versions":["21.1.1-beta.2","21.1.1-beta.10","21.1.1-beta.2","21.1.1-dev+build.2"]}'
-    catalog = loaders._parse_catalog(releases, MINECRAFT_MOD_RELEASE, MinecraftLoader.NEOFORGE)
+    catalog = NeoForgeInstall.parse_catalog(releases, _DUAL_RELEASE)
     assert catalog.stable == ()
     assert catalog.prereleases == ("21.1.1-beta.10", "21.1.1-beta.2")
     fabric = b'[{"loader":{"version":"0.21.0","stable":false}}]'
-    catalog = loaders._parse_catalog(fabric, MINECRAFT_MOD_RELEASE, MinecraftLoader.FABRIC)
+    catalog = FabricInstall.parse_catalog(fabric, _DUAL_RELEASE)
     assert catalog.stable == () and catalog.prereleases == ("0.21.0",)
+
+
+def test_oversized_loader_versions_cannot_break_discovery() -> None:
+    oversized = "1" * 70
+    fabric = json.dumps([
+        {"loader": {"version": "0.20.1", "stable": True}},
+        {"loader": {"version": f"0.21.{oversized}", "stable": False}},
+    ]).encode()
+    neo = json.dumps({"versions": ["21.1.9", f"21.1.{oversized}"]}).encode()
+    assert FabricInstall.parse_catalog(fabric, _DUAL_RELEASE).stable == ("0.20.1",)
+    assert NeoForgeInstall.parse_catalog(neo, _DUAL_RELEASE).stable == ("21.1.9",)
 
 
 def _neo_installer() -> bytes:
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("install_profile.json", json.dumps({
-            "minecraft": MINECRAFT_MOD_RELEASE, "version": "neoforge-21.1.10",
+            "minecraft": _DUAL_RELEASE, "version": "neoforge-21.1.10",
             "serverJarPath": "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar",
         }))
         archive.writestr("data/unix_args.txt", "args")
     return data.getvalue()
 
 
-def _write_library(path: Path, member: str = "Example.class") -> None:
+def _write_library(path: Path, member: str = "Example.class", data: bytes = b"fixture") -> None:
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(member, b"fixture")
+        archive.writestr(member, data)
+
+
+def _fabric_launcher(directory: Path, version: str, dependency: str) -> None:
+    library = Path(f"libraries/net/fabricmc/fabric-loader/{version}/fabric-loader-{version}.jar")
+    (directory / library.parent).mkdir(parents=True)
+    _write_library(directory / library, "example/Launcher.class")
+    with zipfile.ZipFile(directory / "fabric-server-launch.jar", "w") as archive:
+        archive.writestr(
+            "META-INF/MANIFEST.MF",
+            f"Main-Class: example.Launcher\nClass-Path: {dependency} {library.parent.as_posix()}/\n {library.name}\n",
+        )
 
 
 def _fake_installer(
-    plan: loaders.LoaderInstall, installer: Path, arguments: tuple[str, ...], cancelled: Event,
+    plan: LoaderInstall, installer: Path, arguments: tuple[str, ...], cancelled: Event,
 ) -> None:
     directory = plan.directory
     assert installer.is_file() and plan.java.is_file() and not cancelled.is_set()
     assert not (directory / "server.properties").exists()
-    if plan.build.loader is MinecraftLoader.FABRIC:
-        assert arguments == ("server", "-dir", ".", "-mcversion", "1.21.1", "-loader", "0.20.1")
-        library = Path("libraries/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar")
-        (directory / library.parent).mkdir(parents=True)
-        _write_library(directory / library, "example/Launcher.class")
-        with zipfile.ZipFile(directory / "fabric-server-launch.jar", "w") as archive:
-            archive.writestr(
-                "META-INF/MANIFEST.MF",
-                f"Main-Class: example.Launcher\nClass-Path: {library.parent.as_posix()}/\n {library.name}\n",
-            )
+    if plan.loader is MinecraftLoader.FABRIC:
+        version = plan.version
+        assert arguments == ("server", "-dir", ".", "-mcversion", plan.game_version, "-loader", version)
+        dependency = "libraries/net/fabricmc/intermediary/mappings.jar"
+        _fabric_launcher(directory, version, dependency)
+        (directory / dependency).parent.mkdir()
+        _write_library(directory / dependency, "mappings/mappings.tiny")
     else:
         assert arguments == ("--installServer",)
         path = directory / "libraries/net/neoforged/neoforge/21.1.10/unix_args.txt"
@@ -582,20 +699,35 @@ def _fake_installer(
         (directory / "run.sh").write_text("java")
 
 
+@pytest.mark.parametrize("dependency,error", [
+    ("libraries/missing.jar", FileNotFoundError),
+    ("libraries/empty.jar", ValueError),
+    ("libraries/../external.jar", ValueError),
+    ("https://example.org/remote.jar", ValueError),
+])
+def test_fabric_rejects_invalid_classpath(tmp_path: Path, dependency: str, error: type[Exception]) -> None:
+    plan = FabricInstall("0.20.1", _DUAL_RELEASE, tmp_path, tmp_path / "java")
+    _fabric_launcher(tmp_path, plan.version, dependency)
+    _write_library(tmp_path / "libraries/empty.jar", data=b"")
+    _write_library(tmp_path / "external.jar")
+    with patch.object(LoaderInstall, "_run_installer"), pytest.raises(error):
+        plan.install(tmp_path / "installer.jar", Event())
+
+
 @pytest.mark.parametrize("loader", [MinecraftLoader.FABRIC, MinecraftLoader.NEOFORGE])
 @pytest.mark.parametrize("failure", [None, "checksum", "library", "classes", "server"])
 def test_loader_installation(
     service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch, loader: InstallableLoader,
     failure: Literal["checksum", "library", "classes", "server"] | None,
 ) -> None:
-    game = _version(game=MINECRAFT_MOD_RELEASE)
+    game = _version(game=_DUAL_RELEASE)
     fabric = loader is MinecraftLoader.FABRIC
     version = "0.20.1" if fabric else "21.1.10"
     installer = b"fabric" if fabric else _neo_installer()
     digest = hashlib.sha256(installer).hexdigest()
-    monkeypatch.setattr(loaders, "_FABRIC_INSTALLER_SHA256", digest)
+    monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", digest)
 
-    def install(plan: loaders.LoaderInstall, jar: Path, args: tuple[str, ...], cancelled: Event) -> None:
+    def install(plan: LoaderInstall, jar: Path, args: tuple[str, ...], cancelled: Event) -> None:
         _fake_installer(plan, jar, args, cancelled)
         if failure in ("library", "classes"):
             library = next(plan.directory.rglob("fabric-loader-*.jar" if fabric else "*-universal.jar"))
@@ -606,9 +738,9 @@ def test_loader_installation(
         elif failure == "server":
             plan.server_jar.write_bytes(b"modified")
 
-    monkeypatch.setattr(loaders.LoaderInstall, "_run_installer", install)
+    monkeypatch.setattr(LoaderInstall, "_run_installer", install)
     mock_download(
-        monkeypatch, _manifest(game, MINECRAFT_MOD_RELEASE), _FABRIC_LIST if fabric else _NEO_LIST,
+        monkeypatch, _manifest(game, _DUAL_RELEASE), _FABRIC_LIST if fabric else _NEO_LIST,
         game, *_runtime(), _SERVER, *(() if fabric else (digest.encode(),)), b"corrupt" if failure == "checksum" else installer,
     )
     request = _modded_request(loader, version)
@@ -628,7 +760,7 @@ def test_loader_installation(
     assert status.app_name
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft) and app.cfg.managed_modded
-    assert app.cfg.version == AppVersion(main=MINECRAFT_MOD_RELEASE, loader=loader, framework=version)
+    assert app.cfg.version == AppVersion(main=_DUAL_RELEASE, loader=loader, framework=version)
     assert app.mods is not None and app.mod_catalog is not None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
     assert "APP_COMM_PASS" not in app._process_environment()
@@ -647,6 +779,32 @@ def test_loader_installation(
     assert app.cfg.version == runtime.version
 
 
+def test_legacy_fabric_install(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
+    version = _version(game="1.16.5", major=8)
+    installer = b"fabric"
+    logging = bytes(installation._LEGACY_LOG_BYTES)
+    monkeypatch.setattr(installation, "_LEGACY_LOG_SHA1", hashlib.sha1(logging).hexdigest())
+    monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", hashlib.sha256(installer).hexdigest())
+    monkeypatch.setattr(LoaderInstall, "_run_installer", _fake_installer)
+    catalog = b'[{"loader":{"version":"0.12.12","stable":true}}]'
+    get = mock_download(
+        monkeypatch, _manifest(version), catalog, version, *_runtime(8, reported="1.8"), _SERVER, installer, logging,
+    )
+    request = _modded_request("fabric", "0.12.12", "1.16.5")
+    status = asyncio.run(run_install(service, request))
+    assert status.state is NodeAppInstallState.READY, status.detail
+    get.assert_any_call(f"{fabric_loader._FABRIC_META}/1.16.5", allow_redirects=False)
+    assert status.app_name
+    app = service._resolve_manager(None).apps[status.app_name]
+    assert app.cfg.version == AppVersion(main="1.16.5", loader="fabric", framework="0.12.12")
+    directory = config.APP_PATH / request.subfolder
+    command = shlex.split((directory / "run.sh").read_text(), comments=True)
+    assert "temurin-8-" in command[1]
+    assert command[2:] == [
+        "-Xmx6G", "-Dlog4j.configurationFile=log4j2_112-116.xml", "-jar", "fabric-server-launch.jar", "nogui",
+    ]
+
+
 def test_legacy_managed_vanilla_config(tmp_path: Path) -> None:
     cfg = Minecraft.cfg_cls.model_validate({
         "scope": "minecraft", "name": "minecraft_alpha", "instance_key": "alpha", "apps_dir": tmp_path,
@@ -662,14 +820,12 @@ def test_legacy_managed_vanilla_config(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_loader_process_stops_before_cleanup(tmp_path: Path, cancel: bool) -> None:
-    build = MinecraftLoaderBuild(loader=MinecraftLoader.FABRIC, version="0.20.1")
-    plan = loaders.LoaderInstall(build, MINECRAFT_MOD_RELEASE, tmp_path, tmp_path / "java")
+    plan = FabricInstall("0.20.1", _DUAL_RELEASE, tmp_path, tmp_path / "java")
     cancelled = Event()
     with (
-        patch.object(loaders.subprocess, "Popen") as spawn,
-        patch.object(loaders, "signal_app_process") as stop,
-        patch.object(loaders, "_INSTALL_TIMEOUT_SECONDS", 0),
-        patch.object(loaders, "_CANCEL_POLL_SECONDS", 0),
+        patch("subprocess.Popen") as spawn,
+        patch.object(base, "signal_app_process") as stop,
+        patch.object(base, "_INSTALL_TIMEOUT_SECONDS", 0),
     ):
         process = spawn.return_value.__enter__.return_value
         process.poll.return_value = None
@@ -687,11 +843,25 @@ def test_loader_process_stops_before_cleanup(tmp_path: Path, cancel: bool) -> No
             spawn.assert_not_called()
 
 
+def test_installer_exit_during_final_poll_wins_over_timeout(tmp_path: Path) -> None:
+    plan = FabricInstall("0.20.1", _DUAL_RELEASE, tmp_path, tmp_path / "java")
+    cancelled = Event()
+    process = SimpleNamespace(returncode=0, poll=Mock(side_effect=iter((None, 0))))
+    remaining = 0.125
+    times = iter((0.0, base._INSTALL_TIMEOUT_SECONDS - remaining))
+    with (
+        patch("subprocess.Popen", return_value=nullcontext(process)),
+        patch.object(base, "time", monotonic=Mock(side_effect=times)),
+        patch.object(cancelled, "wait", return_value=False) as wait,
+    ):
+        plan._run_installer(tmp_path / "installer.jar", ("server",), cancelled)
+        wait.assert_called_once_with(remaining)
+
+
 def test_oversized_installer_does_not_reach_java(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    build = MinecraftLoaderBuild(loader=MinecraftLoader.FABRIC, version="0.20.1")
-    plan = loaders.LoaderInstall(build, MINECRAFT_MOD_RELEASE, tmp_path, tmp_path / "java")
+    plan = FabricInstall("0.20.1", _DUAL_RELEASE, tmp_path, tmp_path / "java")
     mock_download(monkeypatch, b"oversized")
-    monkeypatch.setattr(loaders, "_MAX_INSTALLER_BYTES", 4)
+    monkeypatch.setattr(base, "_MAX_INSTALLER_BYTES", 4)
     with pytest.raises(ValueError, match="size limit"):
         asyncio.run(plan.prepare(hashlib.sha1(_SERVER).hexdigest()))
     assert not tuple(tmp_path.iterdir())
