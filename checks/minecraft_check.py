@@ -373,7 +373,8 @@ class MinecraftModVersionDetectionTests(unittest.TestCase):
                 )
                 archive.writestr(
                     "META-INF/MANIFEST.MF",
-                    "Manifest-Version: 1.0\nImplementation-Version: 7.6.5\n",
+                    "Manifest-Version: 1.0\nImplementation-Version: 7.6.\n 5\n\n"
+                    "Name: unrelated/\nImplementation-Version: 9.0\n",
                 )
             mod = Mod_MC(Mod_Config(name=filename, directory=directory))
 

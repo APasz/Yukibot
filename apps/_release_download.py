@@ -104,6 +104,7 @@ def download_progress(
 async def download_release(
     destination: Path, *, url: str, label: str, progress: Callable[[int, int | None], None] | None = None,
     expected_size: int | None = None, expected_sha256: str | None = None, expected_sha1: str | None = None,
+    max_bytes: int | None = None,
 ) -> None:
     if expected_sha256 is not None and expected_sha1 is not None:
         raise ValueError("Specify one release checksum.")
@@ -125,6 +126,8 @@ async def download_release(
 
                 async for chunk in response.content.iter_chunked(_CHUNK_BYTES):
                     downloaded += len(chunk)
+                    if max_bytes is not None and downloaded > max_bytes:
+                        raise ValueError(f"{label} download exceeds the size limit.")
                     if expected_size is not None and downloaded > expected_size:
                         raise ValueError(f"{label} download exceeds the published size.")
                     # A cancelled request must finish its last write before closing the file.

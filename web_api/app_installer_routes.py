@@ -8,7 +8,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
-from apps._install_types import CredentialScope, InstallCredentialKind
+from apps._install_types import (
+    CredentialScope, InstallableLoader, InstallCredentialKind, MinecraftLoaderCatalog, ModdedGameVersion,
+)
 
 from node_api.app_install_models import (
     InstallAvailability as InstallAvailability,
@@ -98,6 +100,9 @@ class AppInstallerBackend(Protocol):
     async def installer_credential_sources(
         self, request: Request, scope: CredentialScope
     ) -> tuple[InstallerCredentialNode, ...]: ...
+    async def installer_minecraft_loaders(
+        self, request: Request, node_name: str, game_version: str, loader: InstallableLoader,
+    ) -> MinecraftLoaderCatalog: ...
     async def installer_preflight(
         self, request: Request, node_name: str, payload: InstallRequest
     ) -> NodeAppInstallPreflight: ...
@@ -165,6 +170,15 @@ def create_app_installer_router(
         request: Request, node_name: str, scope: str
     ) -> NodeAppInstallRecipe:
         return await service().installer_recipe(request, node_name, scope)
+
+    @router.get(
+        "/api/app-installer/nodes/{node_name}/minecraft/{game_version}/loaders/{loader}",
+        operation_id="installer_minecraft_loaders",
+    )
+    async def minecraft_loaders(
+        request: Request, node_name: str, game_version: ModdedGameVersion, loader: InstallableLoader,
+    ) -> MinecraftLoaderCatalog:
+        return await service().installer_minecraft_loaders(request, node_name, game_version, loader)
 
     @router.get(
         "/api/app-installer/{scope}-credential-sources",

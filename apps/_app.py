@@ -1605,11 +1605,15 @@ class App(Generic[ConfigT], ABC):
 
         return {}
 
+    def _process_environment(self) -> Mapping[str, str]:
+        environment = os.environ.copy()
+        environment.update(self.launch_environment())
+        return environment
+
     async def _launch_process(self):
         self.require_supported_platform()
         self.log_launch_context()
-        environment = os.environ.copy()
-        environment.update(self.launch_environment())
+        environment = self._process_environment()
         try:
             self.process = subprocess.Popen(
                 self.cmd_start,

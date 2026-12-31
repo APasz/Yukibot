@@ -23,7 +23,7 @@ from _manager import (
 )
 from _security import Power_Level
 from apps._config import AppInstallProfile, SteamUpdateBranch, SteamUpdateConfig, SteamUpdateLogin
-from apps._install_types import CredentialScope, InstallCredentialKind
+from apps._install_types import CredentialScope, InstallCredentialKind, InstallableLoader, MinecraftLoaderCatalog
 from apps.factorio.installation import FactorioInstallCredentials
 from apps.sevendays.installation import UNDEAD_LEGACY_RELEASE
 from checks.installer_helpers import InstallerRouteAuth
@@ -147,6 +147,9 @@ class _RouteService:
             default_branch_id="public",
             branches=(NodeAppInstallBranch(branch_id="public", label="Stable"),),
         )
+
+    async def minecraft_loaders(self, game_version: str, loader: InstallableLoader) -> MinecraftLoaderCatalog:
+        return MinecraftLoaderCatalog(loader=loader, game_version=game_version, stable=("0.20.1",), prereleases=())
 
     async def credential_sources(self, *, actor_user_id: int, scope: CredentialScope) -> NodeCredentialSources:
         del actor_user_id
@@ -1032,6 +1035,7 @@ class AppInstallerCheck(unittest.TestCase):
                     await client.get("/api/app-installer/availability"),
                     await client.get("/api/app-installer/apps/demo"),
                     await client.get("/api/app-installer/apps/unknown"),
+                    await client.get("/api/app-installer/minecraft/1.21.1/loaders/fabric"),
                     await client.post(
                         "/api/app-installer/preflight",
                         json={
@@ -1063,6 +1067,7 @@ class AppInstallerCheck(unittest.TestCase):
                 availability_response,
                 recipe_response,
                 missing_recipe_response,
+                loader_response,
                 preflight_response,
                 start_response,
                 status_response,
@@ -1073,11 +1078,14 @@ class AppInstallerCheck(unittest.TestCase):
         self.assertEqual(recipe_response.status_code, 200)
         self.assertEqual(recipe_response.json()["scope"], "demo")
         self.assertEqual(missing_recipe_response.status_code, 404)
+        self.assertEqual(loader_response.json(), {
+            "game_version": "1.21.1", "loader": "fabric", "stable": ["0.20.1"], "prereleases": [],
+        })
         self.assertEqual(preflight_response.status_code, 200)
         self.assertEqual(preflight_response.json()["message"], "Server setup is ready to install.")
         self.assertEqual(start_response.status_code, 200)
         self.assertEqual(status_response.status_code, 200)
-        self.assertEqual(auth.access_requests, [(None, (NodeApiScope.APP_MANAGE,))] * 7)
+        self.assertEqual(auth.access_requests, [(None, (NodeApiScope.APP_MANAGE,))] * 8)
         self.assertEqual(service.preflight_requests[0][1], 42)
         self.assertEqual(
             service.preflight_requests[0][0].inputs,

@@ -9,8 +9,11 @@ from typing import cast
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
+from pydantic import ValidationError
 
-from apps._install_types import AppInstallInput, CredentialScope, INSTALL_PREFLIGHT_SECRET
+from apps._install_types import (
+    INSTALL_PREFLIGHT_SECRET, AppInstallInput, CredentialScope, InstallableLoader, MinecraftLoaderCatalog,
+)
 from apps.beammp.configuration import validate_auth_key
 from apps.factorio.installation import factorio_install_credentials
 from _security import Power_Level
@@ -203,6 +206,27 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
                     "The selected node returned release options for a different app."
                 )
             return recipe
+
+    async def installer_minecraft_loaders(
+        self, request: Request, node_name: str, game_version: str, loader: InstallableLoader,
+    ) -> MinecraftLoaderCatalog:
+        user = self._installer_user(request)
+        node = self._installer_node(node_name)
+        async with self._installer_errors():
+            if node.is_current:
+                return await self._node_api.app_installer.minecraft_loaders(game_version, loader)
+            payload = await self._remote_json_async(
+                node=node, app_name=None,
+                path=f"/app-installer/minecraft/{quote(game_version, safe='')}/loaders/{loader.value}",
+                timeout=_INSTALL_REQUEST_TIMEOUT_SECONDS, scopes=(NodeApiScope.APP_MANAGE,), user=user,
+            )
+            try:
+                catalog = MinecraftLoaderCatalog.model_validate(payload)
+            except ValidationError:
+                raise HTTPException(502, "The node returned an invalid loader list.") from None
+            if catalog.game_version != game_version or catalog.loader != loader:
+                raise RuntimeError("The selected node returned builds for a different release or loader.")
+            return catalog
 
     async def installer_preflight(
         self, request: Request, node_name: str, payload: InstallRequest

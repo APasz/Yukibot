@@ -4,6 +4,10 @@ import defaults from '../generated/installer.json';
 
 const PREFLIGHT_SECRET = 'preflight-secret';
 export const MAX_PORT = defaults.maxPort;
+export const MINECRAFT_MOD_RELEASE = defaults.minecraftModRelease;
+export type InstallableLoader = components['schemas']['MinecraftLoaderBuild']['loader'];
+export type LoaderCatalog = components['schemas']['MinecraftLoaderCatalog'];
+export const loaderNames: Record<InstallableLoader, string> = defaults.minecraftLoaders;
 
 export type InstallerConfiguration = components['schemas']['InstallerConfiguration'];
 export type InstallAvailability = components['schemas']['InstallAvailability'];
@@ -108,17 +112,23 @@ export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft):
   if (!profile) draft = changeInstallProfile(recipe, draft, 'standard');
   const inputs: InstallInputs = {};
   for (const field of recipe.fields) inputs[field.key] = draft.inputs[field.key] ?? '';
-  return {
+  const branch =
+    profile?.steam_branch_id ??
+    (recipe.branches.some((branch) => branch.branch_id === draft.branch)
+      ? draft.branch
+      : (recipe.default_branch_id ?? ''));
+  const refreshed = {
     ...draft,
     inputs,
-    branch:
-      profile?.steam_branch_id ??
-      (recipe.branches.some((branch) => branch.branch_id === draft.branch)
-        ? draft.branch
-        : (recipe.default_branch_id ?? '')),
+    branch,
     instanceKey: draft.identityCustomized ? draft.instanceKey : recipe.default_instance_key,
     subfolder: draft.identityCustomized ? draft.subfolder : recipe.default_subfolder,
   };
+  if (refreshed.minecraft && branch !== draft.branch) {
+    refreshed.minecraft = { ...refreshed.minecraft };
+    delete refreshed.minecraft.mod_loader;
+  }
+  return refreshed;
 }
 
 export function changeInstallProfile(
@@ -272,7 +282,9 @@ export function installRequest(
   const gamePort = draft.port.trim();
   const port = gamePort ? installPort(gamePort, 'Game') : null;
   if (draft.minecraft) {
-    const { accept_eula, max_heap_gib, rcon_port } = draft.minecraft;
+    const { accept_eula, max_heap_gib, rcon_port, mod_loader } = draft.minecraft;
+    if (mod_loader && (draft.branch !== MINECRAFT_MOD_RELEASE || !mod_loader.version))
+      throw new Error('Choose an available Minecraft loader build.');
     if (installPort(rcon_port, 'RCON') === (port ?? recipe.default_port))
       throw new Error('Game and RCON ports must be different.');
     if (!Number.isSafeInteger(max_heap_gib) || max_heap_gib < 1)
@@ -299,7 +311,12 @@ export function installRequest(
     friendly_name: draft.friendlyName.trim(),
     subfolder: draft.subfolder.trim(),
     port,
-    ...(draft.minecraft && { minecraft: { ...draft.minecraft } }),
+    ...(draft.minecraft && {
+      minecraft: {
+        ...draft.minecraft,
+        ...(draft.minecraft.mod_loader && { mod_loader: { ...draft.minecraft.mod_loader } }),
+      },
+    }),
     branch_id: profile.steam_branch_id ?? draft.branch,
     public_listing: recipe.scope === 'factorio' && draft.publicListing,
     ...(credentialScope(recipe, draft) &&

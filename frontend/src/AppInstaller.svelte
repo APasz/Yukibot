@@ -21,6 +21,10 @@
     installFields,
     installRequest,
     MAX_PORT,
+    MINECRAFT_MOD_RELEASE,
+    loaderNames,
+    type InstallableLoader,
+    type LoaderCatalog,
     refreshInstallDraft,
     releaseKind,
     releaseLabel,
@@ -56,6 +60,16 @@
     preview ? null : 'config',
   );
   let notice = $state<string | null>(preview?.error ?? null);
+  type LoaderLookup =
+    | { state: 'loading' }
+    | { state: 'failed'; message: string }
+    | { state: 'ready'; catalog: LoaderCatalog };
+  let loaderLookup = $state.raw<LoaderLookup | null>(null);
+  let showPrereleases = $state(false);
+  const modLoader = $derived(draft?.minecraft?.mod_loader);
+  const loaderReady = $derived(
+    !modLoader || (loaderLookup?.state === 'ready' && !!modLoader.version),
+  );
   let releaseError = $state<string | null>(preview?.releaseError ?? null);
   let statusError = $state<{ message: string; retryable: boolean } | null>(
     preview?.statusError ?? null,
@@ -129,7 +143,14 @@
     const items: ReviewItem[] = [
       { label: 'Node', value: node?.label ?? nodeName },
       { label: 'Game', value: recipe.label },
-      { label: 'Installation', value: draft.minecraft ? 'Vanilla Java Edition' : profile.label },
+      {
+        label: 'Installation',
+        value: modLoader
+          ? `${loaderNames[modLoader.loader]} ${modLoader.version}`
+          : draft.minecraft
+            ? 'Vanilla Java Edition'
+            : profile.label,
+      },
       { label: 'Release', value: releaseLabel(recipe, draft) },
       { label: 'Server name', value: payload.friendly_name },
       {
@@ -290,6 +311,7 @@
       feedback.clear('credentials');
       recipe = null;
       draft = null;
+      loaderLookup = null;
       credentialNodes = [];
       credentialError = null;
       releaseError = null;
@@ -451,8 +473,46 @@
     }
   }
 
+  async function selectLoader(loader: InstallableLoader | null): Promise<void> {
+    if (!draft?.minecraft) return;
+    cancelChoices();
+    loaderLookup = loader ? { state: 'loading' } : null;
+    showPrereleases = false;
+    if (!loader) {
+      delete draft.minecraft.mod_loader;
+      return;
+    }
+    draft.minecraft.mod_loader = { loader, version: '' };
+    const requestId = generation;
+    try {
+      const result = installerData(
+        await api.GET(
+          '/api/app-installer/nodes/{node_name}/minecraft/{game_version}/loaders/{loader}',
+          {
+            params: { path: { node_name: nodeName, game_version: draft.branch, loader } },
+            signal: requestSignal(true),
+          },
+        ),
+      );
+      if (destroyed || generation !== requestId || !draft?.minecraft?.mod_loader) return;
+      loaderLookup = { state: 'ready', catalog: result };
+      draft.minecraft.mod_loader.version = result.stable[0] ?? '';
+    } catch (error) {
+      if (destroyed || generation !== requestId) return;
+      loaderLookup = { state: 'failed', message: errorMessage(error) };
+      failAccess(error);
+    }
+  }
+
+  function setPrereleases(visible: boolean): void {
+    showPrereleases = visible;
+    if (visible || !modLoader || loaderLookup?.state !== 'ready') return;
+    const { stable, prereleases } = loaderLookup.catalog;
+    if (prereleases.includes(modLoader.version)) modLoader.version = stable[0] ?? '';
+  }
+
   function nextFromRelease(): void {
-    if (!recipe || !draft || pending === 'release') return;
+    if (!recipe || !draft || pending === 'release' || !loaderReady) return;
     if (
       !profile?.steam_branch_id &&
       !recipe.branches.some((branch) => branch.branch_id === draft?.branch)
@@ -913,7 +973,7 @@
               {:else}
                 <button
                   disabled={pending === 'release' ||
-                    (step === 'release' && !branches.length) ||
+                    (step === 'release' && (!branches.length || !loaderReady)) ||
                     (step === 'requirements' &&
                       credentialsLoading &&
                       draft.authenticationSource === 'existing')}
@@ -1007,6 +1067,9 @@
                   <select
                     id={`${releaseHintId}-branch`}
                     bind:value={draft.branch}
+                    onchange={() => {
+                      if (draft?.minecraft) void selectLoader(null);
+                    }}
                     aria-describedby={branchKind ? releaseHintId : undefined}
                   >
                     {#each branches as branch}<option value={branch.branch_id}
@@ -1015,9 +1078,70 @@
                   </select>
                 </div>
                 {#if draft.minecraft}
+                  {#if draft.branch === MINECRAFT_MOD_RELEASE}
+                    <label class="step-field">
+                      <span>Mod loader</span>
+                      <select
+                        bind:value={
+                          () => modLoader?.loader ?? '',
+                          (value: InstallableLoader | '') => void selectLoader(value || null)
+                        }
+                      >
+                        <option value="">Vanilla</option>
+                        {#each Object.entries(loaderNames) as [key, label]}
+                          <option value={key}>{label}</option>
+                        {/each}
+                      </select>
+                    </label>
+                    {#if modLoader}
+                      {#if loaderLookup?.state === 'failed'}
+                        <p role="alert">{loaderLookup.message}</p>
+                        <button
+                          class="secondary"
+                          onclick={() => modLoader && selectLoader(modLoader.loader)}
+                          >Retry loader lookup</button
+                        >
+                      {:else if loaderLookup?.state === 'ready'}
+                        {@const loaderCatalog = loaderLookup.catalog}
+                        <label class="step-field">
+                          <span>Loader version</span>
+                          <select bind:value={modLoader.version}>
+                            {#if !loaderCatalog.stable.length}<option value="" disabled
+                                >No stable builds</option
+                              >{/if}
+                            {#each loaderCatalog.stable as version}
+                              <option value={version}>{version}</option>
+                            {/each}
+                            {#if showPrereleases}
+                              {#each loaderCatalog.prereleases as version}
+                                <option value={version}>{version} (prerelease)</option>
+                              {/each}
+                            {/if}
+                          </select>
+                        </label>
+                        {#if loaderCatalog.prereleases.length}
+                          <label class="selection-row">
+                            <input
+                              type="checkbox"
+                              bind:checked={() => showPrereleases, setPrereleases}
+                            />
+                            Show prereleases
+                          </label>
+                        {/if}
+                      {:else}
+                        <p role="status">Loading {loaderNames[modLoader.loader]} builds…</p>
+                      {/if}
+                    {/if}
+                  {/if}
                   <p class="muted">
-                    The node installs the vanilla server and the required Java runtime. The server
-                    creates the world on first start.
+                    {#if modLoader}
+                      Add mods in the Mods tab before you start the server.
+                    {:else if draft.branch !== MINECRAFT_MOD_RELEASE}
+                      Select Minecraft {MINECRAFT_MOD_RELEASE} to install a mod loader.
+                    {:else}
+                      Select a loader to use mods.
+                    {/if}
+                    The node installs Java. The server creates the world on first start.
                   </p>
                 {/if}
               {/if}

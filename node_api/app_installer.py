@@ -45,10 +45,11 @@ from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Access_Control, Power_Level
 from apps._config import AppInstallProfile, FactorioUpdateBranch, FactorioUpdateConfig, SteamUpdateConfig
 from apps._installation_models import AppFactorioInstallRecipe, AppNativeInstallRecipe
-from apps._install_types import CredentialScope, InstallCredentialKind
+from apps._install_types import CredentialScope, InstallCredentialKind, InstallableLoader, MinecraftLoaderCatalog
 from apps.beammp.configuration import BeamMPAuthKey, read_beammp_credentials, validate_auth_key
 from apps.factorio import factorio_server_settings_path
 from apps.factorio.installation import FactorioInstallCredentials, factorio_install_credentials, prepare_factorio_install, read_factorio_install_credentials
+from apps.minecraft import loaders
 from apps.sevendays.installation import (
     UNDEAD_LEGACY_RELEASE,
     cleanup_install_downloads,
@@ -281,6 +282,11 @@ class NodeAppInstallerService:
             recipe,
             defaults=resolved_manager.suggest_instance_install_defaults(scope=recipe.scope),
         )
+
+    async def minecraft_loaders(self, game_version: str, loader: InstallableLoader) -> MinecraftLoaderCatalog:
+        self._ensure_available()
+        recipe = await self._recipe_for_scope(manager=self._resolve_manager(None), scope="minecraft")
+        return await loaders.loader_catalog(self._recipe_branch(recipe=recipe, branch_id=game_version), loader)
 
     async def preflight_install(
         self,
@@ -758,6 +764,8 @@ class NodeAppInstallerService:
             if request.archive_source:
                 raise ValueError("An overhaul archive requires the Undead Legacy installation profile.")
             branch_id = self._recipe_branch(recipe=recipe, branch_id=request.branch_id)
+        if request.minecraft and request.minecraft.mod_loader:
+            await loaders.validate_build(branch_id, request.minecraft.mod_loader)
         normalised_request = request.model_copy(
             update={"scope": recipe.scope, "branch_id": branch_id}
         )

@@ -99,17 +99,37 @@ describe('installer drafts', () => {
     expect(installerSteps({ ...recipe, fields: [] })).not.toContain('requirements');
   });
 
-  it('validates vanilla settings and requires consent for each new install', () => {
-    const minecraft: InstallRecipe = {
-      ...recipe,
-      scope: 'minecraft',
-      label: 'Minecraft',
-      default_port: 25565,
-      default_branch_id: '1.20.1',
-      branches: [{ branch_id: '1.20.1', label: '1.20.1' }],
-      fields: [],
-      profiles: [{ profile: 'standard', label: 'Standard' }],
+  const minecraft: InstallRecipe = {
+    ...recipe,
+    scope: 'minecraft',
+    label: 'Minecraft',
+    default_port: 25565,
+    default_branch_id: '1.20.1',
+    branches: [{ branch_id: '1.20.1', label: '1.20.1' }],
+    fields: [],
+    profiles: [{ profile: 'standard', label: 'Standard' }],
+  };
+  it('clears a stale loader and keeps the requested build independent of the draft', () => {
+    const release = '1.21.1';
+    const supported = {
+      ...minecraft,
+      default_branch_id: release,
+      branches: [{ branch_id: release, label: release }],
     };
+    const draft = installDraft(supported);
+    draft.minecraft = { accept_eula: true, rcon_port: 25575, max_heap_gib: 4 };
+    draft.minecraft.mod_loader = { loader: 'fabric', version: '' };
+    expect(() => installRequest(supported, draft)).toThrow('loader build');
+    draft.minecraft.mod_loader.version = '0.19.5';
+    const request = installRequest(supported, draft);
+    draft.minecraft.mod_loader.version = '0.20.1';
+    expect(request.minecraft?.mod_loader?.version).toBe('0.19.5');
+    const refreshed = refreshInstallDraft(minecraft, draft);
+    expect(refreshed.minecraft?.mod_loader).toBeUndefined();
+    expect(draft.minecraft.mod_loader.version).toBe('0.20.1');
+  });
+
+  it('validates vanilla settings and requires consent for each new install', () => {
     const draft = installDraft(minecraft);
     expect(draft.minecraft).toEqual({ accept_eula: false, rcon_port: 25575, max_heap_gib: 4 });
     expect(() => installRequest(minecraft, draft, true)).toThrow('EULA');

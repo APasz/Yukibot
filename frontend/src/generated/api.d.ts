@@ -278,6 +278,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/app-installer/nodes/{node_name}/minecraft/{game_version}/loaders/{loader}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Minecraft Loaders */
+        get: operations["installer_minecraft_loaders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/app-installer/{scope}-credential-sources": {
         parameters: {
             query?: never;
@@ -5034,6 +5051,7 @@ export interface components {
             channel?: components["schemas"]["Channel"] | null;
             attribution?: components["schemas"]["Attribution"] | null;
         };
+        LoaderVersion: string;
         LocalPath: string;
         /** LogInfo */
         LogInfo: {
@@ -5415,6 +5433,7 @@ export interface components {
          * @description Public node inputs. The RCON password stays on the owning node.
          */
         MinecraftInstallOptions: {
+            mod_loader?: components["schemas"]["MinecraftLoaderBuild"] | null;
             /**
              * Accept Eula
              * @default false
@@ -5427,6 +5446,29 @@ export interface components {
              * @default 4
              */
             max_heap_gib: number;
+        };
+        /** MinecraftLoaderBuild */
+        MinecraftLoaderBuild: {
+            /**
+             * Loader
+             * @enum {string}
+             */
+            loader: "fabric" | "neoforge";
+            version: components["schemas"]["LoaderVersion"];
+        };
+        /** MinecraftLoaderCatalog */
+        MinecraftLoaderCatalog: {
+            /**
+             * Loader
+             * @enum {string}
+             */
+            loader: "fabric" | "neoforge";
+            /** Game Version */
+            game_version: string;
+            /** Stable */
+            stable: components["schemas"]["LoaderVersion"][];
+            /** Prereleases */
+            prereleases: components["schemas"]["LoaderVersion"][];
         };
         /** MirrorAction */
         MirrorAction: {
@@ -10344,6 +10386,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeAppInstallRecipe"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    installer_minecraft_loaders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                game_version: string;
+                loader: "fabric" | "neoforge";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MinecraftLoaderCatalog"];
                 };
             };
             /** @description Validation Error */

@@ -1,6 +1,5 @@
-"""Curated vanilla Java Edition releases and first-start configuration."""
+"""Curated Java Edition releases and first-start configuration."""
 
-import enum
 import shlex
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,16 +11,19 @@ from _async_utils import run_blocking_owned
 from _file import atomic_write_bytes
 from apps._config import AppVersion
 from apps._install_types import (
-    DEFAULT_MINECRAFT_SERVER_PORT, AppInstallInput, MinecraftInstallOptions, require_minecraft_options,
+    DEFAULT_MINECRAFT_SERVER_PORT, MINECRAFT_MOD_RELEASE, AppInstallInput, MinecraftInstallOptions, MinecraftLoader,
+    require_minecraft_options,
 )
 from apps._installation_models import AppInstanceCreateRequest, NativeInstallProgress
 from apps._java_properties import replace_properties
 from apps._rcon import rcon_password
 from apps._release_cache import ReleaseCache
 from apps._release_download import download_progress, download_release, release_metadata
+from apps.minecraft.files import managed_path
 from apps.minecraft.java import JAVA_READY_PERCENT, ensure_java
+from apps.minecraft.loaders import LoaderInstall
 
-_PINNED: Final = ("1.21.11", "1.21.1", "1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2")
+_PINNED: Final = ("1.21.11", MINECRAFT_MOD_RELEASE, "1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2")
 _MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 _MIN_VERSION = AppVersion(main="1.12")
 _SERVER_READY_PERCENT = 95
@@ -30,23 +32,6 @@ _LEGACY_LOG_SHA1 = "02937d122c86ce73319ef9975b58896fc1b491d1"
 _LEGACY_LOG_BYTES = 1131
 type _Sha1 = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
 type _ReleaseId = Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")]
-
-
-class MinecraftLoader(enum.StrEnum):
-    VANILLA = "vanilla"
-    FORGE = "forge"
-    NEOFORGE = "neoforge"
-    FABRIC = "fabric"
-    QUILT = "quilt"
-    LEGACY_FABRIC = "legacy_fabric"
-
-    @property
-    def display_name(self) -> str:
-        if self is MinecraftLoader.NEOFORGE:
-            return "NeoForge"
-        if self is MinecraftLoader.LEGACY_FABRIC:
-            return "Legacy Fabric"
-        return self.title()
 
 
 class _PublisherData(BaseModel):
@@ -95,6 +80,12 @@ async def _logging_arguments(version: AppVersion, directory: Path) -> tuple[str,
     return (f"-Dlog4j.configurationFile={_LEGACY_LOG_CONFIG}",)
 
 
+def _write_launch_script(directory: Path, command: list[str]) -> None:
+    script = managed_path(directory, Path("run.sh"))
+    atomic_write_bytes(script, f"#!/bin/bash\nexec {shlex.join(command)}\n".encode())
+    script.chmod(0o755)
+
+
 def _configure_server(
     directory: Path, request: AppInstanceCreateRequest, options: MinecraftInstallOptions, command: list[str],
 ) -> None:
@@ -106,11 +97,9 @@ def _configure_server(
         "rcon.password": rcon_password(),
     })
     atomic_write_bytes(directory / "server.properties", properties.encode(), private=True)
-    (directory / "eula.txt").write_text("eula=true\n", encoding="utf-8")
-    script = directory / "run.sh"
-    script.write_text(f"#!/bin/bash\nexec {shlex.join(command)}\n", encoding="utf-8")
-    script.chmod(0o755)
-    (directory / "mods").mkdir()
+    atomic_write_bytes(directory / "eula.txt", b"eula=true\n")
+    _write_launch_script(directory, command)
+    (directory / "mods").mkdir(exist_ok=True)
     (directory / "client-overrides").mkdir()
 
 
@@ -144,8 +133,12 @@ class MinecraftRelease(_PublisherData):
         options = require_minecraft_options(request.minecraft, request.port)
         version = await self._resolve()
         java = await ensure_java(version.java_major, options.max_heap_gib, report)
-        runtime = AppVersion(main=self.branch_id, loader=MinecraftLoader.VANILLA.value)
-        jar = directory / f"server-{self.branch_id}.jar"
+        build = options.mod_loader
+        loader = build.loader if build else MinecraftLoader.VANILLA
+        runtime = AppVersion(main=self.branch_id, loader=loader.value, framework=build.version if build else None)
+        install = LoaderInstall(build, self.branch_id, directory, java) if build else None
+        jar = install.server_jar if install else directory / f"server-{self.branch_id}.jar"
+        jar.parent.mkdir(parents=True, exist_ok=True)
         server = version.server
         label = f"Minecraft {self.branch_id}"
         report(f"Downloading {label}.", JAVA_READY_PERCENT)
@@ -153,9 +146,10 @@ class MinecraftRelease(_PublisherData):
             jar, url=server.url, label=label, expected_size=server.size, expected_sha1=server.sha1,
             progress=download_progress(report, label, start=JAVA_READY_PERCENT, end=_SERVER_READY_PERCENT),
         )
-        report("Preparing the vanilla server.", _SERVER_READY_PERCENT)
+        report(f"Preparing the {loader.display_name} server.", _SERVER_READY_PERCENT)
+        launch = await install.prepare(server.sha1) if install else ("-jar", jar.name)
         logging_args = await _logging_arguments(runtime, directory)
-        command = [str(java), f"-Xmx{options.max_heap_gib}G", *logging_args, "-jar", jar.name, "nogui"]
+        command = [str(java), f"-Xmx{options.max_heap_gib}G", *logging_args, *launch, "nogui"]
         await run_blocking_owned(_configure_server, directory, request, options, command)
         return runtime
 

@@ -1,9 +1,11 @@
 """Installation identities shared with browser contracts without runtime setup."""
 
 import enum
+import re
+from operator import is_none
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 INSTALL_PREFLIGHT_SECRET: Final = "preflight-secret"
 DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
@@ -29,10 +31,60 @@ def optional_install_port(value: object, *, label: str = "Port") -> int | None:
         raise ValueError(f"{label} must be an integer between 1 and {MAX_INSTALL_PORT}.") from None
 
 
+class MinecraftLoader(enum.StrEnum):
+    VANILLA = "vanilla"
+    FORGE = "forge"
+    NEOFORGE = "neoforge"
+    FABRIC = "fabric"
+    QUILT = "quilt"
+    LEGACY_FABRIC = "legacy_fabric"
+
+    @property
+    def display_name(self) -> str:
+        if self is MinecraftLoader.NEOFORGE:
+            return "NeoForge"
+        if self is MinecraftLoader.LEGACY_FABRIC:
+            return "Legacy Fabric"
+        return self.title()
+
+
+MINECRAFT_MOD_RELEASE: Final = "1.21.1"
+InstallableLoader = Literal[MinecraftLoader.FABRIC, MinecraftLoader.NEOFORGE]
+LOADER_VERSION_PATTERN: Final = r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$"
+type LoaderVersion = Annotated[str, Field(pattern=LOADER_VERSION_PATTERN, max_length=64)]
+type ModdedGameVersion = Annotated[str, Field(pattern=rf"^{re.escape(MINECRAFT_MOD_RELEASE)}$")]
+
+
+class MinecraftLoaderBuild(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    loader: InstallableLoader
+    version: LoaderVersion
+
+
+class MinecraftLoaderCatalog(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    loader: InstallableLoader
+    game_version: str
+    stable: tuple[LoaderVersion, ...]
+    prereleases: tuple[LoaderVersion, ...]
+
+    @model_validator(mode="after")
+    def validate_builds(self) -> "MinecraftLoaderCatalog":
+        versions = self.stable + self.prereleases
+        if not versions:
+            raise ValueError(f"No {self.loader.display_name} builds available for Minecraft {self.game_version}.")
+        if len(set(versions)) != len(versions):
+            raise ValueError("Loader builds must be unique.")
+        if any("-" in version for version in self.stable):
+            raise ValueError("Stable builds cannot include prereleases.")
+        return self
+
+
 class MinecraftInstallOptions(BaseModel):
     """Public node inputs. The RCON password stays on the owning node."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    mod_loader: MinecraftLoaderBuild | None = Field(default=None, exclude_if=is_none)
     accept_eula: bool = False
     rcon_port: InstallPort = DEFAULT_MINECRAFT_RCON_PORT
     max_heap_gib: int = Field(default=4, ge=1)

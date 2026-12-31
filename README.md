@@ -329,7 +329,11 @@ Only one Factorio instance can run per scope.
 
 **Minecraft Java Edition**
 
-Choose the latest stable vanilla release or a listed version from 1.12.2 onwards. The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install.
+Choose the latest stable release or a listed version from 1.12.2 onwards. The default is Vanilla. The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install.
+
+For a new modded server, select **1.21.1**. Select **Fabric** or **NeoForge** under **Mod loader**. Choose the loader version your modpack requires. Only stable builds appear by default. Select **Show prereleases** to include test builds when available.
+
+The installer saves the selected loader version. It does not install mods or change existing servers. Add compatible mods and their dependencies in **Mods** before you start the server.
 
 The game and RCON need different TCP ports. The defaults are 25565 for the game and 25575 for RCON. Keep the RCON port private. You can reuse these ports because only one Minecraft instance can run per node.
 
@@ -337,7 +341,7 @@ The Linux x86-64 node verifies the Mojang server and the required Temurin runtim
 
 Check the whitelist in **Settings** before the first start. The server uses the release’s default and creates the world on first start. Online authentication stays enabled.
 
-The node uses `APP_COMM_PASS` for RCON. Only Root can read or edit `server.properties` in **Configs** for new vanilla installs. Existing instances keep their file permissions.
+The node uses `APP_COMM_PASS` for RCON. Only Root can read or edit `server.properties` in **Configs** for new Minecraft installs. Existing instances keep their file permissions.
 
 Open **Settings → Server & Access → Player Access** to manage the whitelist, permanent player bans and operators. Admins can view the lists. Sudo and Root can edit them and change both whitelist switches. See the [workspace guide](frontend/APP_SHELL.md) for live and stopped servers.
 

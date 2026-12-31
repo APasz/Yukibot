@@ -10,7 +10,9 @@ from pydantic import ValidationError
 
 from _audit import audit_log
 from _security import Power_Level
-from apps._install_types import AppInstallInput, CredentialScope, InstallCredentialKind
+from apps._install_types import (
+    AppInstallInput, CredentialScope, InstallableLoader, InstallCredentialKind, MinecraftLoaderCatalog, ModdedGameVersion,
+)
 from apps.beammp.configuration import BeamMPAuthKey
 from apps.factorio.installation import FactorioInstallCredentials
 from .app_install_models import (
@@ -33,6 +35,8 @@ class NodeAppInstallerRouteService(Protocol):
     async def build_catalog(self) -> NodeAppInstallCatalog: ...
 
     async def build_recipe(self, *, scope: str) -> NodeAppInstallRecipe: ...
+
+    async def minecraft_loaders(self, game_version: str, loader: InstallableLoader) -> MinecraftLoaderCatalog: ...
 
     async def credential_sources(self, *, actor_user_id: int, scope: CredentialScope) -> NodeCredentialSources: ...
 
@@ -113,6 +117,16 @@ def register_app_installer_routes(
             return (await installer.build_recipe(scope=scope)).to_mapping()
         except ValueError as xcp:
             raise http_exception(404, str(xcp)) from xcp
+
+    @api.get(f"{api_prefix}/app-installer/minecraft/{{game_version}}/loaders/{{loader}}")
+    async def _minecraft_loaders(
+        game_version: ModdedGameVersion, loader: InstallableLoader, request: Request, access_token: str | None = None,
+    ) -> MinecraftLoaderCatalog:
+        auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
+        try:
+            return await installer.minecraft_loaders(game_version, loader)
+        except ValueError as error:
+            raise http_exception(400, str(error)) from error
 
     @api.get(f"{api_prefix}/app-installer/{{scope}}/credential-sources")
     async def _credential_sources(scope: CredentialScope, request: Request, access_token: str | None = None) -> dict[str, object]:

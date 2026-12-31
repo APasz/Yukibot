@@ -678,6 +678,71 @@
         }
       }
     },
+    "/api/app-installer/nodes/{node_name}/minecraft/{game_version}/loaders/{loader}": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Minecraft Loaders",
+        "operationId": "installer_minecraft_loaders",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "game_version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^1\\.21\\.1$",
+              "title": "Game Version"
+            }
+          },
+          {
+            "name": "loader",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "fabric",
+                "neoforge"
+              ],
+              "type": "string",
+              "title": "Loader"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MinecraftLoaderCatalog"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/app-installer/{scope}-credential-sources": {
       "get": {
         "tags": [
@@ -16058,6 +16123,11 @@
         ],
         "title": "Layer"
       },
+      "LoaderVersion": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$"
+      },
       "LocalPath": {
         "type": "string",
         "maxLength": 2048,
@@ -17271,6 +17341,16 @@
       },
       "MinecraftInstallOptions": {
         "properties": {
+          "mod_loader": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MinecraftLoaderBuild"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "accept_eula": {
             "type": "boolean",
             "title": "Accept Eula",
@@ -17291,6 +17371,67 @@
         "type": "object",
         "title": "MinecraftInstallOptions",
         "description": "Public node inputs. The RCON password stays on the owning node."
+      },
+      "MinecraftLoaderBuild": {
+        "properties": {
+          "loader": {
+            "type": "string",
+            "enum": [
+              "fabric",
+              "neoforge"
+            ],
+            "title": "Loader"
+          },
+          "version": {
+            "$ref": "#/components/schemas/LoaderVersion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "loader",
+          "version"
+        ],
+        "title": "MinecraftLoaderBuild"
+      },
+      "MinecraftLoaderCatalog": {
+        "properties": {
+          "loader": {
+            "type": "string",
+            "enum": [
+              "fabric",
+              "neoforge"
+            ],
+            "title": "Loader"
+          },
+          "game_version": {
+            "type": "string",
+            "title": "Game Version"
+          },
+          "stable": {
+            "items": {
+              "$ref": "#/components/schemas/LoaderVersion"
+            },
+            "type": "array",
+            "title": "Stable"
+          },
+          "prereleases": {
+            "items": {
+              "$ref": "#/components/schemas/LoaderVersion"
+            },
+            "type": "array",
+            "title": "Prereleases"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "loader",
+          "game_version",
+          "stable",
+          "prereleases"
+        ],
+        "title": "MinecraftLoaderCatalog"
       },
       "MirrorAction": {
         "properties": {

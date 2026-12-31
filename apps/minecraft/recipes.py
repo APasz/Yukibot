@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from pydantic import ValidationError
 
-from _file import atomic_create_bytes, atomic_write_files, has_linked_component
+from _file import atomic_create_bytes, atomic_write_files
 from apps._app import App
 from apps._config_files import ConfigAccessError, ConfigChangedError, config_revision
 from apps._recipe_models import (
@@ -18,6 +18,7 @@ from apps._recipe_models import (
     RecipeEdit, RecipeKind, RecipeMutation, RecipeRemoval, RecipeState, RecipeUnificationMode, RemovalFilter, ReplaceRecipe,
     ShapedRecipe, ShapelessRecipe, resource_id,
 )
+from apps.minecraft.files import managed_path
 
 log = logging.getLogger(__name__)
 DATA_PATH = Path(".yukibot")
@@ -132,15 +133,6 @@ def _apply(book: RecipeBook, edit: RecipeEdit, username: str | None) -> RecipeBo
         else:
             entries.append(entry)
     return book.model_copy(update={"mutations": tuple(entries)})
-
-
-def managed_path(directory: Path, relative: Path) -> Path:
-    path = directory / relative
-    if has_linked_component(directory, path):
-        raise ValueError(f"Managed Minecraft files cannot use links: {relative.as_posix()}")
-    if path.exists() and not path.is_file():
-        raise ValueError(f"Expected a regular Minecraft file: {relative.as_posix()}")
-    return path
 
 
 def existing_path(directory: Path, relative: Path) -> Path:
