@@ -13,7 +13,7 @@ import pytest
 from apps._config import FactorioUpdateConfig
 from apps._install_types import AppInstallProfile
 from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults, AppNativeInstallRecipe
-from apps.beammp import APP_REGISTRATION as BEAMMP_REGISTRATION
+from apps._registry import load_app_registration
 from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
 from checks.browser_layout import browser as browser
 from checks.browser_layout import error_toast, mock_preview_api
@@ -162,32 +162,30 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         )
 
 
-@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
-@pytest.mark.parametrize("width", [320, 1280])
-def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
-    from playwright.sync_api import Route, expect
+def _native_preview(page: Page, scope: str, latest: str, pinned: str) -> list[dict[str, object]]:
+    from playwright.sync_api import Route
 
-    template = BEAMMP_REGISTRATION.template
+    template = load_app_registration(scope).template
     assert template.native_releases is not None
     recipe = NodeAppInstallerService._catalog_recipe(
         AppNativeInstallRecipe(
-            scope="beammp", label="BeamMP", default_port=template.join_port,
+            scope=scope, label=template.label or scope.title(), default_port=template.join_port,
             discover=template.native_releases, inputs=template.install_inputs,
         ),
-        defaults=AppInstanceInstallDefaults(instance_key="alpha", subfolder="beammp-alpha"),
+        defaults=AppInstanceInstallDefaults(instance_key="alpha", subfolder=f"{scope}-alpha"),
     )
-    releases = replace(recipe, default_branch_id="v3.9.3", branches=(
-        NodeAppInstallBranch("v3.9.3", "Latest stable (v3.9.3)"), NodeAppInstallBranch("v3.9.2", "v3.9.2"),
+    releases = replace(recipe, default_branch_id=latest, branches=(
+        NodeAppInstallBranch(latest, f"Latest stable ({latest})"), NodeAppInstallBranch(pinned, pinned),
     ))
     replies = {
         "config": _configuration("erin").model_dump(mode="json"),
         "availability": {"node": "erin", "blocked": False, "job_id": None},
         "catalog": NodeAppInstallCatalog(node="erin", recipes=(recipe,)).to_mapping(),
-        "beammp": releases.to_mapping(),
+        scope: releases.to_mapping(),
         "beammp-credential-sources": [{"node_name": "nova", "label": "Nova", "sources": [{
             "app_name": "beammp_alpha", "label": "Other server", "credential_kinds": ["beammp_auth_key"],
         }]}],
-        "preflight": {"node": "erin", "scope": "beammp", "message": "Ready."},
+        "preflight": {"node": "erin", "scope": scope, "message": "Ready."},
     }
     requests: list[dict[str, object]] = []
 
@@ -199,8 +197,61 @@ def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
             requests.append(body)
         route.fulfill(json=replies[endpoint])
 
+    mock_preview_api(page, "**/api/app-installer/**", respond)
+    return requests
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
+    from playwright.sync_api import expect
+
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
-        mock_preview_api(page, "**/api/app-installer/**", respond)
+        requests = _native_preview(page, "minecraft", "26.4.1", "1.12.2")
+        page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
+        page.get_by_role("button", name="Erin", exact=True).click()
+        page.get_by_role("button", name="Minecraft", exact=True).click()
+        release = page.get_by_label("Release version")
+        expect(release).to_have_value("26.4.1")
+        release.select_option("1.12.2")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_label("Game port")).to_have_value("25565")
+        rcon = page.get_by_label("RCON port")
+        heap = page.get_by_label("Maximum Java heap (GiB)")
+        expect(rcon).to_have_value("25575")
+        expect(heap).to_have_value("4")
+        consent = page.get_by_role("checkbox", name="I accept the Minecraft EULA")
+        expect(consent).not_to_be_checked()
+        review = page.get_by_role("button", name="Review install")
+        review.click()
+        assert not requests and not consent.evaluate("element => element.validity.valid")
+        consent.check()
+        heap.fill("")
+        review.click()
+        assert not requests and not heap.evaluate("element => element.validity.valid")
+        heap.fill("6")
+        rcon.fill("25565")
+        review.click()
+        expect(page.get_by_text("Game and RCON ports must be different.", exact=True)).to_be_visible()
+        assert not requests
+        rcon.fill("25675")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            page.screenshot(path=str(Path(directory) / f"minecraft-{width}.png"), full_page=True)
+        review.click()
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+        expect(page.locator("dl")).to_contain_text("6 GiB")
+        assert requests[-1]["branch_id"] == "1.12.2"
+        assert requests[-1]["minecraft"] == {"accept_eula": True, "max_heap_gib": 6, "rcon_port": 25675}
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
+    from playwright.sync_api import Route, expect
+
+    with browser.new_page(viewport={"width": width, "height": 1000}) as page:
+        requests = _native_preview(page, "beammp", "v3.9.3", "v3.9.2")
         page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
         page.get_by_role("button", name="Erin", exact=True).click()
         page.route("**/apps/beammp", lambda route: route.fulfill(status=503, json={"detail": "Offline"}), times=1)

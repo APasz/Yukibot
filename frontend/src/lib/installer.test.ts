@@ -99,6 +99,38 @@ describe('installer drafts', () => {
     expect(installerSteps({ ...recipe, fields: [] })).not.toContain('requirements');
   });
 
+  it('validates vanilla settings and requires consent for each new install', () => {
+    const minecraft: InstallRecipe = {
+      ...recipe,
+      scope: 'minecraft',
+      label: 'Minecraft',
+      default_port: 25565,
+      default_branch_id: '1.20.1',
+      branches: [{ branch_id: '1.20.1', label: '1.20.1' }],
+      fields: [],
+      profiles: [{ profile: 'standard', label: 'Standard' }],
+    };
+    const draft = installDraft(minecraft);
+    expect(draft.minecraft).toEqual({ accept_eula: false, rcon_port: 25575, max_heap_gib: 4 });
+    expect(() => installRequest(minecraft, draft, true)).toThrow('EULA');
+    draft.minecraft = { accept_eula: true, rcon_port: 25565, max_heap_gib: 6 };
+    draft.port = '';
+    expect(() => installRequest(minecraft, draft)).toThrow('different');
+    for (const port of [0, 1.5, 65536]) {
+      draft.minecraft.rcon_port = port;
+      expect(() => installRequest(minecraft, draft)).toThrow('RCON port');
+    }
+    draft.minecraft.rcon_port = 25675;
+    const request = installRequest(minecraft, draft);
+    expect(request).toMatchObject({ branch_id: '1.20.1', minecraft: draft.minecraft, inputs: {} });
+    expect(installRequest(minecraft, draft, true)).toEqual(request);
+    draft.minecraft.max_heap_gib = 1.5;
+    expect(request.minecraft?.max_heap_gib).toBe(6);
+    expect(() => installRequest(minecraft, draft)).toThrow('whole number');
+    expect(installDraft(minecraft).minecraft?.accept_eula).toBe(false);
+    expect(installDraft(recipe).minecraft).toBeNull();
+  });
+
   it('refreshes release defaults while preserving customized IDs and current requirements', () => {
     const draft = installDraft(recipe);
     draft.inputs.steam_game_server_login_token = 'retained';

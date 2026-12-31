@@ -327,6 +327,18 @@ Select **Stable** or **Experimental**. The installer downloads the official Linu
 
 Only one Factorio instance can run per scope.
 
+**Minecraft Java Edition**
+
+Choose the latest stable vanilla release or a listed version from 1.12.2 onwards. The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install.
+
+The game and RCON need different TCP ports. The defaults are 25565 for the game and 25575 for RCON. Keep the RCON port private. You can reuse these ports because only one Minecraft instance can run per node.
+
+The Linux x86-64 node verifies the Mojang server and the required Temurin runtime. It stores Java builds in `DIR_OPT/minecraft-java`. Keep this directory in place. Each server’s `run.sh` uses its verified build.
+
+Check the whitelist in **Settings** before the first start. The server uses the release’s default and creates the world on first start. Online authentication stays enabled.
+
+The node uses `APP_COMM_PASS` for RCON. Only Root can read or edit `server.properties` in **Configs** for new vanilla installs. Existing instances and **Settings** permissions stay unchanged.
+
 **Copy credentials**
 
 Select **Copy from existing instance** and choose an instance of the same game on an accessible node. The source list shows available credential types and Factorio usernames. The server copies the credentials when the installation starts. Later changes do not sync.

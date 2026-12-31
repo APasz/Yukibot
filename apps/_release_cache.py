@@ -8,6 +8,8 @@ from time import monotonic, time
 
 from _async_utils import create_deferred_task
 
+_INSTALL_CACHE_SECONDS = 15 * 60
+
 
 def unix_ms_now() -> int:
     return int(time() * 1000)
@@ -40,6 +42,10 @@ class ReleaseCache[T]:
             if self._failed or monotonic() - snapshot.captured_at_seconds >= max_age_seconds:
                 return None
             return snapshot
+
+    async def for_install(self, loader: Callable[[], Awaitable[T]], *, name: str) -> T:
+        """Reuse fresh metadata across release selection, preflight and installation."""
+        return (self.cached(_INSTALL_CACHE_SECONDS) or await self.fetch(loader, name=name)).value
 
     async def fetch(self, loader: Callable[[], Awaitable[T]], *, name: str) -> ReleaseSnapshot[T]:
         with self._lock:

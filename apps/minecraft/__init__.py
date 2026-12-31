@@ -11,9 +11,10 @@ import tomllib
 import zipfile
 from asyncio.locks import Event
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path, PureWindowsPath
+from subprocess import Popen
 from typing import BinaryIO, cast
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
@@ -22,7 +23,7 @@ from pydantic import field_validator
 
 import identity
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, run_blocking_owned
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -57,6 +58,7 @@ from apps._config import (
     ModType,
     known_mod_page_provider_for_url,
     normalise_app_version,
+    normalise_optional_text,
 )
 from apps._config_files import AppConfigFileRoot, read_config_bytes
 from apps._config_models import AppConfigFileKind, ConfigRootMode
@@ -64,6 +66,7 @@ from apps._config_syntax import ConfigSyntax
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
+from apps._install_types import DEFAULT_MINECRAFT_RCON_PORT, DEFAULT_MINECRAFT_SERVER_PORT
 from apps._mod import Mod, humanise_mod_identifier
 from apps._rcon import RconClient, rcon_password
 from apps._rcon_app import RconApp
@@ -98,6 +101,7 @@ from apps._tailer import Tailer
 from apps._recipe_models import RecipeAddon, RecipeUnificationMode
 from apps.minecraft import computercraft, recipes
 from apps.minecraft.item_icons import ItemIcons
+from apps.minecraft.installation import MinecraftLoader, install_releases, validate_install_request
 from apps._java_properties import parse_properties, replace_properties
 from config import Activity_Manager
 from relay_notices import (
@@ -216,8 +220,6 @@ PLAYER_LIST_COUNT_RE = re.compile(
 )
 PLAYER_LIST_FALLBACK_RE = re.compile(r"(?P<online>\d+)\D+(?P<max>\d+)")
 _PLAYER_NAME_RE = re.compile(_PLAYER_NAME_PATTERN)
-DEFAULT_MINECRAFT_SERVER_PORT = 25565
-DEFAULT_MINECRAFT_RCON_PORT = 25575
 DEFAULT_SQUAREMAP_WEBSERVER_PORT = 8080
 GAMEMODE_CHOICES = ChoiceSpec(
     ChoiceOption("survival"),
@@ -231,6 +233,17 @@ DIFFICULTY_CHOICES = ChoiceSpec(
     ChoiceOption("normal", "Normal"),
     ChoiceOption("hard", "Hard"),
 )
+# Before 1.14, the on-disk values are the indices of these choices.
+_NUMERIC_PROPERTIES = {
+    "gamemode": tuple(GAMEMODE_CHOICES.raw_values()),
+    "difficulty": tuple(DIFFICULTY_CHOICES.raw_values()),
+}
+_NAMED_PROPERTIES = AppVersion(main="1.14")
+_ENFORCE_WHITELIST = AppVersion(main="1.13")
+_LAST_GAMEPLAY_PROPERTIES = AppVersion(main="1.21.8")
+_WHITELIST_DEFAULT_ON = AppVersion(main="26.3")
+_GAME_TIME_RE = re.compile(r"(?:The )?(?:game )?time is (?P<ticks>[0-9]+)(?: tick\(s\))?", re.IGNORECASE)
+_TICKS_PER_DAY = 24_000
 WEATHER_CHOICES = ChoiceSpec(
     ChoiceOption("clear"),
     ChoiceOption("rain"),
@@ -244,25 +257,14 @@ TIME_CHOICES = ChoiceSpec(
 )
 _MINECRAFT_VERSION_TEXT_RE = re.compile(r"\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9_.-]+)?")
 _FORGE_LOG_RUNTIME_RE = re.compile(
-    r"Forge mod loading, version (?P<loader>\S+), for MC (?P<mc>\S+)",
+    r"(?P<loader>NeoForge|Forge) mod loading, version (?P<version>\S+), for MC (?P<mc>\S+)",
     re.IGNORECASE,
 )
-_NEOFORGE_LOG_RUNTIME_RE = re.compile(
-    r"NeoForge mod loading, version (?P<loader>\S+), for MC (?P<mc>\S+)",
+_LOADER_LOG_RUNTIME_RE = re.compile(
+    r"Loading Minecraft (?P<mc>\S+) with (?P<loader>Fabric|Quilt) Loader (?P<version>\S+)",
     re.IGNORECASE,
 )
-_FABRIC_LOG_RUNTIME_RE = re.compile(
-    r"Loading Minecraft (?P<mc>\S+) with Fabric Loader (?P<loader>\S+)",
-    re.IGNORECASE,
-)
-_QUILT_LOG_RUNTIME_RE = re.compile(
-    r"Loading Minecraft (?P<mc>\S+) with Quilt Loader (?P<loader>\S+)",
-    re.IGNORECASE,
-)
-_VANILLA_LOG_RUNTIME_RE = re.compile(
-    r"Starting minecraft server version (?P<mc>\S+)",
-    re.IGNORECASE,
-)
+_VANILLA_LOG_RUNTIME_RE = re.compile(r"Starting minecraft server version (?P<mc>\S+)", re.IGNORECASE)
 _MODLAUNCHER_ARGS_RUNTIME_RE = re.compile(
     r"ModLauncher running: args \[(?P<body>.*)\]",
     re.IGNORECASE,
@@ -272,7 +274,7 @@ _FABRIC_SERVER_JAR_RE = re.compile(
     re.IGNORECASE,
 )
 _MINECRAFT_SERVER_JAR_RE = re.compile(
-    r"(?:minecraft_server[.-]|server[.-])(?P<mc>\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9_.-]+)?)\.jar",
+    rf"(?:minecraft_server[.-]|server[.-])(?P<mc>{_MINECRAFT_VERSION_TEXT_RE.pattern})\.jar",
     re.IGNORECASE,
 )
 _MINECRAFT_MOD_VERSION_RE_PATTERNS = (
@@ -467,23 +469,6 @@ def _minecraft_crash_summary_from_log_line(line: str) -> str | None:
     return summary
 
 
-class MinecraftLoader(enum.StrEnum):
-    VANILLA = "vanilla"
-    FORGE = "forge"
-    NEOFORGE = "neoforge"
-    FABRIC = "fabric"
-    QUILT = "quilt"
-    LEGACY_FABRIC = "legacy_fabric"
-
-    @property
-    def display_name(self) -> str:
-        if self is MinecraftLoader.NEOFORGE:
-            return "NeoForge"
-        if self is MinecraftLoader.LEGACY_FABRIC:
-            return "Legacy Fabric"
-        return self.title()
-
-
 class Minecraft_Setting_Group(Setting_Group):
     SERVER_ACCESS = SERVER_ACCESS_GROUP_LABEL
     WORLD = "World"
@@ -517,15 +502,8 @@ class MinecraftRuntimeInfo:
         return self.loader.display_name
 
 
-def _normalise_optional_text(raw: object) -> str | None:
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    return text or None
-
-
 def _normalise_minecraft_version(raw: object) -> str | None:
-    text = _normalise_optional_text(raw)
+    text = normalise_optional_text(raw)
     if text is None:
         return None
     if _MINECRAFT_VERSION_TEXT_RE.fullmatch(text) is None:
@@ -590,80 +568,28 @@ def _runtime_info_from_config(cfg: "Minecraft_Config") -> MinecraftRuntimeInfo |
     return runtime
 
 
-def _parse_launcher_arg_values(pointer: Path) -> dict[str, str]:
-    raw = pointer.read_text(config.STR_ENCODE)
-    tokens = shlex.split(raw)
-    values: dict[str, str] = {}
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if not token.startswith("--"):
-            index += 1
-            continue
-        if index + 1 >= len(tokens):
-            break
-        values[token] = tokens[index + 1]
-        index += 2
-    return values
-
-
-def _parse_forge_like_runtime(pointer: Path, *, loader: MinecraftLoader) -> MinecraftRuntimeInfo | None:
-    values = _parse_launcher_arg_values(pointer)
-    minecraft_version = values.get("--fml.mcVersion")
-    loader_version = (
-        values.get("--fml.forgeVersion") or values.get("--fml.neoforgeVersion") or values.get("--fml.neoForgeVersion")
-    )
-    coordinate_runtime = _runtime_info_from_forge_like_coordinate(pointer.parent.name, loader=loader)
-    if coordinate_runtime is not None:
-        minecraft_version = minecraft_version or coordinate_runtime.minecraft_version
-        loader_version = loader_version or coordinate_runtime.loader_version
-    runtime = MinecraftRuntimeInfo(
-        minecraft_version=_normalise_minecraft_version(minecraft_version),
-        loader=loader,
-        loader_version=_normalise_optional_text(loader_version),
-    )
-    if runtime.minecraft_version is None and runtime.loader_version is None:
-        return None
-    return runtime
-
-
-def _runtime_info_from_modlauncher_args_line(line: str) -> MinecraftRuntimeInfo | None:
-    match = _MODLAUNCHER_ARGS_RUNTIME_RE.search(line)
-    if match is None:
-        return None
-    tokens = [token.strip() for token in match.group("body").split(",")]
-    values: dict[str, str] = {}
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if not token.startswith("--") or index + 1 >= len(tokens):
-            index += 1
-            continue
-        values[token] = tokens[index + 1]
-        index += 2
-    loader: MinecraftLoader | None = None
-    if values.get("--fml.forgeVersion") is not None or values.get("--launchTarget") == "forgeserver":
-        loader = MinecraftLoader.FORGE
-    elif (
-        values.get("--fml.neoforgeVersion") is not None
-        or values.get("--fml.neoForgeVersion") is not None
-        or values.get("--launchTarget") == "neoforgeserver"
-    ):
-        loader = MinecraftLoader.NEOFORGE
+def _launcher_runtime(tokens: Sequence[str], *, loader: MinecraftLoader | None = None) -> MinecraftRuntimeInfo | None:
+    """Read the same launcher flags from an argument file or a ModLauncher startup message."""
+    values = {
+        key: tokens[index + 1]
+        for index, key in enumerate(tokens)
+        if key.startswith("--") and index + 1 < len(tokens) and not tokens[index + 1].startswith("--")
+    }
+    neo_version = values.get("--fml.neoforgeVersion") or values.get("--fml.neoForgeVersion")
+    forge_version = values.get("--fml.forgeVersion")
     if loader is None:
+        target = values.get("--launchTarget")
+        if neo_version or target == "neoforgeserver":
+            loader = MinecraftLoader.NEOFORGE
+        elif forge_version or target == "forgeserver":
+            loader = MinecraftLoader.FORGE
+        else:
+            return None
+    version = _normalise_minecraft_version(values.get("--fml.mcVersion"))
+    framework = normalise_optional_text(neo_version or forge_version)
+    if version is None and framework is None:
         return None
-    runtime = MinecraftRuntimeInfo(
-        minecraft_version=_normalise_minecraft_version(values.get("--fml.mcVersion")),
-        loader=loader,
-        loader_version=_normalise_optional_text(
-            values.get("--fml.forgeVersion")
-            or values.get("--fml.neoforgeVersion")
-            or values.get("--fml.neoForgeVersion")
-        ),
-    )
-    if runtime.minecraft_version is None and runtime.loader_version is None:
-        return None
-    return runtime
+    return MinecraftRuntimeInfo(version, loader, framework)
 
 
 def _runtime_info_from_forge_like_coordinate(
@@ -675,7 +601,7 @@ def _runtime_info_from_forge_like_coordinate(
     runtime = MinecraftRuntimeInfo(
         minecraft_version=_normalise_minecraft_version(coordinate_parts[0]),
         loader=loader,
-        loader_version=_normalise_optional_text(coordinate_parts[1]),
+        loader_version=normalise_optional_text(coordinate_parts[1]),
     )
     if runtime.minecraft_version is None and runtime.loader_version is None:
         return None
@@ -688,13 +614,16 @@ def _detect_forge_like_runtime(
     for coordinate_directory in sorted(directory.glob(glob_pattern)):
         if not coordinate_directory.is_dir():
             continue
+        runtime = None
         for pointer in sorted(coordinate_directory.glob("*_args.txt")):
-            runtime = _parse_forge_like_runtime(pointer, loader=loader)
-            if runtime is not None:
-                return runtime
-        runtime = _runtime_info_from_forge_like_coordinate(coordinate_directory.name, loader=loader)
-        if runtime is not None:
-            return runtime
+            tokens = shlex.split(pointer.read_text(config.STR_ENCODE))
+            if runtime := _launcher_runtime(tokens, loader=loader):
+                if runtime.minecraft_version and runtime.loader_version:
+                    return runtime
+                break
+        coordinate = _runtime_info_from_forge_like_coordinate(coordinate_directory.name, loader=loader)
+        if runtime or coordinate:
+            return _fill_runtime_info(runtime, coordinate)
     return None
 
 
@@ -722,7 +651,7 @@ def _detect_fabric_runtime(directory: Path) -> MinecraftRuntimeInfo | None:
         return MinecraftRuntimeInfo(
             minecraft_version=_normalise_minecraft_version(match.group("mc")),
             loader=MinecraftLoader.FABRIC,
-            loader_version=_normalise_optional_text(match.group("loader")),
+            loader_version=normalise_optional_text(match.group("loader")),
         )
     if (directory / "fabric-server-launch.jar").exists():
         return MinecraftRuntimeInfo(loader=MinecraftLoader.FABRIC)
@@ -773,36 +702,17 @@ def _candidate_runtime_logs(*, directory: Path, server_log: Path | None) -> tupl
 
 
 def _runtime_info_from_log_line(line: str) -> MinecraftRuntimeInfo | None:
-    if runtime := _runtime_info_from_modlauncher_args_line(line):
-        return runtime
-    if match := _FORGE_LOG_RUNTIME_RE.search(line):
+    """Only startup messages identify the runtime. Chat can quote the same text."""
+    message = line.partition("]:")[2].lstrip() if line.startswith("[") else line
+    if match := _VANILLA_LOG_RUNTIME_RE.match(message):
+        return MinecraftRuntimeInfo(_normalise_minecraft_version(match["mc"]), MinecraftLoader.VANILLA)
+    if match := _MODLAUNCHER_ARGS_RUNTIME_RE.match(message):
+        return _launcher_runtime([token.strip() for token in match["body"].split(",")])
+    if match := _FORGE_LOG_RUNTIME_RE.match(message) or _LOADER_LOG_RUNTIME_RE.match(message):
         return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
-            loader=MinecraftLoader.FORGE,
-            loader_version=_normalise_optional_text(match.group("loader")),
-        )
-    if match := _NEOFORGE_LOG_RUNTIME_RE.search(line):
-        return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
-            loader=MinecraftLoader.NEOFORGE,
-            loader_version=_normalise_optional_text(match.group("loader")),
-        )
-    if match := _FABRIC_LOG_RUNTIME_RE.search(line):
-        return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
-            loader=MinecraftLoader.FABRIC,
-            loader_version=_normalise_optional_text(match.group("loader")),
-        )
-    if match := _QUILT_LOG_RUNTIME_RE.search(line):
-        return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
-            loader=MinecraftLoader.QUILT,
-            loader_version=_normalise_optional_text(match.group("loader")),
-        )
-    if match := _VANILLA_LOG_RUNTIME_RE.search(line):
-        return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
-            loader=MinecraftLoader.VANILLA,
+            minecraft_version=_normalise_minecraft_version(match["mc"]),
+            loader=MinecraftLoader(match["loader"].casefold()),
+            loader_version=match["version"],
         )
     return None
 
@@ -811,8 +721,10 @@ def _detect_runtime_from_logs(*, directory: Path, server_log: Path | None) -> Mi
     runtime: MinecraftRuntimeInfo | None = None
     for pointer in _candidate_runtime_logs(directory=directory, server_log=server_log):
         try:
-            for line in pointer.read_text(config.STR_ENCODE, errors="ignore").splitlines():
-                runtime = _overlay_runtime_info(runtime, _runtime_info_from_log_line(line))
+            with pointer.open(encoding=config.STR_ENCODE, errors="ignore") as stream:
+                for line in stream:
+                    if detected := _runtime_info_from_log_line(line):
+                        runtime = _overlay_runtime_info(runtime, detected)
         except OSError as xcp:
             log.warning("Failed to inspect Minecraft log %s: %s", pointer, xcp)
     return runtime
@@ -830,6 +742,10 @@ def _detect_minecraft_runtime(
         _detect_vanilla_runtime,
     ):
         detected_runtime = _fill_runtime_info(detected_runtime, detector(directory))
+        if detected_runtime and detected_runtime.minecraft_version and (
+            detected_runtime.loader is MinecraftLoader.VANILLA or detected_runtime.loader_version
+        ):
+            return detected_runtime
     detected_runtime = _fill_runtime_info(
         detected_runtime,
         _detect_runtime_from_logs(directory=directory, server_log=server_log),
@@ -1059,7 +975,7 @@ def _describe_password_match(server_password: str | None) -> str:
 class MinecraftServerPropertiesSnapshot:
     enable_rcon: bool | None
     rcon_port: int | None
-    rcon_password: str | None
+    rcon_password: str | None = field(repr=False)
     max_players: int | None
     server_port: int | None = None
     enable_query: bool | None = None
@@ -2236,11 +2152,22 @@ class Minecraft_Settings(App_Settings):
             return None
         return setting
 
+    def _apply_version_defaults(self, version: AppVersion | None) -> None:
+        """An existing server may report its version only after the first start."""
+        settings = self._settings_by_key
+        settings["white-list"].default = version is not None and version.is_at_least(_WHITELIST_DEFAULT_ON)
+        settings["enforce-whitelist"].min_app_version = _ENFORCE_WHITELIST if version else None
+        # PvP and command blocks moved to game rules in 1.21.9.
+        for key in ("pvp", "enable-command-block"):
+            settings[key].max_app_version = _LAST_GAMEPLAY_PROPERTIES if version else None
+
     def _load(self) -> None:
         data: str = self.pointer.read_text(config.STR_ENCODE)
         if not data:
             raise ValueError("config must not be empty")
 
+        version = self.app_version
+        self._apply_version_defaults(version)
         for setting in self._options:
             setting.value = setting.default
         seen_keys: set[str] = set()
@@ -2248,10 +2175,16 @@ class Minecraft_Settings(App_Settings):
             if entry.key not in self._server_setting_keys:
                 continue
             setting = self._settings_by_key[entry.key]
+            if not setting.supports_app_version(version):
+                continue
             if setting.key in seen_keys:
                 raise ValueError(f"Duplicate Minecraft server property: {setting.key}")
             seen_keys.add(setting.key)
-            setting.load_value(entry.value if setting.value_type is str else entry.value.strip())
+            value = entry.value if setting.value_type is str else entry.value.strip()
+            choices = _NUMERIC_PROPERTIES.get(entry.key)
+            if choices and len(value) == 1 and value.isdecimal() and int(value) < len(choices):
+                value = choices[int(value)]
+            setting.load_value(value)
 
         level_name, computer_craft_pointer = self._computer_craft_target()
         if not computer_craft_pointer.is_file():
@@ -2316,14 +2249,20 @@ class Minecraft_Settings(App_Settings):
         if not data:
             raise ValueError("config must not be empty")
 
-        stored_keys = {entry.key for entry in parse_properties(data)}
+        stored = {entry.key: entry.value for entry in parse_properties(data)}
+        version = self.app_version
         values = {
             setting.key: setting.serialise_value()
             for setting in self._options
             if setting.key in self._server_setting_keys
-            and (setting.key in stored_keys or setting.value != setting.default)
+            and setting.supports_app_version(version)
+            and (setting.key in stored or setting.value != setting.default)
         }
 
+        for key, choices in _NUMERIC_PROPERTIES.items():
+            numeric = not version.is_at_least(_NAMED_PROPERTIES) if version else stored.get(key, "").strip().isdecimal()
+            if numeric and key in values:
+                values[key] = str(choices.index(values[key]))
         string = replace_properties(data, values)
         computer_craft_values = self._computer_craft_values()
         target = self._computer_craft_target()
@@ -2372,13 +2311,14 @@ class Minecraft_Settings(App_Settings):
 
 
 class Minecraft_Config(App_Config):
+    managed_vanilla: bool = False
     relay_advancements: bool = True
     pack_author: str = "Yukibot"
 
     @field_validator("pack_author", mode="before")
     @classmethod
     def validate_pack_author(cls, raw: object) -> str:
-        author = _normalise_optional_text(raw)
+        author = normalise_optional_text(raw)
         if author is None:
             raise ValueError("Minecraft pack author must not be empty")
         return author
@@ -2401,7 +2341,7 @@ class Minecraft_Config(App_Config):
         return AppVersion(
             main=main,
             build=version.build,
-            framework=_normalise_optional_text(version.framework),
+            framework=normalise_optional_text(version.framework),
             loader=loader,
         )
 
@@ -2415,9 +2355,11 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         LogPattern("logs/kubejs/server.log", LogSource.MOD),
     )
     cfg_cls: type[Minecraft_Config] = Minecraft_Config
+    match_leftover_cwd = True
     _rcon_host: str
     _rcon_port: int
     _runtime: MinecraftRuntimeInfo | None = None
+    _properties_access: Power_Level | None = None
     chat_relay_outbound = True
     relay_advancement_terms = RelayAdvancementTerms("Advancement", "Advancements")
     relay_notice_player_session_supported = True
@@ -2430,7 +2372,14 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         self.proc_cmd = [self.proc_name, "nogui"]
         file_settings: Path = cfg.directory.absolute() / "server.properties"
         self.cmd_start = ["bash", "run.sh"]
+        if cfg.managed_vanilla:
+            self._properties_access = Power_Level.root
         self.process = None
+        self._runtime = _detect_minecraft_runtime(
+            directory=cfg.directory, server_log=cfg.server_log_file, cfg=cfg,
+        )
+        if self._runtime is not None:
+            cfg.version = self._runtime.version
         settings = Minecraft_Settings(file_settings, allow_incompatible=True, version_getter=lambda: cfg.version)
         settings.register_reference_source("items", file_reference_source(
             lambda: recipes.existing_path(self.directory, recipes.REGISTRY_PATH),
@@ -2452,14 +2401,6 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         self.am_receiver = Receiver(self)
         self._activities: Activities = Activities(self)
         self._matchers: Matchers = Matchers(self)
-        self._apply_runtime_snapshot(
-            _detect_minecraft_runtime(
-                directory=cfg.directory,
-                server_log=cfg.server_log_file,
-                cfg=cfg,
-            ),
-            persist=False,
-        )
 
         log.debug(f"{__name__}.Created")
 
@@ -2517,6 +2458,8 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             AppConfigFileRoot(
                 id="server",
                 label="Server Properties",
+                read_power_level_override=self._properties_access,
+                write_power_level_override=self._properties_access,
                 path=self._file_settings,
                 kind=AppConfigFileKind.GAME,
                 mode=ConfigRootMode.FILE,
@@ -2724,15 +2667,14 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             self.directory, _KUBEJS_YUKI_ITEM_REGISTRY_SOURCE_PATH, _KUBEJS_YUKI_ITEM_REGISTRY_FALLBACK_SOURCE,
         )
 
-    def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo | None, *, persist: bool) -> bool:
+    def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo) -> bool:
         current_runtime = self._runtime
         next_runtime = _overlay_runtime_info(current_runtime, runtime)
         if next_runtime == current_runtime or next_runtime is None:
             return False
         self._runtime = next_runtime
         self.cfg.version = next_runtime.version
-        if persist:
-            self.persist_instance_config_overrides()
+        self.persist_instance_config_overrides()
         return True
 
     def _rcon_endpoint(self) -> tuple[str, int]:
@@ -2813,6 +2755,12 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             ready_label="server readiness",
         )
         await self._relay.setup()
+        # Minecraft writes its defaults and can first identify its version during startup.
+        if self.settings is not None:
+            try:
+                await run_blocking_owned(self.settings.refresh_from_disk, force=True)
+            except (OSError, SettingsConflictError) as error:
+                log.warning("%s could not refresh settings after startup: %s", self.name, error)
 
     async def stop(self) -> bool:
         self.clear_runtime_fault()
@@ -2826,25 +2774,17 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             await self._close_runtime_io()
 
     async def _request_graceful_process_stop(self) -> bool:
-        if not self._relay.is_connected:
-            log.warning("%s skipped graceful shutdown because RCON is disconnected.", self.name)
-            return False
-        try:
+        async def shutdown(_process: Popen[str]) -> None:
+            # Cancelling an active player poll can close the socket. send() reconnects on demand.
             await _request_graceful_stop(self)
+            # Older servers can wait for the RCON client to disconnect before exiting.
+            await self._relay.teardown()
+
+        try:
+            return await self._request_async_process_exit(shutdown)
         except RuntimeError as exc:
             log.warning("%s could not request shutdown over RCON: %s", self.name, exc)
             return False
-        for _ in range(10):
-            if self.process is None:
-                return True
-            if self.process.poll() is not None:
-                await self._drain_stderr_task()
-                self.process = None
-                log.info("%s stopped gracefully.", self.friendly)
-                return True
-            await asyncio.sleep(0.25)
-        log.warning("%s did not shut down in time. Forcing termination.", self.friendly)
-        return False
 
     async def kill(self) -> bool:
         self.clear_runtime_fault()
@@ -2910,7 +2850,7 @@ class Matchers:
         runtime = _runtime_info_from_log_line(line)
         if runtime is None:
             return
-        if self.app._apply_runtime_snapshot(runtime, persist=True):
+        if self.app._apply_runtime_snapshot(runtime):
             loader_value = None
             if self.app.cfg.version is not None:
                 loader_value = self.app.cfg.version.loader
@@ -3328,20 +3268,18 @@ class Provider_Day(AppActivityProvider[Minecraft]):
 
     def __init__(self, app: Minecraft):
         super().__init__(app)
-        self._timedelta = None
-        self._count = 0
+        self._day: int | None = None
         self.task_funcs = (self._get_time,)
 
     async def get(self) -> str | None:
-        return f"D{self._timedelta.days}" if self._timedelta else None
+        return f"D{self._day}" if self._day is not None else None
 
-    async def _get_time(self):
+    async def _get_time(self) -> None:
         while True:
             await asyncio.sleep(10)
             text = await self.app._relay.send("time query gametime")
-            if text:
-                time = text.split(" ")[-1]
-                self._timedelta = timedelta(seconds=int(time))
+            if text and (match := _GAME_TIME_RE.fullmatch(text.strip())):
+                self._day = int(match["ticks"]) // _TICKS_PER_DAY
 
 
 APP_REGISTRATION = AppRegistration(
@@ -3350,7 +3288,10 @@ APP_REGISTRATION = AppRegistration(
         mods_dir="{WD}/mods",
         client_mods_dir="{WD}/mods",
         client_overrides_dir="{WD}/client-overrides",
-        join_port=25565,
+        join_port=DEFAULT_MINECRAFT_SERVER_PORT,
+        native_releases=install_releases,
+        validate_install_request=validate_install_request,
+        inherit_instance_settings=False,
     ),
 )
 

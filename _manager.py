@@ -166,7 +166,8 @@ class App_Manager(metaclass=config.Singleton):
     def _instance_installer(self) -> AppInstanceInstaller:
         if self._app_instance_installer is None:
             self._app_instance_installer = AppInstanceInstaller(
-                load_scope_types=lambda scope: self._load_scope_types(scope)
+                load_scope_types=lambda scope: self._load_scope_types(scope),
+                validate_directory=self._require_separate_instance_directory,
             )
         return self._app_instance_installer
 
@@ -1660,15 +1661,17 @@ class App_Manager(metaclass=config.Singleton):
         if not directory.is_relative_to(app_root):
             raise ValueError(f"Cannot delete {app.friendly}; its installation path is outside DIR_APP.")
 
+        self._require_separate_instance_directory(directory, excluding=app)
+        return directory
+
+    def _require_separate_instance_directory(self, directory: Path, *, excluding: ManagedApp | None = None) -> None:
+        """Keep instance files outside other servers' config, mod and save trees."""
         for other_app in self._apps_mapping().values():
-            if other_app is app:
+            if other_app is excluding:
                 continue
             other_directory = other_app.directory.resolve()
             if directory.is_relative_to(other_directory) or other_directory.is_relative_to(directory):
-                raise ValueError(
-                    f"Cannot delete {app.friendly}; its installation path overlaps {other_app.friendly}."
-                )
-        return directory
+                raise ValueError(f"The installation folder overlaps {other_app.friendly}.")
 
     @staticmethod
     def _lookup_alias_variants(text: str) -> tuple[str, ...]:

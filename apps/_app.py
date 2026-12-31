@@ -7,7 +7,7 @@ import logging
 import os
 import subprocess
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Collection, Coroutine, Generator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Collection, Coroutine, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -365,6 +365,7 @@ class App(Generic[ConfigT], ABC):
     shell: bool = False
     pipe_stdout: bool = True
     uses_process_group_termination: bool = False
+    match_leftover_cwd: bool = False
     graceful_stop_timeout_seconds: float = 30.0
     _stderr_task = None
     _running: bool = False
@@ -1731,6 +1732,9 @@ class App(Generic[ConfigT], ABC):
             pass
 
     async def _request_process_exit(self, request: Callable[[subprocess.Popen[str]], None]) -> bool:
+        return await self._request_async_process_exit(lambda process: run_blocking(request, process))
+
+    async def _request_async_process_exit(self, request: Callable[[subprocess.Popen[str]], Awaitable[None]]) -> bool:
         """Keep output readers active while the server saves and exits. Return False for forced cleanup."""
         process = self.process
         if process is None:
@@ -1741,7 +1745,7 @@ class App(Generic[ConfigT], ABC):
             try:
                 # A hung server can block the shutdown command itself on a full input pipe.
                 async with asyncio.timeout(timeout):
-                    await run_blocking(request, process)
+                    await request(process)
                     await run_blocking(process.wait, timeout)
             except (TimeoutError, subprocess.TimeoutExpired):
                 log.warning("%s did not stop within %gs.", self.name, timeout)
@@ -1852,11 +1856,19 @@ class App(Generic[ConfigT], ABC):
         expected_command_parts: tuple[str, ...],
         process_cwd: str | None,
     ) -> bool:
-        del self, process_cwd
-        return all(
+        if not all(
             any(command_part in argument for argument in command_line)
             for command_part in expected_command_parts
-        )
+        ):
+            return False
+        if not self.match_leftover_cwd:
+            return True
+        if not process_cwd:
+            return False
+        try:
+            return self.resolved_cmd_cwd.samefile(process_cwd)
+        except OSError:
+            return False
 
     def check_running(self) -> bool:
         process = self.process

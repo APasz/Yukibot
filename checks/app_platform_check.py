@@ -197,7 +197,7 @@ def test_base_initialisation_rejects_an_unsupported_host_before_creating_files(
 def test_discovery_and_install_recipes_follow_adapter_support(manager: App_Manager) -> None:
     with _host("linux"):
         assert manager.list_create_scopes() == ("minecraft", "sevendays")
-        assert tuple(recipe.scope for recipe in manager.list_install_recipes()) == ("sevendays",)
+        assert tuple(recipe.scope for recipe in manager.list_install_recipes()) == ("sevendays", "minecraft")
     with _host("win32"):
         assert manager.list_create_scopes() == ()
         assert manager.list_known_scopes() == ()

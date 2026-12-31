@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Final
 
 import config
-from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY
+from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY, optional_install_port
 from apps._app import App
 from apps._config import (
     App_Config,
     SteamUpdateBranch,
     SteamUpdateConfig,
     normalise_optional_text,
+    resolve_config_path,
     validate_required_friendly_name as validate_required_friendly_name,
 )
 from apps._installation_models import (
@@ -105,6 +106,9 @@ def _resolve_install_directory(raw: str) -> tuple[Path, Path]:
     if any(part in {"", ".", ".."} for part in parts):
         raise ValueError("Subfolder must stay within DIR_APP.")
 
+    # Registration stores the subfolder in a tokenised configuration path.
+    if resolve_config_path(subfolder.as_posix(), directory=None) != subfolder:
+        raise ValueError("The install folder cannot contain configuration tokens.")
     resolved_path = (config.APP_PATH / subfolder).resolve()
     app_root = config.APP_PATH.resolve()
     if resolved_path == app_root:
@@ -114,16 +118,6 @@ def _resolve_install_directory(raw: str) -> tuple[Path, Path]:
     except ValueError as xcp:
         raise ValueError("Subfolder must stay within DIR_APP.") from xcp
     return subfolder, resolved_path
-
-
-def _validate_optional_port(raw: object) -> int | None:
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        raise TypeError("Port must be an integer.")
-    if not 1 <= raw <= 65535:
-        raise ValueError("Port must be between 1 and 65535.")
-    return raw
 
 
 def instance_template_for_scope(scope: str) -> AppInstanceTemplate | None:
@@ -152,8 +146,10 @@ class AppInstanceInstaller:
         self,
         *,
         load_scope_types: Callable[[str], tuple[ManagedAppType, type[App_Config]]],
+        validate_directory: Callable[[Path], None] | None = None,
     ) -> None:
         self.load_scope_types = load_scope_types
+        self._validate_directory = validate_directory
 
     def list_create_scopes(self) -> tuple[str, ...]:
         scopes = (
@@ -213,6 +209,10 @@ class AppInstanceInstaller:
         instance_key = validate_instance_key(request.instance_key)
         friendly_name = validate_required_friendly_name(request.friendly_name)
         subfolder, directory = _resolve_install_directory(request.subfolder)
+        if request.planned_directory is not None and request.planned_directory != directory:
+            raise ValueError("The install folder changed during installation.")
+        if self._validate_directory is not None:
+            self._validate_directory(directory)
         scope_path = Path("apps") / scope
         if not scope_path.is_dir():
             raise ValueError(f"Unknown app scope: {scope}")
@@ -257,7 +257,7 @@ class AppInstanceInstaller:
             friendly_name=friendly_name,
             subfolder=subfolder,
             directory=directory,
-            join_port=_validate_optional_port(join_port),
+            join_port=optional_install_port(join_port),
             server_log_file=server_log_file,
             admin_password=admin_password,
             steam_branch=steam_branch,
@@ -299,6 +299,8 @@ class AppInstanceInstaller:
             next_payload["steam_update"] = selected_steam_update.model_dump(
                 mode="json", exclude_none=True
             )
+        if request.minecraft is not None:
+            next_payload["managed_vanilla"] = True
         if request.factorio_update is not None:
             next_payload["factorio_update"] = request.factorio_update.model_dump(mode="json", exclude_none=True)
             next_payload["factorio_save_file"] = FACTORIO_DEFAULT_SAVE_FILE

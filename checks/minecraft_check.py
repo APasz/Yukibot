@@ -26,6 +26,7 @@ from apps.minecraft import (
     Minecraft_Config,
     Mod_MC,
     Players,
+    Provider_Day,
     _detect_minecraft_mod_version,
     _squaremap_internal_webserver_port,
 )
@@ -90,14 +91,14 @@ class MinecraftRuntimeTests(unittest.IsolatedAsyncioTestCase):
     def teardown(self) -> AsyncMock:
         return AsyncMock()
 
-    def _runtime_app(self, *, connected: bool = False) -> Minecraft:
+    def _runtime_app(self) -> Minecraft:
         app = object.__new__(Minecraft)
         app.name = "minecraft_demo"
         self.enterContext(patch.multiple(
             app, create=True,
             _activities=SimpleNamespace(stop=AsyncMock()),
             _players=SimpleNamespace(stop=AsyncMock()),
-            _relay=SimpleNamespace(is_connected=connected, teardown=self.teardown),
+            _relay=SimpleNamespace(is_connected=False, teardown=self.teardown),
             _terminate=self.terminate,
             _drain_stderr_task=AsyncMock(),
         ))
@@ -129,15 +130,32 @@ class MinecraftRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.terminate.assert_awaited_once()
         self.teardown.assert_awaited_once()
 
-    async def test_graceful_stop_releases_the_socket_before_restart(self) -> None:
-        app = self._runtime_app(connected=True)
+    async def test_day_counter_handles_legacy_and_current_tick_replies(self) -> None:
+        app = self._runtime_app()
+        send = AsyncMock(side_effect=["Time is 3", "The time is 24000", "The game time is 48001 tick(s)"])
+        provider = Provider_Day(app)
+        with patch.object(app, "_relay", SimpleNamespace(send=send)):
+            for expected in ("D0", "D1", "D2"):
+                with patch("apps.minecraft.asyncio.sleep", side_effect=[None, asyncio.CancelledError]):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await provider._get_time()
+                self.assertEqual(await provider.get(), expected)
+                send.assert_awaited_with("time query gametime")
+
+    async def test_graceful_stop_reconnects_after_a_cancelled_poll(self) -> None:
+        app = self._runtime_app()
+        process = Mock(poll=Mock(return_value=None))
+        process.wait.side_effect = lambda _timeout: self.teardown.assert_awaited_once()
+        app.process = process
         stop_tail = AsyncMock()
         self.enterContext(patch.object(app, "_tail", SimpleNamespace(stop=stop_tail)))
         with patch("apps.minecraft._request_graceful_stop", new_callable=AsyncMock) as request:
             self.assertFalse(await app.stop())
         request.assert_awaited_once_with(app)
         self.terminate.assert_not_awaited()
-        self.teardown.assert_awaited_once()
+        process.wait.assert_called_once_with(app.graceful_stop_timeout_seconds)
+        self.assertIsNone(app.process)
+        self.teardown.assert_awaited()
         stop_tail.assert_awaited_once()
         self.assertIsNone(app._tail)
 

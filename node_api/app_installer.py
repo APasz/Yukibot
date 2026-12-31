@@ -777,7 +777,8 @@ class NodeAppInstallerService:
         return _ValidatedInstallRequest(
             recipe=recipe,
             request=normalised_request,
-            create_request=create_request,
+            # Registration must still point at the directory used to stage the download.
+            create_request=replace(create_request, planned_directory=plan.directory),
             plan=plan,
             archive_source=archive_source,
             factorio_credentials=credentials,
@@ -829,6 +830,7 @@ class NodeAppInstallerService:
             friendly_name=request.friendly_name,
             subfolder=request.subfolder,
             port=request.port,
+            minecraft=request.minecraft,
             admin_password=request.inputs.get(AppInstallInput.ADMIN_PASSWORD),
             steam_game_server_login_token=request.inputs.get(AppInstallInput.GAME_SERVER_LOGIN_TOKEN),
             steam_branch=request.branch_id if isinstance(recipe, AppSteamInstallRecipe) else None,

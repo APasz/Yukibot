@@ -1,0 +1,8 @@
+{
+  "maxPort": 65535,
+  "minecraft": {
+    "accept_eula": false,
+    "rcon_port": 25575,
+    "max_heap_gib": 4
+  }
+}

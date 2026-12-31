@@ -1,14 +1,51 @@
 """Installation identities shared with browser contracts without runtime setup."""
 
 import enum
-from typing import Final, Literal
+from typing import Annotated, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 INSTALL_PREFLIGHT_SECRET: Final = "preflight-secret"
 DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
 FACTORIO_DEFAULT_SAVE_FILE: Final[str] = "New World.zip"
+MAX_INSTALL_PORT: Final = 65535
+DEFAULT_MINECRAFT_SERVER_PORT: Final = 25565
+DEFAULT_MINECRAFT_RCON_PORT: Final = 25575
 STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = (
     "https://steamcommunity.com/dev/managegameservers"
 )
+
+type InstallPort = Annotated[int, Field(strict=True, ge=1, le=MAX_INSTALL_PORT)]
+_INSTALL_PORT = TypeAdapter(InstallPort)
+
+
+def optional_install_port(value: object, *, label: str = "Port") -> int | None:
+    """Apply the request schema to adapter defaults and remote recipes."""
+    if value is None:
+        return None
+    try:
+        return _INSTALL_PORT.validate_python(value)
+    except ValidationError:
+        raise ValueError(f"{label} must be an integer between 1 and {MAX_INSTALL_PORT}.") from None
+
+
+class MinecraftInstallOptions(BaseModel):
+    """Public node inputs. The RCON password stays on the owning node."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    accept_eula: bool = False
+    rcon_port: InstallPort = DEFAULT_MINECRAFT_RCON_PORT
+    max_heap_gib: int = Field(default=4, ge=1)
+
+
+def require_minecraft_options(
+    options: MinecraftInstallOptions | None, game_port: int | None,
+) -> MinecraftInstallOptions:
+    if options is None or not options.accept_eula:
+        raise ValueError("Accept the Minecraft EULA before installing.")
+    if options.rcon_port == (game_port or DEFAULT_MINECRAFT_SERVER_PORT):
+        raise ValueError("Game and RCON ports must be different.")
+    return options
 
 
 class AppInstallProfile(enum.StrEnum):

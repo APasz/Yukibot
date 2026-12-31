@@ -4718,6 +4718,7 @@ export interface components {
             /** App Url */
             app_url?: string | null;
         };
+        InstallPort: number;
         /** InstallRequest */
         InstallRequest: {
             /** Scope */
@@ -4728,8 +4729,7 @@ export interface components {
             friendly_name: string;
             /** Subfolder */
             subfolder: string;
-            /** Port */
-            port?: number | null;
+            port?: components["schemas"]["InstallPort"] | null;
             /** Branch Id */
             branch_id: string;
             /**
@@ -4737,6 +4737,7 @@ export interface components {
              * @default false
              */
             public_listing: boolean;
+            minecraft?: components["schemas"]["MinecraftInstallOptions"] | null;
             /** Inputs */
             inputs?: {
                 [key: string]: string;
@@ -5343,6 +5344,24 @@ export interface components {
          */
         MetadataState: "running" | "cancel_requested" | "succeeded" | "cancelled" | "failed";
         MigrationPath: string;
+        /**
+         * MinecraftInstallOptions
+         * @description Public node inputs. The RCON password stays on the owning node.
+         */
+        MinecraftInstallOptions: {
+            /**
+             * Accept Eula
+             * @default false
+             */
+            accept_eula: boolean;
+            /** @default 25575 */
+            rcon_port: components["schemas"]["InstallPort"];
+            /**
+             * Max Heap Gib
+             * @default 4
+             */
+            max_heap_gib: number;
+        };
         /** MirrorAction */
         MirrorAction: {
             /**

@@ -10,7 +10,10 @@ from typing import Annotated, Final, cast
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
 from _errors import require_type
-from apps._install_types import AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, CredentialScope, InstallCredentialKind
+from apps._install_types import (
+    AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, CredentialScope, InstallCredentialKind,
+    InstallPort, MinecraftInstallOptions, optional_install_port, require_minecraft_options,
+)
 
 
 class NodeAppInstallState(enum.StrEnum):
@@ -259,9 +262,7 @@ class NodeAppInstallRecipe:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeAppInstallRecipe":
         scope = _required_text(payload, "scope", label="install scope")
-        default_port = _optional_port(
-            payload.get("default_port"), label="install default port"
-        )
+        default_port = optional_install_port(payload.get("default_port"), label="Default port")
         raw_branches = _mapping_sequence(
             payload.get("branches"), label="install branches"
         )
@@ -502,18 +503,27 @@ class NodeAppInstallRequest(BaseModel):
     instance_key: str
     friendly_name: str
     subfolder: str
-    port: int | None = None
+    port: InstallPort | None = None
     # Portal and nodes may be upgraded separately, so preserve the existing node wire key.
     branch_id: str = Field(
         validation_alias=AliasChoices("branch_id", "steam_branch_id"),
         serialization_alias="steam_branch_id",
     )
     public_listing: bool = Field(default=False, strict=True)
+    minecraft: MinecraftInstallOptions | None = None
     inputs: dict[AppInstallInput, Annotated[str, StringConstraints(strip_whitespace=False)]] = Field(default_factory=dict, repr=False)
     profile: AppInstallProfile = AppInstallProfile.STANDARD
     archive_source: str | None = None
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
+
+    @model_validator(mode="after")
+    def _validate_minecraft(self) -> "NodeAppInstallRequest":
+        if self.scope.casefold() == "minecraft":
+            require_minecraft_options(self.minecraft, self.port)
+        elif self.minecraft is not None:
+            raise ValueError("Minecraft settings require the Minecraft scope.")
+        return self
 
     @field_validator(
         "scope", "instance_key", "friendly_name", "subfolder", "branch_id"
@@ -523,17 +533,6 @@ class NodeAppInstallRequest(BaseModel):
         if not value:
             raise ValueError(f"{info.field_name} must not be empty")
         return value
-
-    @field_validator("port", mode="before")
-    @classmethod
-    def _validate_port(cls, raw: object) -> int | None:
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, int):
-            raise ValueError("port must be an integer")
-        if not 1 <= raw <= 65535:
-            raise ValueError("port must be between 1 and 65535")
-        return raw
 
     @field_validator("inputs", mode="before")
     @classmethod
@@ -570,14 +569,6 @@ def _optional_text(raw: object, *, label: str) -> str | None:
         raise ValueError(f"{label.title()} is invalid.")
     text = raw.strip()
     return text or None
-
-
-def _optional_port(raw: object, *, label: str) -> int | None:
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= 65535:
-        raise ValueError(f"{label.title()} is invalid.")
-    return raw
 
 
 def _optional_positive_integer(raw: object, *, label: str) -> int | None:

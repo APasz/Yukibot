@@ -4,8 +4,6 @@ import asyncio
 import hashlib
 import json
 import tomllib
-from collections.abc import AsyncIterator
-from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +12,6 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 import config
-from _manager import App_Manager
 from _security import Power_Level
 from apps._app import AppVersionSource
 from apps._config import AppVersion, App_Config
@@ -27,10 +24,13 @@ from apps._updater import UpdateGuard
 from apps.beammp import BeamMP, BeamMP_Settings
 from apps.beammp.configuration import DEFAULT_PORT, SERVER_CONFIG, create_server_config, read_beammp_credentials
 from apps.beammp.releases import BINARY, BeamMPRelease, BeamMPUpdater, _parse_releases
-from checks.installer_helpers import STATUS, InstallerFixture, awaited_kwargs, installer as installer, submitted_request
+from checks.installer_helpers import (
+    STATUS, InstallerFixture, awaited_kwargs, installer as installer, installer_service,
+    mock_download, run_install, submitted_request,
+)
 from checks.update_helpers import reviewed_target, start_update
 from node_api.app_install_models import (
-    NodeAppInstallPreflight, NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState, NodeAppInstallStatus,
+    NodeAppInstallPreflight, NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState,
 )
 from node_api.app_installer import NodeAppInstallerService
 from web_dash.node_transport import NodeHttpError
@@ -104,46 +104,13 @@ def publisher(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return provider
 
 
-def _download(monkeypatch: pytest.MonkeyPatch, data: bytes) -> Mock:
-    async def chunks(size: int) -> AsyncIterator[bytes]:
-        yield data[:size]
-
-    response = SimpleNamespace(status=200, content_length=len(data), content=SimpleNamespace(iter_chunked=chunks))
-    get = Mock(return_value=nullcontext(response))
-    monkeypatch.setattr("apps._release_download.aiohttp.ClientSession", Mock(return_value=nullcontext(SimpleNamespace(get=get))))
-    return get
-
-
 @pytest.fixture
 def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NodeAppInstallerService:
-    monkeypatch.chdir(tmp_path)
-    scope = tmp_path / "apps" / "beammp"
-    scope.mkdir(parents=True)
-    (scope / "__init__.py").touch()
-    monkeypatch.setattr(config, "APP_PATH", tmp_path / "servers")
-    monkeypatch.setattr(config, "DIR_LOG", tmp_path / "logs")
-    monkeypatch.setattr(config, "ENABLED_DUMP_FILE", tmp_path / "enabled-apps.txt")
-    manager = object.__new__(App_Manager)
-    App_Manager.__init__(manager)
-    manager.bot = Mock()
-    manager.activity_manager = Mock()
-    manager._bot_configuration_path = tmp_path / "configuration.json"
-    return NodeAppInstallerService(
-        node_name=lambda: "erin", invalidate_state_caches=Mock(),
-        require_manager=lambda: manager, require_acl=lambda: Mock(perm_check=AsyncMock()),
-    )
+    return installer_service(tmp_path, monkeypatch, "beammp")
 
 
 def _request(key: str = SECRET, **changes: object) -> NodeAppInstallRequest:
     return NodeAppInstallRequest.model_validate({**REQUEST, "inputs": {KEY: key}, **changes})
-
-
-async def _install(service: NodeAppInstallerService, request: NodeAppInstallRequest) -> NodeAppInstallStatus:
-    job = await service.start_install(actor_user_id=42, request=request)
-    async with asyncio.timeout(5):
-        while (status := service.install_status(job_id=job.job_id)).running:
-            await asyncio.sleep(0.005)
-    return status
 
 
 def test_catalog_is_local_and_only_valid_requests_start(
@@ -191,10 +158,10 @@ def test_install_registers_only_verified_files(
         expected = b"#!/bin/sh\necho missing-library >&2\nexit 127\n"
     publisher.return_value = _available(_release(content=expected))
     actual = {"checksum": b"x" * len(expected), "truncated": expected[:-1], "oversized": expected + b"x"}.get(outcome, expected)
-    get = _download(monkeypatch, actual)
+    get = mock_download(monkeypatch, actual)
 
     async def install() -> None:
-        status = await _install(service, _request())
+        status = await run_install(service, _request())
         assert SECRET not in str(status.to_mapping())
         if outcome == "success":
             assert status.state is NodeAppInstallState.READY, status.detail
@@ -243,11 +210,11 @@ def test_install_registers_only_verified_files(
 def test_copying_auth_key_keeps_fresh_instance_defaults(
     service: NodeAppInstallerService, publisher: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _download(monkeypatch, _binary(TAG))
+    mock_download(monkeypatch, _binary(TAG))
     store = AppInstanceStore(Path("apps/beammp/instances.json"))
 
     async def check() -> None:
-        first = await _install(service, _request())
+        first = await run_install(service, _request())
         assert first.state is NodeAppInstallState.READY and first.detail is None, first.detail
         defaults = store.instance("alpha")
         store.update("alpha", {
@@ -260,7 +227,7 @@ def test_copying_auth_key_keeps_fresh_instance_defaults(
         source_config.write_text(public_server)
         key = await service.install_credentials(actor_user_id=42, app_name="beammp_alpha", kind=KEY)
         request = _request(key.secret, instance_key="beta", friendly_name="Beta", subfolder="beammp-beta", port=None)
-        second = await _install(service, request)
+        second = await run_install(service, request)
         assert second.state is NodeAppInstallState.READY and second.detail is None, second.detail
         assert store.instance("alpha") == source
         assert source_config.read_text() == public_server
@@ -297,7 +264,7 @@ def test_invalid_executable_path_does_not_start_recovery(
     else:
         binary.mkdir()
     updater = _updater(tmp_path)
-    get = _download(monkeypatch, _binary(TAG))
+    get = mock_download(monkeypatch, _binary(TAG))
 
     async def check() -> None:
         await updater.refresh()
@@ -332,7 +299,7 @@ def test_failed_replace_preserves_recovery_state(
     binary = app.directory / BINARY
     if recovering:
         app.update_guard.begin()
-    _download(monkeypatch, _binary(TAG))
+    mock_download(monkeypatch, _binary(TAG))
     replace_file = Path.replace
 
     def blocked(path: Path, target: Path) -> Path:
@@ -354,7 +321,7 @@ def test_update_preserves_executable_changed_during_download(
 ) -> None:
     app = existing_server.app
     binary = app.directory / BINARY
-    get = _download(monkeypatch, _binary(TAG))
+    get = mock_download(monkeypatch, _binary(TAG))
 
     def change_executable(*args: object, **kwargs: object) -> object:
         binary.write_bytes(b"manual update")
@@ -371,7 +338,7 @@ def test_failed_save_after_replace_requires_recovery(
     existing_server: BeamMPUpdater, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = existing_server.app
-    _download(monkeypatch, _binary(TAG))
+    mock_download(monkeypatch, _binary(TAG))
     with (
         patch.object(BeamMP, "persist_instance_config_overrides", side_effect=OSError),
         pytest.raises(RuntimeError, match="could not be saved"),
@@ -393,7 +360,7 @@ def test_verify_recognises_a_manual_install_of_another_linux_build(
         {"name": name, "size": len(installed), "digest": f"sha256:{hashlib.sha256(installed).hexdigest()}"},
     ]
     publisher.return_value = _available(_release(assets=assets))
-    get = _download(monkeypatch, installed)
+    get = mock_download(monkeypatch, installed)
     updater = _updater(tmp_path)
 
     async def check() -> None:
@@ -423,7 +390,7 @@ def test_update_and_verify_use_reviewed_versions_and_preserve_server_data(
     mod.parent.mkdir(parents=True)
     mod.write_text("keep mods")
     updater = _updater(tmp_path)
-    get = _download(monkeypatch, _binary(TAG))
+    get = mock_download(monkeypatch, _binary(TAG))
 
     async def check() -> None:
         await updater.refresh()

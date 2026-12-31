@@ -805,6 +805,7 @@ class Gmod(App[App_Config]):
     """A Linux Garry's Mod dedicated server managed through SteamCMD."""
 
     uses_process_group_termination = True
+    match_leftover_cwd = True
 
     @staticmethod
     def _base_launch_command() -> list[str]:
@@ -1070,26 +1071,6 @@ class Gmod(App[App_Config]):
                 self._observe_startup_console_line(redacted_line)
                 if not config.SILENT_DEBUG:
                     log.debug("%s: %s", label, redacted_line.strip())
-
-    def _matches_leftover_process(
-        self,
-        *,
-        command_line: tuple[str, ...],
-        expected_command_parts: tuple[str, ...],
-        process_cwd: str | None,
-    ) -> bool:
-        if not super()._matches_leftover_process(
-            command_line=command_line,
-            expected_command_parts=expected_command_parts,
-            process_cwd=process_cwd,
-        ):
-            return False
-        if process_cwd is None:
-            return False
-        try:
-            return Path(process_cwd).resolve() == self.directory.resolve()
-        except OSError:
-            return False
 
     async def handle_unexpected_stop(self) -> None:
         try:

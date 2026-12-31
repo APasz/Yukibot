@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import asyncio
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+import config
+from _manager import App_Manager
 from apps._install_types import AppInstallInput
 from checks.browser_server import portal_service, request_viewer, stub_frontend
 from node_api.app_install_models import (
@@ -23,12 +28,64 @@ from node_api.app_install_models import (
     NodeAppInstallState,
     NodeAppInstallStatus,
 )
+from node_api.app_installer import NodeAppInstallerService
 from node_api.request_auth import NodeRequestContext
 from node_auth import NodeApiScope
 from web_api.app_installer_routes import create_app_installer_router
 from web_api.browser import BrowserBodyLimitMiddleware, BrowserIdentity
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
+
+
+def _response(data: bytes) -> nullcontext[SimpleNamespace]:
+    async def chunks(size: int) -> AsyncIterator[bytes]:
+        for offset in range(0, len(data), size):
+            yield data[offset:offset + size]
+
+    return nullcontext(SimpleNamespace(
+        status=200, content_length=len(data), content=SimpleNamespace(iter_chunked=chunks),
+    ))
+
+
+def mock_download(monkeypatch: pytest.MonkeyPatch, data: bytes, *more: bytes) -> Mock:
+    """Serve one repeatable response or an ordered series of metadata and downloads."""
+    get = Mock(return_value=_response(data))
+    if more:
+        get.side_effect = [_response(body) for body in (data, *more)]
+    monkeypatch.setattr("apps._release_download.aiohttp.ClientSession", Mock(return_value=nullcontext(SimpleNamespace(get=get))))
+    return get
+
+
+def installer_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app: str) -> NodeAppInstallerService:
+    monkeypatch.chdir(tmp_path)
+    scope = tmp_path / "apps" / app
+    scope.mkdir(parents=True)
+    (scope / "__init__.py").touch()
+    monkeypatch.setattr(config, "APP_PATH", tmp_path / "servers")
+    monkeypatch.setattr(config, "DIR_OPT", tmp_path / "opt")
+    monkeypatch.setattr(config, "DIR_LOG", tmp_path / "logs")
+    monkeypatch.setattr(config, "ENABLED_DUMP_FILE", tmp_path / "enabled-apps.txt")
+    manager = object.__new__(App_Manager)
+    App_Manager.__init__(manager)
+    manager.bot = Mock()
+    manager.activity_manager = Mock()
+    manager._bot_configuration_path = tmp_path / "configuration.json"
+    return NodeAppInstallerService(
+        node_name=lambda: "erin", invalidate_state_caches=Mock(),
+        require_manager=lambda: manager, require_acl=lambda: Mock(perm_check=AsyncMock()),
+    )
+
+
+async def run_install(service: NodeAppInstallerService, request: NodeAppInstallRequest) -> NodeAppInstallStatus:
+    job = await service.start_install(actor_user_id=42, request=request)
+    return await wait_for_install(service, job.job_id)
+
+
+async def wait_for_install(service: NodeAppInstallerService, job_id: str) -> NodeAppInstallStatus:
+    async with asyncio.timeout(5):
+        while (status := service.install_status(job_id=job_id)).running:
+            await asyncio.sleep(0.005)
+    return status
 
 
 def awaited_kwargs(mock: AsyncMock) -> Mapping[str, object]:

@@ -331,6 +331,26 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(runtime, MinecraftRuntimeInfo("1.20.4", MinecraftLoader.VANILLA, None))
 
+    def test_runtime_ignores_startup_messages_quoted_in_chat(self) -> None:
+        for message in (
+            "Starting minecraft server version 1.12.2",
+            "Starting minecraft server version unknown",
+            "Loading Minecraft 1.20.1 with Fabric Loader 0.16.1",
+            "ModLauncher running: args [--launchTarget, forgeserver, --fml.mcVersion, 1.20.1]",
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(_runtime_info_from_log_line(f"[00:00:00] [Server thread/INFO]: <Alex> {message}"))
+
+    def test_neoforge_startup_messages_preserve_loader_identity(self) -> None:
+        for message in (
+            "NeoForge mod loading, version 21.1.3, for MC 1.21.1",
+            "ModLauncher running: args [--nogui, --launchTarget, neoforgeserver, --fml.mcVersion, 1.21.1, "
+            "--fml.neoForgeVersion, 21.1.3]",
+        ):
+            with self.subTest(message=message):
+                runtime = _runtime_info_from_log_line(f"[12:00:00] [main/INFO] [launcher/]: {message}")
+                self.assertEqual(runtime, MinecraftRuntimeInfo("1.21.1", MinecraftLoader.NEOFORGE, "21.1.3"))
+
     def test_detect_runtime_from_modlauncher_forge_log_line(self) -> None:
         runtime = _runtime_info_from_log_line(
             "[03Jun2026 18:08:45.352] [main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: "

@@ -20,6 +20,7 @@
     installerSteps,
     installFields,
     installRequest,
+    MAX_PORT,
     refreshInstallDraft,
     releaseKind,
     releaseLabel,
@@ -128,14 +129,20 @@
     const items: ReviewItem[] = [
       { label: 'Node', value: node?.label ?? nodeName },
       { label: 'Game', value: recipe.label },
-      { label: 'Installation', value: profile.label },
+      { label: 'Installation', value: draft.minecraft ? 'Vanilla Java Edition' : profile.label },
       { label: 'Release', value: releaseLabel(recipe, draft) },
       { label: 'Server name', value: payload.friendly_name },
       {
         label: 'Game port',
-        value: payload.port === null ? 'Use game default' : String(payload.port),
+        value: String(payload.port ?? recipe.default_port ?? 'Use game default'),
       },
     ];
+    if (payload.minecraft)
+      items.push(
+        { label: 'RCON port', value: String(payload.minecraft.rcon_port) },
+        { label: 'Maximum Java heap', value: `${payload.minecraft.max_heap_gib} GiB` },
+        { label: 'Minecraft EULA', value: 'Accepted' },
+      );
     if (recipe.scope === 'beammp') items.push({ label: 'Listing', value: 'Private' });
     if (recipe.scope === 'factorio')
       items.push({
@@ -987,7 +994,9 @@
                 <div class="step-field">
                   <div class="release-field-heading">
                     <label for={`${releaseHintId}-branch`}
-                      >Release {recipe.scope === 'beammp' ? 'version' : 'branch'}</label
+                      >Release {recipe.scope === 'beammp' || draft.minecraft
+                        ? 'version'
+                        : 'branch'}</label
                     >
                     {#if branchKind}<ReleaseIndicator
                         kind={branchKind}
@@ -1005,6 +1014,12 @@
                       >{/each}
                   </select>
                 </div>
+                {#if draft.minecraft}
+                  <p class="muted">
+                    The node installs the vanilla server and the required Java runtime. The server
+                    creates the world on first start.
+                  </p>
+                {/if}
               {/if}
             </fieldset>
           {:else if step === 'requirements'}
@@ -1226,9 +1241,48 @@
                     /></label
                   >
                 </div>
-                <p class="muted">
-                  Some games reserve related network ports as part of their server setup.
-                </p>
+                {#if draft.minecraft}
+                  <div class="fields">
+                    <label class="step-field">
+                      <span>RCON port</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max={MAX_PORT}
+                        bind:value={draft.minecraft.rcon_port}
+                        required
+                      />
+                    </label>
+                    <label class="step-field">
+                      <span>Maximum Java heap (GiB)</span>
+                      <input
+                        type="number"
+                        min="1"
+                        bind:value={draft.minecraft.max_heap_gib}
+                        required
+                      />
+                    </label>
+                  </div>
+                  <p class="muted">
+                    Keep the RCON port private. Check the whitelist in Settings before you start the
+                    server.
+                  </p>
+                  <div class="agreement">
+                    <label class="selection-row">
+                      <input type="checkbox" bind:checked={draft.minecraft.accept_eula} required />
+                      I accept the Minecraft EULA
+                    </label>
+                    <a
+                      href="https://www.minecraft.net/en-us/eula"
+                      target="_blank"
+                      rel="noopener noreferrer">Read the EULA</a
+                    >
+                  </div>
+                {:else}
+                  <p class="muted">
+                    Some games reserve related network ports as part of their server setup.
+                  </p>
+                {/if}
                 {#if recipe.scope === 'factorio'}<p class="muted">
                     Installation checks a disposable world.
                   </p>{:else if recipe.scope === 'beammp'}<p class="muted">
@@ -1674,6 +1728,21 @@
     padding: 0;
     min-width: 0;
   }
+  .agreement {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    background: var(--mod-card);
+  }
+  .agreement > * {
+    padding: var(--wizard-padding);
+  }
+  .agreement > label {
+    flex: 1 0 auto;
+    font-size: inherit;
+  }
+  .agreement a,
   .actions a,
   .field-help a {
     color: var(--mod-accent-text);

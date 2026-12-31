@@ -15007,6 +15007,11 @@
         ],
         "title": "InstallJob"
       },
+      "InstallPort": {
+        "type": "integer",
+        "maximum": 65535.0,
+        "minimum": 1.0
+      },
       "InstallRequest": {
         "properties": {
           "scope": {
@@ -15028,13 +15033,12 @@
           "port": {
             "anyOf": [
               {
-                "type": "integer"
+                "$ref": "#/components/schemas/InstallPort"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Port"
+            ]
           },
           "branch_id": {
             "type": "string",
@@ -15044,6 +15048,16 @@
             "type": "boolean",
             "title": "Public Listing",
             "default": false
+          },
+          "minecraft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MinecraftInstallOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "inputs": {
             "additionalProperties": {
@@ -17041,6 +17055,29 @@
       },
       "MigrationPath": {
         "type": "string"
+      },
+      "MinecraftInstallOptions": {
+        "properties": {
+          "accept_eula": {
+            "type": "boolean",
+            "title": "Accept Eula",
+            "default": false
+          },
+          "rcon_port": {
+            "$ref": "#/components/schemas/InstallPort",
+            "default": 25575
+          },
+          "max_heap_gib": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Heap Gib",
+            "default": 4
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MinecraftInstallOptions",
+        "description": "Public node inputs. The RCON password stays on the owning node."
       },
       "MirrorAction": {
         "properties": {

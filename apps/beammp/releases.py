@@ -11,8 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Final
 
-import aiohttp
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter
 
 from _async_utils import run_blocking_owned
 from _file import FileStamp
@@ -20,8 +19,8 @@ from apps._config import AppVersion
 from apps._installation_models import AppInstanceCreateRequest, NativeInstallProgress
 from apps._install_types import AppInstallInput
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
-from apps._release_cache import ReleaseCache, ReleaseSnapshot
-from apps._release_download import download_release
+from apps._release_cache import ReleaseCache
+from apps._release_download import GitHubAsset, GitHubRelease, download_progress, download_release, release_metadata
 from apps._update_models import (
     AppUpdateBranchState, AppUpdateInfo, AppUpdateOperationKind, AppUpdateProviderKind, AppUpdateTarget, UpdateBranchConflict,
 )
@@ -31,38 +30,13 @@ from apps.beammp.configuration import create_server_config
 BINARY: Final = "BeamMP-Server"
 SUPPORTED_PLATFORMS: Final = frozenset({LINUX_X86_64, LINUX_ARM64})
 _REPOSITORY = "BeamMP/BeamMP-Server"
-_INSTALL_CACHE_SECONDS = 15 * 60
 _DOWNLOAD_PERCENT = 90
 _PROBE_PERCENT = 95
 _PROBE_TIMEOUT_SECONDS = 10
 _VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 _DISTRO_VERSION = r"[0-9]+(?:\.[0-9]+)?"
 _BUILD = re.compile(rf"{re.escape(BINARY)}\.(debian|ubuntu)\.({_DISTRO_VERSION})\.([a-z0-9_]+)")
-_DIGEST = re.compile(r"sha256:([a-f0-9]{64})")
-
-
-class _Asset(BaseModel):
-    model_config = ConfigDict(frozen=True, strict=True)
-    name: str
-    size: int
-    digest: str | None = None
-
-    @property
-    def sha256(self) -> str:
-        if not (match := _DIGEST.fullmatch(self.digest or "")):
-            raise ValueError("The BeamMP build has no published SHA-256 checksum.")
-        return match[1]
-
-
-class _Release(BaseModel):
-    model_config = ConfigDict(frozen=True, strict=True)
-    tag_name: str
-    draft: bool
-    prerelease: bool
-    assets: tuple[_Asset, ...]
-
-
-_RELEASES = TypeAdapter(tuple[_Release, ...])
+_RELEASES = TypeAdapter(tuple[GitHubRelease, ...])
 
 
 def _numbers(version: str) -> tuple[int, ...]:
@@ -78,16 +52,16 @@ def _host_distribution() -> tuple[str, str]:
 
 
 def _compatible_assets(
-    assets: Sequence[_Asset], host: AppPlatform, distribution: tuple[str, str],
-) -> tuple[_Asset, ...]:
+    assets: Sequence[GitHubAsset], host: AppPlatform, distribution: tuple[str, str],
+) -> tuple[GitHubAsset, ...]:
     """Prefer the native distribution, retaining other builds to recognise existing installs."""
     distro, version = distribution
-    candidates: dict[tuple[str, tuple[int, ...]], _Asset] = {}
+    candidates: dict[tuple[str, tuple[int, ...]], GitHubAsset] = {}
     for asset in assets:
         match = _BUILD.fullmatch(asset.name)
         if not match or match[3] != host.architecture.value:
             continue
-        if asset.size > 0 and _DIGEST.fullmatch(asset.digest or ""):
+        if asset.has_checksum:
             candidates[match[1], _numbers(match[2])] = asset
     if not candidates:
         return ()
@@ -123,28 +97,19 @@ def _probe_binary(binary: Path, tag: str) -> None:
 class BeamMPRelease(AppUpdateBranchState):
     """An immutable release with a publisher-verified download target."""
 
-    assets: tuple[_Asset, ...] = Field(min_length=1)
+    assets: tuple[GitHubAsset, ...] = Field(min_length=1)
 
     @property
-    def asset(self) -> _Asset:
+    def asset(self) -> GitHubAsset:
         return self.assets[0]
 
     async def stage(self, directory: Path, report: NativeInstallProgress) -> Path:
         binary = directory / BINARY
         asset = self.asset
         report(f"Downloading {asset.name} ({self.branch_id}).", 0)
-        last_percent = 0
-
-        def progress(downloaded: int, _total: int | None) -> None:
-            nonlocal last_percent
-            percent = downloaded * 100 // asset.size
-            if percent != last_percent:
-                last_percent = percent
-                report(f"Downloading BeamMP {self.branch_id} ({percent}%).", percent * _DOWNLOAD_PERCENT / 100)
-
         await download_release(
-            binary, label="BeamMP", progress=progress,
-            url=f"https://github.com/{_REPOSITORY}/releases/download/{self.branch_id}/{asset.name}",
+            binary, label="BeamMP", url=asset.url(_REPOSITORY, self.branch_id),
+            progress=download_progress(report, f"BeamMP {self.branch_id}", start=0, end=_DOWNLOAD_PERCENT),
             expected_size=asset.size, expected_sha256=asset.sha256,
         )
         report("Checking BeamMP version and dependencies.", _PROBE_PERCENT)
@@ -166,7 +131,7 @@ class BeamMPRelease(AppUpdateBranchState):
 def _parse_releases(raw: bytes, host: AppPlatform, distribution: tuple[str, str]) -> tuple[BeamMPRelease, ...]:
     if host not in SUPPORTED_PLATFORMS:
         raise ValueError(f"BeamMP does not support {host.display_name}.")
-    available: dict[str, tuple[_Asset, ...]] = {}
+    available: dict[str, tuple[GitHubAsset, ...]] = {}
     for release in _RELEASES.validate_json(raw):
         if release.draft or release.prerelease or not _VERSION.fullmatch(release.tag_name):
             continue
@@ -185,27 +150,17 @@ def _parse_releases(raw: bytes, host: AppPlatform, distribution: tuple[str, str]
 
 
 async def _fetch_releases() -> tuple[BeamMPRelease, ...]:
-    url = f"https://api.github.com/repos/{_REPOSITORY}/releases"
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            async with session.get(url, params={"per_page": 100}) as response:
-                if response.status != 200:
-                    raise ValueError(f"BeamMP release lookup failed (GitHub HTTP {response.status}).")
-                raw = await response.read()
-        return await run_blocking_owned(_parse_releases, raw, AppPlatform.current(), _host_distribution())
-    except (aiohttp.ClientError, TimeoutError, ValidationError) as error:
-        raise ValueError("Could not read BeamMP releases from GitHub. Try refreshing.") from error
+    return await release_metadata(
+        lambda data: _parse_releases(data, AppPlatform.current(), _host_distribution()),
+        url=f"https://api.github.com/repos/{_REPOSITORY}/releases?per_page=100", label="BeamMP",
+    )
 
 
 _cache = ReleaseCache[tuple[BeamMPRelease, ...]]()
 
 
-async def _refresh_releases() -> ReleaseSnapshot[tuple[BeamMPRelease, ...]]:
-    return await _cache.fetch(_fetch_releases, name="beammp-releases")
-
-
 async def install_releases() -> tuple[BeamMPRelease, ...]:
-    return (_cache.cached(_INSTALL_CACHE_SECONDS) or await _refresh_releases()).value
+    return await _cache.for_install(_fetch_releases, name="beammp-releases")
 
 
 @lru_cache(maxsize=64)
@@ -233,9 +188,9 @@ class BeamMPUpdater(Update_Manager):
         return cached.map(tuple) if cached else None
 
     async def _discover(self) -> ReleaseListing:
-        return (await _refresh_releases()).map(tuple)
+        return (await _cache.fetch(_fetch_releases, name="beammp-releases")).map(tuple)
 
-    def _installed_build(self) -> tuple[str | None, _Asset | None]:
+    def _installed_build(self) -> tuple[str | None, GitHubAsset | None]:
         binary = self.app.directory / BINARY
         if (stamp := _binary_stamp(binary)) is not None:
             for branch in self._branches:

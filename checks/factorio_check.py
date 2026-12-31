@@ -816,7 +816,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                         ):
                             archive = await updater.download_release(branch=branch, version_text="2.1.25")
                             get.assert_called_once_with(
-                                f"https://factorio.com/get-download/2.1.25/headless/{download_target}"
+                                f"https://factorio.com/get-download/2.1.25/headless/{download_target}", allow_redirects=True,
                             )
                             self.assertEqual(archive.name, f"factorio-{branch.value}-{download_target}-2.1.25.tar.xz")
                             self.assertEqual(archive.read_bytes(), b"release")

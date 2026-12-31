@@ -1,7 +1,9 @@
 import { branchKind, type ReleaseKind } from './releases';
 import type { components } from '../generated/api';
+import defaults from '../generated/installer.json';
 
 const PREFLIGHT_SECRET = 'preflight-secret';
+export const MAX_PORT = defaults.maxPort;
 
 export type InstallerConfiguration = components['schemas']['InstallerConfiguration'];
 export type InstallAvailability = components['schemas']['InstallAvailability'];
@@ -27,6 +29,7 @@ export interface InstallDraft {
   friendlyName: string;
   subfolder: string;
   port: string;
+  minecraft: components['schemas']['MinecraftInstallOptions'] | null;
   branch: string;
   profile: InstallProfile;
   archiveSource: string;
@@ -74,6 +77,7 @@ export function installDraft(recipe: InstallRecipe): InstallDraft {
     friendlyName: defaultServerName(recipe),
     subfolder: recipe.default_subfolder,
     port: recipe.default_port === null ? '' : String(recipe.default_port),
+    minecraft: recipe.scope === 'minecraft' ? { ...defaults.minecraft } : null,
     branch: recipe.default_branch_id ?? '',
     profile: 'standard',
     archiveSource: '',
@@ -247,15 +251,34 @@ export function changeFactorioCredential(
   };
 }
 
+function installPort(input: string | number, service: 'Game' | 'RCON'): number {
+  const port = Number(input);
+  if (
+    (typeof input === 'string' && !/^\d+$/.test(input)) ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > MAX_PORT
+  )
+    throw new Error(`${service} port must be between 1 and ${MAX_PORT}.`);
+  return port;
+}
+
 export function installRequest(
   recipe: InstallRecipe,
   draft: InstallDraft,
   preflight = false,
 ): InstallRequest {
   validateRequirements(recipe, draft);
-  const port = draft.port.trim();
-  if (port && (!/^[0-9]+$/.test(port) || Number(port) < 1 || Number(port) > 65535))
-    throw new Error('Game port must be between 1 and 65535.');
+  const gamePort = draft.port.trim();
+  const port = gamePort ? installPort(gamePort, 'Game') : null;
+  if (draft.minecraft) {
+    const { accept_eula, max_heap_gib, rcon_port } = draft.minecraft;
+    if (installPort(rcon_port, 'RCON') === (port ?? recipe.default_port))
+      throw new Error('Game and RCON ports must be different.');
+    if (!Number.isSafeInteger(max_heap_gib) || max_heap_gib < 1)
+      throw new Error('Enter a whole number of GiB for the Java heap.');
+    if (!accept_eula) throw new Error('Accept the Minecraft EULA before installing.');
+  }
   if (![draft.instanceKey, draft.friendlyName, draft.subfolder].every((value) => value.trim()))
     throw new Error('Server name, instance ID and install folder are required.');
   const profile = selectedProfile(recipe, draft.profile);
@@ -275,7 +298,8 @@ export function installRequest(
     instance_key: draft.instanceKey.trim(),
     friendly_name: draft.friendlyName.trim(),
     subfolder: draft.subfolder.trim(),
-    port: port ? Number(port) : null,
+    port,
+    ...(draft.minecraft && { minecraft: { ...draft.minecraft } }),
     branch_id: profile.steam_branch_id ?? draft.branch,
     public_listing: recipe.scope === 'factorio' && draft.publicListing,
     ...(credentialScope(recipe, draft) &&

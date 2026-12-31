@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Protocol
 
 from apps._install_types import AppInstallInput as AppInstallInput
+from apps._install_types import MinecraftInstallOptions
 from apps._config import AppVersion, FactorioUpdateConfig, SteamUpdateConfig
 from apps._steam import (
     normalise_steam_game_server_login_token,
@@ -26,6 +27,8 @@ class AppInstanceCreateRequest:
     clear_template_version: bool = False
     steam_game_server_login_token: str | None = field(default=None, repr=False)
     factorio_update: FactorioUpdateConfig | None = None
+    minecraft: MinecraftInstallOptions | None = None
+    planned_directory: Path | None = None
 
     def __post_init__(self) -> None:
         if type(self.clear_template_version) is not bool:
@@ -36,6 +39,8 @@ class AppInstanceCreateRequest:
             )
         if self.factorio_update is not None and self.scope != "factorio":
             raise ValueError("Factorio installation settings require the Factorio scope.")
+        if self.minecraft is not None and self.scope != "minecraft":
+            raise ValueError("Minecraft installation settings require the Minecraft scope.")
 
 
 type AppSteamInstallPostProcessor = Callable[
