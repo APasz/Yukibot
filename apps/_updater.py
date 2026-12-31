@@ -448,18 +448,22 @@ class Update_Manager(ABC):
     def info(self) -> AppUpdateInfo:
         raise NotImplementedError
 
+    @staticmethod
+    def _branch_key(branch_id: str) -> str:
+        return branch_id.casefold()
+
     def _review_branches(
         self, installed_branch_id: str | None,
     ) -> Generator[tuple[AppUpdateBranchState, str | None]]:
         """Resolve Verify eligibility once per catalogue using only publisher-listed releases."""
         branches = self._branches
-        installed = (installed_branch_id or "").casefold()
-        known = any(branch.branch_id.casefold() == installed for branch in branches)
+        installed = self._branch_key(installed_branch_id or "")
+        known = any(self._branch_key(branch.branch_id) == installed for branch in branches)
         for branch in branches:
             reason = None
             if not known:
                 reason = "Installed branch unknown or unavailable. Update to an available branch first."
-            elif branch.branch_id.casefold() != installed:
+            elif self._branch_key(branch.branch_id) != installed:
                 reason = "Verify cannot change branches. Use Update to switch branches."
             yield branch, reason
 
@@ -500,20 +504,19 @@ class Update_Manager(ABC):
             can_view_logs=True, attempt=None if status.state is AppUpdateState.IDLE else status,
         )
 
-    @staticmethod
     def _resolve_target(
-        info: AppUpdateInfo, kind: AppUpdateOperationKind, target: AppUpdateTarget,
+        self, info: AppUpdateInfo, kind: AppUpdateOperationKind, target: AppUpdateTarget,
     ) -> AppUpdateBranchState:
-        if (target.expected_branch_id.casefold() != info.selected_branch_id.casefold()
+        if (self._branch_key(target.expected_branch_id) != self._branch_key(info.selected_branch_id)
                 or target.revision != info.revision):
             raise UpdateBranchConflict("The installation or releases changed. Refresh and review the target.")
-        key = target.update_branch_id.casefold()
-        branch = next((item for item in info.branches if item.branch_id.casefold() == key), None)
+        key = self._branch_key(target.update_branch_id)
+        branch = next((item for item in info.branches if self._branch_key(item.branch_id) == key), None)
         if target.custom_branch:
             if not info.allows_custom_branch:
                 raise ValueError("Custom branches are only available for Steam updates without a fixed branch.")
             if kind is AppUpdateOperationKind.VERIFY and not (
-                info.custom_verify_available and key == info.selected_branch_id.casefold()
+                info.custom_verify_available and key == self._branch_key(info.selected_branch_id)
             ):
                 raise ValueError("Verify requires the exact branch and build of the last successful custom Update.")
             if branch is not None:
@@ -614,6 +617,12 @@ class Update_Manager(ABC):
     def _commit_installation(
         self, kind: AppUpdateOperationKind, version: AppVersion | None, settings: SteamUpdateConfig | FactorioUpdateConfig | None = None,
     ) -> None:
+        self._persist_installation(version, settings)
+        self._clear_update_guard(kind)
+
+    def _persist_installation(
+        self, version: AppVersion | None, settings: SteamUpdateConfig | FactorioUpdateConfig | None = None,
+    ) -> None:
         """Commit branch, credentials and detected version together after installation succeeds."""
         cfg = self.app.cfg
         previous = cfg.version, cfg.steam_update, cfg.factorio_update
@@ -628,6 +637,8 @@ class Update_Manager(ABC):
         except Exception:
             cfg.version, cfg.steam_update, cfg.factorio_update = previous
             raise RuntimeError("Files installed, but the instance configuration could not be saved.") from None
+
+    def _clear_update_guard(self, kind: AppUpdateOperationKind) -> None:
         # A successful Verify may clear its own marker, never one left by a previous failure.
         if kind is AppUpdateOperationKind.UPDATE or not self._installation_before_operation.recovery_required:
             self.app.update_guard.clear()

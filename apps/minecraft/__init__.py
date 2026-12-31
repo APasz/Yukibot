@@ -19,7 +19,6 @@ from typing import BinaryIO, cast
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
 import hikari
-from pydantic import field_validator, model_validator
 
 import identity
 import config
@@ -52,12 +51,10 @@ from apps._app import (
     RelayAdvancementTerms,
 )
 from apps._config import (
-    App_Config,
     AppVersion,
     ModPageLink,
     ModType,
     known_mod_page_provider_for_url,
-    normalise_app_version,
     normalise_optional_text,
 )
 from apps._config_files import AppConfigFileRoot, read_config_bytes
@@ -102,9 +99,11 @@ from apps._structured_settings import SettingChange, StructuredField
 from apps._tailer import Tailer
 from apps._recipe_models import RecipeAddon, RecipeUnificationMode
 from apps.minecraft import computercraft, loaders, recipes
+from apps.minecraft.configuration import VERSION_PATTERN, Minecraft_Config as Minecraft_Config, normalise_version
 from apps.minecraft.files import jar_text, managed_path, manifest_attributes
 from apps.minecraft.item_icons import ItemIcons
 from apps.minecraft.installation import install_releases, validate_install_request
+from apps.minecraft.updates import MinecraftUpdater
 from apps._java_properties import parse_properties, replace_properties
 from config import Activity_Manager
 from relay_notices import (
@@ -257,7 +256,7 @@ TIME_CHOICES = ChoiceSpec(
     ChoiceOption("night", "Night"),
     ChoiceOption("midnight", "Midnight"),
 )
-_MINECRAFT_VERSION_TEXT_RE = re.compile(r"\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9_.-]+)?")
+
 _FORGE_LOG_RUNTIME_RE = re.compile(
     r"(?P<loader>NeoForge|Forge) mod loading, version (?P<version>\S+), for MC (?P<mc>\S+)",
     re.IGNORECASE,
@@ -276,7 +275,7 @@ _FABRIC_SERVER_JAR_RE = re.compile(
     re.IGNORECASE,
 )
 _MINECRAFT_SERVER_JAR_RE = re.compile(
-    rf"(?:minecraft_server[.-]|server[.-])(?P<mc>{_MINECRAFT_VERSION_TEXT_RE.pattern})\.jar",
+    rf"(?:minecraft_server[.-]|server[.-])(?P<mc>{VERSION_PATTERN.pattern})\.jar",
     re.IGNORECASE,
 )
 _MINECRAFT_MOD_VERSION_RE_PATTERNS = (
@@ -502,15 +501,6 @@ class MinecraftRuntimeInfo:
         return self.loader.display_name
 
 
-def _normalise_minecraft_version(raw: object) -> str | None:
-    text = normalise_optional_text(raw)
-    if text is None:
-        return None
-    if _MINECRAFT_VERSION_TEXT_RE.fullmatch(text) is None:
-        raise ValueError(f"invalid Minecraft version {text!r}")
-    return text
-
-
 def _overlay_runtime_info(
     base: MinecraftRuntimeInfo | None, incoming: MinecraftRuntimeInfo | None
 ) -> MinecraftRuntimeInfo | None:
@@ -585,7 +575,7 @@ def _launcher_runtime(tokens: Sequence[str], *, loader: MinecraftLoader | None =
             loader = MinecraftLoader.FORGE
         else:
             return None
-    version = _normalise_minecraft_version(values.get("--fml.mcVersion"))
+    version = normalise_version(values.get("--fml.mcVersion"))
     framework = normalise_optional_text(neo_version or forge_version)
     if version is None and framework is None:
         return None
@@ -599,7 +589,7 @@ def _runtime_info_from_forge_like_coordinate(
     if len(coordinate_parts) != 2:
         return None
     runtime = MinecraftRuntimeInfo(
-        minecraft_version=_normalise_minecraft_version(coordinate_parts[0]),
+        minecraft_version=normalise_version(coordinate_parts[0]),
         loader=loader,
         loader_version=normalise_optional_text(coordinate_parts[1]),
     )
@@ -649,7 +639,7 @@ def _detect_fabric_runtime(directory: Path) -> MinecraftRuntimeInfo | None:
         if match is None:
             continue
         return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
+            minecraft_version=normalise_version(match.group("mc")),
             loader=MinecraftLoader.FABRIC,
             loader_version=normalise_optional_text(match.group("loader")),
         )
@@ -677,7 +667,7 @@ def _detect_vanilla_runtime(directory: Path) -> MinecraftRuntimeInfo | None:
         if match is None:
             continue
         return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match.group("mc")),
+            minecraft_version=normalise_version(match.group("mc")),
             loader=MinecraftLoader.VANILLA,
         )
     return None
@@ -705,12 +695,12 @@ def _runtime_info_from_log_line(line: str) -> MinecraftRuntimeInfo | None:
     """Only startup messages identify the runtime. Chat can quote the same text."""
     message = line.partition("]:")[2].lstrip() if line.startswith("[") else line
     if match := _VANILLA_LOG_RUNTIME_RE.match(message):
-        return MinecraftRuntimeInfo(_normalise_minecraft_version(match["mc"]), MinecraftLoader.VANILLA)
+        return MinecraftRuntimeInfo(normalise_version(match["mc"]), MinecraftLoader.VANILLA)
     if match := _MODLAUNCHER_ARGS_RUNTIME_RE.match(message):
         return _launcher_runtime([token.strip() for token in match["body"].split(",")])
     if match := _FORGE_LOG_RUNTIME_RE.match(message) or _LOADER_LOG_RUNTIME_RE.match(message):
         return MinecraftRuntimeInfo(
-            minecraft_version=_normalise_minecraft_version(match["mc"]),
+            minecraft_version=normalise_version(match["mc"]),
             loader=MinecraftLoader(match["loader"].casefold()),
             loader_version=match["version"],
         )
@@ -2283,61 +2273,6 @@ class Minecraft_Settings(App_Settings):
         return {} if contents == document.source else {computer_craft_pointer: contents}
 
 
-class Minecraft_Config(App_Config):
-    # Older vanilla installations can have manually replaced launch scripts.
-    managed_vanilla: bool = False
-    managed_install: bool = False
-    relay_advancements: bool = True
-    pack_author: str = "Yukibot"
-
-    @model_validator(mode="after")
-    def validate_managed_runtime(self) -> "Minecraft_Config":
-        if self.managed_install:
-            if self.version is None or not self.version.loader:
-                raise ValueError("Managed Minecraft installations require a game version and loader.")
-            if self.version.loader != MinecraftLoader.VANILLA and not self.version.framework:
-                raise ValueError("Managed modded servers require a loader version.")
-        return self
-
-    @property
-    def managed_properties(self) -> bool:
-        return self.managed_install or self.managed_vanilla
-
-    @property
-    def managed_modded(self) -> bool:
-        return self.managed_install and self.version is not None and self.version.loader != MinecraftLoader.VANILLA
-
-    @field_validator("pack_author", mode="before")
-    @classmethod
-    def validate_pack_author(cls, raw: object) -> str:
-        author = normalise_optional_text(raw)
-        if author is None:
-            raise ValueError("Minecraft pack author must not be empty")
-        return author
-
-    @field_validator("version", mode="before")
-    def validate_version(cls, raw: object) -> AppVersion | None:
-        version: AppVersion | None = normalise_app_version(raw)
-        if version is None:
-            return None
-        return cls._normalise_runtime_version(version)
-
-    @classmethod
-    def _normalise_runtime_version(cls, version: AppVersion) -> AppVersion:
-        main: str | None = _normalise_minecraft_version(version.main)
-        if main is None:
-            raise ValueError("Minecraft version must define a main version.")
-        loader: str | None = version.loader
-        if loader is not None:
-            loader = MinecraftLoader(loader).value
-        return AppVersion(
-            main=main,
-            build=version.build,
-            framework=normalise_optional_text(version.framework),
-            loader=loader,
-        )
-
-
 def _minecraft_mod_class(cfg: Minecraft_Config, runtime: MinecraftRuntimeInfo | None) -> type[Mod_MC] | None:
     """Keep mod support for legacy instances until the loader is known."""
     loader = runtime.loader if runtime is not None else None
@@ -2385,6 +2320,8 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             lambda path: {item: item for item in recipes.read_registry(path).item_ids},
         ))
         super().__init__(bot, am, cfg, settings, _minecraft_mod_class(cfg, self._runtime))
+        if cfg.update_loader is not None:
+            self.updater = MinecraftUpdater(self)
 
         self._file_settings: Path = file_settings
         self._server_properties: MinecraftServerPropertiesSnapshot | None = _load_server_properties_snapshot(
@@ -2402,6 +2339,13 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         self._matchers: Matchers = Matchers(self)
 
         log.debug(f"{__name__}.Created")
+
+    @property
+    def instance_config_overrides(self) -> Mapping[str, object]:
+        overrides = super().instance_config_overrides
+        if self.cfg.managed_install and self.cfg.max_heap_gib is not None:
+            return {**overrides, "max_heap_gib": self.cfg.max_heap_gib}
+        return overrides
 
     def _process_environment(self) -> Mapping[str, str]:
         if self.cfg.managed_modded:
@@ -2574,8 +2518,12 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         return self.cfg.relay_advancements
 
     @property
+    def _active_runtime(self) -> MinecraftRuntimeInfo | None:
+        return _runtime_info_from_config(self.cfg) if self.cfg.managed_install else self._runtime
+
+    @property
     def manager_status_lines(self) -> tuple[str, ...]:
-        runtime = self._runtime
+        runtime = self._active_runtime
         lines = [
             f"scope: {self.scope}",
             f"version: {runtime.minecraft_version if runtime and runtime.minecraft_version else 'none'}",
@@ -2672,7 +2620,7 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         )
 
     async def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo) -> bool:
-        current_runtime = self._runtime
+        current_runtime = self._active_runtime
         next_runtime = _overlay_runtime_info(current_runtime, runtime)
         if next_runtime == current_runtime or next_runtime is None:
             return False

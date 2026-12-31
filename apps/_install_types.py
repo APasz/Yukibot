@@ -14,6 +14,7 @@ FACTORIO_DEFAULT_SAVE_FILE: Final[str] = "New World.zip"
 MAX_INSTALL_PORT: Final = 65535
 DEFAULT_MINECRAFT_SERVER_PORT: Final = 25565
 DEFAULT_MINECRAFT_RCON_PORT: Final = 25575
+DEFAULT_MINECRAFT_HEAP_GIB: Final = 4
 STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = (
     "https://steamcommunity.com/dev/managegameservers"
 )
@@ -182,7 +183,7 @@ class MinecraftInstallOptions(BaseModel):
     mod_loader: MinecraftLoaderBuild | None = Field(default=None, exclude_if=is_none)
     accept_eula: bool = False
     rcon_port: InstallPort = DEFAULT_MINECRAFT_RCON_PORT
-    max_heap_gib: int = Field(default=4, ge=1)
+    max_heap_gib: int = Field(default=DEFAULT_MINECRAFT_HEAP_GIB, ge=1)
 
 
 def require_minecraft_options(

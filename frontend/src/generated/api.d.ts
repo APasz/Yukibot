@@ -2985,6 +2985,11 @@ export interface components {
              * @default false
              */
             confirm_downgrade: boolean;
+            /**
+             * Opt In
+             * @default false
+             */
+            opt_in: boolean;
             /** Verify Blocked */
             verify_blocked?: string | null;
         };
@@ -2999,6 +3004,7 @@ export interface components {
             branches: components["schemas"]["AppUpdateBranchState"][];
             /** Installed Version */
             installed_version?: string | null;
+            minecraft?: components["schemas"]["MinecraftUpdateDetails"] | null;
             /** App Id */
             app_id?: number | null;
             /** Installed Build Id */
@@ -3030,7 +3036,7 @@ export interface components {
          * AppUpdateProviderKind
          * @enum {string}
          */
-        AppUpdateProviderKind: "steamcmd" | "factorio" | "beammp";
+        AppUpdateProviderKind: "steamcmd" | "factorio" | "beammp" | "minecraft";
         /**
          * AppUpdateState
          * @enum {string}
@@ -5469,6 +5475,20 @@ export interface components {
             stable: components["schemas"]["LoaderVersion"][];
             /** Prereleases */
             prereleases: components["schemas"]["LoaderVersion"][];
+        };
+        /** MinecraftUpdateDetails */
+        MinecraftUpdateDetails: {
+            /** Game Version */
+            game_version: string;
+            /**
+             * Loader
+             * @enum {string}
+             */
+            loader: "fabric" | "forge" | "neoforge";
+            /** Max Heap Gib */
+            max_heap_gib: number;
+            /** Default Heap */
+            default_heap: boolean;
         };
         /** MirrorAction */
         MirrorAction: {

@@ -9855,6 +9855,11 @@
             "title": "Confirm Downgrade",
             "default": false
           },
+          "opt_in": {
+            "type": "boolean",
+            "title": "Opt In",
+            "default": false
+          },
           "verify_blocked": {
             "anyOf": [
               {
@@ -9905,6 +9910,16 @@
               }
             ],
             "title": "Installed Version"
+          },
+          "minecraft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MinecraftUpdateDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "app_id": {
             "anyOf": [
@@ -9978,7 +9993,8 @@
         "enum": [
           "steamcmd",
           "factorio",
-          "beammp"
+          "beammp",
+          "minecraft"
         ],
         "title": "AppUpdateProviderKind"
       },
@@ -17435,6 +17451,41 @@
           "prereleases"
         ],
         "title": "MinecraftLoaderCatalog"
+      },
+      "MinecraftUpdateDetails": {
+        "properties": {
+          "game_version": {
+            "type": "string",
+            "title": "Game Version"
+          },
+          "loader": {
+            "type": "string",
+            "enum": [
+              "fabric",
+              "forge",
+              "neoforge"
+            ],
+            "title": "Loader"
+          },
+          "max_heap_gib": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Heap Gib"
+          },
+          "default_heap": {
+            "type": "boolean",
+            "title": "Default Heap"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "game_version",
+          "loader",
+          "max_heap_gib",
+          "default_heap"
+        ],
+        "title": "MinecraftUpdateDetails"
       },
       "MirrorAction": {
         "properties": {

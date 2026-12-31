@@ -18,7 +18,7 @@ from typing import ClassVar, Literal
 from _async_utils import run_blocking_cancellable
 from apps._install_types import InstallableLoader, LoaderVersionKey, MinecraftLoaderCatalog
 from apps._process import signal_app_process
-from apps._release_cache import ReleaseCache
+from apps._release_cache import INSTALL_CACHE_SECONDS, ReleaseCache, ReleaseSnapshot
 from apps._release_download import download_release, release_metadata
 from apps.minecraft.files import managed_path
 
@@ -28,23 +28,31 @@ _CANCEL_POLL_SECONDS = 0.2
 _cache: dict[tuple[str, InstallableLoader], ReleaseCache[MinecraftLoaderCatalog]] = {}
 
 
-async def cached_catalog(
+type CatalogSnapshot = ReleaseSnapshot[MinecraftLoaderCatalog]
+
+
+async def fetch_catalog(
     game_version: str, loader: InstallableLoader, url: str, parse: Callable[[bytes, str], MinecraftLoaderCatalog],
-) -> MinecraftLoaderCatalog:
+) -> CatalogSnapshot:
     """Cache a publisher's build list for a single Minecraft release."""
     key = game_version, loader
     if key not in _cache:
         _cache[key] = ReleaseCache()
-    return await _cache[key].for_install(
+    return await _cache[key].fetch(
         lambda: release_metadata(lambda data: parse(data, game_version), url=url, label=loader.display_name),
         name=f"minecraft-{game_version}-{loader}",
     )
 
 
-def _suffix_key(version: str) -> tuple[tuple[str, int], ...]:
+type BuildOrder = tuple[LoaderVersionKey, bool, tuple[tuple[str, int], ...]]
+
+
+def build_order(version: str, key: LoaderVersionKey) -> BuildOrder:
     """Sort beta.10 after beta.2, including when the publisher omits the dot."""
     suffix = version.partition("-")[2]
-    return tuple(
+    if not suffix:
+        return key, True, ()
+    return key, False, tuple(
         (match[1].casefold(), int(match[2] or 0))
         for match in re.finditer(r"([^0-9]*)([0-9]+|$)", suffix)
     )
@@ -63,7 +71,7 @@ def build_catalog(
         else:
             stable.append(version)
     stable.sort(key=versions.__getitem__, reverse=True)
-    prereleases.sort(key=lambda v: (versions[v], _suffix_key(v)), reverse=True)
+    prereleases.sort(key=lambda v: build_order(v, versions[v]), reverse=True)
     return MinecraftLoaderCatalog(
         loader=loader, game_version=game_version, stable=tuple(stable), prereleases=tuple(prereleases),
     )
@@ -99,6 +107,14 @@ def verify_library(
 
 
 @dataclass(frozen=True, slots=True)
+class LaunchSpec:
+    """Relative JVM arguments and the verified files they require."""
+
+    arguments: tuple[str, ...] = ()
+    files: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class LoaderInstall(ABC):
     """Stage a loader and return launch arguments that survive the instance rename."""
 
@@ -109,8 +125,18 @@ class LoaderInstall(ABC):
     java: Path
 
     @classmethod
+    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
+        cached = cls.cached_catalog(game_version, INSTALL_CACHE_SECONDS)
+        return (cached or await cls.fetch_catalog(game_version)).value
+
+    @classmethod
+    def cached_catalog(cls, game_version: str, max_age_seconds: int) -> CatalogSnapshot | None:
+        cache = _cache.get((game_version, cls.loader))
+        return cache.cached(max_age_seconds) if cache else None
+
+    @classmethod
     @abstractmethod
-    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog: ...
+    async def fetch_catalog(cls, game_version: str) -> CatalogSnapshot: ...
 
     @property
     @abstractmethod
@@ -122,11 +148,11 @@ class LoaderInstall(ABC):
         ...
 
     @abstractmethod
-    def install(self, installer: Path, cancelled: Event) -> tuple[str, ...]:
+    def install(self, installer: Path, cancelled: Event) -> LaunchSpec:
         """Run the installer, check its output and return relative launch arguments."""
         ...
 
-    async def prepare(self, server_sha1: str) -> tuple[str, ...]:
+    async def prepare(self, server_sha1: str) -> LaunchSpec:
         url, checksum = await self.installer_source()
         label = self.loader.display_name
         with tempfile.TemporaryDirectory(dir=self.directory.absolute()) as staging:
@@ -136,7 +162,7 @@ class LoaderInstall(ABC):
             )
             cancelled = Event()
 
-            def run() -> tuple[str, ...]:
+            def run() -> LaunchSpec:
                 try:
                     launch = self.install(installer, cancelled)
                     with self.server_jar.open("rb") as server:

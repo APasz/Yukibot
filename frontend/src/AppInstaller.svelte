@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import AppShell from './lib/AppShell.svelte';
+  import LoaderBuildPicker from './lib/LoaderBuildPicker.svelte';
   import MinecraftSoftware from './lib/MinecraftSoftware.svelte';
   import Avatar from './lib/Avatar.svelte';
   import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
@@ -68,7 +69,6 @@
     | { state: 'failed'; message: string }
     | { state: 'ready'; catalog: LoaderCatalog };
   let loaderLookup = $state.raw<LoaderLookup | null>(null);
-  let showPrereleases = $state(false);
   const modLoader = $derived(draft?.minecraft?.mod_loader);
   const loaderReady = $derived(
     !modLoader || (loaderLookup?.state === 'ready' && !!modLoader.version),
@@ -509,7 +509,6 @@
     if (!draft?.minecraft) return;
     cancelChoices();
     loaderLookup = loader ? { state: 'loading' } : null;
-    showPrereleases = false;
     if (!loader) {
       delete draft.minecraft.mod_loader;
       return;
@@ -536,13 +535,6 @@
       loaderLookup = { state: 'failed', message: errorMessage(error) };
       failAccess(error);
     }
-  }
-
-  function setPrereleases(visible: boolean): void {
-    showPrereleases = visible;
-    if (visible || !modLoader || loaderLookup?.state !== 'ready') return;
-    const { stable, prereleases } = loaderLookup.catalog;
-    if (prereleases.includes(modLoader.version)) modLoader.version = stable[0] ?? '';
   }
 
   function nextFromRelease(): void {
@@ -1123,40 +1115,10 @@
                         >Retry loader lookup</button
                       >
                     {:else if loaderLookup?.state === 'ready'}
-                      {@const loaderCatalog = loaderLookup.catalog}
-                      {@const forge = loaderCatalog.loader === 'forge'}
-                      <label class="step-field">
-                        <span>Loader version</span>
-                        <select bind:value={modLoader.version}>
-                          {#if !loaderCatalog.stable.length}<option value="" disabled
-                              >No stable builds</option
-                            >{/if}
-                          {#each loaderCatalog.stable as version, index}
-                            <option value={version}
-                              >{version}{forge && index === 0 ? ' (recommended)' : ''}</option
-                            >
-                          {/each}
-                          {#if showPrereleases}
-                            {#each loaderCatalog.prereleases as version}
-                              <option value={version}
-                                >{version}
-                                {forge && !version.includes('-')
-                                  ? '(newer)'
-                                  : '(prerelease)'}</option
-                              >
-                            {/each}
-                          {/if}
-                        </select>
-                      </label>
-                      {#if loaderCatalog.prereleases.length}
-                        <label class="selection-row">
-                          <input
-                            type="checkbox"
-                            bind:checked={() => showPrereleases, setPrereleases}
-                          />
-                          {forge ? 'Show newer builds and prereleases' : 'Show prereleases'}
-                        </label>
-                      {/if}
+                      <LoaderBuildPicker
+                        catalog={loaderLookup.catalog}
+                        bind:value={modLoader.version}
+                      />
                     {:else}
                       <p role="status">Loading {softwareNames[modLoader.loader]} builds…</p>
                     {/if}

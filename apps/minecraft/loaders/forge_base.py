@@ -9,21 +9,40 @@ from pathlib import Path
 from threading import Event
 from typing import ClassVar, override
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AliasPath, BaseModel, Field, ValidationError
 
 from apps._install_types import LoaderVersionKey, require_loader_support
 from apps._release_download import release_metadata
 from apps.minecraft.files import managed_path
-from apps.minecraft.loaders.base import LoaderInstall, classpath_library, verify_library
+from apps.minecraft.loaders.base import LaunchSpec, LoaderInstall, classpath_library, verify_library
 
 _SERVER_PATH = "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar"
+USER_JVM_ARGS = Path("user_jvm_args.txt")
+
+
+class _ProfileLibrary(BaseModel):
+    name: str
 
 
 class _InstallerProfile(BaseModel):
+    libraries: tuple[_ProfileLibrary, ...] = ()
+    extra: str | None = Field(default=None, validation_alias=AliasPath("data", "MC_EXTRA", "server"))
+    srg: str | None = Field(default=None, validation_alias=AliasPath("data", "MC_SRG", "server"))
     minecraft: str
     version: str
     server_jar_path: str | None = Field(default=None, alias="serverJarPath")
     path: str | None = None
+
+    def server_resources(self) -> tuple[Path, Path]:
+        """The patched server also loads the mapped game classes and resource archive."""
+        match = re.fullmatch(r"\[net\.minecraft:server:([0-9.]+-[0-9.]+):srg\]", self.srg or "")
+        if not match or not match[1].startswith(f"{self.minecraft}-"):
+            raise ValueError("Invalid Minecraft server classes.")
+        version = match[1]
+        if self.extra != f"[net.minecraft:server:{version}:extra]":
+            raise ValueError("Invalid Minecraft server resources.")
+        server = f"libraries/net/minecraft/server/{version}/server-{version}"
+        return classpath_library(f"{server}-srg.jar"), classpath_library(f"{server}-extra.jar")
 
 
 def _sha256(data: bytes) -> str:
@@ -45,7 +64,7 @@ def _launch_libraries(arguments: bytes) -> tuple[set[Path], set[Path]]:
             libraries.update(map(classpath_library, token.partition("=")[2].split(":")))
     if not modules or not libraries:
         raise ValueError("Missing Minecraft module path or class path.")
-    return modules, libraries - modules
+    return modules, libraries
 
 
 class ForgeServerInstall(LoaderInstall, ABC):
@@ -80,9 +99,27 @@ class ForgeServerInstall(LoaderInstall, ABC):
     def _libraries(self) -> Path:
         return Path("libraries") / self.artifact / self.artifact_version
 
-    def _verify_libraries(self) -> None:
-        for kind in ("server", "universal"):
-            verify_library(self.directory, self._libraries / f"{self._artifact_name}-{kind}.jar")
+    def _verify_libraries(
+        self, profile: _InstallerProfile, modules: set[Path], libraries: set[Path],
+    ) -> tuple[Path, ...]:
+        """Forge loads patched classes, language providers and resources outside the class path."""
+        modules.update(self._libraries / f"{self._artifact_name}-{kind}.jar" for kind in ("server", "universal"))
+        group = self.artifact.rpartition("/")[0]
+        namespace = group.replace("/", ".")
+        for library in profile.libraries:
+            parts = library.name.split(":")
+            if len(parts) == 3 and parts[0] == namespace and parts[2] == self.artifact_version:
+                _, name, version = parts
+                modules.add(classpath_library(f"libraries/{group}/{name}/{version}/{name}-{version}.jar"))
+        classes, resources = profile.server_resources()
+        modules.add(classes)
+        libraries.add(resources)
+        for module in modules:
+            verify_library(self.directory, module)
+        for library in libraries - modules:
+            # Native transports and Minecraft's extra resources ship without Java classes.
+            verify_library(self.directory, library, allow_resources=True)
+        return tuple(sorted(modules | libraries))
 
     def _read_profile(self, archive: zipfile.ZipFile) -> _InstallerProfile:
         try:
@@ -100,7 +137,7 @@ class ForgeServerInstall(LoaderInstall, ABC):
         return url, checksum
 
     @override
-    def install(self, installer: Path, cancelled: Event) -> tuple[str, ...]:
+    def install(self, installer: Path, cancelled: Event) -> LaunchSpec:
         with zipfile.ZipFile(installer) as archive:
             profile = self._read_profile(archive)
             expected_args = archive.read("data/unix_args.txt")
@@ -111,13 +148,8 @@ class ForgeServerInstall(LoaderInstall, ABC):
         args = self._libraries / "unix_args.txt"
         if (
             managed_path(self.directory, args).read_bytes() != expected_args
-            or not managed_path(self.directory, Path("user_jvm_args.txt")).is_file()
+            or not managed_path(self.directory, USER_JVM_ARGS).is_file()
         ):
             raise ValueError(f"Unexpected {self.loader.display_name} launch arguments.")
-        self._verify_libraries()
-        for module in modules:
-            verify_library(self.directory, module)
-        for library in libraries:
-            # Native transports and Minecraft's extra resources ship without Java classes.
-            verify_library(self.directory, library, allow_resources=True)
-        return "@user_jvm_args.txt", f"@{args.as_posix()}"
+        files = self._verify_libraries(profile, modules, libraries)
+        return LaunchSpec((f"@{USER_JVM_ARGS}", f"@{args.as_posix()}"), (*files, args, USER_JVM_ARGS))

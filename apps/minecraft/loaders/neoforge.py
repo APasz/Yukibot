@@ -5,7 +5,7 @@ from typing import override
 from pydantic import BaseModel
 
 from apps._install_types import MinecraftLoader, MinecraftLoaderCatalog
-from apps.minecraft.loaders.base import build_catalog, cached_catalog
+from apps.minecraft.loaders.base import CatalogSnapshot, build_catalog, fetch_catalog
 from apps.minecraft.loaders.forge_base import ForgeServerInstall
 
 _NEO_MAVEN = "https://maven.neoforged.net"
@@ -23,9 +23,9 @@ class NeoForgeInstall(ForgeServerInstall):
 
     @classmethod
     @override
-    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
+    async def fetch_catalog(cls, game_version: str) -> CatalogSnapshot:
         url = f"{_NEO_MAVEN}/api/maven/versions/releases/{cls.artifact}"
-        return await cached_catalog(game_version, cls.loader, url, cls.parse_catalog)
+        return await fetch_catalog(game_version, cls.loader, url, cls.parse_catalog)
 
     @classmethod
     def parse_catalog(cls, data: bytes, game_version: str) -> MinecraftLoaderCatalog:

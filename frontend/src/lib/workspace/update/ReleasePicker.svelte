@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import LoaderBuildPicker from '../../LoaderBuildPicker.svelte';
   import Icon from '../../Icon.svelte';
   import ReleaseIndicator from '../../ReleaseIndicator.svelte';
   import SelectionLabel from '../../SelectionLabel.svelte';
@@ -36,24 +37,41 @@
     blocked: boolean;
     unavailable: boolean;
     choice?: Target;
-    onselect: (target: Target) => void;
+    onselect: (target?: Target) => void;
     onrefresh: () => void;
     onreview: (review: Review) => void;
   } = $props();
   const info = $derived(data.info);
-  const branches = $derived(orderedBranches(info.branches));
+  const minecraft = $derived(info.minecraft);
+  const branches = $derived(minecraft ? info.branches : orderedBranches(info.branches));
+  const builds = $derived(
+    minecraft && {
+      loader: minecraft.loader,
+      game_version: minecraft.game_version,
+      stable: branches.filter((branch) => !branch.opt_in).map((branch) => branch.branch_id),
+      prereleases: branches.filter((branch) => branch.opt_in).map((branch) => branch.branch_id),
+    },
+  );
   const word = $derived(
-    { factorio: 'channel', beammp: 'version', steamcmd: 'branch' }[info.provider_kind],
+    { factorio: 'channel', beammp: 'version', minecraft: 'version', steamcmd: 'branch' }[
+      info.provider_kind
+    ],
   );
   const saved = $derived(savedTarget(info));
-  const byVersion = $derived(info.provider_kind === 'beammp');
-  const target = $derived(choice ?? (byVersion && branches[0] ? listedTarget(branches[0]) : saved));
+  const byVersion = $derived(info.provider_kind === 'beammp' || info.provider_kind === 'minecraft');
+  const first = $derived(branches.find((branch) => !branch.opt_in));
+  const target = $derived(choice ?? (byVersion ? first && listedTarget(first) : saved));
   const installed = $derived(installedValue(info));
   const verify = $derived(verifyTarget(info));
   const custom = $derived(target?.branch === null);
   const validation = $derived(target && custom ? customError(info, target.id) : undefined);
   const value = $derived(releaseValue(target?.branch));
   const name = $props.id();
+
+  function selectBuild(version: string) {
+    const selected = branches.find((branch) => branch.branch_id === version);
+    onselect(selected && listedTarget(selected));
+  }
 
   function review(action: Review['action'], selection?: Target) {
     if (blocked || !selection) return;
@@ -94,75 +112,79 @@
       verifying.
     </div>
   {/if}
-  {#if !saved && !target}
+  {#if !builds && !saved && !target}
     <div class="message warning">
       <Icon name="alert" />The saved {word} isn’t listed. Choose a target to continue.
     </div>
   {/if}
-  <div role="radiogroup" aria-label="Release {word}">
-    {#each branches as branch (branch.branch_id)}
-      {@const id = branch.branch_id}
-      {@const available = releaseValue(branch)}
-      <label class="selection-row">
-        <input
-          type="radio"
-          {name}
-          value={id}
-          checked={target?.branch?.branch_id === id}
-          onchange={() => onselect(listedTarget(branch))}
-        />
-        <ReleaseIndicator kind={branchKind(branch)} compact />
-        <SelectionLabel text={branch.label} />
-        {#if !byVersion && !matches(id, branch.label)}<small class="branch-id">{id}</small>{/if}
-        <span class="metadata">
-          {#if branch.password_required}
-            <span data-tooltip={branch.password_saved ? 'Saved password' : 'Password required'}
-              ><Icon name="lock" /><span class="optional"
-                >{branch.password_saved ? 'Saved password' : 'Password'}</span
-              ></span
-            >
-          {:else if branch.confirm_downgrade}
-            <span class="warning" data-tooltip="Possible downgrade"
-              ><Icon name="alert" /><span class="optional">Downgrade</span></span
-            >
-          {:else if available != null && available === installed && matches(id, info.installed_branch_id)}
-            <span>Installed</span>
-          {/if}
-          {#if !byVersion}<code>{available ?? 'Unknown'}</code>{/if}
-        </span>
-      </label>
-    {/each}
-    {#if info.allows_custom_branch}
-      <label class="selection-row">
-        <input
-          type="radio"
-          {name}
-          checked={custom}
-          onchange={() => onselect({ id: saved?.branch === null ? saved.id : '', branch: null })}
-        />
-        <ReleaseIndicator kind="named" compact />
-        <SelectionLabel text="Custom branch" />
-        <span class="metadata"><Icon name={custom ? 'chevron-down' : 'right'} /></span>
-      </label>
-      {#if custom && target}
-        <label class="custom"
-          >Custom Steam branch
+  {#if builds}
+    <LoaderBuildPicker catalog={builds} bind:value={() => target?.id ?? '', selectBuild} />
+  {:else}
+    <div role="radiogroup" aria-label="Release {word}">
+      {#each branches as branch (branch.branch_id)}
+        {@const id = branch.branch_id}
+        {@const available = releaseValue(branch)}
+        <label class="selection-row">
           <input
-            autocomplete="off"
-            spellcheck="false"
-            maxlength="128"
-            placeholder="Branch name"
-            value={target.id}
-            oninput={(event) => onselect({ id: event.currentTarget.value, branch: null })}
+            type="radio"
+            {name}
+            value={id}
+            checked={target?.branch?.branch_id === id}
+            onchange={() => onselect(listedTarget(branch))}
           />
-          <small class="muted" role="status"
-            >{validation ??
-              'The build is unknown. Confirm the possible downgrade in review.'}</small
-          >
+          <ReleaseIndicator kind={branchKind(branch)} compact />
+          <SelectionLabel text={branch.label} />
+          {#if !byVersion && !matches(id, branch.label)}<small class="branch-id">{id}</small>{/if}
+          <span class="metadata">
+            {#if branch.password_required}
+              <span data-tooltip={branch.password_saved ? 'Saved password' : 'Password required'}
+                ><Icon name="lock" /><span class="optional"
+                  >{branch.password_saved ? 'Saved password' : 'Password'}</span
+                ></span
+              >
+            {:else if branch.confirm_downgrade}
+              <span class="warning" data-tooltip="Possible downgrade"
+                ><Icon name="alert" /><span class="optional">Downgrade</span></span
+              >
+            {:else if available != null && available === installed && matches(id, info.installed_branch_id)}
+              <span>Installed</span>
+            {/if}
+            {#if !byVersion}<code>{available ?? 'Unknown'}</code>{/if}
+          </span>
         </label>
+      {/each}
+      {#if info.allows_custom_branch}
+        <label class="selection-row">
+          <input
+            type="radio"
+            {name}
+            checked={custom}
+            onchange={() => onselect({ id: saved?.branch === null ? saved.id : '', branch: null })}
+          />
+          <ReleaseIndicator kind="named" compact />
+          <SelectionLabel text="Custom branch" />
+          <span class="metadata"><Icon name={custom ? 'chevron-down' : 'right'} /></span>
+        </label>
+        {#if custom && target}
+          <label class="custom"
+            >Custom Steam branch
+            <input
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="128"
+              placeholder="Branch name"
+              value={target.id}
+              oninput={(event) => onselect({ id: event.currentTarget.value, branch: null })}
+            />
+            <small class="muted" role="status"
+              >{validation ??
+                'The build is unknown. Confirm the possible downgrade in review.'}</small
+            >
+          </label>
+        {/if}
       {/if}
-    {/if}
-  </div>
+    </div>
+  {/if}
   {#if data.attempt}
     <div class="last"><AttemptDetails {data} attempt={data.attempt} history /></div>
   {/if}

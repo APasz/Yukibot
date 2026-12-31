@@ -191,7 +191,7 @@
           {unavailable}
           onrefresh={releases}
           choice={choice?.revision === revision ? choice.target : undefined}
-          onselect={(target) => (choice = { revision, target })}
+          onselect={(target) => (choice = target && { revision, target })}
           onreview={(target) => (review = target)}
         />
       {/key}

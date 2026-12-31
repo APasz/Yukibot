@@ -9,7 +9,9 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, TypeAdapter
 
 from apps._install_types import LoaderVersionKey, MinecraftLoader, MinecraftLoaderCatalog, require_loader_support
 from apps.minecraft.files import managed_path, manifest_attributes
-from apps.minecraft.loaders.base import LoaderInstall, build_catalog, cached_catalog, classpath_library, verify_library
+from apps.minecraft.loaders.base import (
+    CatalogSnapshot, LaunchSpec, LoaderInstall, build_catalog, classpath_library, fetch_catalog, verify_library,
+)
 
 _FABRIC_META = "https://meta.fabricmc.net/v2/versions/loader"
 _FABRIC_INSTALLER = "https://maven.fabricmc.net/net/fabricmc/fabric-installer/2.0.1/fabric-installer-2.0.1.jar"
@@ -31,8 +33,8 @@ class FabricInstall(LoaderInstall):
 
     @classmethod
     @override
-    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
-        return await cached_catalog(game_version, cls.loader, f"{_FABRIC_META}/{game_version}", cls.parse_catalog)
+    async def fetch_catalog(cls, game_version: str) -> CatalogSnapshot:
+        return await fetch_catalog(game_version, cls.loader, f"{_FABRIC_META}/{game_version}", cls.parse_catalog)
 
     @classmethod
     def parse_catalog(cls, data: bytes, game_version: str) -> MinecraftLoaderCatalog:
@@ -60,7 +62,7 @@ class FabricInstall(LoaderInstall):
         return _FABRIC_INSTALLER, _FABRIC_INSTALLER_SHA256
 
     @override
-    def install(self, installer: Path, cancelled: Event) -> tuple[str, ...]:
+    def install(self, installer: Path, cancelled: Event) -> LaunchSpec:
         arguments = ("server", "-dir", ".", "-mcversion", self.game_version, "-loader", self.version)
         self._run_installer(installer, arguments, cancelled)
         launcher = managed_path(self.directory, Path("fabric-server-launch.jar"))
@@ -71,6 +73,7 @@ class FabricInstall(LoaderInstall):
         classpath = attributes.get("class-path", "").split()
         if not main_class or library not in classpath:
             raise ValueError("The Fabric launcher does not use the selected loader.")
+        files = [Path(launcher.name)]
         for entry in classpath:
             required_member = None
             if entry == library:
@@ -78,5 +81,7 @@ class FabricInstall(LoaderInstall):
             elif entry.startswith("libraries/net/fabricmc/intermediary/"):
                 # Older releases ship a mapping resource instead of Java classes.
                 required_member = "mappings/mappings.tiny"
-            verify_library(self.directory, classpath_library(entry), required_member=required_member)
-        return "-jar", launcher.name
+            path = classpath_library(entry)
+            verify_library(self.directory, path, required_member=required_member)
+            files.append(path)
+        return LaunchSpec(("-jar", launcher.name), tuple(files))

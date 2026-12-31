@@ -28,6 +28,7 @@ from apps._install_types import (
 )
 from apps._java_properties import parse_properties
 from apps._release_cache import ReleaseCache
+from apps._update_models import AppUpdateOperationKind, AppUpdateState, UpdateBranchConflict
 from apps.minecraft import (
     Minecraft, Minecraft_Settings, MinecraftServerPropertiesSnapshot, _detect_minecraft_runtime, installation, java, loaders,
 )
@@ -37,9 +38,11 @@ from apps.minecraft.loaders.fabric import FabricInstall
 from apps.minecraft.loaders.forge import ForgeInstall
 from apps.minecraft.loaders.forge_base import ForgeServerInstall
 from apps.minecraft.loaders.neoforge import NeoForgeInstall
+from apps.minecraft.updates import MinecraftUpdater
 from checks.installer_helpers import STATUS, InstallerFixture, installer_service, mock_download, run_install, wait_for_install
 from checks.installer_helpers import installer as installer
 from checks.storage_helpers import minecraft_with_mods
+from checks.update_helpers import reviewed_target, start_update
 from node_api.app_install_models import NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState
 from node_api.app_installer import NodeAppInstallerService
 from node_api.service import NodeApiService
@@ -232,6 +235,14 @@ def test_invalid_release_data_is_not_cached(service: NodeAppInstallerService, mo
     assert get.call_count == 3
 
 
+def test_installed_latest_release_remains_repairable(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
+    get = mock_download(monkeypatch, _manifest(_version(), latest=_RELEASE))
+    recipe = asyncio.run(service.build_recipe(scope="minecraft"))
+    assert "26.4.1" not in {branch.branch_id for branch in recipe.branches}
+    assert asyncio.run(installation.runtime_release("26.4.1")).branch_id == "26.4.1"
+    assert get.call_count == 1
+
+
 def test_invalid_java_release_is_not_cached(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
     release, runtime = _runtime()
     get = mock_download(monkeypatch, release.replace(b"sha256:", b"unknown:"), release, runtime)
@@ -273,13 +284,15 @@ def test_legacy_logging_config_is_verified_before_use(tmp_path: Path, monkeypatc
     get = mock_download(monkeypatch, bytes(installation._LEGACY_LOG_BYTES))
     for release in ("1.12.2", "1.16.5"):
         with pytest.raises(ValueError, match="SHA-1"):
-            asyncio.run(installation._logging_arguments(AppVersion(main=release), tmp_path))
+            asyncio.run(installation._prepare_logging(AppVersion(main=release), tmp_path))
     assert not tuple(tmp_path.iterdir())
-    assert asyncio.run(installation._logging_arguments(AppVersion(main="1.18.2"), tmp_path)) == ()
+    assert asyncio.run(installation._prepare_logging(AppVersion(main="1.18.2"), tmp_path)) == base.LaunchSpec()
+    logging = asyncio.run(installation._prepare_logging(AppVersion(main="1.17.1"), tmp_path))
+    assert logging.arguments == ("-Dlog4j2.formatMsgNoLookups=true",) and not logging.files
     assert get.call_count == 2
     get.side_effect = TimeoutError()
     with pytest.raises(ValueError, match="Cannot reach Minecraft logging configuration"):
-        asyncio.run(installation._logging_arguments(AppVersion(main="1.12.2"), tmp_path))
+        asyncio.run(installation._prepare_logging(AppVersion(main="1.12.2"), tmp_path))
     assert not tuple(tmp_path.iterdir())
 
 
@@ -342,6 +355,7 @@ def test_only_verified_installs_are_registered(
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft)
     assert app.cfg.managed_install and app.cfg.version == AppVersion(main=_RELEASE, loader="vanilla")
+    assert not app.supports_updates
     assert app.mods is None and app.mod_catalog is None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
     assert app.config_file_write_level_for_root("server") == Power_Level.root
@@ -666,9 +680,9 @@ def test_loader_catalog_natural_order_and_no_stable_builds() -> None:
     catalog = NeoForgeInstall.parse_catalog(releases, _DUAL_RELEASE)
     assert catalog.stable == ()
     assert catalog.prereleases == ("21.1.1-beta.10", "21.1.1-beta.2")
-    fabric = b'[{"loader":{"version":"0.21.0","stable":false}}]'
+    fabric = b'[{"loader":{"version":"0.21.0-beta","stable":false}},{"loader":{"version":"0.21.0","stable":false}}]'
     catalog = FabricInstall.parse_catalog(fabric, _DUAL_RELEASE)
-    assert catalog.stable == () and catalog.prereleases == ("0.21.0",)
+    assert catalog.stable == () and catalog.prereleases == ("0.21.0", "0.21.0-beta")
 
 
 def test_oversized_loader_versions_cannot_break_discovery() -> None:
@@ -771,11 +785,19 @@ _FORGE_ARGS = (
 )
 
 
+def _forge_resources(game: str) -> dict[str, dict[str, str]]:
+    return {
+        f"MC_{kind.upper()}": {"server": f"[net.minecraft:server:{game}-20230612.114412:{kind}]"}
+        for kind in ("srg", "extra")
+    }
+
+
 def _forge_installer(game: str, profile: str | None, arguments: str = _FORGE_ARGS) -> bytes:
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("install_profile.json", json.dumps({
-            "minecraft": game, "version": profile,
+            "minecraft": game, "version": profile, "data": _forge_resources(game),
+            "libraries": [{"name": "net.minecraftforge:fmlcore:1.20.1-47.0.10"}],
             "serverJarPath": "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar",
         }))
         archive.writestr("data/unix_args.txt", arguments)
@@ -804,9 +826,10 @@ def test_forge_checks_launch_paths_before_execution(tmp_path: Path, arguments: s
 
 @pytest.mark.parametrize("failure,error", [
     ("arguments", ValueError), ("module", FileNotFoundError), ("resource", zipfile.BadZipFile), ("empty", ValueError),
+    ("srg", FileNotFoundError), ("fmlcore", FileNotFoundError),
 ])
 def test_forge_rejects_incomplete_launch_files(
-    tmp_path: Path, failure: Literal["arguments", "module", "resource", "empty"], error: type[Exception],
+    tmp_path: Path, failure: Literal["arguments", "module", "resource", "empty", "srg", "fmlcore"], error: type[Exception],
 ) -> None:
     java = tmp_path / "java"
     java.touch()
@@ -820,6 +843,8 @@ def test_forge_rejects_incomplete_launch_files(
         (tmp_path / "libraries/bootstrap.jar").unlink()
     elif failure == "resource":
         (tmp_path / "libraries/resources.jar").write_bytes(b"corrupt")
+    elif failure in ("srg", "fmlcore"):
+        next(tmp_path.rglob(f"*{failure}*.jar")).unlink()
     else:
         _write_library(tmp_path / "libraries/resources.jar", data=b"")
     with patch.object(LoaderInstall, "_run_installer"), pytest.raises(error):
@@ -846,6 +871,7 @@ def _legacy_installer(game: str, build: str) -> bytes:
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("install_profile.json", json.dumps({
             "minecraft": game, "version": f"{game}-forge-{build}", "path": f"net.minecraftforge:forge:{coordinate}",
+            "data": _forge_resources(game) if game != "1.12.2" else {},
         }))
         archive.writestr(f"maven/net/minecraftforge/forge/{coordinate}/forge-{coordinate}.jar", launcher.getvalue())
     return data.getvalue()
@@ -873,6 +899,7 @@ def _fake_installer(
         assert arguments == ("server", "-dir", ".", "-mcversion", plan.game_version, "-loader", version)
         dependency = "libraries/net/fabricmc/intermediary/mappings.jar"
         _fabric_launcher(directory, version, dependency)
+        (directory / "libraries/extra.jar").write_bytes(b"installer only")
         (directory / dependency).parent.mkdir()
         _write_library(directory / dependency, "mappings/mappings.tiny")
     else:
@@ -890,10 +917,19 @@ def _fake_installer(
                 return
         else:
             (libraries / "unix_args.txt").write_text(_FORGE_ARGS)
+            if plan.loader is MinecraftLoader.FORGE:
+                core = directory / "libraries/net/minecraftforge/fmlcore" / plan.artifact_version
+                core.mkdir(parents=True)
+                _write_library(core / f"fmlcore-{plan.artifact_version}.jar")
             _write_library(directory / "libraries/bootstrap.jar")
             _write_library(directory / "libraries/resources.jar", "data/pack.mcmeta")
             (directory / "user_jvm_args.txt").touch()
             (directory / "run.sh").write_text("java")
+        version = f"{plan.game_version}-20230612.114412"
+        resources = directory / "libraries/net/minecraft/server" / version
+        resources.mkdir(parents=True)
+        for kind in ("srg", "extra"):
+            _write_library(resources / f"server-{version}-{kind}.jar")
         for kind in ("server", "universal"):
             _write_library(libraries / f"{plan.loader}-{plan.artifact_version}-{kind}.jar")
 
@@ -935,6 +971,35 @@ def test_fabric_rejects_invalid_classpath(tmp_path: Path, dependency: str, error
     _write_library(tmp_path / "external.jar")
     with patch.object(LoaderInstall, "_run_installer"), pytest.raises(error):
         plan.install(tmp_path / "installer.jar", Event())
+
+
+def _check_runtime_repair(
+    updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch, *downloads: bytes,
+) -> None:
+    """Rebuild an empty library tree from the verified files alone."""
+    directory = updater.app.directory
+    user_args = directory / "user_jvm_args.txt"
+    has_args = user_args.exists()
+    if has_args:
+        user_args.write_text("-XX:+UseG1GC\n")
+    libraries = directory / "libraries"
+    installer_only = libraries / "extra.jar"
+    installer_only.unlink(missing_ok=True)
+    files = [path for path in libraries.rglob("*") if path.is_file()]
+    files.extend(path for path in directory.iterdir() if path.suffix in (".jar", ".xml", ".sh"))
+    for path in files:
+        path.unlink()
+    mock_download(monkeypatch, *downloads)
+
+    async def repair() -> None:
+        await updater.check_releases(manual=False)
+        await start_update(updater, AppUpdateOperationKind.VERIFY, reviewed_target(updater))
+
+    asyncio.run(repair())
+    assert all(path.is_file() for path in files)
+    assert not installer_only.exists()
+    if has_args:
+        assert user_args.read_text() == "-XX:+UseG1GC\n"
 
 
 @pytest.mark.parametrize("loader,release,version,catalog,profile,launch", [
@@ -989,6 +1054,7 @@ def test_loader_installation(
     assert status.app_name
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft) and app.cfg.managed_modded
+    assert app.cfg.max_heap_gib == 6 and isinstance(app.updater, MinecraftUpdater)
     assert app.cfg.version == AppVersion(main=release, loader=loader, framework=version)
     assert app.mods is not None and app.mod_catalog is not None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
@@ -1002,6 +1068,235 @@ def test_loader_installation(
     assert runtime and runtime.version == app.cfg.version
     asyncio.run(app._matchers.match_runtime("Loading Minecraft 1.21.1 with Fabric Loader 0.16.1"))
     assert app.cfg.version == runtime.version
+    _check_runtime_repair(app.updater, monkeypatch, game, _SERVER, *(() if fabric else (digest.encode(),)), installer)
+
+
+@pytest.fixture
+def fabric_updater(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> MinecraftUpdater:
+    game = _version(game=_DUAL_RELEASE)
+    monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", hashlib.sha256(b"fabric").hexdigest())
+    monkeypatch.setattr(LoaderInstall, "_run_installer", _fake_installer)
+    mock_download(monkeypatch, _manifest(game, _DUAL_RELEASE), _FABRIC_LIST, game, *_runtime(), _SERVER, b"fabric")
+    status = asyncio.run(run_install(service, _modded_request("fabric", "0.19.10")))
+    assert status.app_name and status.state is NodeAppInstallState.READY
+    updater = service._resolve_manager(None).apps[status.app_name].updater
+    assert isinstance(updater, MinecraftUpdater)
+    asyncio.run(updater.check_releases(manual=False))
+    return updater
+
+
+def test_loader_update_and_repair(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
+    updater = fabric_updater
+    app = updater.app
+    assert isinstance(app, Minecraft)
+    directory = app.directory
+    protected = ("world/level.dat", "mods/mod.jar", "config/mod.toml", "libraries/extra.jar", "user_jvm_args.txt")
+    for name in protected:
+        path = directory / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(name)
+    preserved = {name: (directory / name).read_bytes() for name in (*protected, "server.properties", "eula.txt")}
+    game = _version(game=_DUAL_RELEASE)
+    info = updater.info()
+    assert "script_stamp" not in updater.catalogue().model_dump(mode="json")["info"]
+    assert info.minecraft and info.minecraft.max_heap_gib == 6 and not info.minecraft.default_heap
+    assert [branch.branch_id for branch in info.branches if branch.opt_in] == ["0.20.2-beta"]
+    assert [branch.branch_id for branch in info.branches if branch.confirm_downgrade] == ["0.19.9"]
+    update = AppUpdateOperationKind.UPDATE
+    verify = AppUpdateOperationKind.VERIFY
+    with pytest.raises(RuntimeError, match="downgrade"):
+        updater.review(update, reviewed_target(updater, "0.19.9"))
+    with pytest.raises(RuntimeError, match="Verify"):
+        updater.review(verify, reviewed_target(updater, "0.20.1"))
+
+    async def exercise() -> None:
+        stale = reviewed_target(updater)
+        get = mock_download(monkeypatch, _FABRIC_LIST, game, _SERVER, b"fabric")
+        await updater.refresh()
+        await start_update(updater, update, reviewed_target(updater, "0.20.1"))
+        assert get.call_count == 4
+        assert updater.status().state is AppUpdateState.SUCCEEDED
+        assert updater.info().installed_version == "0.20.1"
+        assert "loader: Fabric 0.20.1" in app.manager_status_lines
+        with pytest.raises(UpdateBranchConflict):
+            updater.review(update, stale)
+        saved = Path("apps/minecraft/instances.json").read_text()
+        assert "0.20.1" in saved and _SECRET not in saved
+        (directory / "run.sh").unlink()
+        (directory / "server.jar").write_bytes(b"corrupt")
+        mock_download(monkeypatch, game, _SERVER, b"fabric")
+        await start_update(updater, verify, reviewed_target(updater))
+        assert (directory / "server.jar").read_bytes() == _SERVER
+        assert "-Xmx6G" in (directory / "run.sh").read_text()
+        mock_download(monkeypatch, game, _SERVER, b"fabric")
+        await start_update(updater, update, reviewed_target(updater, "0.19.9", confirm=True))
+        assert updater.info().installed_version == "0.19.9"
+
+    asyncio.run(exercise())
+    assert all((directory / name).read_bytes() == value for name, value in preserved.items())
+    assert not tuple(directory.glob(".yukibot-loader-*"))
+    assert not app.update_guard.required
+
+
+@pytest.mark.parametrize("failure", ["download", "publish", "settings", "linked"])
+def test_loader_update_rolls_back(
+    fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch,
+    failure: Literal["download", "publish", "settings", "linked"],
+) -> None:
+    updater = fabric_updater
+    app = updater.app
+    assert isinstance(app, Minecraft)
+    directory = app.directory
+    script = directory / "run.sh"
+    if failure == "settings":
+        monkeypatch.setattr(app, "persist_instance_config_overrides", Mock(side_effect=OSError("disk full")))
+    elif failure == "linked":
+        script.rename(directory / "original")
+        script.symlink_to("original")
+    elif failure == "publish":
+        replace_file = Path.replace
+
+        def fail_script(source: Path, target: Path) -> Path:
+            if target == script and source.parent.name == "new":
+                raise OSError("disk full")
+            return replace_file(source, target)
+
+        monkeypatch.setattr(Path, "replace", fail_script)
+    original = {path: path.read_bytes() if path.is_file() else None for path in directory.rglob("*")}
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), _SERVER, b"corrupt" if failure == "download" else b"fabric")
+
+    async def run() -> None:
+        with pytest.raises((RuntimeError, ValueError), match="SHA-256|Restored"):
+            await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "0.20.1"))
+
+    asyncio.run(run())
+    assert updater.status().state is AppUpdateState.FAILED
+    assert updater.info().installed_version == "0.19.10"
+    assert not app.update_guard.required
+    assert {path: path.read_bytes() if path.is_file() else None for path in directory.rglob("*")} == original
+    assert script.is_symlink() == (failure == "linked")
+
+
+def test_loader_review_tracks_script(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
+    updater = fabric_updater
+    script = updater.app.directory / "run.sh"
+    target = reviewed_target(updater, "0.20.1")
+    script.write_text(script.read_text() + "# changed\n")
+    with pytest.raises(UpdateBranchConflict):
+        updater.review(AppUpdateOperationKind.UPDATE, target)
+    with pytest.raises(UpdateBranchConflict):
+        updater.review(AppUpdateOperationKind.UPDATE, reviewed_target(updater, "0.20.2-BETA"))
+
+    def edit_script(plan: LoaderInstall, jar: Path, args: tuple[str, ...], cancelled: Event) -> None:
+        _fake_installer(plan, jar, args, cancelled)
+        script.write_text("# changed again\n")
+
+    monkeypatch.setattr(LoaderInstall, "_run_installer", edit_script)
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), _SERVER, b"fabric")
+
+    async def run() -> None:
+        with pytest.raises(RuntimeError, match="launch script changed"):
+            await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "0.20.1"))
+
+    asyncio.run(run())
+    assert script.read_text() == "# changed again\n"
+    assert updater.info().installed_version == "0.19.10"
+    assert not updater.app.update_guard.required
+
+
+def test_failed_loader_restore_retains_backup(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
+    updater = fabric_updater
+    directory = updater.app.directory
+    script = directory / "run.sh"
+    original = script.read_bytes()
+    launcher = directory / "fabric-server-launch.jar"
+    old_launcher = launcher.read_bytes()
+    replace_file = Path.replace
+
+    def block_replacement(source: Path, target: Path) -> Path:
+        if target == script:
+            raise OSError("read-only filesystem")
+        return replace_file(source, target)
+
+    monkeypatch.setattr(Path, "replace", block_replacement)
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), _SERVER, b"fabric")
+
+    async def run() -> None:
+        with pytest.raises(RuntimeError, match="Rollback failed"):
+            await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "0.20.1"))
+
+    asyncio.run(run())
+    assert updater.info().recovery_required
+    assert (directory / ".yukibot-update-pending").is_file()
+    assert next(directory.glob(".yukibot-loader-*/previous/run.sh")).read_bytes() == original
+    assert launcher.read_bytes() == old_launcher
+    assert not (directory / "libraries/net/fabricmc/fabric-loader/0.20.1").exists()
+
+
+def test_loader_shutdown_during_publication(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
+    updater = fabric_updater
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), _SERVER, b"fabric")
+    entered, resume = Event(), Event()
+    save = updater.app.persist_instance_config_overrides
+
+    replace_file = Path.replace
+
+    def pause_publish(source: Path, target: Path) -> Path:
+        if target == updater.app.directory / "run.sh" and source.parent.name == "new":
+            entered.set()
+            assert resume.wait(5)
+        return replace_file(source, target)
+
+    monkeypatch.setattr(Path, "replace", pause_publish)
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+
+        def commit() -> None:
+            assert asyncio.get_running_loop() is loop
+            save()
+
+        monkeypatch.setattr(updater.app, "persist_instance_config_overrides", commit)
+        task = start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "0.20.1"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert updater.status().running and updater.app.update_guard.required
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert updater.status().state is AppUpdateState.SUCCEEDED
+    assert updater.info().installed_version == "0.20.1"
+    assert not updater.app.update_guard.required
+    assert not tuple(updater.app.directory.glob(".yukibot-loader-*"))
+
+
+def test_legacy_managed_heap_recovery(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
+    updater = fabric_updater
+    app = updater.app
+    assert isinstance(app, Minecraft)
+    app.cfg.max_heap_gib = None
+    details = updater.info().minecraft
+    assert details and details.max_heap_gib == 6 and not details.default_heap
+    target = reviewed_target(updater)
+    (app.directory / "run.sh").unlink()
+    with pytest.raises(UpdateBranchConflict):
+        updater.review(AppUpdateOperationKind.VERIFY, target)
+    details = updater.info().minecraft
+    assert details and details.max_heap_gib == 4 and details.default_heap
+    monkeypatch.setitem(java._releases, 17, ReleaseCache())
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), *_runtime(heap_gib=4), _SERVER, b"fabric")
+
+    async def repair() -> None:
+        await start_update(updater, AppUpdateOperationKind.VERIFY, reviewed_target(updater))
+
+    asyncio.run(repair())
+    assert "-Xmx4G" in (app.directory / "run.sh").read_text()
+    assert app.cfg.max_heap_gib == 4
 
 
 @pytest.mark.parametrize("game,loader,build", [
@@ -1047,12 +1342,14 @@ def test_legacy_loader_install(
     app = service._resolve_manager(None).apps[status.app_name]
     assert app.cfg.version == AppVersion(main=game, loader=loader, framework=build)
     directory = config.APP_PATH / request.subfolder
-    config_xml = (directory / installation._LEGACY_LOG_CONFIG).read_bytes()
+    config_xml = (directory / installation.LEGACY_LOG_CONFIG).read_bytes()
     assert b"%msg{nolookups}" in config_xml
     assert (b"ServerGuiConsole" in config_xml) == (loader == MinecraftLoader.FABRIC)
     command = shlex.split((directory / "run.sh").read_text(), comments=True)
     assert "temurin-8-" in command[1]
     assert command[2:] == ["-Xmx6G", "-Dlog4j.configurationFile=log4j2_112-116.xml", "-jar", launcher, "nogui"]
+    assert isinstance(app.updater, MinecraftUpdater)
+    _check_runtime_repair(app.updater, monkeypatch, version, _SERVER, *downloads, logging)
 
 
 def test_legacy_managed_vanilla_config(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 # Minecraft server loaders
 
-The [installer](../README.md#app-installer) sets up new servers. Existing servers keep their launch scripts and loader versions.
+The [installer](../README.md#app-installer) sets up new servers. Use [Game update](../README.md#game-update-api) to change or repair a loader build on a managed server.
 
 ## Supported releases
 
@@ -40,6 +40,8 @@ The first entry follows Mojang's latest stable release. A new release offers Van
 | [Modern Forge and NeoForge](../apps/minecraft/loaders/forge_base.py) | Check the Maven SHA-256, game version, loader build and server path. Compare the installed arguments with the archive. Verify the server and universal JARs and all JARs on the module and class paths. | `user_jvm_args.txt` and the selected build's `unix_args.txt`. |
 | [Forge on Java 8](../apps/minecraft/loaders/forge.py) | Check the Maven SHA-256 and installer profile. Match the launcher to the embedded JAR. Verify the entry point and class path. On 1.16.5, also check the patched server and universal JARs. | Launch `forge-<game>-<build>.jar`. The installer uses `minecraft_server.<game>.jar`. |
 
+Forge 1.16.5 and later and NeoForge also load files outside the Java class path. Verify the mapped Minecraft classes and resources listed in the installer profile, plus loader libraries for the selected build.
+
 ### Legacy Forge limits
 
 - On 1.16.5, [build 36.2.26](https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.42/forge-1.16.5-36.2.42-changelog.txt) updates ModLauncher to 8.1.3. Build 36.2.25 fails at startup with `ManifestEntryVerifier` on current Java 8.
@@ -49,6 +51,18 @@ The first entry follows Mojang's latest stable release. A new release offers Van
 [Server preparation](../apps/minecraft/installation.py) writes a wrapper that runs the verified Java binary with `exec`, the selected heap and `nogui`. Keep instance paths relative so promotion preserves them.
 
 New servers use `managed_install`. The saved `AppVersion.loader` and `AppVersion.framework` take precedence over old logs and libraries. Older servers with `managed_vanilla` keep runtime detection because their launch scripts may have changed. Both flags restrict access to `server.properties` to Root.
+
+## Loader updates
+
+The [Minecraft updater](../apps/minecraft/updates.py) requires a stopped server with a supported, managed loader. The game version and loader type stay fixed. The installer and updater share the [build picker](../frontend/src/lib/LoaderBuildPicker.svelte) and publisher cache. Before each operation, the node requests fresh loader metadata and checks the reviewed target.
+
+- **Update** installs the selected build. Downgrades require confirmation.
+- **Verify / repair** reinstalls the saved build, even when the picker hides previews. If the publisher removes the build, select an available build and use **Update**.
+- Both actions use the saved heap size. For an older installation, read the heap size from the generated `run.sh`. If the size is unavailable, show the 4 GiB default in review. Save the size after a successful operation.
+
+The node prepares a separate runtime. If `run.sh` changes after review, review the update again. The node installs only the files listed by the loader and server preparation steps. It preserves existing `user_jvm_args.txt`, world data, mods, server settings and credentials. It leaves unrelated files and older libraries in place.
+
+The node keeps the previous files until it saves the instance settings. If replacement or saving fails, it restores the originals. If restoration fails, it retains the backup and blocks launch. After an interruption, run **Update** successfully to clear the launch block.
 
 ## Adding a release or loader
 

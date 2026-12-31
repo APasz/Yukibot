@@ -3,6 +3,7 @@
 import shlex
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -12,8 +13,8 @@ from _async_utils import run_blocking_owned
 from _file import atomic_write_bytes
 from apps._config import AppVersion
 from apps._install_types import (
-    DEFAULT_MINECRAFT_SERVER_PORT, PINNED_MINECRAFT_RELEASES, AppInstallInput, MinecraftInstallOptions, MinecraftLoader,
-    require_minecraft_options,
+    DEFAULT_MINECRAFT_SERVER_PORT, MINECRAFT_LOADERS, PINNED_MINECRAFT_RELEASES, AppInstallInput, MinecraftInstallOptions,
+    MinecraftLoader, MinecraftLoaderBuild, require_minecraft_options,
 )
 from apps._installation_models import AppInstanceCreateRequest, NativeInstallProgress
 from apps._java_properties import replace_properties
@@ -23,11 +24,13 @@ from apps._release_download import download_progress, download_release, release_
 from apps.minecraft.files import managed_path
 from apps.minecraft.java import JAVA_READY_PERCENT, ensure_java
 from apps.minecraft.loaders import server_install
+from apps.minecraft.loaders.base import LaunchSpec
 
 _MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 _MIN_VERSION = AppVersion(main="1.12")
 _SERVER_READY_PERCENT = 95
-_LEGACY_LOG_CONFIG = "log4j2_112-116.xml"
+LAUNCH_SCRIPT = Path("run.sh")
+LEGACY_LOG_CONFIG = "log4j2_112-116.xml"
 _LEGACY_LOG_SHA1 = "02937d122c86ce73319ef9975b58896fc1b491d1"
 _LEGACY_LOG_BYTES = 1131
 type _Sha1 = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
@@ -81,32 +84,30 @@ def _configure_forge_logging(path: Path) -> None:
     atomic_write_bytes(path, ET.tostring(root, encoding="unicode").encode("utf-8"))
 
 
-async def _logging_arguments(version: AppVersion, directory: Path) -> tuple[str, ...]:
+async def _prepare_logging(version: AppVersion, directory: Path) -> LaunchSpec:
     """Apply Mojang's dedicated-server Log4j mitigations before the first JVM launch."""
     if version.is_at_least(AppVersion(main="1.18.1")):
-        return ()
+        return LaunchSpec()
     if version.is_at_least(AppVersion(main="1.17")):
-        return ("-Dlog4j2.formatMsgNoLookups=true",)
-    path = managed_path(directory, Path(_LEGACY_LOG_CONFIG))
+        return LaunchSpec(("-Dlog4j2.formatMsgNoLookups=true",))
+    path = managed_path(directory, Path(LEGACY_LOG_CONFIG))
     await download_release(
         path,
-        url=f"https://launcher.mojang.com/v1/objects/{_LEGACY_LOG_SHA1}/{_LEGACY_LOG_CONFIG}",
+        url=f"https://launcher.mojang.com/v1/objects/{_LEGACY_LOG_SHA1}/{LEGACY_LOG_CONFIG}",
         label="Minecraft logging configuration", expected_sha1=_LEGACY_LOG_SHA1, expected_size=_LEGACY_LOG_BYTES,
     )
     if version.loader == MinecraftLoader.FORGE:
         await run_blocking_owned(_configure_forge_logging, path)
-    return (f"-Dlog4j.configurationFile={_LEGACY_LOG_CONFIG}",)
+    return LaunchSpec((f"-Dlog4j.configurationFile={LEGACY_LOG_CONFIG}",), (Path(LEGACY_LOG_CONFIG),))
 
 
 def _write_launch_script(directory: Path, command: list[str]) -> None:
-    script = managed_path(directory, Path("run.sh"))
+    script = managed_path(directory, LAUNCH_SCRIPT)
     atomic_write_bytes(script, f"#!/bin/bash\nexec {shlex.join(command)}\n".encode())
     script.chmod(0o755)
 
 
-def _configure_server(
-    directory: Path, request: AppInstanceCreateRequest, options: MinecraftInstallOptions, command: list[str],
-) -> None:
+def _configure_server(directory: Path, request: AppInstanceCreateRequest, options: MinecraftInstallOptions) -> None:
     properties = replace_properties("", {
         "motd": request.friendly_name,
         "server-port": str(request.port or DEFAULT_MINECRAFT_SERVER_PORT),
@@ -116,9 +117,16 @@ def _configure_server(
     })
     atomic_write_bytes(directory / "server.properties", properties.encode(), private=True)
     atomic_write_bytes(directory / "eula.txt", b"eula=true\n")
-    _write_launch_script(directory, command)
     (directory / "mods").mkdir(exist_ok=True)
     (directory / "client-overrides").mkdir()
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRuntime:
+    """Verified game and loader files relative to the staging directory."""
+
+    version: AppVersion
+    files: tuple[Path, ...]
 
 
 class MinecraftRelease(_PublisherData):
@@ -149,9 +157,17 @@ class MinecraftRelease(_PublisherData):
     ) -> AppVersion:
         del inputs
         options = require_minecraft_options(request.minecraft, request.port, self.branch_id)
+        runtime = await self.prepare_runtime(directory, options.mod_loader, options.max_heap_gib, report)
+        await run_blocking_owned(_configure_server, directory, request, options)
+        return runtime.version
+
+    async def prepare_runtime(
+        self, directory: Path, build: MinecraftLoaderBuild | None, heap_gib: int, report: NativeInstallProgress,
+    ) -> PreparedRuntime:
+        """Stage verified runtime files independently of first-start settings and credentials."""
         version = await self._resolve()
-        java = await ensure_java(version.java_major, options.max_heap_gib, report)
-        install = server_install(options.mod_loader, self.branch_id, directory, java)
+        java = await ensure_java(version.java_major, heap_gib, report)
+        install = server_install(build, self.branch_id, directory, java)
         runtime = AppVersion(main=self.branch_id, loader=install.loader.value, framework=install.version)
         jar = install.server_jar
         jar.parent.mkdir(parents=True, exist_ok=True)
@@ -164,10 +180,11 @@ class MinecraftRelease(_PublisherData):
         )
         report(f"Preparing the {install.loader.display_name} server.", _SERVER_READY_PERCENT)
         launch = await install.prepare(server.sha1)
-        logging_args = await _logging_arguments(runtime, directory)
-        command = [str(java), f"-Xmx{options.max_heap_gib}G", *logging_args, *launch, "nogui"]
-        await run_blocking_owned(_configure_server, directory, request, options, command)
-        return runtime
+        logging = await _prepare_logging(runtime, directory)
+        command = [str(java), f"-Xmx{heap_gib}G", *logging.arguments, *launch.arguments, "nogui"]
+        await run_blocking_owned(_write_launch_script, directory, command)
+        files = (jar.relative_to(directory), *launch.files, *logging.files, LAUNCH_SCRIPT)
+        return PreparedRuntime(runtime, tuple(dict.fromkeys(files)))
 
 
 def _select_releases(manifest: _Manifest) -> tuple[MinecraftRelease, ...]:
@@ -180,7 +197,7 @@ def _select_releases(manifest: _Manifest) -> tuple[MinecraftRelease, ...]:
             branch_id=version, label=f"Latest stable ({version})" if version == latest else version,
             metadata_sha1=available[version].sha1,
         )
-        for version in dict.fromkeys((latest, *PINNED_MINECRAFT_RELEASES)) if version in available
+        for version in dict.fromkeys((latest, *PINNED_MINECRAFT_RELEASES, *MINECRAFT_LOADERS)) if version in available
     )
 
 
@@ -193,5 +210,20 @@ async def _fetch_releases() -> tuple[MinecraftRelease, ...]:
 _cache = ReleaseCache[tuple[MinecraftRelease, ...]]()
 
 
-async def install_releases() -> tuple[MinecraftRelease, ...]:
+async def _releases() -> tuple[MinecraftRelease, ...]:
     return await _cache.for_install(_fetch_releases, name="minecraft-releases")
+
+
+async def install_releases() -> tuple[MinecraftRelease, ...]:
+    return tuple(
+        release for index, release in enumerate(await _releases())
+        if index == 0 or release.branch_id in PINNED_MINECRAFT_RELEASES
+    )
+
+
+async def runtime_release(game_version: str) -> MinecraftRelease:
+    """Keep a supported installation repairable after Mojang changes its latest release."""
+    for release in await _releases():
+        if release.branch_id == game_version:
+            return release
+    raise ValueError(f"Minecraft {game_version} is unavailable.")

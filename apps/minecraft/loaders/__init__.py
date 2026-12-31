@@ -25,9 +25,13 @@ def server_install(
     return _PROVIDERS[build.loader](build.version, game_version, directory, java)
 
 
-async def loader_catalog(game_version: str, loader: InstallableLoader) -> MinecraftLoaderCatalog:
+def provider(game_version: str, loader: InstallableLoader) -> type[LoaderInstall]:
     require_loader_support(game_version, loader)
-    return await _PROVIDERS[loader].discover(game_version)
+    return _PROVIDERS[loader]
+
+
+async def loader_catalog(game_version: str, loader: InstallableLoader) -> MinecraftLoaderCatalog:
+    return await provider(game_version, loader).discover(game_version)
 
 
 async def validate_build(game_version: str, build: MinecraftLoaderBuild) -> None:

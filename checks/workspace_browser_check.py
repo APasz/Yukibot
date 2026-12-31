@@ -5203,6 +5203,64 @@ def _enable_updates(route: Route) -> None:
 
 
 @pytest.mark.parametrize("width", [320, 1280])
+def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._install_types import MinecraftLoader
+    from apps._update_models import (
+        AppUpdateBranchState, AppUpdateInfo, AppUpdateProviderKind, MinecraftUpdateDetails, UpdateCatalogue,
+    )
+
+    info = AppUpdateInfo(
+        provider_kind=AppUpdateProviderKind.MINECRAFT, provider_label="Forge · Minecraft 1.20.1",
+        selected_branch_id="47.4.11", installed_branch_id="47.4.11", installed_version="47.4.11",
+        minecraft=MinecraftUpdateDetails(
+            game_version="1.20.1", loader=MinecraftLoader.FORGE, max_heap_gib=4, default_heap=True,
+        ),
+        branches=tuple(
+            AppUpdateBranchState(
+                branch_id=build, label=build, version=build, opt_in=index > 1, confirm_downgrade=index < 2,
+            )
+            for index, build in enumerate(("47.4.10", "47.4.9", "47.4.11", "47.4.12-beta"))
+        ),
+    )
+    catalogue = UpdateCatalogue(
+        info=info, revision=info.revision, checked_at_unix_ms=1755555512000,
+        blocked=None, can_view_logs=True, attempt=None,
+    )
+    page.route("**/api/workspace/*/*/config", _enable_updates)
+    page.route("**/update/catalogue?*", lambda route: route.fulfill(json=catalogue.model_dump(mode="json")))
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{workspace_preview}/?tab=update")
+    drawer = page.get_by_role("dialog", name="Game Update")
+    build = drawer.get_by_label("Loader version")
+    expect(build).to_have_value("47.4.10")
+    expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
+    drawer.get_by_role("button", name="Verify installed").click()
+    expect(drawer.get_by_role("cell", name="47.4.11", exact=True)).to_have_count(2)
+    expect(drawer.get_by_text("The original heap size", exact=False)).to_be_visible()
+    expect(drawer.get_by_role("button", name="Start verification")).to_be_enabled()
+    back = drawer.get_by_role("button", name="Back", exact=True)
+    back.click()
+    toggle = drawer.get_by_label("Show newer builds and prereleases")
+    toggle.check()
+    build.select_option("47.4.12-beta")
+    review = drawer.get_by_role("button", name="Review update")
+    review.click()
+    expect(drawer.get_by_role("cell", name="47.4.12-beta", exact=True)).to_be_visible()
+    back.click()
+    expect(toggle).to_be_checked()
+    toggle.uncheck()
+    expect(build).to_have_value("47.4.10")
+    review.click()
+    start = drawer.get_by_role("button", name="Start update")
+    expect(start).to_be_disabled()
+    drawer.get_by_role("checkbox", name="I accept").check()
+    expect(start).to_be_enabled()
+    assert drawer.evaluate("element => element.scrollWidth <= element.clientWidth")
+
+
+@pytest.mark.parametrize("width", [320, 1280])
 def test_game_update_beammp_verifies_installed_release(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 

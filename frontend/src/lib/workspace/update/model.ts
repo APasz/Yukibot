@@ -19,7 +19,9 @@ export function matches(id: string, other?: string | null) {
 }
 
 function listed(info: Info, id?: string | null) {
-  return info.branches.find((branch) => matches(branch.branch_id, id));
+  return info.branches.find((branch) =>
+    info.provider_kind === 'minecraft' ? branch.branch_id === id : matches(branch.branch_id, id),
+  );
 }
 
 export function listedTarget(branch: Branch): Target {

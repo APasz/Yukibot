@@ -14,7 +14,7 @@ from apps._install_types import MINECRAFT_LOADERS, MinecraftLoader, MinecraftLoa
 from apps._release_cache import ReleaseCache
 from apps._release_download import release_metadata
 from apps.minecraft.files import managed_path, manifest_attributes
-from apps.minecraft.loaders.base import build_catalog, classpath_library, verify_library
+from apps.minecraft.loaders.base import CatalogSnapshot, LaunchSpec, build_catalog, classpath_library, verify_library
 from apps.minecraft.loaders.forge_base import ForgeServerInstall
 
 _VERSIONS = TypeAdapter(dict[str, tuple[str, ...]])
@@ -39,13 +39,19 @@ class ForgeInstall(ForgeServerInstall):
 
     @classmethod
     @override
-    async def discover(cls, game_version: str) -> MinecraftLoaderCatalog:
-        catalogs = await _catalogs.for_install(
-            cls._fetch_catalogs, name="minecraft-forge", accepts=lambda cached: game_version in cached,
-        )
-        if game_version not in catalogs:
+    def cached_catalog(cls, game_version: str, max_age_seconds: int) -> CatalogSnapshot | None:
+        snapshot = _catalogs.cached(max_age_seconds)
+        if snapshot is None or game_version not in snapshot.value:
+            return None
+        return snapshot.map(lambda catalogs: catalogs[game_version])
+
+    @classmethod
+    @override
+    async def fetch_catalog(cls, game_version: str) -> CatalogSnapshot:
+        snapshot = await _catalogs.fetch(cls._fetch_catalogs, name="minecraft-forge")
+        if game_version not in snapshot.value:
             raise ValueError(f"Forge has no valid recommended build for Minecraft {game_version}.")
-        return catalogs[game_version]
+        return snapshot.map(lambda catalogs: catalogs[game_version])
 
     @classmethod
     async def _fetch_catalogs(cls) -> dict[str, MinecraftLoaderCatalog]:
@@ -100,7 +106,7 @@ class ForgeInstall(ForgeServerInstall):
         return super().server_jar
 
     @override
-    def install(self, installer: Path, cancelled: Event) -> tuple[str, ...]:
+    def install(self, installer: Path, cancelled: Event) -> LaunchSpec:
         main_class = _LEGACY_LAUNCHERS.get(self.game_version)
         if main_class is None:
             return super().install(installer, cancelled)
@@ -120,10 +126,16 @@ class ForgeInstall(ForgeServerInstall):
         with launcher.open("rb") as installed:
             if hashlib.file_digest(installed, "sha256").digest() != expected.digest():
                 raise ValueError("The Forge launcher does not match the installer.")
-        self._verify_launcher(launcher, main_class)
-        return "-jar", name
+        classpath = self._launcher_classpath(launcher, main_class)
+        if main_class == _LAUNCH_WRAPPER:
+            libraries = tuple(sorted(classpath))
+            for path in libraries:
+                verify_library(self.directory, path)
+        else:
+            libraries = self._verify_libraries(profile, classpath, set())
+        return LaunchSpec(("-jar", name), (Path(name), *libraries))
 
-    def _verify_launcher(self, launcher: Path, main_class: str) -> None:
+    def _launcher_classpath(self, launcher: Path, main_class: str) -> set[Path]:
         with zipfile.ZipFile(launcher) as archive:
             attributes = manifest_attributes(archive)
             entry_point = main_class.replace(".", "/") + ".class"
@@ -135,10 +147,6 @@ class ForgeInstall(ForgeServerInstall):
             if server_name not in classpath:
                 raise ValueError("The Forge launcher does not reference the selected Minecraft server.")
             classpath.remove(server_name)
-        else:
-            # ServerMain loads the patched server and universal JARs outside the manifest class path.
-            self._verify_libraries()
         if not classpath:
             raise ValueError("The Forge launcher has no libraries.")
-        for entry in classpath:
-            verify_library(self.directory, classpath_library(entry))
+        return set(map(classpath_library, classpath))

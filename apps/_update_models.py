@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator
 
+from apps._install_types import InstallableLoader
+
 
 # The catalogue also supports explicit Refresh (true) and local-only progress reads (false).
 type ReleaseRefresh = Literal["auto"] | bool
@@ -16,6 +18,7 @@ class AppUpdateProviderKind(StrEnum):
     STEAMCMD = "steamcmd"
     FACTORIO = "factorio"
     BEAMMP = "beammp"
+    MINECRAFT = "minecraft"
 
 
 class AppUpdateOperationKind(StrEnum):
@@ -123,7 +126,15 @@ class AppUpdateBranchState(UpdateModel):
     password_required: bool = False
     password_saved: bool = False
     confirm_downgrade: bool = False
+    opt_in: bool = False
     verify_blocked: str | None = None
+
+
+class MinecraftUpdateDetails(UpdateModel):
+    game_version: str
+    loader: InstallableLoader
+    max_heap_gib: int = Field(ge=1)
+    default_heap: bool
 
 
 class AppUpdateInfo(UpdateModel):
@@ -132,6 +143,7 @@ class AppUpdateInfo(UpdateModel):
     selected_branch_id: str
     branches: tuple[AppUpdateBranchState, ...]
     installed_version: str | None = None
+    minecraft: MinecraftUpdateDetails | None = None
     app_id: int | None = None
     installed_build_id: int | None = None
     installed_branch_id: str | None = None

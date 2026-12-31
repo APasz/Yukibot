@@ -19,6 +19,7 @@ const stable: Branch = {
   password_required: false,
   password_saved: false,
   confirm_downgrade: false,
+  opt_in: false,
 };
 const beta = {
   ...stable,
@@ -47,6 +48,18 @@ const review: Review = {
 };
 
 describe('game update targets', () => {
+  it('verifies the exact loader build even when previews are hidden', () => {
+    const branch = { ...beta, branch_id: '0.20.2-beta', opt_in: true, confirm_downgrade: false };
+    const info: Info = {
+      ...steam,
+      provider_kind: 'minecraft',
+      branches: [branch],
+      installed_branch_id: branch.branch_id,
+    };
+    expect(verifyTarget(info)?.id).toBe(branch.branch_id);
+    expect(verifyTarget({ ...info, installed_branch_id: '0.20.2-BETA' })).toBeUndefined();
+  });
+
   it('distinguishes the saved update target from the installed verification target', () => {
     expect(savedTarget(steam)?.branch).toBe(beta);
     expect(verifyTarget(steam)?.branch).toBe(stable);

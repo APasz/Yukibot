@@ -301,6 +301,8 @@ The browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_
 
 #### App Installer
 
+Use **App Installer** for every app. Choose a new installation folder. Yukibot does not support manual installations or importing existing installations.
+
 Sudo or Root access is required. Select a node, game and release. Enter the required values and review the server settings. The node checks the request and allows one installation at a time.
 
 Reload the job link to reconnect. Reloading clears unsent changes. The installer pauses checks in hidden tabs and retries temporary failures less often. It stops checking when the job ends or you lose access. The output panel follows new lines while open. It opens automatically if the installation fails.
@@ -338,6 +340,8 @@ If you use a modpack, select the loader and versions it requires. See the [suppo
 The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install.
 
 The installer saves the selected loader version. It does not install mods or change existing servers. Add compatible mods and their dependencies in **Mods** before you start the server.
+
+To change a loader build, stop the server and open **Update**. Select the build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you start the server.
 
 The game and RCON need different TCP ports. The defaults are 25565 for the game and 25575 for RCON. Keep the RCON port private. You can reuse these ports because only one Minecraft instance can run per node.
 
@@ -663,9 +667,10 @@ Open **Update** beside the installed version or **Game update** in Properties. B
 | --- | --- |
 | BeamMP | Reinstalls the same server version. Both Update and Verify replace only the executable. |
 | Factorio | Reinstalls the latest headless release on the installed channel. The version can change. |
+| Minecraft | Reinstalls the saved Fabric, Forge or NeoForge build on a managed server. The publisher must still list the build. |
 | SteamCMD | Checks and repairs files on the installed branch. The build can change. |
 
-Each node caches public BeamMP and Factorio releases in memory and shares anonymous Steam listings by Steam app ID. Signed-in Steam listings stay with their installation. A failed check blocks submissions until a successful retry. Opening the drawer still reads the local installation, server state and permissions.
+Each node caches public BeamMP, Factorio and Minecraft releases in memory and shares anonymous Steam listings by Steam app ID. Signed-in Steam listings stay with their installation. A failed check blocks submissions until a successful retry. Opening the drawer still reads the local installation, server state and permissions.
 
 The node owns the job and retains only the latest attempt in memory. Closing the client does not cancel the job. Shared app events carry the action and progress percentage. Detailed output respects the instance’s Root-only log policy.
 

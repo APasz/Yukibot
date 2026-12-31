@@ -37,14 +37,14 @@
   const steam = $derived(info.provider_kind === 'steamcmd');
   const downgrade = $derived(requiresConsent(review.target));
   const required = $derived(requiresPassword(review.target));
-  const byVersion = $derived(info.provider_kind === 'beammp');
+  const minecraft = $derived(info.minecraft);
   const changes = $derived.by(() => {
     const version = [
-      steam ? 'Build' : 'Version',
+      steam ? 'Build' : minecraft ? 'Loader' : 'Version',
       installedValue(info) ?? 'Unknown',
       releaseValue(branch) ?? 'Unknown',
     ];
-    if (byVersion) return [version];
+    if (minecraft || info.provider_kind === 'beammp') return [version];
     return [
       [steam ? 'Branch' : 'Channel', info.installed_branch_id ?? 'Unknown', review.target.id],
       version,
@@ -90,6 +90,16 @@
     </div>
   {:else}
     {#if error}<ErrorToast title="Game update" message={error} />{/if}
+    {#if minecraft}
+      {#if minecraft.default_heap}
+        <div class="message warning">
+          <Icon name="alert" />{info.provider_label} · The original heap size is unavailable. The server
+          will use the default of {minecraft.max_heap_gib} GiB.
+        </div>
+      {:else}
+        <div class="message">{info.provider_label} · Maximum heap {minecraft.max_heap_gib} GiB</div>
+      {/if}
+    {/if}
     <table>
       <thead><tr><th>Change</th><th>Current</th><th>After success</th></tr></thead>
       <tbody>
@@ -103,7 +113,12 @@
     <div class="message">
       <Icon name="info" />
       <span
-        >{#if byVersion}
+        >{#if minecraft}
+          {verify
+            ? 'Reinstall the current loader and repair its runtime files.'
+            : 'Install the selected loader build. Check that your mods support it.'}
+          The Minecraft version, worlds, mods and server properties stay the same.
+        {:else if info.provider_kind === 'beammp'}
           {verify
             ? 'Verify reinstalls the installed version.'
             : 'Update installs the selected version.'}

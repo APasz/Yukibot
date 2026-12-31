@@ -301,6 +301,7 @@ class AppInstanceInstaller:
             )
         if request.minecraft is not None:
             next_payload["managed_install"] = True
+            next_payload["max_heap_gib"] = request.minecraft.max_heap_gib
         if request.factorio_update is not None:
             next_payload["factorio_update"] = request.factorio_update.model_dump(mode="json", exclude_none=True)
             next_payload["factorio_save_file"] = FACTORIO_DEFAULT_SAVE_FILE
