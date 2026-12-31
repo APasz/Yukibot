@@ -7011,6 +7011,8 @@ export interface components {
             finished_at_unix_ms?: number | null;
             /** @default standard */
             profile: components["schemas"]["AppInstallProfile"];
+            /** Minecraft Loader */
+            minecraft_loader?: ("fabric" | "forge" | "neoforge") | null;
         };
         /** NodeAppProcessSummary */
         NodeAppProcessSummary: {

@@ -4,12 +4,19 @@
   import AppIcon from './lib/AppIcon.svelte';
   import AppShell from './lib/AppShell.svelte';
   import LoaderBuildPicker from './lib/LoaderBuildPicker.svelte';
-  import MinecraftSoftware from './lib/MinecraftSoftware.svelte';
+  import SelectionLabel from './lib/SelectionLabel.svelte';
   import Avatar from './lib/Avatar.svelte';
   import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
   import { orderedBranches } from './lib/releases';
   import Icon, { type IconName } from './lib/Icon.svelte';
-  import { api, ApiError, errorMessage, readSignal, requireData, sessionExpired } from './lib/api';
+  import {
+    api,
+    ApiError,
+    errorMessage,
+    readSignal,
+    sessionExpired,
+    validatedData,
+  } from './lib/api';
   import {
     changeFactorioAccess,
     changeAuthenticationSource,
@@ -100,6 +107,9 @@
   const REQUEST_TIMEOUT_MS = 60000;
   const requests = new AbortController();
   const locked = $derived(pending === 'preflight' || pending === 'start' || !!job?.running);
+  const canInstall = $derived(
+    !locked && !accessError && !availabilityError && availability?.blocked === false,
+  );
   const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
   const feedback = retryNotices(() => notifications, 'installer');
   const steps = $derived(installerSteps(recipe));
@@ -107,13 +117,16 @@
   const fieldStep = $derived(step !== 'node' && step !== 'app' && step !== 'software');
   const node = $derived(configuration?.nodes.find((node) => node.node_name === nodeName));
   const profile = $derived(recipe && draft ? selectedProfile(recipe, draft.profile) : null);
-  const appLabel = $derived(
-    draft?.minecraft && step !== 'software'
-      ? softwareNames[modLoader?.loader ?? 'vanilla']
-      : profile && profile.profile !== 'standard'
-        ? profile.label
-        : recipe?.label,
+  const selectedSoftware = $derived(
+    draft?.minecraft && step !== 'software' ? (modLoader?.loader ?? 'vanilla') : undefined,
   );
+  const appLabel = $derived.by(() => {
+    if (selectedSoftware && draft && recipe) {
+      const game = step === 'release' ? recipe.label : `${recipe.label} ${draft.branch}`;
+      return `${game} · ${softwareNames[selectedSoftware]}`;
+    }
+    return profile && profile.profile !== 'standard' ? profile.label : recipe?.label;
+  });
   const installLog = $derived(job?.status.log_lines.join('\n') ?? '');
   const installFailed = $derived(job?.status.state === 'failed');
   const sourceScope = $derived(recipe && draft ? credentialScope(recipe, draft) : null);
@@ -158,19 +171,20 @@
             ? 'Vanilla Java Edition'
             : profile.label,
       },
-      { label: 'Release', value: releaseLabel(recipe, draft) },
-      { label: 'Server name', value: payload.friendly_name },
       {
-        label: 'Game port',
-        value: String(payload.port ?? recipe.default_port ?? 'Use game default'),
+        label: draft.minecraft ? 'Minecraft version' : 'Release',
+        value: releaseLabel(recipe, draft),
       },
+      { label: 'Server name', value: payload.friendly_name },
     ];
     if (payload.minecraft)
-      items.push(
-        { label: 'RCON port', value: String(payload.minecraft.rcon_port) },
-        { label: 'Maximum Java heap', value: `${payload.minecraft.max_heap_gib} GiB` },
-        { label: 'Minecraft EULA', value: 'Accepted' },
-      );
+      items.push({ label: 'Maximum Java heap', value: `${payload.minecraft.max_heap_gib} GiB` });
+    items.push({
+      label: 'Game port',
+      value: String(payload.port ?? recipe.default_port ?? 'Use game default'),
+    });
+    if (payload.minecraft)
+      items.push({ label: 'RCON port', value: String(payload.minecraft.rcon_port) });
     if (recipe.scope === 'beammp') items.push({ label: 'Listing', value: 'Private' });
     if (recipe.scope === 'factorio')
       items.push({
@@ -181,6 +195,7 @@
       { label: 'Instance ID', value: payload.instance_key },
       { label: 'Install folder', value: payload.subfolder },
     );
+    if (payload.minecraft) items.push({ label: 'Minecraft EULA', value: 'Accepted' });
     if (profile.steam_branch_id)
       items.push({ label: 'Archive', value: payload.archive_source || 'Official download' });
     if (draft.credentialSource)
@@ -200,9 +215,8 @@
   const branches = $derived.by(() => {
     if (!recipe) return [];
     if (!draft?.minecraft) return orderedBranches(recipe.branches);
-    if (step === 'software') return recipe.branches;
-    const id = modLoader?.loader ?? 'vanilla';
-    return software.find((choice) => choice.id === id)?.releases ?? [];
+    if (!selectedSoftware) return recipe.branches;
+    return software.find((choice) => choice.id === selectedSoftware)?.releases ?? [];
   });
   const branchKind = $derived(recipe && draft ? releaseKind(recipe, draft) : null);
   const releaseHintId = $props.id();
@@ -222,11 +236,12 @@
     if (pending === 'preflight') return { tone: 'busy', label: 'Checking setup' };
     if (pending === 'start') return { tone: 'busy', label: 'Starting install' };
     if (notice) return { tone: 'error', label: 'Check setup', detail: notice };
+    if (step === 'release' && !loaderReady) {
+      if (loaderLookup?.state === 'failed') return { tone: 'error', label: 'Builds unavailable' };
+      if (loaderLookup?.state === 'ready') return { tone: 'warning', label: 'Choose a build' };
+      return { tone: 'busy', label: 'Loading builds' };
+    }
     if (step === 'software' || step === 'release') {
-      if (step === 'release' && loaderLookup?.state === 'loading')
-        return { tone: 'busy', label: 'Loading builds' };
-      if (step === 'release' && loaderLookup?.state === 'failed')
-        return { tone: 'error', label: 'Builds unavailable' };
       if (!releaseError) return { tone: 'ready', label: 'Releases loaded' };
       return branches.length
         ? { tone: 'warning', label: 'Cached releases', detail: releaseError }
@@ -235,7 +250,8 @@
     if (step === 'review') {
       if (availabilityError)
         return { tone: 'error', label: 'Availability unknown', detail: availabilityError };
-      if (availability?.blocked) return { tone: 'warning', label: 'Installer busy' };
+      if (!availability) return { tone: 'busy', label: 'Checking availability' };
+      if (availability.blocked) return { tone: 'warning', label: 'Installer busy' };
       return { tone: 'ready', label: 'Ready to install', detail: preflightMessage };
     }
     return null;
@@ -259,20 +275,6 @@
       });
     }
   });
-
-  function installerData<T>(result: { data?: T; error?: unknown; response: Response }): T {
-    const detail =
-      result.error &&
-      typeof result.error === 'object' &&
-      'detail' in result.error &&
-      typeof result.error.detail === 'string'
-        ? result.error.detail
-        : null;
-    return requireData(result, {
-      [result.response.status]:
-        detail ?? `The server returned HTTP ${result.response.status}. Please try again.`,
-    });
-  }
 
   function fail(
     error: unknown,
@@ -367,7 +369,7 @@
     credentialError = null;
     const requestId = generation;
     try {
-      const result = installerData(
+      const result = validatedData(
         await api.GET('/api/app-installer/{scope}-credential-sources', {
           params: { path: { scope: sourceScope } },
           signal: requestSignal(true),
@@ -425,7 +427,7 @@
     pending = 'catalog';
     const requestId = generation;
     try {
-      const result = installerData(
+      const result = validatedData(
         await api.GET('/api/app-installer/nodes/{node_name}/catalog', {
           params: { path: { node_name: name } },
           signal: requestSignal(true),
@@ -469,7 +471,7 @@
     pending = 'release';
     releaseError = null;
     try {
-      const result = installerData(
+      const result = validatedData(
         await api.GET('/api/app-installer/nodes/{node_name}/apps/{scope}', {
           params: { path: { node_name: nodeName, scope } },
           signal: requestSignal(true),
@@ -505,6 +507,13 @@
     if (modLoader) void selectLoader(modLoader.loader);
   }
 
+  function isBuildList(versions: unknown): versions is string[] {
+    return (
+      Array.isArray(versions) &&
+      versions.every((version: unknown) => typeof version === 'string' && version.trim().length > 0)
+    );
+  }
+
   async function selectLoader(loader: InstallableLoader | null): Promise<void> {
     if (!draft?.minecraft) return;
     cancelChoices();
@@ -516,7 +525,7 @@
     draft.minecraft.mod_loader = { loader, version: '' };
     const requestId = generation;
     try {
-      const result = installerData(
+      const result = validatedData(
         await api.GET(
           '/api/app-installer/nodes/{node_name}/minecraft/{game_version}/loaders/{loader}',
           {
@@ -528,6 +537,12 @@
       if (destroyed || generation !== requestId || !draft?.minecraft?.mod_loader) return;
       if (result.game_version !== draft.branch || result.loader !== loader)
         throw new Error('The node returned builds for a different release or loader.');
+      if (!isBuildList(result.stable) || !isBuildList(result.prereleases))
+        throw new Error('The node returned an invalid loader build list.');
+      if (!result.stable.length && !result.prereleases.length)
+        throw new Error(
+          `No ${softwareNames[loader]} builds available for Minecraft ${draft.branch}.`,
+        );
       loaderLookup = { state: 'ready', catalog: result };
       draft.minecraft.mod_loader.version = result.stable[0] ?? '';
     } catch (error) {
@@ -572,7 +587,7 @@
     try {
       const payload = installRequest(recipe, draft, true);
       pending = 'preflight';
-      const result = installerData(
+      const result = validatedData(
         await api.POST('/api/app-installer/nodes/{node_name}/preflight', {
           params: { path: { node_name: nodeName } },
           body: payload,
@@ -606,14 +621,13 @@
   }
 
   async function startInstall(): Promise<void> {
-    if (!recipe || !draft || locked || availability?.blocked || availabilityError || !availability)
-      return;
+    if (!recipe || !draft || !canInstall) return;
     notice = null;
     try {
       const payload = installRequest(recipe, draft);
       stopPolling();
       pending = 'start';
-      const result = installerData(
+      const result = validatedData(
         await api.POST('/api/app-installer/nodes/{node_name}/jobs', {
           params: { path: { node_name: nodeName } },
           body: payload,
@@ -644,7 +658,7 @@
     pending = 'cancel';
     notice = null;
     try {
-      job = installerData(
+      job = validatedData(
         await api.POST('/api/app-installer/nodes/{node_name}/jobs/{job_id}/cancel', {
           params: { path: { node_name: nodeName, job_id: jobId } },
           signal: requestSignal(),
@@ -696,7 +710,7 @@
     const signal = AbortSignal.any([requestSignal(), current.signal]);
     try {
       if (jobId) {
-        const result = installerData(
+        const result = validatedData(
           await api.GET('/api/app-installer/nodes/{node_name}/jobs/{job_id}', {
             params: { path: { node_name: nodeName, job_id: jobId } },
             signal,
@@ -707,7 +721,7 @@
         statusError = null;
         feedback.clear('status');
       } else {
-        const result = installerData(
+        const result = validatedData(
           await api.GET('/api/app-installer/nodes/{node_name}/availability', {
             params: { path: { node_name: nodeName } },
             signal,
@@ -769,7 +783,7 @@
     pending = 'config';
     notice = null;
     try {
-      configuration = installerData(
+      configuration = validatedData(
         await api.GET('/api/app-installer/config', { signal: readSignal(requests.signal) }),
       );
       feedback.clear('config');
@@ -825,6 +839,36 @@
 
 <svelte:head><title>App Installer · Yukibot</title></svelte:head>
 
+{#snippet appChoice(choice: InstallRecipe | SoftwareChoice)}
+  {@const game = 'scope' in choice}
+  {@const label = game ? choice.label : softwareNames[choice.id]}
+  {@const versionsId = game ? undefined : `${releaseHintId}-${choice.id}`}
+  <button
+    type="button"
+    class="choice secondary app-choice"
+    aria-label={label}
+    aria-describedby={versionsId}
+    onclick={() => (game ? chooseRecipe(choice) : chooseSoftware(choice))}
+  >
+    <span class="choice-artwork">
+      <AppIcon
+        scope={game ? choice.scope : 'minecraft'}
+        software={game ? undefined : choice.id}
+        size="large"
+      />
+    </span>
+    <span class="choice-label">
+      <strong>{label}</strong>
+      {#if !game}
+        <span class="muted" id={versionsId}>
+          <span class="sr-only">Supported Minecraft versions</span>
+          {choice.releases.map((release) => release.branch_id).join('\u00a0· ')}
+        </span>
+      {/if}
+    </span>
+  </button>
+{/snippet}
+
 <AppShell
   identity={configuration?.identity ?? null}
   currentPage="/mod-web/app-installer"
@@ -841,6 +885,7 @@
             {#if job}<AppIcon
                 scope={job.status.scope}
                 profile={draft?.profile ?? job.status.profile}
+                software={job.status.minecraft_loader ?? selectedSoftware}
                 size="small"
               />{/if}Install status
           </h2>
@@ -916,7 +961,11 @@
         </div>
       </section>
     {:else if configuration}
-      <section class="panel panel-stack wizard" aria-busy={pending !== null}>
+      <section
+        class="panel panel-stack wizard"
+        class:minecraft={!!draft?.minecraft}
+        aria-busy={pending !== null}
+      >
         <ol class="steps" aria-label="Installation steps">
           {#each steps as item, index}<li
               class:current={step === item}
@@ -936,9 +985,12 @@
             <div class="wizard-meta heading-meta">
               <span class="muted wizard-node" data-tooltip={node?.label}>{node?.label}</span>
               {#if recipe}<p class="muted selected-app" data-tooltip={appLabel}>
-                  <AppIcon scope={recipe.scope} profile={draft?.profile} size="small" /><span
-                    class="game-label">{appLabel}</span
-                  >
+                  <AppIcon
+                    scope={recipe.scope}
+                    profile={draft?.profile}
+                    software={selectedSoftware}
+                    size="small"
+                  /><span class="game-label">{appLabel}</span>
                 </p>{/if}
               {#if headerStatus}<div class="wizard-status" role="status" aria-atomic="true">
                   <span
@@ -978,14 +1030,7 @@
                   ><Icon name="check" /><span>Review install</span></button
                 >
               {:else if step === 'review'}
-                <button
-                  class="primary"
-                  disabled={locked ||
-                    accessError !== null ||
-                    !availability ||
-                    availability.blocked ||
-                    !!availabilityError}
-                  onclick={startInstall}
+                <button class="primary" disabled={!canInstall} onclick={startInstall}
                   ><Icon name="download" /><span
                     >{pending === 'start' ? 'Starting install…' : 'Install'}</span
                   ></button
@@ -1024,20 +1069,26 @@
           {#if pending === 'catalog'}<p role="status">
               Loading app choices…
             </p>{:else if catalog?.recipes.length}<div class="choices">
-              {#each catalog.recipes as available}<button
-                  class="choice secondary app-choice"
-                  onclick={() => chooseRecipe(available)}
-                  ><span class="choice-artwork"
-                    ><AppIcon scope={available.scope} size="large" /></span
-                  ><strong class="choice-label">{available.label}</strong></button
-                >{/each}
+              {#each catalog.recipes as available}
+                {@render appChoice(available)}
+              {/each}
             </div>{:else if catalog}<p class="muted">This node has no installable apps.</p>{/if}
         {:else if recipe && draft}
           {#if step === 'software'}
             {#if pending === 'release'}
               <p role="status">Loading server software…</p>
             {:else if software.length}
-              <MinecraftSoftware choices={software} onselect={chooseSoftware} />
+              <div class="choices">
+                <p class="muted">
+                  Choose Vanilla to play without mods.
+                  {#if software.length > 1}
+                    For a modpack, match its loader and Minecraft version.
+                  {/if}
+                </p>
+                {#each software as choice (choice.id)}
+                  {@render appChoice(choice)}
+                {/each}
+              </div>
             {:else if releaseError}
               <button class="secondary" onclick={refreshRecipe}>
                 <Icon name="refresh" />Retry release lookup
@@ -1046,11 +1097,13 @@
           {:else if step === 'release'}
             <fieldset
               class="step-fields"
-              class:two-columns={recipe.profiles.length > 1 && !profile?.steam_branch_id}
+              class:field-grid={!!modLoader ||
+                (recipe.profiles.length > 1 && !profile?.steam_branch_id)}
+              aria-busy={loaderLookup?.state === 'loading'}
               disabled={pending === 'release' || locked}
             >
-              {#if recipe.profiles.length > 1}<label class="step-field"
-                  ><span>Installation</span><select
+              {#if recipe.profiles.length > 1}<label class="field-cell"
+                  ><span class="field-label">Installation</span><select
                     value={draft.profile}
                     onchange={(event) => changeProfile(event.currentTarget.value)}
                     >{#each recipe.profiles as available}<option value={available.profile}
@@ -1065,8 +1118,8 @@
                 <p class="muted">
                   Fresh installation. Game and overhaul updates are deferred for this profile.
                 </p>
-                <label class="step-field"
-                  ><span>Optional ZIP path on {node?.label}</span><input
+                <label class="field-cell"
+                  ><span class="field-label">Optional ZIP path on {node?.label}</span><input
                     bind:value={draft.archiveSource}
                   /></label
                 >
@@ -1081,13 +1134,15 @@
                   </button>
                 {/if}
               {:else}
-                <div class="step-field">
-                  <div class="release-field-heading">
-                    <label for={`${releaseHintId}-branch`}
-                      >Release {recipe.scope === 'beammp' || draft.minecraft
-                        ? 'version'
-                        : 'branch'}</label
-                    >
+                <div class="field-cell">
+                  <div class="field-heading release-field-heading">
+                    <label for={`${releaseHintId}-branch`}>
+                      {draft.minecraft
+                        ? 'Minecraft version'
+                        : recipe.scope === 'beammp'
+                          ? 'Release version'
+                          : 'Release branch'}
+                    </label>
                     {#if branchKind}<ReleaseIndicator
                         kind={branchKind}
                         hintId={releaseHintId}
@@ -1108,26 +1163,30 @@
                 {#if draft.minecraft}
                   {#if modLoader}
                     {#if loaderLookup?.state === 'failed'}
-                      <p role="alert">{loaderLookup.message}</p>
-                      <button
-                        class="secondary"
-                        onclick={() => modLoader && selectLoader(modLoader.loader)}
-                        >Retry loader lookup</button
-                      >
+                      <div class="loader-status">
+                        <p role="alert">{loaderLookup.message}</p>
+                        <button
+                          class="secondary step-action"
+                          onclick={() => modLoader && selectLoader(modLoader.loader)}
+                          ><Icon name="refresh" />Retry loader lookup</button
+                        >
+                      </div>
                     {:else if loaderLookup?.state === 'ready'}
                       <LoaderBuildPicker
                         catalog={loaderLookup.catalog}
                         bind:value={modLoader.version}
                       />
                     {:else}
-                      <p role="status">Loading {softwareNames[modLoader.loader]} builds…</p>
+                      <div class="loader-status">
+                        <p role="status">Loading {softwareNames[modLoader.loader]} builds…</p>
+                      </div>
                     {/if}
                   {/if}
-                  <p class="muted">
+                  <p class="muted field-cell-wide">
+                    The node installs Java. Minecraft creates the world on first start.
                     {#if modLoader}
-                      Add compatible mods in the Mods tab before you start the server.
+                      Add compatible mods in the Mods tab before then.
                     {/if}
-                    The node installs Java. The server creates the world on first start.
                   </p>
                 {/if}
               {/if}
@@ -1136,8 +1195,8 @@
             <div class="step-fields">
               <p class="muted">The review hides keys, tokens and passwords.</p>
               {#if recipe.scope === 'factorio'}
-                <div class="step-field">
-                  <label for={`${releaseHintId}-listing`}>Server listing</label>
+                <div class="field-cell">
+                  <label class="field-label" for={`${releaseHintId}-listing`}>Server listing</label>
                   <select
                     id={`${releaseHintId}-listing`}
                     value={draft.publicListing ? 'public' : 'direct'}
@@ -1154,8 +1213,9 @@
                 </div>
               {/if}
               {#if sourceScope}
-                <div class="step-field">
-                  <label for={`${releaseHintId}-authentication-source`}>Authentication source</label
+                <div class="field-cell">
+                  <label class="field-label" for={`${releaseHintId}-authentication-source`}
+                    >Authentication source</label
                   >
                   <select
                     id={`${releaseHintId}-authentication-source`}
@@ -1173,8 +1233,8 @@
                   </select>
                 </div>
                 {#if draft.authenticationSource === 'existing'}
-                  <div class="step-field">
-                    <label for={`${releaseHintId}-credential-instance`}
+                  <div class="field-cell">
+                    <label class="field-label" for={`${releaseHintId}-credential-instance`}
                       >Existing {recipe.label} instance</label
                     >
                     <select
@@ -1249,8 +1309,10 @@
                   </div>
                 {/if}
                 {#if sourceScope === 'factorio' && (draft.authenticationSource === 'manual' || selectedCredential)}
-                  <div class="step-field">
-                    <label for={`${releaseHintId}-authentication`}>Authentication</label>
+                  <div class="field-cell">
+                    <label class="field-label" for={`${releaseHintId}-authentication`}
+                      >Authentication</label
+                    >
                     <select
                       id={`${releaseHintId}-authentication`}
                       value={draft.credentialKind}
@@ -1290,9 +1352,11 @@
                   field.game_server_login_token_app_id ||
                   (field.action_label && field.action_url)
                 )}
-                <div class="step-field">
-                  <label for={`${releaseHintId}-${field.key}`}>{field.label}</label>
-                  <div class="requirement-input">
+                <div class="field-cell">
+                  <label class="field-label" for={`${releaseHintId}-${field.key}`}
+                    >{field.label}</label
+                  >
+                  <div class="control-group">
                     <input
                       id={`${releaseHintId}-${field.key}`}
                       type={canReveal && visibleInputs[field.key] ? 'text' : field.kind}
@@ -1338,23 +1402,29 @@
               }}
             >
               <fieldset class="step-fields" disabled={locked}>
-                <div class="fields">
-                  <label class="step-field"
-                    ><span>Server name</span><input
-                      bind:value={draft.friendlyName}
-                      required
-                    /></label
-                  ><label class="step-field"
-                    ><span>Game port</span><input
-                      bind:value={draft.port}
-                      inputmode="numeric"
-                    /></label
-                  >
-                </div>
-                {#if draft.minecraft}
-                  <div class="fields">
-                    <label class="step-field">
-                      <span>RCON port</span>
+                <div class="field-grid">
+                  <label class="field-cell">
+                    <span class="field-label">Server name</span>
+                    <input bind:value={draft.friendlyName} required />
+                  </label>
+                  {#if draft.minecraft}
+                    <label class="field-cell">
+                      <span class="field-label">Maximum Java heap (GiB)</span>
+                      <input
+                        type="number"
+                        min="1"
+                        bind:value={draft.minecraft.max_heap_gib}
+                        required
+                      />
+                    </label>
+                  {/if}
+                  <label class="field-cell">
+                    <span class="field-label">Game port</span>
+                    <input bind:value={draft.port} inputmode="numeric" />
+                  </label>
+                  {#if draft.minecraft}
+                    <label class="field-cell">
+                      <span class="field-label">RCON port</span>
                       <input
                         type="number"
                         min="1"
@@ -1363,29 +1433,21 @@
                         required
                       />
                     </label>
-                    <label class="step-field">
-                      <span>Maximum Java heap (GiB)</span>
-                      <input
-                        type="number"
-                        min="1"
-                        bind:value={draft.minecraft.max_heap_gib}
-                        required
-                      />
-                    </label>
-                  </div>
+                  {/if}
+                </div>
+                {#if draft.minecraft}
                   <p class="muted">
-                    Keep the RCON port private. Check the whitelist in Settings before you start the
-                    server.
+                    Use different ports for the game and RCON. Keep the RCON port private.
                   </p>
-                  <div class="agreement">
+                  <div class="field-grid agreement">
                     <label class="selection-row">
                       <input type="checkbox" bind:checked={draft.minecraft.accept_eula} required />
-                      I accept the Minecraft EULA
+                      <SelectionLabel text="I accept the Minecraft EULA" checkmark={false} />
                     </label>
                     <a
                       href="https://www.minecraft.net/en-us/eula"
                       target="_blank"
-                      rel="noopener noreferrer">Read the EULA</a
+                      rel="noopener noreferrer">Read the EULA <Icon name="external" /></a
                     >
                   </div>
                 {:else}
@@ -1410,17 +1472,17 @@
                     The instance ID and install folder are suggested from this app's existing
                     instances.
                   </p>
-                  <div class="fields">
-                    <label class="step-field"
-                      ><span>Instance ID</span><input
+                  <div class="field-grid">
+                    <label class="field-cell"
+                      ><span class="field-label">Instance ID</span><input
                         bind:value={draft.instanceKey}
                         oninput={() => {
                           if (draft) draft.identityCustomized = true;
                         }}
                         required
                       /></label
-                    ><label class="step-field"
-                      ><span>Install folder</span><input
+                    ><label class="field-cell"
+                      ><span class="field-label">Install folder</span><input
                         bind:value={draft.subfolder}
                         oninput={() => {
                           if (draft) draft.identityCustomized = true;
@@ -1444,7 +1506,13 @@
             </form>
           {:else if step === 'review'}
             <div class="step-fields">
-              <p class="muted">Check these choices before the installer begins.</p>
+              <p class="muted">
+                {#if draft.minecraft}
+                  Check the whitelist in Settings before you start the server.
+                {:else}
+                  Check these choices before the installer begins.
+                {/if}
+              </p>
               <dl>
                 {#each reviewItems as { label, value }}<div>
                     <dt>{label}</dt>
@@ -1627,86 +1695,69 @@
   .wizard > p {
     padding: var(--wizard-padding);
   }
-  .step-fields.two-columns {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: stretch;
+  @media (width > 800px) {
+    .step-fields:has(> :global(.latch)) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .loader-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    background: var(--mod-card);
+    color: var(--mod-muted);
+    font-size: 0.8rem;
+  }
+  .loader-status p {
+    flex: 1 1 10rem;
+    padding: var(--wizard-padding);
+  }
+  .loader-status [role='alert'] {
+    color: var(--mod-negative-text);
+  }
+  .loader-status button {
+    flex: 1 0 auto;
+    align-self: stretch;
+    color: var(--mod-accent-text);
   }
   .step-fields {
     gap: 1px;
     background: var(--mod-border);
   }
-  .step-field {
-    display: grid;
-    min-width: 0;
-    gap: 0;
-    background: var(--mod-card);
-  }
-  .step-field > :is(span, label) {
-    padding: var(--wizard-gap) var(--wizard-padding) 0;
-  }
-  .step-field select,
-  .step-field input {
+  .field-cell :is(select, input) {
     height: var(--control-height);
-    padding: var(--wizard-control-padding) var(--wizard-padding);
-    border: 0;
-    background: transparent;
     font-weight: 600;
     line-height: var(--wizard-line-height);
   }
-  .step-field option:disabled {
+  .field-cell option:disabled {
     color: var(--mod-muted);
   }
-  .requirement-input {
-    display: flex;
-  }
-  .requirement-input > input {
-    flex: 1;
-    min-width: 0;
-  }
-  .requirement-input > button {
+  .control-group > button {
     padding: 0;
     border: 0;
     color: var(--mod-muted);
     background: transparent;
   }
-  .requirement-input > button:hover {
+  .control-group > button:hover {
     color: var(--mod-accent-text);
     background: var(--mod-accent-wash);
   }
-  .requirement-input > button:focus-visible {
-    outline-offset: -2px;
-  }
   .release-field-heading {
-    display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--wizard-gap);
-    padding: var(--wizard-gap) var(--wizard-padding) 0;
   }
   .step-fields > :is(.release-summary, p) {
     background: var(--mod-card);
     padding: var(--wizard-padding);
   }
-  .step-field:is(:hover, :focus-within) {
-    background: var(--mod-card-2);
-  }
-  .step-field:has(:focus-visible) {
-    outline: 2px solid var(--mod-accent);
-    outline-offset: -2px;
-  }
-  .step-field :is(select, input):focus-visible {
-    outline: none;
-  }
   .field-help {
     display: grid;
+    font-weight: 400;
     gap: var(--wizard-gap);
     padding: 0 var(--wizard-padding) var(--wizard-padding);
   }
   .field-help > button {
     justify-self: start;
-  }
-  .step-fields .fields {
-    gap: 1px;
   }
   .step-action {
     border: 0;
@@ -1763,24 +1814,22 @@
   .steps .complete > span {
     color: var(--mod-accent-text);
   }
-  .choices {
-    border: 1px solid var(--mod-border);
+  .choices > p {
+    grid-column: 1 / -1;
+    padding: var(--wizard-gap) var(--wizard-padding);
+    border-bottom: 1px solid var(--mod-border);
   }
   .choices > button {
     border: 0;
     box-shadow: inset -1px -1px var(--mod-border);
     background: transparent;
   }
-  .choices,
-  .fields {
+  .choices {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--wizard-padding);
-  }
-  .choices {
-    gap: 0;
   }
   .choice {
+    --focus-outline-offset: -2px;
     display: flex;
     align-items: center;
     justify-content: flex-start;
@@ -1804,6 +1853,13 @@
   }
   .choice-label .muted {
     line-height: var(--wizard-line-height);
+  }
+  .minecraft .choice-label {
+    padding-block: var(--wizard-gap);
+  }
+  .minecraft .choice-label .muted {
+    font-weight: 500;
+    text-wrap: balance;
   }
   .choice-artwork {
     position: relative;
@@ -1838,19 +1894,20 @@
     padding: 0;
     min-width: 0;
   }
-  .agreement {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    background: var(--mod-card);
-  }
   .agreement > * {
     padding: var(--wizard-padding);
+    background: var(--mod-card);
   }
-  .agreement > label {
-    flex: 1 0 auto;
-    font-size: inherit;
+  .agreement a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--wizard-gap);
+    font-weight: 600;
+    --focus-outline-offset: -2px;
+  }
+  .agreement a:hover {
+    background: var(--mod-accent-wash);
   }
   .agreement a,
   .actions a,
@@ -1910,6 +1967,22 @@
   h2:focus {
     outline: none;
   }
+  @media (max-width: 800px) {
+    .minecraft .steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .step-fields > :global(.latch) {
+      grid-column: 1 / -1;
+    }
+    .minecraft .steps li {
+      justify-content: center;
+      padding-inline: var(--wizard-unit);
+    }
+    .minecraft .steps li > span {
+      width: auto;
+    }
+  }
   @media (max-width: 600px) {
     .wizard-header .wizard-meta {
       grid-template-columns: minmax(0, 1fr) minmax(0, 4fr) minmax(0, 1fr);
@@ -1919,10 +1992,26 @@
       grid-row: 2;
     }
     .choices,
-    .fields,
-    .step-fields.two-columns,
     dl {
       grid-template-columns: 1fr;
+    }
+    .minecraft dl > div {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--wizard-unit) var(--wizard-gap);
+      min-height: var(--control-height);
+      padding: var(--wizard-gap) var(--wizard-padding);
+    }
+    .minecraft :is(dt, dd) {
+      padding: 0;
+      min-height: 0;
+    }
+  }
+  @media (max-width: 380px) {
+    .minecraft .wizard-next button[type='submit'] :global(.icon) {
+      display: none;
     }
   }
 </style>

@@ -43,7 +43,7 @@ from checks.installer_helpers import STATUS, InstallerFixture, installer_service
 from checks.installer_helpers import installer as installer
 from checks.storage_helpers import minecraft_with_mods
 from checks.update_helpers import reviewed_target, start_update
-from node_api.app_install_models import NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState
+from node_api.app_install_models import NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState, NodeAppInstallStatus
 from node_api.app_installer import NodeAppInstallerService
 from node_api.service import NodeApiService
 from web_api.workspace_shell import WorkspaceSection
@@ -151,9 +151,11 @@ def test_game_and_rcon_ports_require_the_same_strict_range(port: object) -> None
 def test_remote_preflight_and_install_preserve_options(installer: InstallerFixture, modded: bool) -> None:
     client, portal = installer
     request = _modded_request("fabric", "0.20.1") if modded else _request()
+    loader = MinecraftLoader.FABRIC if modded else None
+    status = replace(STATUS, scope=request.scope, minecraft_loader=loader)
     replies = {
         "preflight": {"node": "erin", "scope": request.scope, "message": "Ready."},
-        "jobs": replace(STATUS, scope=request.scope).to_mapping(),
+        "jobs": status.to_mapping(),
     }
     for endpoint, reply in replies.items():
         with patch.object(portal, "_remote_json_async", return_value=reply) as remote:
@@ -162,9 +164,22 @@ def test_remote_preflight_and_install_preserve_options(installer: InstallerFixtu
                 json=request.model_dump(mode="json"), headers={"x-test-level": "sudo"},
             )
         assert response.status_code == 200, response.text
+        if endpoint == "jobs":
+            assert response.json()["status"]["minecraft_loader"] == loader
         remote.assert_awaited_once()
         assert remote.await_args is not None
         assert NodeAppInstallRequest.model_validate(remote.await_args.kwargs["json_payload"]) == request
+
+
+def test_status_accepts_legacy_nodes_and_rejects_invalid_loaders() -> None:
+    status = replace(STATUS, scope="minecraft")
+    legacy = status.to_mapping()
+    del legacy["minecraft_loader"]
+    assert NodeAppInstallStatus.from_mapping(legacy) == status
+    with pytest.raises(ValueError, match="Minecraft scope"):
+        NodeAppInstallStatus.from_mapping({**STATUS.to_mapping(), "minecraft_loader": "forge"})
+    with pytest.raises(ValidationError):
+        NodeAppInstallStatus.from_mapping({**legacy, "minecraft_loader": "unsupported"})
 
 
 def test_catalog_and_preflight(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1125,6 +1140,8 @@ def test_loader_installation(
     )
     request = _modded_request(loader, version, release)
     status = asyncio.run(run_install(service, request))
+    assert status.minecraft_loader is loader
+    assert NodeAppInstallStatus.from_mapping(status.to_mapping()) == status
     directory = config.APP_PATH / request.subfolder
     assert not tuple(config.APP_PATH.glob(".*.install-*"))
     if failure:

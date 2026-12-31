@@ -7,24 +7,26 @@
   import Icon from './Icon.svelte';
   import { appIconSource } from './app-icons';
   import { imageSource } from './image-source.svelte';
-  import type { InstallProfile } from './installer';
+  import type { InstallProfile, ServerSoftware } from './installer';
 
   let {
     scope,
     profile,
+    software,
     override,
     size = 'medium',
     loading,
   }: {
     scope: string | null | undefined;
     profile?: InstallProfile;
+    software?: ServerSoftware;
     override?: { src: string; opacity: number };
     size?: AppIconSize;
     loading?: 'eager' | 'lazy';
   } = $props();
   const image = imageSource(
     () => override?.src,
-    () => (scope ? appIconSource(scope, profile) : null),
+    () => (scope ? appIconSource(scope, profile, software) : null),
   );
   const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
 </script>

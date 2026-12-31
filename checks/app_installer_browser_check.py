@@ -11,12 +11,13 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from apps._config import FactorioUpdateConfig
-from apps._install_types import AppInstallProfile
+from apps._install_types import AppInstallProfile, MinecraftLoader
 from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults, AppNativeInstallRecipe
 from apps._registry import load_app_registration
 from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
 from checks.browser_layout import browser as browser
 from checks.browser_layout import error_toast, mock_preview_api
+from checks.browser_layout import page as page
 from checks.installer_helpers import RECIPE, STATUS
 from node_api.app_install_models import (
     NodeAppInstallBranch,
@@ -223,10 +224,19 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
 
     with browser.new_page(viewport={"width": width, "height": 900}) as page:
         requests = _open_minecraft(page, "1.21.1", "1.16.5", "1.12.2")
-        release = page.get_by_label("Release version")
+        release = page.get_by_label("Minecraft version", exact=True)
         expect(page.get_by_role("heading", name="Server software")).to_be_visible()
         fabric = page.get_by_role("button", name="Fabric", exact=True)
-        expect(fabric).to_be_visible()
+        selected_icon = page.locator(".wizard-header .app-icon img")
+        icons: dict[str, str] = {}
+        for name in ("Vanilla", "Fabric", "Forge", "NeoForge"):
+            icon = page.get_by_role("button", name=name, exact=True).locator(".app-icon img")
+            expect(icon).not_to_have_js_property("naturalWidth", 0)
+            source = icon.get_attribute("src")
+            assert source
+            icons[name] = source
+        assert len(set(icons.values())) == len(icons)
+        expect(selected_icon).to_have_attribute("src", icons["Vanilla"])
         expect(release).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
@@ -238,12 +248,22 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
             "game_version": "26.4.1", "loader": "fabric", "stable": [], "prereleases": ["0.21.0-beta"],
         }))
         fabric.click()
+        expect(selected_icon).to_have_attribute("src", icons["Fabric"])
         expect(release).to_have_value("26.4.1")
         expect(release.locator("option")).to_have_text(["Latest stable (26.4.1)", "1.21.1", "1.16.5"])
         expect(next_step).to_be_disabled()
+        expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Choose a build")
+        expect(build).to_be_disabled()
+        expect(build).to_have_accessible_description("Turn on “Show prereleases” to choose a build.")
         toggle.check()
+        expect(build).to_be_enabled()
+        expect(build).to_have_accessible_description("Select a build to continue.")
         build.select_option("0.21.0-beta")
         expect(next_step).to_be_enabled()
+        toggle.press("Space")
+        expect(build).to_be_disabled()
+        expect(build).to_have_value("")
+        expect(next_step).to_be_disabled()
         page.route("**/1.21.1/loaders/fabric", lambda route: route.fulfill(json={
             "game_version": "1.21.1", "loader": "fabric", "stable": [], "prereleases": ["0.21.0"],
         }))
@@ -268,6 +288,8 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         ])
         build.select_option("0.12.12")
         next_step.click()
+        expect(page.locator(".selected-app")).to_have_text("Minecraft 1.16.5 · Fabric")
+        expect(selected_icon).to_have_attribute("src", icons["Fabric"])
         page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
         review = page.get_by_role("button", name="Review install")
         review.click()
@@ -283,6 +305,7 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         expect(build).to_have_value("0.12.12")
         back.click()
         expect(build).to_have_count(0)
+        expect(selected_icon).to_have_attribute("src", icons["Vanilla"])
         page.get_by_role("button", name="NeoForge", exact=True).click()
         expect(release.locator("option")).to_have_text(["1.21.1"])
         expect(build).to_have_value("21.1.9")
@@ -298,15 +321,55 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         next_step.click()
         review.click()
         expect(page.locator("dl")).to_contain_text("NeoForge 21.1.10-beta")
+        expect(selected_icon).to_have_attribute("src", icons["NeoForge"])
         assert requests[-1]["branch_id"] == "1.21.1"
         assert requests[-1]["minecraft"] == {
             "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
             "mod_loader": {"loader": "neoforge", "version": "21.1.10-beta"},
         }
+        status = replace(STATUS, scope="minecraft", minecraft_loader=MinecraftLoader.NEOFORGE)
+        job = InstallJob(status=status, running=status.running).model_dump(mode="json")
+        page.route("**/jobs", lambda route: route.fulfill(json=job))
+        page.route(f"**/jobs/{status.job_id}", lambda route: route.fulfill(json=job))
+        page.get_by_role("button", name="Install", exact=True).click()
+        expect(page.get_by_role("region", name="Install status")).to_be_visible()
+        assert parse_qs(urlsplit(page.url).query)["job"] == [status.job_id]
+        page.reload()
+        expect(page.locator(".selected-app img")).to_have_attribute("src", icons["NeoForge"])
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
-@pytest.mark.parametrize("width", [320, 880, 1280])
+@pytest.mark.parametrize("prereleases", [[], [None]], ids=["empty", "malformed"])
+def test_minecraft_invalid_builds_and_pending_availability(page: Page, prereleases: list[str | None]) -> None:
+    from playwright.sync_api import Route, expect
+
+    _native_preview(page, "minecraft", "1.20.1")
+    availability: list[Route] = []
+    page.route("**/availability", lambda route: availability.append(route))
+    page.route("**/loaders/forge", lambda route: route.fulfill(json={
+        "game_version": "1.20.1", "loader": "forge", "stable": [], "prereleases": prereleases,
+    }), times=1)
+    page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer&node=erin")
+    page.get_by_role("button", name="Minecraft", exact=True).click()
+    page.get_by_role("button", name="Forge", exact=True).click()
+    status = page.locator(".wizard-header").get_by_role("status")
+    expect(status).to_have_text("Builds unavailable")
+    next_step = page.get_by_role("button", name="Next", exact=True)
+    expect(next_step).to_be_disabled()
+    page.get_by_role("button", name="Retry loader lookup").click()
+    next_step.click()
+    page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
+    page.get_by_role("button", name="Review install").click()
+    expect(status).to_have_text("Checking availability")
+    install = page.get_by_role("button", name="Install", exact=True)
+    expect(install).to_be_disabled()
+    availability[0].fulfill(json={"node": "erin", "blocked": False, "job_id": None})
+    expect(status).to_have_text("Ready to install")
+    expect(install).to_be_enabled()
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+@pytest.mark.parametrize("width", [320, 720, 880, 1280])
 def test_forge_recommended_build(browser: Browser, width: int) -> None:
     from playwright.sync_api import expect
 
@@ -315,13 +378,19 @@ def test_forge_recommended_build(browser: Browser, width: int) -> None:
         forge = page.get_by_role("button", name="Forge", exact=True)
         expect(forge).to_be_visible()
         releases = ["1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2"]
-        expect(forge).to_contain_text(" · ".join(releases))
+        versions = " · ".join(releases)
+        expect(forge).to_contain_text(versions)
+        expect(forge).to_have_accessible_description(f"Supported Minecraft versions {versions}")
+        steps = page.get_by_role("list", name="Installation steps")
+        step_bounds = steps.bounding_box()
+        assert step_bounds
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
             page.screenshot(path=str(Path(directory) / f"forge-{width}.png"), full_page=True)
         forge.click()
-        release = page.get_by_label("Release version")
+        release = page.get_by_label("Minecraft version", exact=True)
         expect(release).to_have_value("1.20.1")
+        assert steps.bounding_box() == step_bounds
         expect(release.locator("option")).to_have_text(releases)
         build = page.get_by_label("Loader version")
         expect(build).to_have_value("47.4.10")
@@ -365,7 +434,7 @@ def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
         expect(page.get_by_role("button", name="NeoForge", exact=True)).to_have_count(0)
         vanilla.click()
         expect(page.get_by_label("Loader version")).to_have_count(0)
-        release = page.get_by_label("Release version")
+        release = page.get_by_label("Minecraft version", exact=True)
         expect(release).to_have_value("26.4.1")
         release.select_option("1.12.2")
         page.get_by_role("button", name="Next", exact=True).click()

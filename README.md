@@ -329,9 +329,9 @@ Only one Factorio instance can run per scope.
 
 **Minecraft Java Edition**
 
-Select **Minecraft**. Under **Server software**, choose **Vanilla** for a server without mods. For a modpack, choose **Fabric**, **Forge** or **NeoForge** and select the versions that the pack requires. Each card lists the [supported Minecraft releases](design/minecraft-server-loaders.md#supported-releases) on the node.
+Select **Minecraft**. Under **Server software**, choose **Vanilla** for a server without mods. For a modpack, choose **Fabric**, **Forge** or **NeoForge** and select the versions that the pack requires. Each option lists the node’s [supported Minecraft releases](design/minecraft-server-loaders.md#supported-releases).
 
-The installer selects the newest compatible Minecraft release. The default loader build is the recommended Forge build or the newest stable Fabric or NeoForge build. Use the checkbox below **Loader version** to show other builds. If no build is selected, choose one to continue.
+The installer selects the newest compatible **Minecraft version**. The default **Loader version** is the recommended Forge build or the newest stable Fabric or NeoForge build. Use the switch to show additional builds. If there’s no recommended build, turn on the switch and select a build to continue.
 
 The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install. The installer does not install mods. Add them and their dependencies in **Mods** before you start the server.
 

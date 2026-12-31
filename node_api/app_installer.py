@@ -334,9 +334,11 @@ class NodeAppInstallerService:
             request=request,
         )
         job_id = uuid.uuid4().hex
+        minecraft = validated.request.minecraft
         queued = NodeAppInstallStatus(
             job_id=job_id, node=self._node_name(), scope=validated.plan.scope,
             profile=validated.request.profile, state=NodeAppInstallState.QUEUED, summary="Queued.",
+            minecraft_loader=minecraft.mod_loader.loader if minecraft and minecraft.mod_loader else None,
         )
         with self._install_lock:
             # Validation can yield while another request takes the slot.

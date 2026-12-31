@@ -24,6 +24,14 @@ describe('app artwork', () => {
     expect(appIconSource('gmod', 'undead_legacy')).toBe(appIconSource('gmod'));
   });
 
+  it('uses the game icon for Vanilla and each loader’s own artwork for modded servers', () => {
+    expect(appIconSource('minecraft', 'standard', 'vanilla')).toBe(appIconSource('minecraft'));
+    for (const loader of ['fabric', 'forge', 'neoforge'] as const) {
+      expect(appIconSource('minecraft', 'standard', loader)).toContain(`/${loader}.png`);
+      expect(appIconSource('gmod', 'standard', loader)).toBe(appIconSource('gmod'));
+    }
+  });
+
   it.each(['custom_app', '', '__proto__', 'constructor', 'toString'])(
     'uses the generic icon for an unrecognised scope: %s',
     (scope) => expect(appIconSource(scope)).toBeNull(),

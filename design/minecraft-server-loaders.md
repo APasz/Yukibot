@@ -22,8 +22,9 @@ The first entry follows Mojang's latest stable release. A new release offers Van
 ## How the installer selects a build
 
 - Each node lists the available `minecraft_loaders` on each Minecraft release in its [install recipe](../node_api/app_install_models.py). An empty or missing list permits only Vanilla.
-- The [software screen](../frontend/src/lib/MinecraftSoftware.svelte) groups releases by software and lists the newest compatible version first. The browser requests builds after the user selects a loader.
+- The [software screen](../frontend/src/AppInstaller.svelte) groups releases by software and lists the newest compatible version first. The browser requests builds after the user selects a loader.
 - The [request](../apps/_install_types.py) keeps the game version in `branch_id`. An optional `mod_loader` contains the loader and exact build. Vanilla requests omit it.
+- [Job status](../node_api/app_install_models.py) includes an optional `minecraft_loader` so reopened install links show the loader icon. Vanilla servers and jobs from older nodes use the Minecraft icon.
 - The owning node lists builds for the selected release. The portal rejects incompatible builds and checks that stable builds are in descending version order. The node checks availability at preflight and job submission.
 - Sort prerelease numbers numerically for both the picker and downgrade checks. For example, `beta10` follows `beta.2`. Keep the exact build ID for selection and downloads.
 - [Fabric Meta](https://meta.fabricmc.net/) marks the recommended build as stable. Include older final builds down to the tested minimum. Newer builds and prereleases require opt-in. Exclude prereleases of the minimum build. If Fabric lists no recommendation, the user must select a build.

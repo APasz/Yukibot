@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import EdgeLatch from './EdgeLatch.svelte';
   import type { LoaderCatalog } from './installer';
 
   let {
@@ -9,6 +10,7 @@
     catalog: LoaderCatalog;
     value: string;
   } = $props();
+  const id = $props.id();
   const toggleLabel = $derived.by(() => {
     if (catalog.prereleases.every(isPrerelease)) return 'Show prereleases';
     if (!catalog.stable.length) return 'Show other builds';
@@ -33,9 +35,14 @@
   }
 </script>
 
-<label class="field-cell">
-  <span class="field-label">Loader version</span>
-  <select bind:value>
+<div class="field-cell">
+  <label class="field-label" for={id}>Loader version</label>
+  <select
+    {id}
+    bind:value
+    disabled={!catalog.stable.length && !previews}
+    aria-describedby={!value ? `${id}-hint` : undefined}
+  >
     {#if !catalog.stable.length}<option value="" disabled>No recommended build</option>{/if}
     {#each catalog.stable as version, index}
       <option value={version}
@@ -48,12 +55,14 @@
       {/each}
     {/if}
   </select>
-</label>
+  {#if !value}
+    <span id={`${id}-hint`} class="field-note">
+      {previews ? 'Select a build to continue.' : `Turn on “${toggleLabel}” to choose a build.`}
+    </span>
+  {/if}
+</div>
 {#if catalog.prereleases.length}
-  <label class="selection-row">
-    <input type="checkbox" bind:checked={() => previews, showPreviews} />
-    {toggleLabel}
-  </label>
+  <EdgeLatch label={toggleLabel} bind:checked={() => previews, showPreviews} />
 {/if}
 
 <style>

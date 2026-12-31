@@ -21849,6 +21849,22 @@
           "profile": {
             "$ref": "#/components/schemas/AppInstallProfile",
             "default": "standard"
+          },
+          "minecraft_loader": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fabric",
+                  "forge",
+                  "neoforge"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minecraft Loader"
           }
         },
         "additionalProperties": false,

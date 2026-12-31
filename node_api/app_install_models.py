@@ -20,6 +20,12 @@ from apps._install_types import (
 )
 
 _LOADERS = TypeAdapter(tuple[InstallableLoader, ...])
+_OPTIONAL_LOADER = TypeAdapter(InstallableLoader | None)
+
+
+def _require_loader_scope(scope: str) -> None:
+    if scope != "minecraft":
+        raise ValueError("Minecraft loaders require the Minecraft scope.")
 
 
 class NodeAppInstallState(enum.StrEnum):
@@ -245,8 +251,7 @@ class NodeAppInstallRecipe:
         for branch in self.branches:
             if not branch.minecraft_loaders:
                 continue
-            if self.scope != "minecraft":
-                raise ValueError("Minecraft loaders require the Minecraft scope.")
+            _require_loader_scope(self.scope)
             if len(set(branch.minecraft_loaders)) != len(branch.minecraft_loaders):
                 raise ValueError("Minecraft loaders must be unique.")
             for loader in branch.minecraft_loaders:
@@ -384,9 +389,12 @@ class NodeAppInstallStatus:
     started_at_unix_ms: int | None = None
     finished_at_unix_ms: int | None = None
     profile: AppInstallProfile = AppInstallProfile.STANDARD
+    minecraft_loader: InstallableLoader | None = None
 
     def __post_init__(self) -> None:
         self.profile.validate_scope(self.scope)
+        if self.minecraft_loader is not None:
+            _require_loader_scope(self.scope)
 
     @property
     def running(self) -> bool:
@@ -415,6 +423,7 @@ class NodeAppInstallStatus:
             node=_required_text(payload, "node", label="install node"),
             scope=_required_text(payload, "scope", label="install scope"),
             profile=AppInstallProfile(payload.get("profile", AppInstallProfile.STANDARD)),
+            minecraft_loader=_OPTIONAL_LOADER.validate_python(payload.get("minecraft_loader")),
             state=state,
             summary=_required_text(payload, "summary", label="install summary"),
             app_name=_optional_text(payload.get("app_name"), label="install app name"),
@@ -431,6 +440,7 @@ class NodeAppInstallStatus:
             "node": self.node,
             "scope": self.scope,
             "profile": self.profile.value,
+            "minecraft_loader": self.minecraft_loader.value if self.minecraft_loader is not None else None,
             "state": self.state.value,
             "summary": self.summary,
             "app_name": self.app_name,

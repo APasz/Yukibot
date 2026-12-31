@@ -16,8 +16,17 @@ from their official favicons. Minecraft uses Mojang's sample resource-pack icon.
 | `sevendays` | [7 Days to Die on Steam](https://store.steampowered.com/app/251570/) · [image](https://shared.fastly.steamstatic.com/community_assets/images/apps/251570/f6515dd177b2992aebcb563151fbe836a600f364.jpg) |
 | `undead_legacy` | [Undead Legacy](https://ul.subquake.com/) · [favicon](https://ul.subquake.com/images/favicon.ico) |
 
-Svelte callers use `AppIcon` with an app scope, an optional installation profile
-and a size of `small`, `medium`, `large` or `fill`. Artwork lookup lives in
+The Minecraft installer uses the game icon for Vanilla and the following official loader images.
+The bundled Fabric logo omits the original file’s EXIF data and timestamp.
+
+| Server software | Source |
+| --- | --- |
+| Fabric | [Fabric logo](https://fabricmc.net/assets/logo.png) |
+| Forge | [Forge touch icon](https://files.minecraftforge.net/static/images/apple-touch-icon.png) |
+| NeoForge | [NeoForged project icon](https://neoforged.net/img/authors/neoforged.png) |
+
+Svelte callers use `AppIcon` with an app scope, optional installation profile or
+Minecraft `software`, and a size of `small`, `medium`, `large` or `fill`. Artwork lookup lives in
 `frontend/src/lib/app-icons.ts`.
 Unrecognised scopes and image-load failures use a generic app symbol. Add artwork
 and its lookup entry when adding an app adapter.
