@@ -25,6 +25,7 @@ from apps._map_models import (
     MapAsset, MapCoordinate, MapIndexedTile, MapManifest, MapPlayer, MapPlayerList, MapPlayerTrackerSettings,
     MapReadiness, MapTileIndexResponse, MapTileRange, MapWorldSettings, MapWorldSummary, MapZoomSettings,
 )
+from apps._profile_models import ProfileIdentity
 
 SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS: Final = 5.0
 SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS: Final = 3 * SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS
@@ -272,6 +273,7 @@ class SevenDaysPlayer:
     entity_id: int
     name: str
     position: MapCoordinate | None
+    identities: tuple[ProfileIdentity, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

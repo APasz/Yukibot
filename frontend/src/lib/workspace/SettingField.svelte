@@ -1,18 +1,15 @@
 <script lang="ts">
   import EdgeLatch from '../EdgeLatch.svelte';
   import type { HiddenValueStyle } from '../user-settings';
-  import { endpointLabels, type PresetDirection } from '../slider';
+  import { endpointLabels } from '../slider';
   import {
-    adjacentPreset,
     codePointLength,
     defaultValue,
     displayValue,
-    namedPreset,
     withUnit,
     durationLabel,
     initialValue,
     settingPrivacy,
-    sliderIndex,
     validationError,
     type ScalarField,
     type RevealSetting,
@@ -33,6 +30,7 @@
   import SettingRow from './SettingRow.svelte';
   import FieldError from '../FieldError.svelte';
   import Slider from '../Slider.svelte';
+  import PresetSlider from './PresetSlider.svelte';
   import SettingChoices from './SettingChoices.svelte';
 
   let {
@@ -67,25 +65,17 @@
   const duration = $derived(!privacy && item.hints.editor === 'duration');
   const disabled = $derived(!item.can_edit || !!dependency);
   const preset = $derived(item.uses_slider && !item.extra);
-  // One named stop enables captions for every stop, including ordinary values with units.
-  const namedStops = $derived(
-    preset && item.choices.some((choice) => namedPreset(choice, item.input_unit)),
-  );
-  const stop = $derived(preset ? sliderIndex(item, text) : -1);
-  const stopLabel = $derived(item.choices[stop]?.label ?? 'Custom');
   const caption = $derived.by(() => {
-    if (!duration && !namedStops) return;
+    if (!duration) return;
     if (error) return '';
     if (typeof value === 'object') {
       return value.values
         .map((raw) => durationLabel(item, raw) ?? withUnit(raw, item.input_unit))
         .join(' – ');
     }
-    return durationLabel(item, text) ?? (namedStops ? stopLabel : '');
+    return durationLabel(item, text) ?? '';
   });
-  const scale = $derived(
-    preset ? { min: 0, max: item.choices.length - 1, step: 1 } : fieldScale(item),
-  );
+  const scale = $derived(fieldScale(item));
   const saved = $derived.by(() => {
     const loaded = initialValue(item, item.loaded_input_value ?? item.current_input_value);
     if (!item.extra) return displayValue(item, loaded);
@@ -135,17 +125,6 @@
       (candidate) => !validationError(item, candidate),
     );
     update(rangeDraft(initial, values));
-  }
-
-  function chooseStop(index: number) {
-    const choice = item.choices[index];
-    if (!choice) throw new Error(`Invalid preset for ${item.label}.`);
-    update(choice.raw_value);
-  }
-
-  function stepCustom(direction: PresetDirection) {
-    const next = adjacentPreset(item, text, direction);
-    if (next !== undefined) update(next);
   }
 </script>
 
@@ -233,19 +212,21 @@
     ></textarea>
   {:else if !privacy && (item.type_name === 'int' || item.type_name === 'float')}
     <div class="numeric">
-      {#if !preset && item.choices.length}
-        <SettingChoices {item} {text} {active} {disabled} {update} />
+      {#if preset}
+        <PresetSlider {item} {text} {disabled} {caption} invalid={!!error} {update} />
+      {:else}
+        {#if item.choices.length}
+          <SettingChoices {item} {text} {active} {disabled} {update} />
+        {/if}
+        <Slider
+          {scale}
+          {disabled}
+          {caption}
+          label={item.label + ' slider'}
+          value={numberPosition(text)}
+          update={(next) => update(String(next))}
+        />
       {/if}
-      <Slider
-        {scale}
-        {disabled}
-        {caption}
-        label={preset ? item.label : item.label + ' slider'}
-        value={preset ? (stop < 0 ? NaN : stop) : numberPosition(text)}
-        valueText={preset ? (stop < 0 ? 'Custom ' + text : stopLabel) : undefined}
-        stepCustom={preset ? stepCustom : undefined}
-        update={(next) => (preset ? chooseStop(next) : update(String(next)))}
-      />
       <input
         class="exact"
         {id}

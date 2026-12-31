@@ -356,6 +356,10 @@ By default, Sudo users can list and copy saved credentials. To also require read
 
 The source node checks permissions when it lists credentials and again when it copies them. These options do not change Configs permissions.
 
+**7 Days to Die**
+
+Open **Settings → Server & Access → Player Access** to manage the whitelist, timed bans and admins across all saves. Start the server once to create its admin file. Admins can view the lists. Sudo and Root can edit them. [Check the Steam or EOS ID](frontend/APP_SHELL.md#game-settings) before you save.
+
 **Undead Legacy**
 
 Choose **7 Days to Die** and select **Undead Legacy** under **Installation**. Its green icon appears on About, in the installer and on the dashboard. Older nodes and jobs without profile data show the base game icon.

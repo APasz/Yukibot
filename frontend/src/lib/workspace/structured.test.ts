@@ -1,11 +1,16 @@
 import { expect, test } from 'vitest';
 import { sameValue } from '../json';
 import {
+  banMinutes,
   changeRole,
   connectedPlayers,
+  dayMinutes,
+  durationFactor,
+  platformPlayer,
   remainingAccess,
   roleCounts,
   undoPlayer,
+  whitelistWarning,
   type PlayerAccess,
 } from './player-access';
 import {
@@ -94,10 +99,12 @@ const access: PlayerAccess = {
 };
 
 test('player edits send only explicit role changes and preserve independent roles', () => {
-  const banned = changeRole(access, alex, 'ban', true, 'Griefing');
+  const banned = changeRole(access, alex, 'ban', true, { reason: 'Griefing' });
   expect(roleCounts(banned)).toEqual({ whitelist: 1, ban: 1, operator: 0 });
   expect(unchanged(access, changeRole(banned, alex, 'ban', false))).toBe(true);
-  expect(structuredError(changeRole(access, alex, 'ban', true, '@a'))).toContain('Alex');
+  expect(structuredError(changeRole(access, alex, 'ban', true, { reason: '@a' }))).toContain(
+    'Alex',
+  );
   const submitted = structuredEdits(new Map([[access.key, banned]]), ['Alex']);
   expect(submitted?.changes[access.key]).toEqual({
     op: 'set',
@@ -110,7 +117,7 @@ test('player edits send only explicit role changes and preserve independent role
 });
 
 test('a verified rename updates all pending changes without resetting saved roles', () => {
-  const draft = changeRole(access, alex, 'ban', true, 'Griefing');
+  const draft = changeRole(access, alex, 'ban', true, { reason: 'Griefing' });
   const renamed = { ...alex, name: 'Renamed', whitelisted: false };
   const updated = changeRole(draft, renamed, 'whitelist', false);
   expect(updated.players).toEqual([{ ...alex, name: 'Renamed' }]);
@@ -126,6 +133,84 @@ test('online status requires an unambiguous username', () => {
   expect(connectedPlayers([alex, other], ['Alex']).size).toBe(0);
 });
 
+test('7D2D accepts fractional days only when they resolve to whole minutes', () => {
+  expect(banMinutes(1.15, dayMinutes)).toBe(1656);
+  expect(banMinutes(0.001, dayMinutes)).toBe(1.44);
+  expect(banMinutes(NaN, dayMinutes)).toBeNaN();
+  expect(durationFactor(120)).toBe(60);
+  expect(durationFactor(125)).toBe(1);
+});
+
+const options = {
+  id_pattern: '(?:Steam_[0-9]{17}|EOS_[0-9a-fA-F]{32})',
+  max_level: 1000,
+  max_minutes: 52560000,
+  other_whitelist_entries: 0,
+  unverified_bans: [],
+};
+const seven = { ...access, players: [], sevendays: options };
+const steam = platformPlayer(seven, '76561198000000003');
+const eos = platformPlayer(seven, 'EOS_' + 'A'.repeat(32));
+
+test('7D2D uses platform IDs and counts unmanaged whitelist entries', () => {
+  expect(() => platformPlayer(seven, 'EOS_76561198000000003')).toThrow();
+  const whitelist = changeRole(seven, steam, 'whitelist', true);
+  expect(whitelistWarning(whitelist)).toContain('only whitelisted');
+  expect(
+    whitelistWarning({ ...whitelist, sevendays: { ...options, other_whitelist_entries: 1 } }),
+  ).toBeUndefined();
+  const member = { ...steam, whitelisted: true };
+  expect(
+    whitelistWarning(changeRole({ ...seven, players: [member] }, member, 'whitelist', false)),
+  ).toContain('without a whitelist');
+});
+
+test('7D2D keeps changed levels and unverified timed bans for review', () => {
+  const whitelist = changeRole(seven, steam, 'whitelist', true);
+  const draft = changeRole(changeRole(whitelist, steam, 'operator', true), eos, 'ban', true, {
+    minutes: 60,
+    reason: 'Test',
+  });
+  expect(draft.value.changes[1]).toMatchObject({ player_id: 'Steam_76561198000000003', level: 0 });
+  expect(draft.value.changes[2]).toMatchObject({
+    player_id: 'EOS_' + 'a'.repeat(32),
+    minutes: 60,
+    reason: 'Test',
+  });
+  expect(structuredError(changeRole(draft, eos, 'ban', true, { minutes: 0 }))).toContain(
+    'duration',
+  );
+  expect(structuredError(changeRole(draft, steam, 'operator', true, { level: 1001 }))).toContain(
+    'level',
+  );
+  const current = {
+    ...seven,
+    players: [
+      { ...steam, whitelisted: true, operator_level: 42 },
+      { ...eos, ban: { reason: 'Test', expires: '2030-01-01 12:00:00' } },
+    ],
+  };
+  const retry = remainingAccess(current, draft)!;
+  expect(retry.value.changes).toEqual([draft.value.changes[1]]);
+  expect(roleCounts(retry).operator).toBe(1);
+  const conflict = remainingAccess(
+    { ...current, sevendays: { ...options, unverified_bans: ['EOS_' + 'a'.repeat(32)] } },
+    draft,
+  )!;
+  expect(structuredError(conflict)).toContain('different ban');
+});
+
+test('a partial 7D2D save uses the latest name for all edits to the same ID', () => {
+  const draft = changeRole(seven, steam, 'whitelist', true);
+  const joined = { ...steam, name: 'New name' };
+  const retry = remainingAccess({ ...seven, players: [joined] }, draft)!;
+  const edited = changeRole(retry, joined, 'operator', true);
+  expect(edited.value.changes.map((item) => item.name)).toEqual([joined.name, joined.name]);
+  const readOnly = remainingAccess({ ...seven, read_only_reason: 'Check players.xml.' }, draft)!;
+  expect(readOnly.can_edit).toBe(false);
+  expect(readOnly.value.changes).toEqual(draft.value.changes);
+});
+
 test('a missing profile cannot restore a removed role after a partial save', () => {
   const draft = changeRole(changeRole(access, alex, 'whitelist', false), alex, 'operator', true);
   const retry = remainingAccess({ ...access, players: [] }, draft);
@@ -134,7 +219,7 @@ test('a missing profile cannot restore a removed role after a partial save', () 
 });
 
 test('a different active ban cannot satisfy or silently replace a requested permanent ban', () => {
-  const draft = changeRole(access, alex, 'ban', true, 'Griefing');
+  const draft = changeRole(access, alex, 'ban', true, { reason: 'Griefing' });
   for (const ban of [
     { expires: '2099-01-01 00:00:00 +0000', reason: 'Griefing' },
     { expires: 'forever', reason: 'Spam' },
@@ -156,13 +241,9 @@ test('a partially applied player save keeps only outstanding changes on the new 
     name: 'Pat',
     whitelisted: false,
   };
-  const draft = changeRole(
-    changeRole(access, alex, 'whitelist', false),
-    next,
-    'ban',
-    true,
-    'Griefing',
-  );
+  const draft = changeRole(changeRole(access, alex, 'whitelist', false), next, 'ban', true, {
+    reason: 'Griefing',
+  });
   const current = {
     ...access,
     players: [{ ...alex, whitelisted: false }],

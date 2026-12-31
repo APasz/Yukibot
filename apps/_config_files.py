@@ -186,7 +186,7 @@ def _check_file(path: Path) -> os.stat_result:
     return info
 
 
-def _read_file(path: Path) -> tuple[bytes, os.stat_result]:
+def read_config_file(path: Path) -> tuple[bytes, os.stat_result]:
     info = _check_file(path)
     with path.open("rb") as stream:
         data = stream.read(MAX_CONFIG_FILE_BYTES + 1)
@@ -196,7 +196,7 @@ def _read_file(path: Path) -> tuple[bytes, os.stat_result]:
 
 
 def read_config_bytes(path: Path) -> bytes:
-    return _read_file(path)[0]
+    return read_config_file(path)[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,7 +284,7 @@ class ConfigFiles:
 
     def read(self, file_id: str) -> ConfigDocument:
         root, path, relative = self._target(file_id)
-        data, info = _read_file(path)
+        data, info = read_config_file(path)
         try:
             text = data.decode(config.STR_ENCODE)
         except UnicodeDecodeError:

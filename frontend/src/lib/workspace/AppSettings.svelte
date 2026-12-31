@@ -336,7 +336,7 @@
   async function submit(action: 'save' | 'reload') {
     if (!config || (action === 'save' ? saveBlock : reloadBlock)) return;
     confirmReload = false;
-    const confirmed = disconnects.map((player) => player.name);
+    const confirmed = disconnects.map((player) => player.player_id ?? player.name);
     disconnects = [];
     pending = action;
     error = '';
@@ -366,17 +366,20 @@
         disconnects = access.disconnects;
         return;
       }
-      if (access?.failure && previous && previous.renderer === 'player-access') {
-        const remaining = remainingAccess(access, previous);
-        replace(result);
+      const remaining =
+        access && previous && previous.renderer === 'player-access'
+          ? remainingAccess(access, previous)
+          : undefined;
+      replace(result);
+      if (access && (access.failure || remaining)) {
         if (remaining) nestedEdits.set(access.key, remaining);
         stale = !access.can_edit;
-        error = access.failure;
+        error =
+          access.failure ?? 'Player access changed during the save. Review the remaining edits.';
         status = 'Check Player Access';
         revealField(access.key);
         return;
       }
-      replace(result);
       status = action === 'save' ? 'Saved' : 'Reloaded from disk';
     } catch (reason) {
       failed(reason);
@@ -754,10 +757,15 @@
 
 {#if disconnects.length && active}
   <Dialog title="Save player access changes?" onclose={() => (disconnects = [])}>
-    <p>Minecraft may disconnect these players.</p>
-    <ul>
+    <p>The server may disconnect these players.</p>
+    <ul class="disconnects">
       {#each disconnects as player}
-        <li><strong>{player.name}</strong> · {player.reason}</li>
+        <li>
+          <strong>{player.name}</strong> · {player.reason}
+          {#if player.player_id && player.name !== player.player_id}<br /><code
+              >{player.player_id}</code
+            >{/if}
+        </li>
       {/each}
     </ul>
     {#snippet footerActions()}
@@ -783,6 +791,9 @@
 {/if}
 
 <style>
+  .disconnects {
+    overflow-wrap: anywhere;
+  }
   .editor,
   fieldset {
     display: grid;

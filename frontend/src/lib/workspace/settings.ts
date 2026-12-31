@@ -10,6 +10,7 @@ type NumericHints = Hints &
 
 export type Settings = Schemas['AppSettings'];
 export type Setting = Schemas['AppSetting'];
+export type NumericPresets = Pick<Setting, 'label' | 'type_name' | 'input_unit' | 'choices'>;
 export type ScalarField = Setting & { extra?: Setting };
 export type StructuredSetting = Schemas['StructuredSetting'];
 export type Condition = Schemas['SettingCondition'];
@@ -153,14 +154,14 @@ export function integerValue(text: string) {
   return /^-?\d+$/.test(text) ? BigInt(text) : undefined;
 }
 
-function numericValue(setting: Setting, text: string): bigint | number | undefined {
+function numericValue(setting: NumericPresets, text: string): bigint | number | undefined {
   if (setting.type_name === 'int') return integerValue(text);
   if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return;
   const value = checkedNumber(text);
   return Number.isFinite(value) ? value : undefined;
 }
 
-export function sliderIndex(setting: Setting, input: string): number {
+export function sliderIndex(setting: NumericPresets, input: string): number {
   const raw = input.trim();
   const value = numericValue(setting, raw);
   if (value === undefined) return -1;
@@ -171,7 +172,7 @@ export function sliderIndex(setting: Setting, input: string): number {
 }
 
 /** Enter the presets from a custom amount without rounding it or assuming a uniform step. */
-export function adjacentPreset(setting: Setting, input: string, direction: PresetDirection) {
+export function adjacentPreset(setting: NumericPresets, input: string, direction: PresetDirection) {
   const value = numericValue(setting, input.trim());
   if (value === undefined) return;
   let nearest: number | bigint | undefined;

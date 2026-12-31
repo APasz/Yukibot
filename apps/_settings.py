@@ -82,6 +82,14 @@ def reference_ids(values: Iterable[str]) -> ReferenceOptions:
     return {name: name for name in sorted(values, key=lambda name: (name.casefold(), name))}
 
 
+@dataclass(frozen=True, slots=True)
+class SettingsFiles:
+    """Files with their own revision that participate in a Settings save."""
+
+    contents: Mapping[Path, bytes]
+    check: Callable[[], None]
+
+
 def watch_settings_files(*paths: Path) -> Callable[[], None]:
     """Guard files merged from disk during a save, including optional sources."""
     originals = {path: optional_file_stamp(path) for path in paths}
@@ -1155,9 +1163,14 @@ class App_Settings:
 
     def _write_settings_files(
         self, contents: Mapping[Path, bytes], *, check_merged: Callable[[], None] | None = None,
+        extra: SettingsFiles | None = None,
     ) -> None:
         """Track successful writes from every entry point, including game startup and live refresh."""
         self.require_loaded()
+        if extra and extra.contents:
+            if contents.keys() & extra.contents.keys():
+                raise ValueError("Multiple settings target the same file.")
+            contents = {**contents, **extra.contents}
         digests = tuple(
             blake2b(contents[path]).digest() if path in contents else previous
             for path, previous in zip(self.scalar_files, self._loaded_files, strict=True)
@@ -1167,6 +1180,8 @@ class App_Settings:
             self.check_files_current()
             if check_merged is not None:
                 check_merged()
+            if extra:
+                extra.check()
 
         atomic_write_files(contents, before_replace=check_sources)
         self._loaded_files = digests

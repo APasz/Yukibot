@@ -99,6 +99,21 @@ class TelnetClientTests(unittest.IsolatedAsyncioTestCase):
         open_connection.assert_awaited_once_with("localhost", 18081)
         self.assertEqual(replacement_writer.writes, [b"shutdown\n"])
 
+    async def test_send_can_skip_retry_after_delivery_is_uncertain(self) -> None:
+        client = self._client()
+        writer = _Writer()
+        client._reader = cast(asyncio.StreamReader, cast(object, _Reader()))
+        client._writer = cast(asyncio.StreamWriter, cast(object, writer))
+        client._running = True
+        with (
+            patch.object(writer, "drain", side_effect=ConnectionError("closed")),
+            patch.object(client, "setup") as reconnect,
+        ):
+            self.assertFalse(await client.send("ban add player 20 minutes", retry=False))
+        reconnect.assert_not_awaited()
+        self.assertEqual(writer.writes, [b"ban add player 20 minutes\n"])
+        self.assertFalse(client.is_connected)
+
     async def test_closed_writer_is_not_reported_as_connected(self) -> None:
         client = self._client()
         writer = _Writer()

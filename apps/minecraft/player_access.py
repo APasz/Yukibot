@@ -13,21 +13,20 @@ import aiohttp
 from pydantic import ConfigDict, Field, TypeAdapter
 
 from _async_utils import run_blocking
-from _file import atomic_write_files
 from _minecraft_heads import minecraft_avatar_uri
 from _minecraft_profiles import lookup_minecraft_profiles
 from _security import Power_Level
 from apps._config_files import read_config_bytes
 from apps._config_models import MAX_CONFIG_FILE_BYTES
 from apps._player_access import (
-    PLAYER_ACCESS_KEY, AccessPlayer, PlayerAccessEdit, PlayerAccessField, PlayerBan, PlayerChange,
-    PlayerDisconnect, PlayerProfile, PlayerRole,
+    PLAYER_ACCESS_KEY, PLAYER_COMMAND_BUDGET_SECONDS, AccessPlayer, PlayerAccessEdit, PlayerAccessField,
+    PlayerAccessResult, PlayerBan, PlayerChange, PlayerDisconnect, PlayerProfile, PlayerRole, command_order,
 )
 from apps._setting_metadata import ApplyTiming, SettingsConflictError
-from apps._settings import SERVER_ACCESS_GROUP_LABEL, SettingsSnapshot, watch_settings_files
-from apps._structured_settings import SettingChange, SettingShape
+from apps._settings import SERVER_ACCESS_GROUP_LABEL, SettingsFiles, watch_settings_files
+from apps._structured_settings import SettingShape
 from apps.minecraft import (
-    Minecraft, Minecraft_Settings, PlayerFiles, _load_server_properties_map, _parse_optional_server_int,
+    Minecraft, _load_server_properties_map, _parse_optional_server_int,
     access_command, online_mode_enabled,
 )
 
@@ -36,19 +35,9 @@ _FILES = {
     PlayerRole.BAN: "banned-players.json",
     PlayerRole.OPERATOR: "ops.json",
 }
-# A partial save must not grant privileges before a ban or pardon before a revocation.
-_COMMAND_ORDER = (
-    (PlayerRole.BAN, True),
-    (PlayerRole.WHITELIST, True),
-    (PlayerRole.OPERATOR, True),
-    (PlayerRole.OPERATOR, False),
-    (PlayerRole.WHITELIST, False),
-    (PlayerRole.BAN, False),
-)
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S %z"
 _DEFAULT_OPERATOR_LEVEL = 4
 _PROFILE_TIMEOUT = 10
-_COMMAND_BUDGET = 20
 _OFFLINE = "Player Access is read-only when online-mode is off."
 _CHANGED = "Player access changed. Load the latest settings before saving."
 _UNAVAILABLE = "Cannot read the player lists. Check the files and reload Settings."
@@ -127,6 +116,7 @@ def _player(
 
 @dataclass(slots=True)
 class _Lists:
+    root: Path
     rows: dict[PlayerRole, dict[UUID, _Entry]]
     revision: str
     check: Callable[[], None]
@@ -142,7 +132,7 @@ class _Lists:
             digest.update(data)
             rows[role] = _entries(data)
         check()
-        return cls(rows, digest.hexdigest(), check)
+        return cls(root, rows, digest.hexdigest(), check)
 
     def contains(self, role: PlayerRole, uuid: UUID) -> bool:
         row = self.rows[role].get(uuid)
@@ -252,8 +242,7 @@ class PlayerAccessPlan:
 
     @classmethod
     async def prepare(cls, app: Minecraft, edit: PlayerAccessEdit) -> "PlayerAccessPlan":
-        if not edit.changes:
-            raise ValueError("Select at least one player access change.")
+        requested = edit.for_game(PlayerChange)
         if app.is_started != app.check_running():
             raise SettingsConflictError("Wait for the server to finish starting or stopping.")
         live = app.is_started
@@ -265,15 +254,15 @@ class PlayerAccessPlan:
         except (OSError, ValueError):
             raise SettingsConflictError(_UNAVAILABLE) from None
         if lists.revision != edit.revision or any(
-            lists.contains(change.role, change.uuid) == change.enabled for change in edit.changes
+            lists.contains(change.role, change.uuid) == change.enabled for change in requested
         ):
             raise SettingsConflictError(_CHANGED)
 
         # Live commands target names. Never let a recycled username act on another UUID.
-        names = {change.name.casefold() for change in edit.changes if live or change.enabled}
+        names = {change.name.casefold() for change in requested if live or change.enabled}
         profiles = await _verified(names) if names else {}
         changes: list[PlayerChange] = []
-        for change in edit.changes:
+        for change in requested:
             profile = profiles.get(change.name.casefold())
             if profile and profile.uuid != change.uuid:
                 raise ValueError(f"{change.name} has a different UUID. Check the player before saving.")
@@ -282,9 +271,9 @@ class PlayerAccessPlan:
             changes.append(change)
         await run_blocking(_check_cached_names, app, lists, profiles, live=live)
         if live:
-            changes.sort(key=lambda change: _COMMAND_ORDER.index((change.role, change.enabled)))
+            changes.sort(key=command_order)
         level = _DEFAULT_OPERATOR_LEVEL
-        if not live and any(item.enabled and item.role == PlayerRole.OPERATOR for item in edit.changes):
+        if not live and any(item.enabled and item.role == PlayerRole.OPERATOR for item in requested):
             configured = _parse_optional_server_int(properties.get("op-permission-level"), key="op-permission-level")
             if configured is not None:
                 if not 1 <= configured <= 4:
@@ -310,7 +299,7 @@ class PlayerAccessPlan:
         if any(item.name.casefold() not in self.confirmed for item in risks):
             self.disconnects = risks
 
-    def files(self, root: Path) -> dict[Path, bytes]:
+    def files(self) -> dict[Path, bytes]:
         """Only touch changed lists. Existing entries retain expiry, rank and mod data."""
         for change in self.changes:
             entries = self.lists.rows[change.role]
@@ -332,34 +321,26 @@ class PlayerAccessPlan:
             data = _ENTRIES.dump_json(list(self.lists.rows[role].values()), by_alias=True, exclude_unset=True, indent=2)
             if len(data) > MAX_CONFIG_FILE_BYTES:
                 raise ValueError(f"{_FILES[role]} exceeds the configuration file size limit.")
-            files[root / _FILES[role]] = data
+            files[self.lists.root / _FILES[role]] = data
         return files
 
-    def persist(
-        self, settings: Minecraft_Settings, snapshot: SettingsSnapshot, changes: Mapping[str, SettingChange],
-        include_settings: bool,
-    ) -> None:
-        """Check all sources under the Settings lock. Only a stopped server permits list writes."""
+    def player_files(self) -> SettingsFiles:
         self.lists.check()
-        files = PlayerFiles({} if self.live else self.files(settings.pointer.parent), self.lists.check)
-        if include_settings:
-            settings.save_structured(changes, snapshot=snapshot, access=files)
-        elif files.contents:
-            atomic_write_files(files.contents, before_replace=files.check)
+        return SettingsFiles({} if self.live else self.files(), self.lists.check)
 
-    async def apply_live(self, app: Minecraft) -> str | None:
+    async def apply_live(self, app: Minecraft) -> PlayerAccessResult:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + _COMMAND_BUDGET
+        deadline = loop.time() + PLAYER_COMMAND_BUDGET_SECONDS
         for change in self.changes:
             command = access_command(change.role, enabled=change.enabled)
             if not app.is_started or loop.time() >= deadline:
-                return "Player Access stopped before all commands ran. Review the remaining edits."
+                return PlayerAccessResult(failure="Player Access stopped before all commands ran. Review the remaining edits.")
             name = change.name.casefold()
             if (
                 _disconnect_reason(change) and name not in self.confirmed
                 and name in map(str.casefold, app.connected_player_names())
             ):
-                return f"{change.name} joined during the save. Review the remaining edits."
+                return PlayerAccessResult(failure=f"{change.name} joined during the save. Review the remaining edits.")
             try:
                 async with asyncio.timeout_at(deadline):
                     await app.send_access_command(f"{command} {change.name} {change.reason.strip()}".rstrip())
@@ -367,8 +348,8 @@ class PlayerAccessPlan:
                         continue
             except (OSError, RuntimeError, ValueError):
                 pass
-            return f"Could not verify {command} for {change.name}. Review the remaining edits."
-        return None
+            return PlayerAccessResult(failure=f"Could not verify {command} for {change.name}. Review the remaining edits.")
+        return PlayerAccessResult()
 
 
 def _applied(root: Path, change: PlayerChange) -> bool:

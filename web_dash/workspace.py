@@ -456,7 +456,10 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             node_color=self._node_role_color_hex(node_name=entry.node),
             app_name=entry.name,
             logs=self._user_has_level(user, LOG_ACCESS),
-            player_access=scope == "minecraft" and entry.supports_settings and self._user_has_level(user, Power_Level.admin),
+            player_access=(
+                scope in {AppScopes.minecraft, AppScopes.sevendays}
+                and entry.supports_settings and self._user_has_level(user, Power_Level.admin)
+            ),
             artwork=self._user_has_level(user, ARTWORK_WRITE_ACCESS),
             updates=entry.supports_updates and self._user_has_level(user, _UPDATE_LEVEL),
             properties=self._user_has_level(

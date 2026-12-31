@@ -64,6 +64,8 @@ from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod
+from apps._player_access import MAX_ADMIN_LEVEL, SEVEN_DAYS_ID
+from apps._profile_models import ProfileIdentity
 from apps._registry import AppRegistration
 from apps._save_files import (
     AppSaveEntry,
@@ -86,6 +88,7 @@ from apps._settings import (
     Setting,
     Setting_Label,
     SettingsConflictError,
+    SettingsFiles,
     SettingsSnapshot,
     SettingStateForceRule,
     StringSettingSpec,
@@ -155,6 +158,7 @@ from apps.sevendays.profiles import (
     ProfileMigrationPreview,
     ProfileMigrationRequest,
     ProfileMigrationResult,
+    admin_file_path,
     execute_profile_migration,
     preview_profile_migration,
     profile_inventory,
@@ -263,6 +267,10 @@ class _SevenDaysServerConfigSnapshot:
     def value(self, property_name: str) -> str | None:
         return self.values.get(property_name)
 
+    @property
+    def admin_filename(self) -> str | None:
+        return self.value("AdminFileName")
+
 
 @dataclass(frozen=True, slots=True)
 class _SevenDaysServerConfigCache:
@@ -347,8 +355,9 @@ _SEVENDAYS_PLAYER_COUNT_RE: Pattern[str] = re.compile(
 )
 _SEVENDAYS_PLAYER_DETAIL_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX
-    + r"(?P<index>\d+)\. id=(?P<entity_id>\d+),\s*(?P<player>.+), pos=\((?P<position>[^)]*)\).*$",
+    + r"(?P<index>\d+)\. id=(?P<entity_id>\d+),\s*(?P<player>.+), pos=\((?P<position>[^)]*)\)(?P<details>.*)$",
 )
+_PLAYER_PLATFORM_ID = re.compile(rf", (?:pltfmid|crossid)=({SEVEN_DAYS_ID})(?=,|$)")
 _SEVENDAYS_PLAYER_CAPACITY_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX
     + r"(?:Max players\s*:\s*|GamePref\.ServerMaxPlayerCount\s*=\s*)(?P<capacity>\d+)\s*$",
@@ -1264,11 +1273,11 @@ def parse_admin_add_value(raw_value: str) -> SevenDaysAdminAddRequest:
     if subject == "":
         raise ValueError("Admin add subject cannot be empty")
     if not _is_non_negative_int(level_text):
-        raise ValueError("Admin add permission level must be a whole number between 0 and 1000")
+        raise ValueError(f"Admin add permission level must be a whole number between 0 and {MAX_ADMIN_LEVEL}")
 
     permission_level = int(level_text)
-    if permission_level < 0 or permission_level > 1000:
-        raise ValueError("Admin add permission level must be between 0 and 1000")
+    if not 0 <= permission_level <= MAX_ADMIN_LEVEL:
+        raise ValueError(f"Admin add permission level must be between 0 and {MAX_ADMIN_LEVEL}")
 
     return SevenDaysAdminAddRequest(subject=subject, permission_level=permission_level)
 
@@ -2951,16 +2960,21 @@ class SevenDays_Settings(App_Settings):
 
     def save_structured(
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
+        access: SettingsFiles | None = None,
     ) -> None:
+        if not changes and access is not None:
+            self.save(access=access)
+            return
         if len(changes) != 1 or SPAWN_POOLS_KEY not in changes:
             raise ValueError("Unknown 7D2D structured setting.")
         field = snapshot.structured_field(SPAWN_POOLS_KEY) if snapshot else next(iter(self.structured_fields()), None)
         if not isinstance(field, SpawnPoolsField):
             raise ValueError("Outdoor pools are unavailable.")
-        self.save(pools=edited_spawn_pools(field, changes[SPAWN_POOLS_KEY]), pools_revision=field.source_revision)
+        self.save(pools=edited_spawn_pools(field, changes[SPAWN_POOLS_KEY]), pools_revision=field.source_revision, access=access)
 
     def save(
         self, *, pools: tuple[SpawnPoolRule, ...] | None = None, pools_revision: str | None = None,
+        access: SettingsFiles | None = None,
     ) -> list[ET.Element]:
         self._require_no_maintenance()
         self._validate_trader_biome_assignments()
@@ -3038,11 +3052,12 @@ class SevenDays_Settings(App_Settings):
         }
         for path in mod_files:
             path.parent.mkdir(parents=True, exist_ok=True)
+
         self._write_settings_files({
             self.pointer: ET.tostring(root, encoding=config.STR_ENCODE),
             self.rwgmixer_pointer: ET.tostring(rwg_root, encoding=config.STR_ENCODE),
             **mod_files,
-        }, check_merged=check)
+        }, check_merged=check, extra=access)
         name_setting.value = game_name
         self._loaded_timers = timers
         self._loaded_abundance = percentages
@@ -3064,6 +3079,7 @@ class SevenDays(App[App_Config]):
     _serverconfig_cache: _SevenDaysServerConfigCache | None = None
     _overhaul_installation: UndeadLegacyInstallation | None = None
     _map_rendering_at_start: bool | None = None
+    _access_config_at_start: _SevenDaysServerConfigSnapshot | None = None
 
     @property
     def map_provider(self) -> SevenDaysMapProvider:
@@ -3319,22 +3335,24 @@ class SevenDays(App[App_Config]):
         finally:
             self._profile_storage_lock.release()
 
-    def _profile_inventory(self) -> ProfileInventory:
+    def _profile_inventory(self) -> tuple[ProfileInventory, Path, str | None]:
         snapshot = self._load_serverconfig_snapshot()
         saves_root = self._save_container_path(serverconfig=snapshot)
         if saves_root is None:
             raise ValueError("Profile migration requires a configured save directory.")
         recover_profile_migrations(self.directory, saves_root)
         steam_update = self.cfg.steam_update
-        return profile_inventory(
+        inventory = profile_inventory(
             self.directory, saves_root, _save_directories(saves_root), active_save=self._configured_save_path(saves_root, snapshot),
             version=self.cfg.version, branch_id=steam_update.selected_branch if steam_update is not None else None,
             logs=_candidate_sevendays_logs(directory=self.directory, server_log=self.server_log),
         )
+        return inventory, saves_root, snapshot.admin_filename
 
     async def player_profiles(self) -> ProfileInventory:
         async with self._profile_maintenance():
-            return await run_blocking_cancellable(Event(), self._with_profile_storage, self._profile_inventory)
+            inventory, _, _ = await run_blocking_cancellable(Event(), self._with_profile_storage, self._profile_inventory)
+            return inventory
 
     @contextlib.asynccontextmanager
     async def _profile_maintenance(self) -> AsyncGenerator[None]:
@@ -3351,22 +3369,16 @@ class SevenDays(App[App_Config]):
                 self._profile_migration_active = False
 
     def _preview_profile_migration(self, request: ProfileMigrationRequest) -> ProfileMigrationPreview:
-        inventory = self._profile_inventory()
-        saves_root = self._save_container_path()
-        if saves_root is None:
-            raise ValueError("Profile migration requires a configured save directory.")
-        return preview_profile_migration(self.directory, saves_root, inventory, request)
+        inventory, saves_root, filename = self._profile_inventory()
+        return preview_profile_migration(self.directory, saves_root, inventory, request, admin_filename=filename)
 
     async def preview_player_profile_migration(self, request: ProfileMigrationRequest) -> ProfileMigrationPreview:
         async with self._profile_maintenance():
             return await run_blocking_cancellable(Event(), self._with_profile_storage, self._preview_profile_migration, request)
 
     def _execute_profile_migration(self, request: ProfileMigrationExecution) -> ProfileMigrationResult:
-        inventory = self._profile_inventory()
-        saves_root = self._save_container_path()
-        if saves_root is None:
-            raise ValueError("Profile migration requires a configured save directory.")
-        return execute_profile_migration(self.directory, saves_root, inventory, request)
+        inventory, saves_root, filename = self._profile_inventory()
+        return execute_profile_migration(self.directory, saves_root, inventory, request, admin_filename=filename)
 
     async def migrate_player_profiles(self, request: ProfileMigrationExecution) -> ProfileMigrationResult:
         async with self._profile_maintenance():
@@ -3690,10 +3702,12 @@ class SevenDays(App[App_Config]):
             server_log=self.server_log,
         )
         # Poll the save selected for this launch.
-        runtime_save = self._save_directory_path() if serverconfig_path.is_file() else None
+        snapshot = self._load_serverconfig_snapshot() if serverconfig_path.is_file() else None
+        self._access_config_at_start = snapshot
+        runtime_save = self._save_directory_path(serverconfig=snapshot) if snapshot else None
         self._map_rendering_at_start = _sevendays_serverconfig_bool_from_value(
-            self._load_serverconfig_snapshot().value("EnableMapRendering"), property_name="EnableMapRendering",
-        ) if serverconfig_path.is_file() else None
+            snapshot.value("EnableMapRendering"), property_name="EnableMapRendering",
+        ) if snapshot else None
         try:
             await self._std_launch()
             while not self.check_running():
@@ -3777,6 +3791,30 @@ class SevenDays(App[App_Config]):
 
     def connected_player_names(self) -> tuple[str, ...]:
         return self._players.connected_player_names()
+
+    def access_snapshot(self) -> SevenDaysPlayerSnapshot | None:
+        return self._players.access_snapshot()
+
+    def player_access_paths(self) -> tuple[Path, Path | None]:
+        """Keep live commands and verification on the same admin file until restart."""
+        running = self._access_config_at_start if self.is_started else None
+        snapshot = running or self._load_serverconfig_snapshot()
+        root = self._save_container_path(serverconfig=snapshot)
+        managed = self.directory / _SEVENDAYS_MANAGED_USERDATA_FOLDER
+        if root is None or not root.is_relative_to(managed) or has_linked_component(self.directory, root):
+            raise ValueError("The admin file must be in managed storage.")
+        return admin_file_path(root, snapshot.admin_filename), self._configured_save_path(root, snapshot)
+
+    async def send_access_command(self, command: str) -> None:
+        if not await self._relay.send(command, retry=False):
+            raise RuntimeError("Cannot send the player access command.")
+
+    @contextlib.contextmanager
+    def reserve_player_access(self) -> Generator[None]:
+        self._require_profile_migration_idle()
+        self._require_maintenance_idle()
+        with self._reserve_profile_storage():
+            yield
 
     @property
     def sandbox_options_path(self) -> Path:
@@ -4104,6 +4142,9 @@ class Players:
                 self._pending_players[index] = SevenDaysPlayer(
                     entity_id=int(match.group("entity_id")), name=player,
                     position=self._parse_position(match.group("position")),
+                    identities=tuple(
+                        ProfileIdentity.parse(item[1]) for item in _PLAYER_PLATFORM_ID.finditer(match["details"])
+                    ),
                 )
 
     @staticmethod
@@ -4159,6 +4200,10 @@ class Players:
     def connected_player_names(self) -> tuple[str, ...]:
         snapshot = self._snapshot
         return tuple(player.name for player in snapshot.players) if snapshot is not None else ()
+
+    def access_snapshot(self) -> SevenDaysPlayerSnapshot | None:
+        snapshot = self._snapshot
+        return snapshot if snapshot and snapshot.remaining_seconds > 0 and self._running else None
 
     def map_snapshot(self, save: Path) -> SevenDaysPlayerSnapshot | None:
         """Return fresh positions belonging to the save this process started with."""

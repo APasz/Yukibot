@@ -110,12 +110,14 @@ class TelnetClient:
         async with self._setup_lock:
             await self._teardown_locked()
 
-    async def send(self, string: str | Sequence[str]) -> bool | None:
+    async def send(self, string: str | Sequence[str], *, retry: bool = True) -> bool | None:
+        """Disable retry for commands that may have taken effect before a connection failure."""
         def str_fmt(value: str) -> bytes:
             return f"{self._prefix}{value}{self._suffix}".encode(config.STR_ENCODE)
 
+        attempts = 2 if retry else 1
         async with self._send_lock:
-            for attempt in range(2):
+            for attempt in range(attempts):
                 if not self.is_connected:
                     if not self.app_alive():
                         log.debug("Telnet.send: App.Alive=False")
@@ -140,7 +142,7 @@ class TelnetClient:
                     await writer.drain()
                     return True
                 except Exception as xcp:
-                    log.warning("Telnet send failed (attempt %s/2): %s", attempt + 1, xcp)
+                    log.warning("Telnet send failed (attempt %s/%s): %s", attempt + 1, attempts, xcp)
                     await self.teardown()
             return False
 

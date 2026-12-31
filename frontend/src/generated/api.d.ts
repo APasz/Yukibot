@@ -2627,16 +2627,8 @@ export interface components {
         };
         /** AccessPlayer */
         AccessPlayer: {
-            name: components["schemas"]["PlayerName"];
-            /**
-             * Uuid
-             * Format: uuid
-             */
-            uuid: string;
             /** Discord Name */
             discord_name?: string | null;
-            /** Avatar */
-            avatar: string;
             /**
              * Whitelisted
              * @default false
@@ -2645,6 +2637,14 @@ export interface components {
             ban?: components["schemas"]["PlayerBan"] | null;
             /** Operator Level */
             operator_level?: number | null;
+            name: components["schemas"]["PlayerName"];
+            /**
+             * Uuid
+             * Format: uuid
+             */
+            uuid: string;
+            /** Avatar */
+            avatar: string;
         };
         ActionUrl: string;
         /** AddRecipe */
@@ -2658,6 +2658,7 @@ export interface components {
             action: "add";
             mutation: components["schemas"]["RecipeMutation"];
         };
+        AdminLevel: number;
         /**
          * AlcoholAmountRange
          * @description An inclusive alcohol amount interval, expressed in grams or drinks.
@@ -7630,12 +7631,12 @@ export interface components {
              * Changes
              * @default []
              */
-            changes: components["schemas"]["PlayerChange"][];
+            changes: (components["schemas"]["PlayerChange"] | components["schemas"]["SevenDaysChange"])[];
             /**
              * Confirmed
              * @default []
              */
-            confirmed: components["schemas"]["PlayerName"][];
+            confirmed: components["schemas"]["PlayerConfirmation"][];
         };
         /** PlayerAccessField */
         PlayerAccessField: {
@@ -7665,7 +7666,8 @@ export interface components {
             renderer: "player-access";
             value: components["schemas"]["PlayerAccessEdit"];
             /** Players */
-            players: components["schemas"]["AccessPlayer"][];
+            players: (components["schemas"]["AccessPlayer"] | components["schemas"]["SevenDaysAccessPlayer"])[];
+            sevendays?: components["schemas"]["SevenDaysAccessOptions"] | null;
             /** Read Only Reason */
             read_only_reason?: string | null;
             /**
@@ -7714,11 +7716,15 @@ export interface components {
              */
             reason: string;
         };
+        PlayerConfirmation: string;
         /** PlayerDisconnect */
         PlayerDisconnect: {
-            name: components["schemas"]["PlayerName"];
+            /** Name */
+            name: string;
             /** Reason */
             reason: string;
+            /** Player Id */
+            player_id?: string | null;
         };
         /** PlayerLookup */
         PlayerLookup: {
@@ -8682,6 +8688,65 @@ export interface components {
             };
             structured?: components["schemas"]["StructuredEdits"] | null;
         };
+        /** SevenDaysAccessOptions */
+        SevenDaysAccessOptions: {
+            /** Other Whitelist Entries */
+            other_whitelist_entries: number;
+            /**
+             * Unverified Bans
+             * @default []
+             */
+            unverified_bans: string[];
+            /**
+             * Max Minutes
+             * @default 52560000
+             */
+            max_minutes: number;
+            /**
+             * Max Level
+             * @default 1000
+             */
+            max_level: number;
+            /**
+             * Id Pattern
+             * @default (?:Steam_[0-9]{17}|EOS_[0-9a-fA-F]{32})
+             */
+            id_pattern: string;
+        };
+        /** SevenDaysAccessPlayer */
+        SevenDaysAccessPlayer: {
+            /** Discord Name */
+            discord_name?: string | null;
+            /**
+             * Whitelisted
+             * @default false
+             */
+            whitelisted: boolean;
+            ban?: components["schemas"]["PlayerBan"] | null;
+            /** Operator Level */
+            operator_level?: number | null;
+            /** Player Id */
+            player_id: string;
+            name: components["schemas"]["SevenDaysName"];
+        };
+        /** SevenDaysChange */
+        SevenDaysChange: {
+            /** Player Id */
+            player_id: string;
+            name: components["schemas"]["SevenDaysName"];
+            role: components["schemas"]["PlayerRole"];
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            level?: components["schemas"]["AdminLevel"] | null;
+            /** Minutes */
+            minutes?: number | null;
+        };
+        SevenDaysName: string;
         /** SevenDaysSandboxOption */
         SevenDaysSandboxOption: {
             /** Section */

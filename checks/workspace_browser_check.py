@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from apps._generation_models import GenerationPreview, GenerationState, PreviewSource
     from apps._mod_workspace import ModCatalogue, NodeModUploadComponentStatus
     from apps._names import NameGroupEntry
+    from apps._player_access import PlayerAccessField
     from apps._recipe_models import RecipeEdit
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
     from apps._setting_models import SettingsEdit
@@ -7726,6 +7727,141 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
 
 
+def _player_responses(page: Page, responses: list[PlayerAccessField]) -> None:
+    from apps._setting_models import StructuredSettings
+    from web_api.workspace_shell import AppSettings
+
+    def respond(route: Route) -> None:
+        data = AppSettings(
+            revision="b" * 64, settings=(), pending_change_count=0, can_save=True, can_reload=True,
+            structured=StructuredSettings(version=1, fields=(responses.pop(0),)),
+        )
+        route.fulfill(json=data.model_dump(mode="json"))
+
+    page.route("**/settings", respond)
+
+
+@pytest.mark.parametrize("width", [320, 360, 690, 1280])
+def test_sevendays_player_access_draft(workspace_preview: str, page: Page, width: int, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    from apps._player_access import (
+        PLAYER_ACCESS_KEY, PlayerAccessEdit, PlayerAccessField, PlayerBan, PlayerDisconnect, SevenDaysAccessOptions,
+        SevenDaysAccessPlayer, SevenDaysChange,
+    )
+    from apps._structured_settings import SettingShape
+
+    steam = SevenDaysAccessPlayer(name="Zoë the Builder", player_id="Steam_76561198000000003")
+    field = PlayerAccessField(
+        key=PLAYER_ACCESS_KEY, label="Player Access", shape=SettingShape(kind="object"),
+        description="Manage the whitelist, timed bans and admins.", permission_level="sudo", group_label="Server Access",
+        can_edit=True, players=(steam,), value=PlayerAccessEdit(revision="a" * 64),
+        sevendays=SevenDaysAccessOptions(other_whitelist_entries=0),
+    )
+    eos = "EOS_" + "a" * 32
+    warning = PlayerDisconnect(name="Zoë the Builder", player_id=eos, reason="Timed ban")
+    admin = steam.model_copy(update={"whitelisted": True, "operator_level": 20})
+    banned = SevenDaysAccessPlayer(name=eos, player_id=eos, ban=PlayerBan(reason="Griefing", expires="2030-01-01"))
+    saved = field.model_copy(update={"players": (admin, banned)})
+    _player_responses(page, [field, field.model_copy(update={"disconnects": (warning,)}), saved, saved])
+    page.set_viewport_size({"width": width, "height": 890})
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&search=blacklist")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.get_by_role("button", name="Manage players").click()
+    players = editor.get_by_role("group", name="Player Access", exact=True)
+    save = editor.get_by_role("button", name="Save", exact=True)
+    players.get_by_role("button", name="Manage Zoë").click()
+    draft = editor.locator('[data-setting="player-access"] [data-draft]')
+    whitelisted = players.get_by_label("Whitelisted")
+    height = draft.evaluate("row => row.offsetHeight")
+    whitelisted.check()
+    expect(draft.get_by_role("status")).to_contain_text("only whitelisted")
+    expect(draft).not_to_contain_text("banned")
+    assert draft.evaluate("row => row.offsetHeight") == height
+    whitelisted.uncheck()
+    expect(draft).to_contain_text("0 whitelisted")
+    whitelisted.check()
+    players.get_by_label("Admin", exact=True).check()
+    slider = players.get_by_role("slider", name="Admin level", exact=True)
+    level = players.get_by_role("spinbutton", name="Admin level numeric value")
+    assert_connected(players.locator(".track"), level)
+    expect(level).to_have_value("0")
+    for stop in (1, 2, 3, 10, 100, 500, 1000):
+        slider.press("ArrowRight")
+        expect(level).to_have_value(str(stop))
+        expect(slider).to_have_attribute("aria-valuetext", str(stop))
+    for key, adjacent in (("ArrowLeft", "10"), ("ArrowRight", "100")):
+        level.fill("20")
+        expect(slider).to_have_attribute("aria-valuetext", "Custom 20")
+        slider.press(key)
+        expect(level).to_have_value(adjacent)
+    level.clear()
+    expect(save).to_be_disabled()
+    level.fill("1001")
+    expect(save).to_be_disabled()
+    level.fill("20")
+    assert players.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    players.get_by_role("button", name="Add player").click()
+    player_id = players.get_by_label("Steam or EOS ID")
+    player_id.fill("Invalid")
+    players.get_by_role("button", name="Select player").click()
+    expect(players.get_by_role("alert")).to_contain_text("Steam ID")
+    player_id.fill("A" * 32)
+    players.get_by_role("button", name="Select player").click()
+    expect(players.get_by_text(eos, exact=True)).to_be_visible()
+    players.get_by_label("Banned", exact=True).check()
+    duration = players.get_by_label("Ban duration", exact=True)
+    expect(duration).to_have_value("1")
+    players.get_by_label("Ban duration unit").select_option(label="Hours")
+    players.get_by_label("Banned", exact=True).uncheck()
+    players.get_by_label("Banned", exact=True).check()
+    expect(players.get_by_label("Ban duration unit")).to_have_value("1440")
+    players.get_by_label("Ban duration unit").select_option(label="Hours")
+    duration.fill("2")
+    players.get_by_label("Ban reason").fill("Griefing")
+    expect(save).to_be_enabled()
+    assert players.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    duration.evaluate("e => e.scrollIntoView({block: 'center'})")
+    page.screenshot(path=str(tmp_path / f"seven-players-{width}.png"))
+    _submit_settings(page, save)
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text(eos)
+    assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    submitted = _submit_settings(page, dialog.get_by_role("button", name="Save changes"))
+    assert submitted.structured
+    request = submitted.structured.changes[PLAYER_ACCESS_KEY]
+    assert request.op == "set"
+    edit = PlayerAccessEdit.model_validate(request.value)
+    assert edit.confirmed == (eos,)
+    changes = edit.for_game(SevenDaysChange)
+    assert [(item.role, item.player_id, item.level, item.minutes) for item in changes] == [
+        ("whitelist", steam.player_id, None, None), ("operator", steam.player_id, 20, None),
+        ("ban", eos, None, 120),
+    ]
+    assert changes[-1].reason == "Griefing"
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
+    expect(draft).to_contain_text("1 whitelisted")
+    players.get_by_label("Search players").fill("")
+    players.get_by_role("button", name="Manage Zoë").click()
+    expect(level).to_have_value("20")
+    expect(slider).to_have_attribute("aria-valuetext", "Custom 20")
+    whitelisted.uncheck()
+    expect(draft.get_by_role("status")).to_contain_text("without a whitelist")
+    expect(draft).not_to_contain_text("banned")
+    assert draft.evaluate("row => row.offsetHeight") == height
+    players.get_by_role("button", name="Undo player").click()
+    expect(draft).to_contain_text("1 whitelisted")
+    # Another writer can change a verified level before the final Settings read.
+    slider.press("ArrowRight")
+    _submit_settings(page, save)
+    expect(page.get_by_role("article", name="App settings")).to_contain_text("Player access changed during the save")
+    expect(level).to_have_value("100")
+    expect(save).to_be_enabled()
+    players.get_by_role("button", name="Undo player").click()
+    expect(level).to_have_value("20")
+    expect(save).to_be_disabled()
+
+
 @pytest.mark.parametrize("width", [360, 1280])
 def test_minecraft_player_access_draft(workspace_preview: str, page: Page, width: int, tmp_path: Path) -> None:
     from uuid import UUID
@@ -7735,9 +7871,7 @@ def test_minecraft_player_access_draft(workspace_preview: str, page: Page, width
     from apps._player_access import (
         PLAYER_ACCESS_KEY, AccessPlayer, PlayerAccessEdit, PlayerAccessField, PlayerBan, PlayerDisconnect,
     )
-    from apps._setting_models import StructuredSettings
     from apps._structured_settings import SettingShape
-    from web_api.workspace_shell import AppSettings
 
     alex = AccessPlayer(uuid=UUID(int=1), name="Alex", avatar="/alex.png", discord_name="Alexandra", whitelisted=True)
     steve = AccessPlayer(uuid=UUID(int=2), name="Steve", avatar="/steve.png", operator_level=2)
@@ -7757,14 +7891,7 @@ def test_minecraft_player_access_draft(workspace_preview: str, page: Page, width
         field.model_copy(update={"can_edit": False}),
     ]
 
-    def respond(route: Route) -> None:
-        data = AppSettings(
-            revision="b" * 64, settings=(), pending_change_count=0, can_save=True, can_reload=True,
-            structured=StructuredSettings(version=1, fields=(responses.pop(0),)),
-        )
-        route.fulfill(json=data.model_dump(mode="json"))
-
-    page.route("**/settings", respond)
+    _player_responses(page, responses)
     renamed = steve.model_copy(update={"name": "Renamed", "operator_level": None})
     page.route("**/settings/player", lambda route: route.fulfill(json=renamed.model_dump(mode="json")))
     page.set_viewport_size({"width": width, "height": 860})

@@ -91,6 +91,7 @@ from apps._settings import (
     Setting_Group,
     Setting_Label,
     SettingsConflictError,
+    SettingsFiles,
     SettingsSnapshot,
     StringSettingSpec,
     file_reference_source,
@@ -1974,12 +1975,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
     return settings
 
 
-@dataclass(frozen=True, slots=True)
-class PlayerFiles:
-    contents: Mapping[Path, bytes]
-    check: Callable[[], None]
-
-
 class Minecraft_Settings(App_Settings):
     def __init__(
         self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None,
@@ -2243,7 +2238,7 @@ class Minecraft_Settings(App_Settings):
 
     def save_structured(
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
-        access: PlayerFiles | None = None,
+        access: SettingsFiles | None = None,
     ) -> None:
         if (not changes and access is None) or changes.keys() - {computercraft.RULES_KEY}:
             raise ValueError("Unknown Minecraft structured setting.")
@@ -2252,7 +2247,7 @@ class Minecraft_Settings(App_Settings):
 
     def save(
         self, *, rules: SettingChange | None = None, rules_revision: str | None = None,
-        access: PlayerFiles | None = None,
+        access: SettingsFiles | None = None,
     ) -> str:
         data: str = self.pointer.read_text(config.STR_ENCODE)
         if not data:
@@ -2281,16 +2276,8 @@ class Minecraft_Settings(App_Settings):
             computer_craft_values, rules, rules_revision, world_changed=world_changed,
         )
 
-        def check_merged() -> None:
-            if check and contents:
-                check()
-            if access:
-                access.check()
-
         files = {self.pointer: string.encode(config.STR_ENCODE), **contents}
-        if access:
-            files.update(access.contents)
-        self._write_settings_files(files, check_merged=check_merged)
+        self._write_settings_files(files, check_merged=check if contents else None, extra=access)
         if world_changed:
             self._clear_computer_craft()
             log.info("Minecraft world changed; reload required for ComputerCraft settings: file=%s", self.pointer)

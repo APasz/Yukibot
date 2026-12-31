@@ -4,7 +4,7 @@
   import Icon from '../Icon.svelte';
   import DeferredPanel from './DeferredPanel.svelte';
   import type { InstancePath } from './api';
-  import { accessSummary } from './player-access';
+  import { accessSummary, whitelistWarning } from './player-access';
 
   let {
     item,
@@ -38,6 +38,7 @@
 
   const field = $derived(draft ?? item);
   const id = $props.id();
+  const accessWarning = $derived(field.renderer === 'player-access' && whitelistWarning(field));
   const action = $derived(
     item.renderer === 'player-access'
       ? 'players'
@@ -76,8 +77,12 @@
   changed={!!draft}
   undo={() => update(item)}
 >
-  <div class="summary">
-    <span class="muted">{summary(field)}</span>
+  <div class="summary" class:players={field.renderer === 'player-access'}>
+    {#if accessWarning}
+      <span class="warning" role="status">{accessWarning}</span>
+    {:else}
+      <span class="muted">{summary(field)}</span>
+    {/if}
     <button
       type="button"
       aria-expanded={open}
@@ -192,6 +197,15 @@
     align-items: center;
     justify-content: space-between;
     font-size: 0.8rem;
+  }
+  .players > span {
+    line-height: 1.35;
+  }
+  .players button {
+    flex-shrink: 0;
+    max-width: max(6rem, 100% - 11.5rem);
+    padding-block: 0;
+    line-height: 1.25;
   }
   button {
     white-space: normal;

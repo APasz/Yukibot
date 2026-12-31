@@ -27,6 +27,7 @@ from apps.sevendays.profiles import (
     execute_profile_migration, load_profile_catalog, preview_profile_migration, profile_inventory,
     recover_profile_migrations, sync_profile_migration_mod,
 )
+from checks.settings_helpers import _sevendays_startup_app, _write_sevendays_xml_files
 
 
 STEAM = ProfileIdentity(backend=NativePlatform.STEAM, user_id="76561198000000001")
@@ -474,7 +475,7 @@ def test_large_player_and_admin_record_sets_are_indexed_once(environment) -> Non
     (saves_root / "serveradmin.xml").write_bytes(ET.tostring(admins))
     request = ProfileMigrationRequest(target_backend=NativePlatform.STEAM, profiles=tuple(selections))
     current = inventory(environment)
-    with patch.object(profiles, "_xml_identity", wraps=profiles._xml_identity) as parse_identity:
+    with patch.object(profiles, "xml_identity", wraps=profiles.xml_identity) as parse_identity:
         preview = preview_profile_migration(directory, saves_root, current, request)
     assert preview.ready and preview.profile_count == len(selections)
     assert parse_identity.call_count < 10 * len(selections)
@@ -800,6 +801,38 @@ def test_unresolved_and_ambiguous_accounts_are_never_matched_by_player_name(envi
         output.write(f"[Auth] PlayerName authorization successful: PltfmId='{OTHER_STEAM.combined}', CrossId='{EOS.combined}'\n")
     ambiguous = profile_inventory(directory, saves_root, saves, active_save=None, version=AppVersion(main="3.5"), branch_id=None, logs=(log_file,))
     assert all(profile.suggested_target is None for profile in ambiguous.profiles)
+
+
+def test_migration_follows_the_configured_admin_file_and_preserves_other_sections(environment) -> None:
+    directory, saves_root, _ = environment
+    default = saves_root / "serveradmin.xml"
+    original = default.read_bytes()
+    custom = saves_root / "custom.xml"
+    custom.write_text(
+        '<!--Help--><adminTools><users><!--Comment-->'
+        f'<user platform="EOS" userid="{EOS.user_id}" permission_level="5"/></users>'
+        '<whitelist/><blacklist/><commands><permission cmd="kick" permission_level="1"/></commands>'
+        f'<extension><user platform="EOS" userid="{EOS.user_id}"/></extension></adminTools>'
+    )
+    config, _ = _write_sevendays_xml_files(directory, server_properties={
+        "GameWorld": "World", "GameName": "Main", "AdminFileName": custom.name,
+    })
+    app = _sevendays_startup_app(directory, "3.5")
+    request = request_for(environment)
+    preview = app._preview_profile_migration(request)
+    execution = ProfileMigrationExecution(migration=request, revision=preview.revision)
+    settings = config.read_text()
+    config.write_text(settings.replace(custom.name, default.name))
+    with pytest.raises(ValueError, match="changed after preview"):
+        app._execute_profile_migration(execution)
+    config.write_text(settings)
+    app._execute_profile_migration(execution)
+    assert default.read_bytes() == original
+    document = ET.parse(custom)
+    assert document.find(f"users/user[@platform='Steam'][@userid='{STEAM.user_id}']") is not None
+    assert document.find("commands/permission[@cmd='kick'][@permission_level='1']") is not None
+    assert document.find(f"extension/user[@platform='EOS'][@userid='{EOS.user_id}']") is not None
+    assert "<!--Help-->" in custom.read_text() and "<!--Comment-->" in custom.read_text()
 
 
 def test_conflicting_admin_permissions_block_migration(environment) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -22,6 +22,7 @@ from pydantic import field_validator, model_validator
 
 from _file import InsufficientDiskSpaceError, atomic_write_files, require_free_disk_space, sync_directory
 from apps._config import AppVersion
+from apps._player_access import PlayerRole
 from apps._profile_models import (
     EOS_ID_PATTERN, PROFILE_IDENTIFIER, STEAM_ID_PATTERN, ProfileModel, migration_relative_path,
     PROFILE_OWNERSHIP_NOTICE as PROFILE_OWNERSHIP_NOTICE,
@@ -61,6 +62,13 @@ _LOG_TAIL_BYTES = 4 * 1024 * 1024
 PROFILE_CATALOG_PATH = Path(".yukibot/profile-identities.json")
 PROFILE_SAVE_MAPPING_NAME = ".yukibot-profile-identities.json"
 PROFILE_BACKUP_PATH = Path(".yukibot/profile-migrations")
+ADMIN_SECTIONS = {
+    PlayerRole.OPERATOR: ("users", "user"),
+    PlayerRole.WHITELIST: ("whitelist", "user"),
+    PlayerRole.BAN: ("blacklist", "blacklisted"),
+}
+# Profile migration also recognises the previous admin and ban tags.
+_MIGRATED_RULES = (*ADMIN_SECTIONS.values(), ("admins", "user"), ("blacklist", "user"))
 _RUNTIME_NAME = "Yukibot.Profiles.dll"
 _RUNTIME_SOURCE = Path(__file__).with_name("profile_mod") / _RUNTIME_NAME
 PROFILE_MIGRATION_MOD = ManagedModDefinition(
@@ -177,6 +185,32 @@ class _ProfileXmlBuilder(ET.TreeBuilder):
         raise ValueError("Profile XML must not contain a DTD.")
 
 
+def admin_file_path(saves_root: Path, filename: str | None) -> Path:
+    name = filename or "serveradmin.xml"
+    if "/" in name or "\\" in name or ":" in name or Path(name).suffix.lower() != ".xml":
+        raise ValueError("Invalid admin filename.")
+    return _safe_path(saves_root, name)
+
+
+def parse_admin_document(data: bytes) -> ET.Element:
+    """Keep comments and processing instructions outside the game's root element."""
+    builder = _ProfileXmlBuilder(insert_comments=True, insert_pis=True)
+    parser = ET.XMLParser(target=builder)
+    builder.start("document", {})
+    parser.feed(data)
+    builder.end("document")
+    document = parser.close()
+    if document.find("adminTools") is None:
+        raise ValueError("Missing adminTools element.")
+    return document
+
+
+def admin_document_bytes(document: ET.Element) -> bytes:
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + b"\n".join(
+        ET.tostring(node, encoding="utf-8") for node in document
+    ) + b"\n"
+
+
 def _read_xml(pointer: Path) -> ET.Element:
     content = _read_profile_data(pointer)
     try:
@@ -185,18 +219,18 @@ def _read_xml(pointer: Path) -> ET.Element:
         raise ValueError(f"Invalid profile XML: {pointer}: {error}") from error
 
 
-def _read_player_records(pointer: Path) -> ET.Element:
+def read_player_records(pointer: Path) -> tuple[ET.Element, dict[ProfileIdentity, ET.Element]]:
     root = _read_xml(pointer)
     if root.tag != "persistentplayerdata":
         raise ValueError(f"Unrecognised player records: {pointer}.")
-    identities: set[str] = set()
-    for player in root.findall("player"):
-        identity = _xml_identity(player)
+    records: dict[ProfileIdentity, ET.Element] = {}
+    for player in root.iterfind("player"):
+        identity = xml_identity(player)
         if identity is not None:
-            if identity.combined in identities:
+            if identity in records:
                 raise ValueError(f"Duplicate player identity in {pointer}: {identity.combined}.")
-            identities.add(identity.combined)
-    return root
+            records[identity] = player
+    return root, records
 
 
 def read_profile_history(pointer: Path) -> ProfileIdentityHistory:
@@ -218,7 +252,7 @@ def load_profile_catalog(saves_root: Path) -> ProfileCatalog:
     return ProfileCatalog(saves=tuple(saves))
 
 
-def _xml_identity(element: ET.Element, *, prefix: str = "") -> ProfileIdentity | None:
+def xml_identity(element: ET.Element, *, prefix: str = "") -> ProfileIdentity | None:
     platform, user_id = element.get(f"{prefix}platform"), element.get(f"{prefix}userid")
     if platform not in {NativePlatform.STEAM, NativePlatform.EOS} or user_id is None:
         return None
@@ -307,14 +341,12 @@ def profile_inventory(
         names: dict[str, str] = {}
         players_xml = _safe_path(save, "players.xml")
         if players_xml.exists():
-            root = _read_player_records(players_xml)
-            for player in root.findall("player"):
-                identity = _xml_identity(player)
-                if identity is not None:
-                    names[identity.combined] = player.get("playername", identity.combined)
-                    native = _xml_identity(player, prefix="native")
-                    if native is not None:
-                        _record_pair(pairs, identity, native)
+            _, records = read_player_records(players_xml)
+            for identity, player in records.items():
+                names[identity.combined] = player.get("playername", identity.combined)
+                native = xml_identity(player, prefix="native")
+                if native is not None:
+                    _record_pair(pairs, identity, native)
         character_ids: set[str] = set()
         for identity, entries in _profile_entries(save).items():
             pointer = _character_file(save, entries)
@@ -417,11 +449,11 @@ def _remap_player_records(root: ET.Element, selections: tuple[ProfileSelection, 
     mappings = {selection.source.combined: selection.target for selection in selections}
     replaced_targets = {selection.target.combined for selection in selections if selection.replace_existing}
     for player in tuple(root.findall("player")):
-        identity = _xml_identity(player)
+        identity = xml_identity(player)
         if identity is not None and identity.combined in replaced_targets:
             root.remove(player)
     for element in root.iter():
-        identity = _xml_identity(element)
+        identity = xml_identity(element)
         if identity is None or identity.combined not in mappings:
             continue
         replacement = mappings[identity.combined]
@@ -434,34 +466,37 @@ def _remap_player_records(root: ET.Element, selections: tuple[ProfileSelection, 
     return _xml_bytes(root)
 
 
-def _remap_server_admin(root: ET.Element, selections: Sequence[ProfileSelection]) -> bytes | None:
-    mappings = {selection.source.combined: selection.target for selection in selections}
+def _remap_server_admin(document: ET.Element, selections: Sequence[ProfileSelection]) -> bytes | None:
+    mappings = {selection.source: selection.target for selection in selections}
     changed = False
-    for parent in root.iter():
-        indexed: dict[tuple[str, ProfileIdentity], list[ET.Element]] = {}
-        for element in parent:
-            identity = _xml_identity(element)
-            if identity is not None:
-                indexed.setdefault((element.tag, identity), []).append(element)
-        for element in tuple(parent):
-            identity = _xml_identity(element)
-            if identity is None or identity.combined not in mappings:
+    for section, tag in _MIGRATED_RULES:
+        parent = document.find(f"adminTools/{section}")
+        if parent is None:
+            continue
+        indexed: dict[ProfileIdentity, list[ET.Element]] = {}
+        pending: list[tuple[ET.Element, ProfileIdentity]] = []
+        for element in parent.iterfind(tag):
+            identity = xml_identity(element)
+            if identity is None:
                 continue
-            target = mappings[identity.combined]
+            indexed.setdefault(identity, []).append(element)
+            if target := mappings.get(identity):
+                pending.append((element, target))
+        for element, target in pending:
             changed = True
-            duplicates = indexed.get((element.tag, target), [])
+            duplicates = indexed.get(target, [])
             other_attributes = {key: value for key, value in element.attrib.items() if key not in {"platform", "userid"}}
             for duplicate in duplicates:
                 duplicate_attributes = {key: value for key, value in duplicate.attrib.items() if key not in {"platform", "userid"}}
                 if other_attributes != duplicate_attributes or list(element) or list(duplicate):
-                    raise ValueError("Conflicting admin, whitelist or ban entries require manual reconciliation in serveradmin.xml.")
+                    raise ValueError("Conflicting admin, whitelist or ban entries require manual reconciliation in the admin file.")
             if duplicates:
                 parent.remove(element)
             else:
                 element.set("platform", target.backend.value)
                 element.set("userid", target.user_id)
-                indexed.setdefault((element.tag, target), []).append(element)
-    return _xml_bytes(root) if changed else None
+                indexed.setdefault(target, []).append(element)
+    return admin_document_bytes(document) if changed else None
 
 
 def _updated_catalog(catalog: ProfileCatalog, selections_by_save: Mapping[str, Sequence[ProfileSelection]]) -> ProfileCatalog:
@@ -533,6 +568,7 @@ def _remap_ul_player_data(
 
 def _build_plan(
     directory: Path, saves_root: Path, inventory: ProfileInventory, request: ProfileMigrationRequest,
+    admin_filename: str | None,
 ) -> _MigrationPlan:
     if request.target_backend is NativePlatform.EOS and not inventory.eos_available:
         raise ValueError(f"Cannot migrate to EOS for this game version. {inventory.eos_unavailable_reason or 'EOS compatibility is unknown.'}")
@@ -558,10 +594,7 @@ def _build_plan(
         character_selections.extend(selected_characters)
         players_xml = _safe_path(save, "players.xml")
         plan.observed.add(players_xml)
-        root = _read_player_records(players_xml) if players_xml.exists() else None
-        record_ids: set[str] = {
-            identity.combined for player in root.findall("player") if (identity := _xml_identity(player)) is not None
-        } if root is not None else set()
+        root, records = read_player_records(players_xml) if players_xml.exists() else (None, {})
         entries = _profile_entries(save)
         ul_conflicts: dict[str, list[str]] = {}
         for filename in _UL_PLAYER_FILES:
@@ -592,7 +625,7 @@ def _build_plan(
                 if _character_file(save, source_files) is None:
                     raise ValueError(f"Source character is no longer available: {selection.source.combined}.")
                 target_files = _identity_files(save, entries.get(selection.target, ()))
-                target_record_exists = selection.target.combined in record_ids
+                target_record_exists = selection.target in records
             conflict_paths = [path.relative_to(save).as_posix() for path in target_files]
             if target_record_exists:
                 conflict_paths.append("players.xml")
@@ -614,10 +647,14 @@ def _build_plan(
                 plan.write(source)
         if root is not None and selected_characters:
             plan.write(players_xml, content=_remap_player_records(root, selected_characters))
-    server_admin = _safe_path(saves_root, "serveradmin.xml")
+    server_admin = admin_file_path(saves_root, admin_filename)
     plan.observed.add(server_admin)
     if server_admin.exists() and character_selections:
-        updated = _remap_server_admin(_read_xml(server_admin), character_selections)
+        try:
+            document = parse_admin_document(_read_profile_data(server_admin))
+        except (ET.ParseError, LookupError) as error:
+            raise ValueError(f"Invalid admin XML: {server_admin}.") from error
+        updated = _remap_server_admin(document, character_selections)
         if updated is not None:
             plan.write(server_admin, content=updated)
     catalog = _updated_catalog(load_profile_catalog(saves_root), selections_by_save)
@@ -664,8 +701,9 @@ def _fingerprint(plan: _MigrationPlan, request: ProfileMigrationRequest) -> str:
 
 def preview_profile_migration(
     directory: Path, saves_root: Path, inventory: ProfileInventory, request: ProfileMigrationRequest,
+    *, admin_filename: str | None = None,
 ) -> ProfileMigrationPreview:
-    plan = _build_plan(directory.resolve(), saves_root.resolve(), inventory, request)
+    plan = _build_plan(directory.resolve(), saves_root.resolve(), inventory, request, admin_filename)
     return ProfileMigrationPreview(
         revision=_fingerprint(plan, request), profile_count=len(request.profiles),
         save_count=len({profile.save_id for profile in request.profiles}), changed_file_count=len(plan.changes),
@@ -744,10 +782,11 @@ def _finish_backup_cleanup(backup: Path) -> None:
 
 def execute_profile_migration(
     directory: Path, saves_root: Path, inventory: ProfileInventory, execution: ProfileMigrationExecution,
+    *, admin_filename: str | None = None,
 ) -> ProfileMigrationResult:
     directory, saves_root = directory.resolve(), saves_root.resolve()
     request = execution.migration
-    plan = _build_plan(directory, saves_root, inventory, request)
+    plan = _build_plan(directory, saves_root, inventory, request, admin_filename)
     if _fingerprint(plan, request) != execution.revision:
         raise ValueError("The profiles or configuration changed after preview. Review a fresh preview before migrating.")
     if any(not conflict.replacement_allowed for conflict in plan.conflicts):
@@ -865,13 +904,15 @@ def _restore_migration(directory: Path, saves_root: Path, backup: Path, files: t
     _sync_parents(destinations, directory, saves_root)
 
 
+def pending_profile_migrations(directory: Path) -> Iterator[Path]:
+    backups = _safe_path(directory, PROFILE_BACKUP_PATH.as_posix())
+    return backups.glob("*/pending")
+
+
 def recover_profile_migrations(directory: Path, saves_root: Path) -> None:
     """Roll back a process interruption before another launch or migration."""
     directory, saves_root = directory.resolve(), saves_root.resolve()
-    backups = _safe_path(directory, PROFILE_BACKUP_PATH.as_posix())
-    if not backups.exists():
-        return
-    for pending in sorted(backups.glob("*/pending")):
+    for pending in sorted(pending_profile_migrations(directory)):
         backup = pending.parent
         if backup.is_symlink() or not backup.is_dir():
             raise ValueError("Profile migration backups must be regular directories.")

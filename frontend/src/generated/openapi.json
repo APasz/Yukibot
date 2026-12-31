@@ -8804,14 +8804,6 @@
       },
       "AccessPlayer": {
         "properties": {
-          "name": {
-            "$ref": "#/components/schemas/PlayerName"
-          },
-          "uuid": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Uuid"
-          },
           "discord_name": {
             "anyOf": [
               {
@@ -8822,10 +8814,6 @@
               }
             ],
             "title": "Discord Name"
-          },
-          "avatar": {
-            "type": "string",
-            "title": "Avatar"
           },
           "whitelisted": {
             "type": "boolean",
@@ -8852,6 +8840,18 @@
               }
             ],
             "title": "Operator Level"
+          },
+          "name": {
+            "$ref": "#/components/schemas/PlayerName"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Uuid"
+          },
+          "avatar": {
+            "type": "string",
+            "title": "Avatar"
           }
         },
         "additionalProperties": false,
@@ -8892,6 +8892,11 @@
           "mutation"
         ],
         "title": "AddRecipe"
+      },
+      "AdminLevel": {
+        "type": "integer",
+        "maximum": 1000.0,
+        "minimum": 0.0
       },
       "AlcoholAmountRange": {
         "properties": {
@@ -23668,7 +23673,14 @@
           },
           "changes": {
             "items": {
-              "$ref": "#/components/schemas/PlayerChange"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PlayerChange"
+                },
+                {
+                  "$ref": "#/components/schemas/SevenDaysChange"
+                }
+              ]
             },
             "type": "array",
             "title": "Changes",
@@ -23676,7 +23688,7 @@
           },
           "confirmed": {
             "items": {
-              "$ref": "#/components/schemas/PlayerName"
+              "$ref": "#/components/schemas/PlayerConfirmation"
             },
             "type": "array",
             "title": "Confirmed",
@@ -23753,10 +23765,27 @@
           },
           "players": {
             "items": {
-              "$ref": "#/components/schemas/AccessPlayer"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AccessPlayer"
+                },
+                {
+                  "$ref": "#/components/schemas/SevenDaysAccessPlayer"
+                }
+              ]
             },
             "type": "array",
             "title": "Players"
+          },
+          "sevendays": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SevenDaysAccessOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "read_only_reason": {
             "anyOf": [
@@ -23899,14 +23928,30 @@
         ],
         "title": "PlayerChange"
       },
+      "PlayerConfirmation": {
+        "type": "string",
+        "pattern": "^(?:[A-Za-z0-9_]{1,16}|(?:Steam_[0-9]{17}|EOS_[0-9a-fA-F]{32}))$"
+      },
       "PlayerDisconnect": {
         "properties": {
           "name": {
-            "$ref": "#/components/schemas/PlayerName"
+            "type": "string",
+            "title": "Name"
           },
           "reason": {
             "type": "string",
             "title": "Reason"
+          },
+          "player_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Id"
           }
         },
         "additionalProperties": false,
@@ -26818,6 +26863,163 @@
         ],
         "title": "SettingsEdit",
         "description": "Save changed inputs together, or explicitly reload the caller's settings from disk."
+      },
+      "SevenDaysAccessOptions": {
+        "properties": {
+          "other_whitelist_entries": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Other Whitelist Entries"
+          },
+          "unverified_bans": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unverified Bans",
+            "default": []
+          },
+          "max_minutes": {
+            "type": "integer",
+            "title": "Max Minutes",
+            "default": 52560000
+          },
+          "max_level": {
+            "type": "integer",
+            "title": "Max Level",
+            "default": 1000
+          },
+          "id_pattern": {
+            "type": "string",
+            "title": "Id Pattern",
+            "default": "(?:Steam_[0-9]{17}|EOS_[0-9a-fA-F]{32})"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "other_whitelist_entries"
+        ],
+        "title": "SevenDaysAccessOptions"
+      },
+      "SevenDaysAccessPlayer": {
+        "properties": {
+          "discord_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discord Name"
+          },
+          "whitelisted": {
+            "type": "boolean",
+            "title": "Whitelisted",
+            "default": false
+          },
+          "ban": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlayerBan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operator_level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operator Level"
+          },
+          "player_id": {
+            "type": "string",
+            "pattern": "^(?:Steam_[0-9]{17}|EOS_[0-9a-fA-F]{32})$",
+            "title": "Player Id"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SevenDaysName"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "player_id",
+          "name"
+        ],
+        "title": "SevenDaysAccessPlayer"
+      },
+      "SevenDaysChange": {
+        "properties": {
+          "player_id": {
+            "type": "string",
+            "pattern": "^(?:Steam_[0-9]{17}|EOS_[0-9a-fA-F]{32})$",
+            "title": "Player Id"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SevenDaysName"
+          },
+          "role": {
+            "$ref": "#/components/schemas/PlayerRole"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^[^\"\\p{Cc}\\uFFFE\\uFFFF]*$",
+            "title": "Reason",
+            "default": ""
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 52560000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "player_id",
+          "name",
+          "role",
+          "enabled"
+        ],
+        "title": "SevenDaysChange"
+      },
+      "SevenDaysName": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\p{Cc}\\uFFFE\\uFFFF]+$"
       },
       "SevenDaysSandboxOption": {
         "properties": {

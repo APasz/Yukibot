@@ -91,7 +91,7 @@ def test_permissions_and_identity(server: Server, tmp_path: Path) -> None:
     public = listing(server, USER)
     assert public.structured is None and "Alice" not in str(public.to_mapping())
     admin = listing(server, ADMIN)
-    assert not access(admin).can_edit and access(admin).players[0].uuid == ALICE
+    assert not access(admin).can_edit and access(admin).players[0].player_id == str(ALICE)
     flags = [row for row in admin.settings if row.key in {"white-list", "enforce-whitelist"}]
     assert len(flags) == 2 and not any(row.can_edit for row in flags)
     assert admin.revision
@@ -292,7 +292,7 @@ def test_external_change_during_verification_aborts_mixed_save(
         save(server, change(PlayerRole.OPERATOR), values={"white-list": "true"})
     assert "white-list=false" in (tmp_path / "server.properties").read_text()
     operator, = access(listing(server)).players
-    assert operator.uuid == BOB and operator.operator_level == 3
+    assert operator.player_id == str(BOB) and operator.operator_level == 3
 
 
 def test_lookup_failure_keeps_all_files_unchanged(

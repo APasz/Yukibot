@@ -467,11 +467,25 @@ Yukibot sends only the advanced rules you edit. Offline edits are queued for sta
 
 On supported Undead Legacy installations, expand **Outdoor pools** beneath the family sliders. The [pool browser](src/lib/workspace/SpawnPools.svelte) keeps an independent draft for each installed biome and group. On save, the node combines family sliders with enemy overrides. If a replacement pool cannot receive the removed weight, the editor returns to that pool’s rule and marks the replacement selector. Changes to the underlying spawn XML invalidate the revision. See [outdoor enemy abundance](../apps/sevendays/spawn_abundance.md) for the weighting and replacement rules.
 
-**Minecraft → Server & Access → Player Access** shows the whitelist, player bans and operators. Select the player count to open it. Admins can view the lists. Sudo and Root can edit them and change **Whitelist** and **Enforce Whitelist**. Player lists are read-only when `online-mode=false`.
+**Minecraft → Server & Access → Player Access** shows the whitelist, player bans and operators. Admins can select **View players**. Sudo and Root can select **Manage players** and change **Whitelist** and **Enforce Whitelist**. Player lists are read-only when `online-mode=false`.
 
 **All players** includes cached profiles, known connected players and entries in the three lists. Search by name or UUID. To add a player or update a renamed account, select **Add player**, enter the current Minecraft username and select **Verify name**. Check the UUID, select the access you want, then save Settings. New bans are permanent. The reason is optional. A ban does not change whitelist or operator access.
 
 While stopped, the node saves the changed lists with the other settings, even before first start. While running, Minecraft applies bans first and pardons last. Review any disconnection warning before you confirm. If a command fails, earlier changes stay in effect. Check the remaining edits before saving again. If a different ban is active, select **Undo ban edit** to keep it. Use **Console** for immediate actions.
+
+**7 Days to Die → Server & Access → Player Access** manages the whitelist, timed bans and admins for all saves on the instance. Admins can select **View players**. Sudo and Root can select **Manage players** to edit the lists. If the admin file is missing, start the server and reload Settings.
+
+Search by name or ID. To add a player, enter a 17-digit Steam ID or a 32-character EOS ID. The `Steam_` and `EOS_` prefixes are optional. Check the ID before you save. Yukibot checks the format only. Each ID has separate access, even when both IDs belong to the same player. Group rules, other platforms and command permissions stay in the file.
+
+- Adding the first whitelist entry restricts joining. Removing the last entry reopens joining. A warning replaces the counts until you save or undo the change.
+- Bans default to one day. Set a duration and an optional reason. The expiry uses server time.
+- Use the slider or enter an exact admin level. Level **0** gives full access. Level **1000** gives standard player access.
+
+Select **Save** to apply your edits. On a stopped server, Yukibot updates the admin file with the other settings. On a running server, review any disconnection warning. Yukibot checks each command against the saved file. If a command fails or a rule changes during the save, review the remaining edits before you save again.
+
+If a migration was interrupted, open **Migrate player profiles** to recover the files. Then reload Settings.
+
+Player Access and profile migration use `AdminFileName` in `serverconfig.xml`. Use an XML filename in the server’s `Saves` folder. The default is `serveradmin.xml`. If you change the filename while the server runs, restart it to use the new file.
 
 **ComputerCraft → HTTP rules** uses the generic ordered list editor. Users with sudo access can add, remove and move rules in the current world. Earlier matches take priority. Clearing the port selects **Any** and removes the saved port restriction and **Inherit** leaves the action to subsequent matches. New rows start at **deny**. Other rule options move with their original TOML table. Save a world change and reload settings before editing its rules.
 
