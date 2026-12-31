@@ -10,6 +10,7 @@ import {
 } from './settings';
 import { endpointLabels } from '../slider';
 import { poolId, poolIssues, rulesByPool } from './spawn-pools';
+import { playerIssue } from './player-access';
 
 type Schemas = components['schemas'];
 export type Shape = Schemas['SettingShape'];
@@ -60,6 +61,8 @@ export function withEntry(
 }
 
 export function unchanged(before: StructuredSetting, next: StructuredSetting) {
+  if (before.renderer === 'player-access' && next.renderer === 'player-access')
+    return !next.value.changes.length;
   if (before.renderer === 'spawn-pools' && next.renderer === 'spawn-pools') {
     if (before.value.length !== next.value.length) return false;
     const rules = rulesByPool(before.value);
@@ -72,18 +75,21 @@ export function unchanged(before: StructuredSetting, next: StructuredSetting) {
   throw new Error('The setting renderer changed while editing.');
 }
 
-function operation(field: StructuredSetting): Schemas['SettingChange'] {
+function operation(field: StructuredSetting, confirmed: string[]): Schemas['SettingChange'] {
+  if (field.renderer === 'player-access')
+    return { op: 'set', value: { ...field.value, confirmed } };
   const remove = field.renderer === 'spawn-pools' ? !field.value.length : !field.present;
   return remove ? { op: 'remove' } : { op: 'set', value: field.value };
 }
 
 export function structuredEdits(
   edits: ReadonlyMap<string, StructuredSetting>,
+  confirmed: string[] = [],
 ): Schemas['StructuredEdits'] | undefined {
   if (!edits.size) return;
   return {
     version: 1,
-    changes: Object.fromEntries([...edits].map(([key, item]) => [key, operation(item)])),
+    changes: Object.fromEntries([...edits].map(([key, item]) => [key, operation(item, confirmed)])),
   };
 }
 
@@ -91,6 +97,10 @@ export function structuredEdits(
 const formErrors = new WeakMap<StructuredSetting, string | undefined>();
 
 export function structuredError(field: StructuredSetting): string | undefined {
+  if (field.renderer === 'player-access') {
+    const issue = playerIssue(field);
+    return issue && issue.change.name + ' · ' + issue.message;
+  }
   if (field.renderer === 'spawn-pools') {
     const issue = poolIssues(field).entries().next().value;
     if (issue) return issue[0] + ' · ' + issue[1].message;

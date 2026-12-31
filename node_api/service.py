@@ -346,6 +346,7 @@ class NodeApiService:
             invalidate_mod_inventory=self._invalidate_mod_inventory,
         )
         self._app_operations = app_operations.NodeAppOperationsService(
+            instance_maintenance=lambda app: self._require_manager().instance_maintenance(app),
             node_name=lambda: self.node_name,
             require_acl=self._require_acl,
             http_exception=_http_exception,

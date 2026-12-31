@@ -1813,7 +1813,7 @@ class Settings_Manager:
         self, actor_user_id: int, *, edits: Sequence[tuple[Setting[T], str]] = (),
         structured: Mapping[str, SettingChange] | None = None,
         snapshot: SettingsSnapshot | None = None, allow_reference_labels: bool = True,
-        return_snapshot: bool = False,
+        return_snapshot: bool = False, persist: Callable[[bool], None] | None = None,
     ) -> SettingsSnapshot | None:
         """Validate the entire batch before committing any of the actor's drafts."""
         with self.reserve_storage():
@@ -1829,6 +1829,10 @@ class Settings_Manager:
                 allow_reference_labels=allow_reference_labels,
             )
             self.app.check_files_current()
+            # A separate list write has its own revision and does not invalidate other Settings drafts.
+            if persist is not None and not (edits or structured or drafts):
+                persist(False)
+                return self._snapshot(actor_key) if return_snapshot else None
             previous_conditions = self.app.conditions
             previous_values = [(setting, setting.value) for setting in self.app._options]
             for setting in options:
@@ -1837,7 +1841,9 @@ class Settings_Manager:
                     continue
                 setting.value = draft_value
             try:
-                if structured:
+                if persist is not None:
+                    persist(True)
+                elif structured:
                     self.app.save_structured(structured, snapshot=snapshot)
                 else:
                     self.app.save_scalars(drafts.keys() | {setting.key for setting, _ in edits})

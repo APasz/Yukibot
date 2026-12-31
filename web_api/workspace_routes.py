@@ -11,6 +11,7 @@ from fastapi.responses import (
 )
 
 from apps._logs import LogListing, LogPreview
+from apps._player_access import AccessPlayer, PlayerLookup
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from node_api.logs import LogArchive, LogId
 from apps._setting_metadata import SettingsBadRequest
@@ -125,6 +126,14 @@ def create_workspace_router(
     @router.get(prefix + "/settings", operation_id="workspace_settings")
     async def settings(request: Request, node_name: str, app_name: str) -> AppSettings:
         return await service().workspace_settings(request, node_name, app_name)
+
+    @router.post(
+        prefix + "/settings/player", operation_id="workspace_player_lookup", dependencies=[Depends(require_same_origin)],
+    )
+    async def player_lookup(
+        request: Request, node_name: str, app_name: str, payload: PlayerLookup,
+    ) -> AccessPlayer:
+        return await service().workspace_player_lookup(request, node_name, app_name, payload)
 
     @router.post(
         prefix + "/settings/references", operation_id="workspace_setting_references",

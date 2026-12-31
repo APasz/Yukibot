@@ -3,9 +3,13 @@
   import SettingRow from './SettingRow.svelte';
   import Icon from '../Icon.svelte';
   import DeferredPanel from './DeferredPanel.svelte';
+  import type { InstancePath } from './api';
+  import { accessSummary } from './player-access';
 
   let {
     item,
+    path,
+    online,
     draft,
     open,
     review,
@@ -18,6 +22,8 @@
     update,
   }: {
     item: StructuredSetting;
+    path: InstancePath;
+    online: readonly string[];
     draft?: StructuredSetting;
     open: boolean;
     review?: (element: HTMLElement) => void;
@@ -33,15 +39,18 @@
   const field = $derived(draft ?? item);
   const id = $props.id();
   const action = $derived(
-    item.renderer === 'spawn-pools'
-      ? 'pools'
-      : item.shape.item_label
-        ? item.shape.item_label.toLowerCase() + 's'
-        : item.label,
+    item.renderer === 'player-access'
+      ? 'players'
+      : item.renderer === 'spawn-pools'
+        ? 'pools'
+        : item.shape.item_label
+          ? item.shape.item_label.toLowerCase() + 's'
+          : item.label,
   );
 
   function summary(data: StructuredSetting): string {
     if (data.unavailable) return 'Unavailable';
+    if (data.renderer === 'player-access') return accessSummary(data);
     if (data.renderer === 'spawn-pools')
       return data.value.length
         ? data.value.length + ' / ' + data.pools.length + ' overridden'
@@ -61,7 +70,9 @@
   {item}
   {error}
   {dependency}
-  saved={summary(item)}
+  saved={item.renderer === 'player-access' && !item.unavailable
+    ? item.players.length + (item.players.length === 1 ? ' player' : ' players')
+    : summary(item)}
   changed={!!draft}
   undo={() => update(item)}
 >
@@ -73,7 +84,13 @@
       aria-controls={open ? id : undefined}
       onclick={toggle}
     >
-      {open ? 'Close' : !field.can_edit || field.unavailable ? 'View' : 'Edit'}
+      {open
+        ? 'Close'
+        : !field.can_edit || field.unavailable
+          ? 'View'
+          : field.renderer === 'player-access'
+            ? 'Manage'
+            : 'Edit'}
       {action}
       <Icon name={open ? 'chevron-down' : 'arrow-right'} />
     </button>
@@ -89,7 +106,22 @@
     {#if open}
       <div class="nested" {id}>
         {#if field.unavailable}<p role="status">{field.unavailable}</p>{/if}
-        {#if field.renderer === 'spawn-pools'}
+        {#if field.renderer === 'player-access'}
+          {@const current = field}
+          {#if !current.unavailable}
+            <DeferredPanel
+              active
+              label={current.label}
+              load={() => import('./PlayerAccess.svelte')}
+            >
+              {#snippet children(PlayerAccess)}
+                <fieldset aria-label="Player Access" {@attach review}>
+                  <PlayerAccess field={current} reviewing={!!review} {path} {online} {update} />
+                </fieldset>
+              {/snippet}
+            </DeferredPanel>
+          {/if}
+        {:else if field.renderer === 'spawn-pools'}
           {@const current = field}
           <DeferredPanel active label={current.label} load={() => import('./SpawnPools.svelte')}>
             {#snippet children(SpawnPools)}

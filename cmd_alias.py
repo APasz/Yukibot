@@ -27,6 +27,7 @@ from hikari_ui import (
 
 import config
 from _editor_session import startup_editor_prefix
+from _minecraft_profiles import MinecraftLookupCandidate as MinecraftLookupCandidate, lookup_minecraft_profiles
 from _security import Access_Control
 from identity import Name_Cache, UserNames
 
@@ -107,12 +108,6 @@ class LinkedAccountEntry:
 class MinecraftProfileEntry:
     alias: str | None
     uuid: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class MinecraftLookupCandidate:
-    name: str
-    uuid: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,35 +601,7 @@ class AliasEditorService:
         return steam_id
 
     async def _lookup_minecraft_profiles(self, raw_name: str) -> tuple[MinecraftLookupCandidate, ...]:
-        query = raw_name.strip()
-        if not query:
-            raise ValueError("Minecraft profile name must not be empty.")
-
-        timeout = aiohttp.ClientTimeout(total=8)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                "https://api.mojang.com/profiles/minecraft",
-                json=[query],
-                headers={"Content-Type": "application/json"},
-            ) as response:
-                response.raise_for_status()
-                payload = await response.json()
-
-        if not isinstance(payload, list):
-            raise ValueError("Minecraft profile lookup returned an invalid response.")
-
-        candidates: list[MinecraftLookupCandidate] = []
-        for item in payload:
-            if not isinstance(item, dict):
-                continue
-            candidate_name = str(item.get("name", "")).strip()
-            try:
-                candidate_uuid = Name_Cache._normalised_game_uuid(_MINECRAFT_SCOPE, item.get("id"))
-            except ValueError:
-                continue
-            if candidate_name and candidate_uuid is not None:
-                candidates.append(MinecraftLookupCandidate(name=candidate_name, uuid=candidate_uuid))
-        return tuple(candidates)
+        return await lookup_minecraft_profiles(raw_name)
 
     async def _on_editor_action(self, req: EditorRequest, deps: Mapping[str, object]) -> EditorResponse | None:
         names_cache = self._require_names_cache(deps)
@@ -1338,7 +1305,7 @@ class AliasEditorService:
         if resolved_profile_uuid is None:
             try:
                 candidates = await self._lookup_minecraft_profiles(profile_name)
-            except aiohttp.ClientError as xcp:
+            except (aiohttp.ClientError, TimeoutError, ValueError) as xcp:
                 log.warning("Minecraft lookup request failed for alias editor: %s", xcp)
                 return EditorResponse.ephemeral("Minecraft lookup failed. Try again later or enter the UUID manually.")
             if not candidates:

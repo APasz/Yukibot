@@ -337,7 +337,9 @@ The Linux x86-64 node verifies the Mojang server and the required Temurin runtim
 
 Check the whitelist in **Settings** before the first start. The server uses the release’s default and creates the world on first start. Online authentication stays enabled.
 
-The node uses `APP_COMM_PASS` for RCON. Only Root can read or edit `server.properties` in **Configs** for new vanilla installs. Existing instances and **Settings** permissions stay unchanged.
+The node uses `APP_COMM_PASS` for RCON. Only Root can read or edit `server.properties` in **Configs** for new vanilla installs. Existing instances keep their file permissions.
+
+Open **Settings → Server & Access → Player Access** to manage the whitelist, permanent player bans and operators. Admins can view the lists. Sudo and Root can edit them and change both whitelist switches. See the [workspace guide](frontend/APP_SHELL.md) for live and stopped servers.
 
 **Copy credentials**
 

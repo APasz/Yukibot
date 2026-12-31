@@ -14,12 +14,14 @@
     path,
     config,
     runtime,
+    showPlayers,
     nodeDown,
     unavailable,
   }: {
     path: InstancePath;
     config: Configuration;
     runtime: Runtime;
+    showPlayers?: () => void;
     nodeDown: boolean;
     unavailable: boolean;
   } = $props();
@@ -111,7 +113,7 @@
       {config.title}
     </h2>
     {#if runtime.activity.length}
-      <div class="live"><Activity {runtime} /></div>
+      <div class="live"><Activity {runtime} {showPlayers} /></div>
     {/if}
   </div>
   <div class="connection">

@@ -13,12 +13,16 @@ from pydantic import (
 )
 
 from apps._node_api import required_string, required_text
+from apps._player_access import PlayerAccessField
 from apps._setting_metadata import ReferenceResolver, ReferenceSourceName, SettingValidationError
 from apps._spawn_models import SpawnPoolsField
 from apps._structured_settings import SettingChange, StructuredEdits, StructuredField, StructuredVersion
 
 
-def _read_renderer(value: object, validate: ValidatorFunctionWrapHandler) -> StructuredField | SpawnPoolsField:
+type _RenderedField = StructuredField | SpawnPoolsField | PlayerAccessField
+
+
+def _read_renderer(value: object, validate: ValidatorFunctionWrapHandler) -> _RenderedField:
     """A newer node can suggest a renderer the Portal does not yet implement."""
     try:
         return validate(value)
@@ -31,9 +35,7 @@ def _read_renderer(value: object, validate: ValidatorFunctionWrapHandler) -> Str
         return StructuredField.model_validate({**value, "renderer": "generic"})
 
 
-type StructuredSetting = Annotated[
-    StructuredField | SpawnPoolsField, Field(discriminator="renderer"), WrapValidator(_read_renderer),
-]
+type StructuredSetting = Annotated[_RenderedField, Field(discriminator="renderer"), WrapValidator(_read_renderer)]
 
 
 def supports_edit(field: StructuredSetting) -> bool:

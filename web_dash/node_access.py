@@ -86,8 +86,8 @@ class LocalNodeAppAccess:
         )
 
     async def settings(self) -> NodeSettingList:
-        return self._api.build_setting_list(
-            app=self._app, actor_user_id=self._actor_user_id
+        return await run_blocking(
+            self._api.build_setting_list, app=self._app, actor_user_id=self._actor_user_id
         )
 
     async def console_actions(self) -> NodeConsoleActionList:

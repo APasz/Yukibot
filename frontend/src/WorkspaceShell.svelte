@@ -122,6 +122,11 @@
   const active = $derived(selectedSection(tabs, requested));
 
   let settings = $state<ReturnType<typeof AppSettings>>();
+  let openPlayers = $state(false);
+  function showPlayers() {
+    openPlayers = true;
+    selectTab('settings');
+  }
   let selectingSave = $state(false);
   let writingConfig = $state(false);
   let writingGeneration = $state(false);
@@ -222,6 +227,9 @@
     {#snippet children(Editor)}
       <Editor
         bind:this={settings}
+        online={runtime.players}
+        {openPlayers}
+        playersOpened={() => (openPlayers = false)}
         {path}
         {active}
         hiddenValueStyle={initial.hidden_value_style}
@@ -322,7 +330,14 @@
   style:--tabs-height={`${tabsHeight}px`}
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
-  <Hero {path} {config} {runtime} {nodeDown} {unavailable} />
+  <Hero
+    {path}
+    {config}
+    {runtime}
+    {nodeDown}
+    {unavailable}
+    showPlayers={hasSettings && config.player_access ? showPlayers : undefined}
+  />
   <InstanceInfo
     {config}
     {runtime}

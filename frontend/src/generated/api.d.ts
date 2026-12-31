@@ -1185,6 +1185,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/settings/player": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Player Lookup */
+        post: operations["workspace_player_lookup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/settings/references": {
         parameters: {
             query?: never;
@@ -2607,6 +2624,27 @@ export interface components {
             supported_apps: components["schemas"]["AboutApplication"][];
             /** Repository Url */
             repository_url: string;
+        };
+        /** AccessPlayer */
+        AccessPlayer: {
+            name: components["schemas"]["PlayerName"];
+            /**
+             * Uuid
+             * Format: uuid
+             */
+            uuid: string;
+            /** Discord Name */
+            discord_name?: string | null;
+            /** Avatar */
+            avatar: string;
+            /**
+             * Whitelisted
+             * @default false
+             */
+            whitelisted: boolean;
+            ban?: components["schemas"]["PlayerBan"] | null;
+            /** Operator Level */
+            operator_level?: number | null;
         };
         ActionUrl: string;
         /** AddRecipe */
@@ -7584,6 +7622,109 @@ export interface components {
             path: components["schemas"]["LocalPath"];
         };
         Percent: number;
+        /** PlayerAccessEdit */
+        PlayerAccessEdit: {
+            /** Revision */
+            revision: string;
+            /**
+             * Changes
+             * @default []
+             */
+            changes: components["schemas"]["PlayerChange"][];
+            /**
+             * Confirmed
+             * @default []
+             */
+            confirmed: components["schemas"]["PlayerName"][];
+        };
+        /** PlayerAccessField */
+        PlayerAccessField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Group Label */
+            group_label: string;
+            source_label?: components["schemas"]["SettingSourceLabel"] | null;
+            /** Permission Level */
+            permission_level: string;
+            shape: components["schemas"]["SettingShape"];
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /** Unavailable */
+            unavailable?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            renderer: "player-access";
+            value: components["schemas"]["PlayerAccessEdit"];
+            /** Players */
+            players: components["schemas"]["AccessPlayer"][];
+            /** Read Only Reason */
+            read_only_reason?: string | null;
+            /**
+             * Name Pattern
+             * @default [A-Za-z0-9_]{1,16}
+             */
+            name_pattern: string;
+            /**
+             * Reason Limit
+             * @default 160
+             */
+            reason_limit: number;
+            /**
+             * Disconnects
+             * @default []
+             */
+            disconnects: components["schemas"]["PlayerDisconnect"][];
+            /** Failure */
+            failure?: string | null;
+        };
+        /** PlayerBan */
+        PlayerBan: {
+            /** Reason */
+            reason?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Created */
+            created?: string | null;
+            /** Expires */
+            expires?: string | null;
+        };
+        /** PlayerChange */
+        PlayerChange: {
+            name: components["schemas"]["PlayerName"];
+            /**
+             * Uuid
+             * Format: uuid
+             */
+            uuid: string;
+            role: components["schemas"]["PlayerRole"];
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
+        /** PlayerDisconnect */
+        PlayerDisconnect: {
+            name: components["schemas"]["PlayerName"];
+            /** Reason */
+            reason: string;
+        };
+        /** PlayerLookup */
+        PlayerLookup: {
+            name: components["schemas"]["PlayerName"];
+        };
+        PlayerName: string;
         /** PlayerProfile */
         PlayerProfile: {
             save_id: components["schemas"]["ProfileSaveId"];
@@ -7599,6 +7740,11 @@ export interface components {
              */
             ul_repair_only: boolean;
         };
+        /**
+         * PlayerRole
+         * @enum {string}
+         */
+        PlayerRole: "whitelist" | "ban" | "operator";
         /**
          * PlayerSessionAction
          * @enum {string}
@@ -8970,7 +9116,7 @@ export interface components {
             /** Empty Warning */
             empty_warning?: string | null;
         };
-        StructuredSetting: components["schemas"]["StructuredField"] | components["schemas"]["SpawnPoolsField"];
+        StructuredSetting: components["schemas"]["StructuredField"] | components["schemas"]["SpawnPoolsField"] | components["schemas"]["PlayerAccessField"];
         /** StructuredSettings */
         StructuredSettings: {
             /**
@@ -9537,6 +9683,11 @@ export interface components {
             app_name: string;
             /** Properties */
             properties: boolean;
+            /**
+             * Player Access
+             * @default false
+             */
+            player_access: boolean;
             /** Artwork */
             artwork: boolean;
             /** Updates */
@@ -11776,6 +11927,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBadRequest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_player_lookup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlayerLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPlayer"];
                 };
             };
             /** @description Validation Error */

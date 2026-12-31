@@ -9,6 +9,7 @@ from fastapi import APIRouter, FastAPI, Request
 
 from _api_forms import PrivateFormRoute
 from _async_utils import run_blocking
+from apps._player_access import AccessPlayer, PlayerLookup
 from apps._setting_metadata import SettingsBadRequest
 from apps._setting_models import RevealedSetting, SettingReferencePage, SettingReferenceQuery, SettingReveal, SettingsEdit
 from apps._app import App
@@ -57,6 +58,15 @@ def register_settings_routes(
         )
         actor = auth.require_actor(context).require_actor_user_id()
         return await run_blocking(operations.reveal_setting, app=resolve_app(app_name), actor_user_id=actor, reveal=payload)
+
+    @router.post("/player")
+    async def _lookup_player(
+        app_name: str, payload: PlayerLookup, request: Request, access_token: str | None = None,
+    ) -> AccessPlayer:
+        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.SETTINGS_READ,))
+        return await operations.lookup_access_player(
+            app=resolve_app(app_name), actor_user_id=auth.require_actor(context).require_actor_user_id(), query=payload,
+        )
 
     @router.post("/references")
     async def _setting_references(

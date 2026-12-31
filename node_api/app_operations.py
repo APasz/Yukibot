@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Coroutine, Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from functools import partial
 from typing import Literal, Protocol
 
 from pydantic import ValidationError
 
 from _async_utils import run_blocking, run_on_loop
+from _audit import audit_log
 from _security import LOG_ACCESS, Access_Control, Power_Level
+from apps._player_access import PLAYER_ACCESS_KEY, AccessPlayer, PlayerAccessEdit, PlayerDisconnect, PlayerLookup
 from apps._sandbox_models import SandboxCodeEdit, SandboxCodeSettings
 from apps._setting_metadata import SettingValidationError
 from apps._setting_models import (
@@ -32,6 +34,8 @@ from apps._settings import (
     DraftState, FloatSettingSpec, IntSettingSpec, PrivacyKind, Setting, Settings_Manager, SettingsConflictError,
     SettingsSnapshot, StringSettingSpec,
 )
+from apps.minecraft import Minecraft, Minecraft_Settings
+from apps.minecraft.player_access import PlayerAccessPlan, access_field, lookup_player
 from apps.sevendays import SevenDays
 from apps.sevendays.sandbox import SANDBOX_CODE_KEY
 from apps.sevendays.profiles import (
@@ -76,6 +80,7 @@ class NodeAppOperationsService:
         runtime_loop: Callable[[], asyncio.AbstractEventLoop | None],
         traffic_log: logging.Logger,
         invalidate_app_state: Callable[[str], None] | None = None,
+        instance_maintenance: Callable[[App], AbstractContextManager[None]] | None = None,
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
@@ -84,6 +89,7 @@ class NodeAppOperationsService:
         self._runtime_loop = runtime_loop
         self._traffic_log = traffic_log
         self._invalidate_app_state = invalidate_app_state
+        self._instance_maintenance = instance_maintenance
 
     async def _run_profile_operation[T](
         self, *, app: App, actor_user_id: int, operation: Callable[[SevenDays], Coroutine[object, object, T]],
@@ -167,10 +173,20 @@ class NodeAppOperationsService:
             settings_pending=bool(snapshot.pending_keys),
         )
 
-    def build_setting_list(self, *, app: App, actor_user_id: int) -> NodeSettingList:
+    def build_setting_list(
+        self, *, app: App, actor_user_id: int, disconnects: tuple[PlayerDisconnect, ...] = (),
+        access_failure: str | None = None,
+    ) -> NodeSettingList:
         settings_manager = self.require_settings_manager(app)
         with self._settings_conflicts(), settings_manager.read_snapshot(actor_user_id) as snapshot:
-            return self._setting_list(app, actor_user_id, settings_manager, snapshot)
+            return self._setting_list(app, actor_user_id, settings_manager, snapshot, disconnects, access_failure)
+
+    async def lookup_access_player(self, *, app: App, actor_user_id: int, query: PlayerLookup) -> AccessPlayer:
+        await self._require_access(actor_user_id, Power_Level.sudo)
+        if not isinstance(app, Minecraft):
+            raise self._http_exception(400, "Player Access is unavailable for this game.")
+        with self._settings_errors("lookup"):
+            return await lookup_player(app, query.name)
 
     def reveal_setting(self, *, app: App, actor_user_id: int, reveal: SettingReveal) -> RevealedSetting:
         manager = self.require_settings_manager(app)
@@ -186,6 +202,7 @@ class NodeAppOperationsService:
 
     def _setting_list(
         self, app: App, actor_user_id: int, settings_manager: Settings_Manager, snapshot: SettingsSnapshot,
+        disconnects: tuple[PlayerDisconnect, ...] = (), access_failure: str | None = None,
     ) -> NodeSettingList:
         acl = self._require_acl()
         entries = tuple(
@@ -208,6 +225,9 @@ class NodeAppOperationsService:
             })
             for field in snapshot.structured_by_key.values()
         )
+        if isinstance(app, Minecraft) and acl.can(actor_user_id, Power_Level.admin):
+            access = access_field(app, editable=acl.can(actor_user_id, Power_Level.sudo))
+            structured += (access.model_copy(update={"disconnects": disconnects, "failure": access_failure}),)
         return NodeSettingList(
             app_name=app.name,
             app_friendly=app.friendly,
@@ -299,7 +319,7 @@ class NodeAppOperationsService:
             raise self._http_exception(409, "The reference catalogue is unavailable.") from None
 
     @contextmanager
-    def _settings_errors(self, action: Literal["reload", "save"]) -> Generator[None]:
+    def _settings_errors(self, action: Literal["reload", "save", "lookup"]) -> Generator[None]:
         try:
             yield
         except SettingsConflictError as error:
@@ -323,9 +343,41 @@ class NodeAppOperationsService:
             await self._require_access(actor_user_id, snapshot.required_level)
             with self._settings_errors("reload"):
                 await manager.reload(actor_user_id, snapshot=snapshot)
+        elif edit.structured and PLAYER_ACCESS_KEY in edit.structured.changes and isinstance(app, Minecraft):
+            await self._require_access(actor_user_id, Power_Level.sudo)
+            return await run_on_loop(
+                self._runtime_loop(), lambda: self._save_player_access(app, manager, actor_user_id, snapshot, edit),
+            )
         else:
             await self._save_edits(manager, actor_user_id, snapshot, edit, snapshot.page_options)
         return await run_blocking(self.build_setting_list, app=app, actor_user_id=actor_user_id)
+
+    async def _save_player_access(
+        self, app: Minecraft, manager: Settings_Manager, actor: int, snapshot: SettingsSnapshot, edit: SettingsEdit,
+    ) -> NodeSettingList:
+        if self._instance_maintenance is None or edit.structured is None or not isinstance(manager.app, Minecraft_Settings):
+            raise self._http_exception(409, "Player Access is unavailable.")
+        access = edit.structured.changes[PLAYER_ACCESS_KEY]
+        if access.op != "set":
+            raise self._http_exception(400, "Player Access requires a list of changes.")
+        with self._settings_errors("save"):
+            plan = await PlayerAccessPlan.prepare(app, PlayerAccessEdit.model_validate(access.value))
+        listing = partial(self.build_setting_list, app=app, actor_user_id=actor)
+        if plan.disconnects:
+            return await run_blocking(listing, disconnects=plan.disconnects)
+        try:
+            with self._instance_maintenance(app):
+                if plan.live != app.check_running() or plan.live != app.is_started:
+                    raise SettingsConflictError("Server status changed. Review Player Access before saving.")
+                await self._save_edits(manager, actor, snapshot, edit, snapshot.page_options, access=plan)
+                failure = await plan.apply_live(app) if plan.live else None
+                audit_log(
+                    "minecraft.player_access", actor_user_id=actor, app_name=app.name, live=plan.live,
+                    requested=[(item.uuid, item.role, item.enabled) for item in plan.changes], failed=bool(failure),
+                )
+                return await run_blocking(listing, access_failure=failure)
+        except (RuntimeError, SettingsConflictError) as error:
+            raise self._http_exception(409, str(error)) from None
 
     async def save_single_setting(
         self, app: App, actor_user_id: int, key: str, value: str, *, revision: str | None = None,
@@ -344,6 +396,7 @@ class NodeAppOperationsService:
     async def _save_edits(
         self, manager: Settings_Manager, actor_user_id: int, snapshot: SettingsSnapshot, edit: SettingsEdit,
         settings: tuple[Setting[object], ...], *, return_snapshot: bool = False,
+        access: PlayerAccessPlan | None = None,
     ) -> SettingsSnapshot | None:
         edits = [
             (item, item.spec.hints.submitted_text(edit.values[item.key]))
@@ -353,6 +406,15 @@ class NodeAppOperationsService:
             raise self._http_exception(400, "Unknown or unavailable setting.")
         levels = [snapshot.required_level, *(item.power_level for item, _ in edits)]
         changes = edit.structured.changes if edit.structured else {}
+        persist = None
+        if access is not None:
+            if not isinstance(manager.app, Minecraft_Settings):
+                raise self._http_exception(409, "Player Access is unavailable.")
+            # Profile verification may have yielded since the original Player Access check.
+            levels.append(Power_Level.sudo)
+            changes = changes.copy()
+            del changes[PLAYER_ACCESS_KEY]
+            persist = partial(access.persist, manager.app, snapshot, changes)
         for key in changes:
             field = snapshot.structured_by_key.get(key)
             if field is None:
@@ -362,7 +424,7 @@ class NodeAppOperationsService:
         with self._settings_errors("save"):
             return await manager.run_mutation(
                 manager.save, actor_user_id, edits=edits, structured=changes, snapshot=snapshot,
-                allow_reference_labels=False, return_snapshot=return_snapshot,
+                allow_reference_labels=False, return_snapshot=return_snapshot, persist=persist,
             )
 
     async def update_setting(

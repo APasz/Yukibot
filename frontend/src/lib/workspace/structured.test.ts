@@ -1,6 +1,14 @@
 import { expect, test } from 'vitest';
 import { sameValue } from '../json';
 import {
+  changeRole,
+  connectedPlayers,
+  remainingAccess,
+  roleCounts,
+  undoPlayer,
+  type PlayerAccess,
+} from './player-access';
+import {
   poolIssues,
   replaceRule,
   rulesByPool,
@@ -67,6 +75,107 @@ const pools: PoolsField = {
   shape: { ...base, kind: 'list', ordered: false, optional: true },
   value: [],
 };
+
+const alex = {
+  name: 'Alex',
+  uuid: '00000000-0000-0000-0000-000000000001',
+  avatar: '/alex.png',
+  whitelisted: true,
+};
+const access: PlayerAccess = {
+  ...metadata,
+  renderer: 'player-access',
+  name_pattern: '[A-Za-z0-9_]+',
+  players: [alex],
+  reason_limit: 160,
+  disconnects: [],
+  shape: { ...base, kind: 'object' },
+  value: { revision: 'original', changes: [], confirmed: [] },
+};
+
+test('player edits send only explicit role changes and preserve independent roles', () => {
+  const banned = changeRole(access, alex, 'ban', true, 'Griefing');
+  expect(roleCounts(banned)).toEqual({ whitelist: 1, ban: 1, operator: 0 });
+  expect(unchanged(access, changeRole(banned, alex, 'ban', false))).toBe(true);
+  expect(structuredError(changeRole(access, alex, 'ban', true, '@a'))).toContain('Alex');
+  const submitted = structuredEdits(new Map([[access.key, banned]]), ['Alex']);
+  expect(submitted?.changes[access.key]).toEqual({
+    op: 'set',
+    value: {
+      revision: 'original',
+      confirmed: ['Alex'],
+      changes: [{ uuid: alex.uuid, name: 'Alex', role: 'ban', enabled: true, reason: 'Griefing' }],
+    },
+  });
+});
+
+test('a verified rename updates all pending changes without resetting saved roles', () => {
+  const draft = changeRole(access, alex, 'ban', true, 'Griefing');
+  const renamed = { ...alex, name: 'Renamed', whitelisted: false };
+  const updated = changeRole(draft, renamed, 'whitelist', false);
+  expect(updated.players).toEqual([{ ...alex, name: 'Renamed' }]);
+  expect(updated.value.changes.map(({ name }) => name)).toEqual(['Renamed', 'Renamed']);
+  expect(roleCounts(updated)).toEqual({ whitelist: 0, ban: 1, operator: 0 });
+  const retry = remainingAccess(access, updated);
+  expect(retry?.players[0]?.name).toBe('Renamed');
+});
+
+test('online status requires an unambiguous username', () => {
+  expect(connectedPlayers([alex], ['ALEX'])).toEqual(new Set([alex.uuid]));
+  const other = { ...alex, name: 'alex', uuid: '00000000-0000-0000-0000-000000000002' };
+  expect(connectedPlayers([alex, other], ['Alex']).size).toBe(0);
+});
+
+test('a missing profile cannot restore a removed role after a partial save', () => {
+  const draft = changeRole(changeRole(access, alex, 'whitelist', false), alex, 'operator', true);
+  const retry = remainingAccess({ ...access, players: [] }, draft);
+  expect(retry?.players[0]?.whitelisted).toBe(false);
+  expect(retry?.value.changes.map(({ role }) => role)).toEqual(['operator']);
+});
+
+test('a different active ban cannot satisfy or silently replace a requested permanent ban', () => {
+  const draft = changeRole(access, alex, 'ban', true, 'Griefing');
+  for (const ban of [
+    { expires: '2099-01-01 00:00:00 +0000', reason: 'Griefing' },
+    { expires: 'forever', reason: 'Spam' },
+  ]) {
+    const retry = remainingAccess({ ...access, players: [{ ...alex, ban }] }, draft)!;
+    expect(retry.value.changes).toEqual(draft.value.changes);
+    expect(roleCounts(retry).ban).toBe(1);
+    expect(structuredError(retry)).toContain('different ban');
+    const updated = undoPlayer(changeRole(retry, alex, 'operator', true), alex.uuid, 'ban');
+    expect(updated.value.changes.map(({ role }) => role)).toEqual(['operator']);
+    expect(roleCounts(updated).ban).toBe(1);
+  }
+});
+
+test('a partially applied player save keeps only outstanding changes on the new revision', () => {
+  const next = {
+    ...alex,
+    uuid: '00000000-0000-0000-0000-000000000002',
+    name: 'Pat',
+    whitelisted: false,
+  };
+  const draft = changeRole(
+    changeRole(access, alex, 'whitelist', false),
+    next,
+    'ban',
+    true,
+    'Griefing',
+  );
+  const current = {
+    ...access,
+    players: [{ ...alex, whitelisted: false }],
+    value: { ...access.value, revision: 'after' },
+  };
+  const retry = remainingAccess(current, draft);
+  expect(retry?.players[0]).toMatchObject(next);
+  expect(retry?.value).toEqual({
+    revision: 'after',
+    confirmed: [],
+    changes: [{ uuid: next.uuid, name: 'Pat', role: 'ban', enabled: true, reason: 'Griefing' }],
+  });
+});
 
 test('a pool keeps explicit no-spawn until the last enemy inherits', () => {
   const saved = setEnemy([], snow, 'zombieBoe', 100);

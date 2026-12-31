@@ -3260,6 +3260,67 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/settings/player": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Player Lookup",
+        "operationId": "workspace_player_lookup",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlayerLookup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessPlayer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/settings/references": {
       "post": {
         "tags": [
@@ -8740,6 +8801,67 @@
           "repository_url"
         ],
         "title": "AboutConfiguration"
+      },
+      "AccessPlayer": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/PlayerName"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Uuid"
+          },
+          "discord_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discord Name"
+          },
+          "avatar": {
+            "type": "string",
+            "title": "Avatar"
+          },
+          "whitelisted": {
+            "type": "boolean",
+            "title": "Whitelisted",
+            "default": false
+          },
+          "ban": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlayerBan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operator_level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operator Level"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "uuid",
+          "avatar"
+        ],
+        "title": "AccessPlayer"
       },
       "ActionUrl": {
         "type": "string",
@@ -23538,6 +23660,280 @@
         "maximum": 100.0,
         "minimum": 0.0
       },
+      "PlayerAccessEdit": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PlayerChange"
+            },
+            "type": "array",
+            "title": "Changes",
+            "default": []
+          },
+          "confirmed": {
+            "items": {
+              "$ref": "#/components/schemas/PlayerName"
+            },
+            "type": "array",
+            "title": "Confirmed",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "PlayerAccessEdit"
+      },
+      "PlayerAccessField": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingSourceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permission_level": {
+            "type": "string",
+            "title": "Permission Level"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/SettingShape"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "title": "Can Edit",
+            "default": false
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable"
+          },
+          "renderer": {
+            "type": "string",
+            "const": "player-access",
+            "title": "Renderer",
+            "default": "player-access"
+          },
+          "value": {
+            "$ref": "#/components/schemas/PlayerAccessEdit"
+          },
+          "players": {
+            "items": {
+              "$ref": "#/components/schemas/AccessPlayer"
+            },
+            "type": "array",
+            "title": "Players"
+          },
+          "read_only_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only Reason"
+          },
+          "name_pattern": {
+            "type": "string",
+            "title": "Name Pattern",
+            "default": "[A-Za-z0-9_]{1,16}"
+          },
+          "reason_limit": {
+            "type": "integer",
+            "title": "Reason Limit",
+            "default": 160
+          },
+          "disconnects": {
+            "items": {
+              "$ref": "#/components/schemas/PlayerDisconnect"
+            },
+            "type": "array",
+            "title": "Disconnects",
+            "default": []
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "description",
+          "group_label",
+          "permission_level",
+          "shape",
+          "value",
+          "players"
+        ],
+        "title": "PlayerAccessField"
+      },
+      "PlayerBan": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PlayerBan"
+      },
+      "PlayerChange": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/PlayerName"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/PlayerRole"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^[^@\\p{Cc}]*$",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "uuid",
+          "role",
+          "enabled"
+        ],
+        "title": "PlayerChange"
+      },
+      "PlayerDisconnect": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/PlayerName"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "title": "PlayerDisconnect"
+      },
+      "PlayerLookup": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/PlayerName"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PlayerLookup"
+      },
+      "PlayerName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_]{1,16}$"
+      },
       "PlayerProfile": {
         "properties": {
           "save_id": {
@@ -23581,6 +23977,15 @@
           "file_count"
         ],
         "title": "PlayerProfile"
+      },
+      "PlayerRole": {
+        "type": "string",
+        "enum": [
+          "whitelist",
+          "ban",
+          "operator"
+        ],
+        "title": "PlayerRole"
       },
       "PlayerSessionAction": {
         "type": "string",
@@ -27702,12 +28107,16 @@
           },
           {
             "$ref": "#/components/schemas/SpawnPoolsField"
+          },
+          {
+            "$ref": "#/components/schemas/PlayerAccessField"
           }
         ],
         "discriminator": {
           "propertyName": "renderer",
           "mapping": {
             "generic": "#/components/schemas/StructuredField",
+            "player-access": "#/components/schemas/PlayerAccessField",
             "spawn-pools": "#/components/schemas/SpawnPoolsField"
           }
         }
@@ -29541,6 +29950,11 @@
           "properties": {
             "type": "boolean",
             "title": "Properties"
+          },
+          "player_access": {
+            "type": "boolean",
+            "title": "Player Access",
+            "default": false
           },
           "artwork": {
             "type": "boolean",

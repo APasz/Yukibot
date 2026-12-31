@@ -7727,6 +7727,114 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
 
 
 @pytest.mark.parametrize("width", [360, 1280])
+def test_minecraft_player_access_draft(workspace_preview: str, page: Page, width: int, tmp_path: Path) -> None:
+    from uuid import UUID
+
+    from playwright.sync_api import expect
+
+    from apps._player_access import (
+        PLAYER_ACCESS_KEY, AccessPlayer, PlayerAccessEdit, PlayerAccessField, PlayerBan, PlayerDisconnect,
+    )
+    from apps._setting_models import StructuredSettings
+    from apps._structured_settings import SettingShape
+    from web_api.workspace_shell import AppSettings
+
+    alex = AccessPlayer(uuid=UUID(int=1), name="Alex", avatar="/alex.png", discord_name="Alexandra", whitelisted=True)
+    steve = AccessPlayer(uuid=UUID(int=2), name="Steve", avatar="/steve.png", operator_level=2)
+    pat = AccessPlayer(uuid=UUID(int=3), name="Pat", avatar="/pat.png", ban=PlayerBan(reason="Griefing", source="Rcon"))
+    field = PlayerAccessField(
+        key=PLAYER_ACCESS_KEY, label="Player Access", shape=SettingShape(kind="object"),
+        description="Manage the whitelist, bans and operators.", permission_level="sudo", group_label="Server Access",
+        can_edit=True, players=(alex, steve, pat), value=PlayerAccessEdit(revision="a" * 64),
+    )
+    conflict = alex.model_copy(update={"whitelisted": False, "ban": PlayerBan(reason="Spam", expires="forever")})
+    responses = [
+        field,
+        field.model_copy(update={"disconnects": (PlayerDisconnect(name="Alex", reason="Permanent ban"),)}),
+        field.model_copy(update={"failure": "Could not verify ban for Alex. Review the remaining edits.",
+                                 "players": (alex.model_copy(update={"whitelisted": False}), steve, pat)}),
+        field.model_copy(update={"failure": "Could not verify ban for Alex.", "players": (conflict, steve, pat)}),
+        field.model_copy(update={"can_edit": False}),
+    ]
+
+    def respond(route: Route) -> None:
+        data = AppSettings(
+            revision="b" * 64, settings=(), pending_change_count=0, can_save=True, can_reload=True,
+            structured=StructuredSettings(version=1, fields=(responses.pop(0),)),
+        )
+        route.fulfill(json=data.model_dump(mode="json"))
+
+    page.route("**/settings", respond)
+    renamed = steve.model_copy(update={"name": "Renamed", "operator_level": None})
+    page.route("**/settings/player", lambda route: route.fulfill(json=renamed.model_dump(mode="json")))
+    page.set_viewport_size({"width": width, "height": 860})
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=settings&search=blacklist")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    editor.get_by_role("button", name="Manage players").click()
+    players = editor.get_by_role("group", name="Player Access", exact=True)
+    players.get_by_role("button", name="Bans").click()
+    players.get_by_role("button", name="Manage Pat").click()
+    expect(players.get_by_text("Griefing")).to_be_visible()
+    players.get_by_role("button", name="Add player").click()
+    players.get_by_label("Minecraft username").fill("Renamed")
+    players.get_by_role("button", name="Verify name").click()
+    expect(players.get_by_role("group", name="Access for Renamed")).to_be_visible()
+    expect(players.get_by_label("Operator", exact=True)).to_be_checked()
+    players.get_by_label("Whitelisted").check()
+    expect(save).to_be_enabled()
+    editor.get_by_role("button", name="Discard", exact=True).click()
+    expect(save).to_be_disabled()
+    players.get_by_label("Search players").fill("Alexandra")
+    players.get_by_role("button", name="Manage Alex").click()
+    players.get_by_label("Whitelisted").uncheck()
+    players.get_by_label("Banned", exact=True).check()
+    players.get_by_label("Ban reason").fill("@a")
+    expect(save).to_be_disabled()
+    players.get_by_label("Search players").fill("Pat")
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(players.get_by_label("Ban reason")).to_be_focused()
+    players.get_by_label("Ban reason").fill("Griefing")
+    players.get_by_label("Search players").fill("")
+    assert page.request.post(f"{workspace_preview}/running?app_name=minecraft&players=true").ok
+    expect(players.get_by_text("Online", exact=True)).to_be_visible()
+    page.get_by_role("tab", name="Console").click()
+    page.get_by_role("button", name="Open Player Access").click()
+    expect(players.get_by_label("Ban reason")).to_have_value("Griefing")
+    expect(players.get_by_role("button", name="Undo player")).to_be_visible()
+    assert players.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    page.screenshot(path=str(tmp_path / f"players-{width}.png"), full_page=True)
+    first = _submit_settings(page, save)
+    assert first.structured
+    expect(page.get_by_role("dialog")).to_contain_text("Alex · Permanent ban")
+    confirmed = _submit_settings(page, page.get_by_role("button", name="Save changes"))
+    assert confirmed.structured
+    request = confirmed.structured.changes[PLAYER_ACCESS_KEY]
+    assert request.op == "set" and PlayerAccessEdit.model_validate(request.value).confirmed == ("Alex",)
+    expect(page.get_by_role("article", name="App settings").get_by_text("Could not verify ban", exact=False)).to_be_visible()
+    expect(players.get_by_label("Ban reason")).to_have_value("Griefing")
+    expect(players.get_by_label("Whitelisted")).not_to_be_checked()
+    expect(save).to_be_enabled()
+    editor.get_by_role("button", name="Undo Player Access").click()
+    expect(save).to_be_disabled()
+    players.get_by_label("Banned", exact=True).check()
+    players.get_by_label("Ban reason").fill("Griefing")
+    _submit_settings(page, save)
+    expect(players.get_by_text("Spam", exact=True)).to_be_visible()
+    expect(players.get_by_label("Ban reason")).to_have_value("Griefing")
+    expect(players.get_by_label("Banned", exact=True)).to_be_disabled()
+    players.get_by_role("button", name="Undo ban edit").click()
+    expect(players.get_by_label("Banned", exact=True)).to_be_checked()
+    expect(save).to_be_disabled()
+    editor.get_by_role("button", name="Reload", exact=True).click()
+    expect(players.get_by_text("Only Sudo and Root", exact=False)).to_be_visible()
+    expect(players.get_by_role("button", name="Add player")).to_have_count(0)
+    players.get_by_role("button", name="View Pat").click()
+    expect(players.get_by_text("Griefing", exact=True)).to_be_visible()
+    expect(players.get_by_role("checkbox")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [360, 1280])
 def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 

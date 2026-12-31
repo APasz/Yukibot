@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack
+from dataclasses import replace
 from typing import Literal
 from urllib.parse import quote
 
@@ -45,6 +46,7 @@ from apps._generation_models import (
 )
 from apps._logs import LogListing, LogPreview
 from apps._mod_models import mod_capabilities_for_scope
+from apps._player_access import PLAYER_ACCESS_KEY, AccessPlayer, PlayerLookup
 from apps._recipe_models import (
     ITEM_ICON_SUFFIX,
     ITEMS_SUFFIX,
@@ -111,6 +113,7 @@ from .app_properties import node_request, title_font_style
 from .constants import (
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
+    _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
     CONSOLE_MAX_LINES,
 )
 from .links import mod_web_node_app_path, mod_web_node_chat_path
@@ -453,6 +456,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             node_color=self._node_role_color_hex(node_name=entry.node),
             app_name=entry.name,
             logs=self._user_has_level(user, LOG_ACCESS),
+            player_access=scope == "minecraft" and entry.supports_settings and self._user_has_level(user, Power_Level.admin),
             artwork=self._user_has_level(user, ARTWORK_WRITE_ACCESS),
             updates=entry.supports_updates and self._user_has_level(user, _UPDATE_LEVEL),
             properties=self._user_has_level(
@@ -752,6 +756,21 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             )
             return SandboxCodeSettings.model_validate(payload)
 
+    async def workspace_player_lookup(
+        self, request: Request, node_name: str, app_name: str, query: PlayerLookup,
+    ) -> AccessPlayer:
+        user, node = await self.workspace_access(request, node_name, level=Power_Level.sudo)
+        with node_request():
+            payload = await self._remote_json_async(
+                node=node, user=user, app_name=app_name, method="POST",
+                path=f"/apps/{quote(app_name, safe='')}/settings/player",
+                scopes=(NodeApiScope.SETTINGS_READ,), json_payload=query.model_dump(),
+            )
+            player = AccessPlayer.model_validate(payload)
+            if player.name.casefold() != query.name.casefold():
+                raise ValueError("The node returned a different player.")
+            return player
+
     async def workspace_setting_references(
         self, request: Request, node_name: str, app_name: str, query: SettingReferenceQuery,
     ) -> SettingReferencePage:
@@ -768,7 +787,9 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         self, request: Request, node_name: str, app_name: str, edit: SettingsEdit | None = None,
     ) -> tuple[ModWebUser, NodeSettingList]:
         # The node checks the canonical app ID and requires a settings manager on every request.
-        user, node = await self.workspace_access(request, node_name, level=_CONTROL_LEVEL)
+        access_edit = bool(edit and edit.structured and PLAYER_ACCESS_KEY in edit.structured.changes)
+        level = Power_Level.sudo if access_edit else _CONTROL_LEVEL
+        user, node = await self.workspace_access(request, node_name, level=level)
         with node_request():
             if edit is None:
                 listing = await self._remote_setting_list_async(node, app_name, user)
@@ -777,11 +798,22 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     node=node, user=user, app_name=app_name, method="POST",
                     path=f"/apps/{quote(app_name, safe='')}/settings",
                     scopes=settings_scopes(write=True),
+                    timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS if access_edit else _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
                     json_payload=edit.model_dump(exclude_unset=True),
                 )
                 listing = await run_blocking(NodeSettingList.from_mapping, payload)
             if listing.app_name != app_name:
                 raise ValueError("The node returned settings for a different instance.")
+            structured = listing.structured
+            if structured and any(field.renderer == "player-access" for field in structured.fields):
+                # Portal and node permissions can differ. Enforce both before returning player data.
+                level = self._user_level(user)
+                if level < Power_Level.sudo:
+                    fields = tuple(
+                        field.model_copy(update={"can_edit": False}) if field.renderer == "player-access" else field
+                        for field in structured.fields if field.renderer != "player-access" or level >= Power_Level.admin
+                    )
+                    listing = replace(listing, structured=structured.model_copy(update={"fields": fields}) if fields else None)
         return user, listing
 
     async def workspace_settings(

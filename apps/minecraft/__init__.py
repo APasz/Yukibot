@@ -68,6 +68,7 @@ from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionRe
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import DEFAULT_MINECRAFT_RCON_PORT, DEFAULT_MINECRAFT_SERVER_PORT
 from apps._mod import Mod, humanise_mod_identifier
+from apps._player_access import MINECRAFT_NAME as _PLAYER_NAME_PATTERN, PlayerProfile, PlayerRole
 from apps._rcon import RconClient, rcon_password
 from apps._rcon_app import RconApp
 from apps._registry import AppRegistration
@@ -120,7 +121,6 @@ log = logging.getLogger(__name__)
 
 CHATIMAGE_IMAGE_FORMATS = frozenset({"png", "jpg", "jpeg", "jfif", "gif", "ico", "bmp"})
 _CICODE_ARGUMENT_KEYS = ("url", "name", "nsfw", "pre", "suf")
-_PLAYER_NAME_PATTERN = r"[A-Za-z0-9_]{1,16}"
 
 JOIN_RE = re.compile(r"\[.*?\]:\s+[<('\"]*([^>'\"\)\(\s]+)[>'\"\)\(]* joined the game", re.IGNORECASE)
 LEAVE_RE = re.compile(r"\[.*?\]:\s+[<('\"]*([^>'\"\)\(\s]+)[>'\"\)\(]* left the game", re.IGNORECASE)
@@ -963,6 +963,10 @@ def _load_server_properties_map(pointer: Path) -> dict[str, str]:
     return {entry.key: entry.value for entry in parse_properties(pointer.read_text(config.STR_ENCODE))}
 
 
+def online_mode_enabled(properties: Mapping[str, str]) -> bool:
+    return properties.get("online-mode", "true").casefold() == "true"
+
+
 def _describe_password_match(server_password: str | None) -> str:
     if server_password is None:
         return "missing-in-server-properties"
@@ -982,6 +986,7 @@ class MinecraftServerPropertiesSnapshot:
     query_port: int | None = None
     management_server_enabled: bool | None = None
     management_server_port: int | None = None
+    online_mode: bool = True
 
     @classmethod
     def load(cls, pointer: Path) -> "MinecraftServerPropertiesSnapshot":
@@ -992,6 +997,7 @@ class MinecraftServerPropertiesSnapshot:
             # Player capacity is diagnostic only. Unsupported values must not block port reservations.
             max_players = None
         return cls(
+            online_mode=online_mode_enabled(properties),
             server_port=_parse_optional_server_int(properties.get("server-port"), key="server-port"),
             enable_rcon=_parse_optional_server_bool(properties.get("enable-rcon"), key="enable-rcon"),
             rcon_port=_parse_optional_server_int(properties.get("rcon.port"), key="rcon.port"),
@@ -1583,38 +1589,29 @@ async def _console_say(app_obj: object, value: object | None) -> ConsoleActionRe
     return await _run_console_command(app, f"say {message}", success_text=f"{app.friendly}: broadcast sent.")
 
 
-async def _console_op(app_obj: object, value: object | None) -> ConsoleActionResult:
-    app: Minecraft = cast(Minecraft, app_obj)
-    player: str = cast(str, value)
-    return await _run_console_command(app, f"op {player}", success_text=f"{app.friendly}: op requested for `{player}`.")
+def access_command(role: PlayerRole, *, enabled: bool) -> str:
+    match role:
+        case PlayerRole.WHITELIST:
+            return "whitelist add" if enabled else "whitelist remove"
+        case PlayerRole.OPERATOR:
+            return "op" if enabled else "deop"
+        case PlayerRole.BAN:
+            return "ban" if enabled else "pardon"
 
 
-async def _console_deop(app_obj: object, value: object | None) -> ConsoleActionResult:
-    app: Minecraft = cast(Minecraft, app_obj)
-    player: str = cast(str, value)
-    return await _run_console_command(
-        app, f"deop {player}", success_text=f"{app.friendly}: deop requested for `{player}`."
-    )
+def _console_access(
+    role: PlayerRole, *, enabled: bool,
+) -> Callable[[object, object | None], Awaitable[ConsoleActionResult]]:
+    command = access_command(role, enabled=enabled)
+    action = "whitelist removal" if role == PlayerRole.WHITELIST and not enabled else command
 
+    async def execute(app_obj: object, value: object | None) -> ConsoleActionResult:
+        app = cast(Minecraft, app_obj)
+        return await _run_console_command(
+            app, f"{command} {value}", success_text=f"{app.friendly}: {action} requested for `{value}`.",
+        )
 
-async def _console_whitelist_add(app_obj: object, value: object | None) -> ConsoleActionResult:
-    app: Minecraft = cast(Minecraft, app_obj)
-    player: str = cast(str, value)
-    return await _run_console_command(
-        app,
-        f"whitelist add {player}",
-        success_text=f"{app.friendly}: whitelist add requested for `{player}`.",
-    )
-
-
-async def _console_whitelist_remove(app_obj: object, value: object | None) -> ConsoleActionResult:
-    app: Minecraft = cast(Minecraft, app_obj)
-    player: str = cast(str, value)
-    return await _run_console_command(
-        app,
-        f"whitelist remove {player}",
-        success_text=f"{app.friendly}: whitelist removal requested for `{player}`.",
-    )
+    return execute
 
 
 async def _console_kick(app_obj: object, value: object | None) -> ConsoleActionResult:
@@ -1747,7 +1744,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
         label="Op Player",
         description="Grant operator access to a player.",
         power_level=Power_Level.sudo,
-        execute=_console_op,
+        execute=_console_access(PlayerRole.OPERATOR, enabled=True),
         parameter=_PLAYER_PARAMETER,
         transport=ConsoleResponseSource.RCON,
     ),
@@ -1757,7 +1754,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
         label="Deop Player",
         description="Remove operator access from a player.",
         power_level=Power_Level.sudo,
-        execute=_console_deop,
+        execute=_console_access(PlayerRole.OPERATOR, enabled=False),
         parameter=_PLAYER_PARAMETER,
         transport=ConsoleResponseSource.RCON,
     ),
@@ -1767,7 +1764,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
         label="Whitelist Add",
         description="Add a player to the whitelist.",
         power_level=Power_Level.sudo,
-        execute=_console_whitelist_add,
+        execute=_console_access(PlayerRole.WHITELIST, enabled=True),
         parameter=_PLAYER_PARAMETER,
         transport=ConsoleResponseSource.RCON,
     ),
@@ -1777,7 +1774,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
         label="Whitelist Remove",
         description="Remove a player from the whitelist.",
         power_level=Power_Level.sudo,
-        execute=_console_whitelist_remove,
+        execute=_console_access(PlayerRole.WHITELIST, enabled=False),
         parameter=_PLAYER_PARAMETER,
         transport=ConsoleResponseSource.RCON,
     ),
@@ -1977,6 +1974,12 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
     return settings
 
 
+@dataclass(frozen=True, slots=True)
+class PlayerFiles:
+    contents: Mapping[Path, bytes]
+    check: Callable[[], None]
+
+
 class Minecraft_Settings(App_Settings):
     def __init__(
         self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None,
@@ -2068,6 +2071,7 @@ class Minecraft_Settings(App_Settings):
                 "white-list",
                 [],
                 default=False,
+                power_level=Power_Level.sudo,
                 group=Minecraft_Setting_Group.SERVER_ACCESS,
             ),
             Setting[bool](
@@ -2076,6 +2080,7 @@ class Minecraft_Settings(App_Settings):
                 "enforce-whitelist",
                 [],
                 default=False,
+                power_level=Power_Level.sudo,
                 group=Minecraft_Setting_Group.SERVER_ACCESS,
             ),
             Setting[bool](
@@ -2238,13 +2243,17 @@ class Minecraft_Settings(App_Settings):
 
     def save_structured(
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
+        access: PlayerFiles | None = None,
     ) -> None:
-        if len(changes) != 1 or computercraft.RULES_KEY not in changes:
+        if (not changes and access is None) or changes.keys() - {computercraft.RULES_KEY}:
             raise ValueError("Unknown Minecraft structured setting.")
-        revision = snapshot.structured_field(computercraft.RULES_KEY).source_revision if snapshot else None
-        self.save(rules=changes[computercraft.RULES_KEY], rules_revision=revision)
+        revision = snapshot.structured_field(computercraft.RULES_KEY).source_revision if changes and snapshot else None
+        self.save(rules=changes.get(computercraft.RULES_KEY), rules_revision=revision, access=access)
 
-    def save(self, *, rules: SettingChange | None = None, rules_revision: str | None = None) -> str:
+    def save(
+        self, *, rules: SettingChange | None = None, rules_revision: str | None = None,
+        access: PlayerFiles | None = None,
+    ) -> str:
         data: str = self.pointer.read_text(config.STR_ENCODE)
         if not data:
             raise ValueError("config must not be empty")
@@ -2271,9 +2280,17 @@ class Minecraft_Settings(App_Settings):
         contents = self._computer_craft_settings_contents(
             computer_craft_values, rules, rules_revision, world_changed=world_changed,
         )
-        self._write_settings_files(
-            {self.pointer: string.encode(config.STR_ENCODE), **contents}, check_merged=check if contents else None,
-        )
+
+        def check_merged() -> None:
+            if check and contents:
+                check()
+            if access:
+                access.check()
+
+        files = {self.pointer: string.encode(config.STR_ENCODE), **contents}
+        if access:
+            files.update(access.contents)
+        self._write_settings_files(files, check_merged=check_merged)
         if world_changed:
             self._clear_computer_craft()
             log.info("Minecraft world changed; reload required for ComputerCraft settings: file=%s", self.pointer)
@@ -2796,6 +2813,22 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
     def connected_player_names(self) -> tuple[str, ...]:
         return self._players.connected_player_names()
 
+    @property
+    def online_mode(self) -> bool:
+        return self._server_properties is not None and self._server_properties.online_mode
+
+    def session_profiles(self) -> tuple[PlayerProfile, ...]:
+        return self._players.session_profiles()
+
+    async def current_player_names(self) -> frozenset[str]:
+        snapshot = await self._players.fetch_snapshot()
+        if snapshot is None or len(snapshot.players) != snapshot.online or not all(map(is_player_name, snapshot.players)):
+            raise SettingsConflictError("Cannot check connected players. Try again.")
+        return snapshot.players
+
+    async def send_access_command(self, command: str) -> None:
+        await self._relay.send(command)
+
 
 class Receiver(AM_Receiver):
     def __init__(self, app: Minecraft) -> None:
@@ -3054,7 +3087,7 @@ class Players:
     async def _listplayers(self):
         while self._running:
             await asyncio.sleep(1)
-            snapshot = await self._fetch_snapshot()
+            snapshot = await self.fetch_snapshot()
             if snapshot is None:
                 continue
             if not config.SILENT_DEBUG:
@@ -3071,7 +3104,7 @@ class Players:
             if not config.SILENT_DEBUG:
                 log.debug("%s player count requested before startup completed.", self.app.name)
             return None
-        snapshot = await self._fetch_snapshot()
+        snapshot = await self.fetch_snapshot()
         if snapshot is None:
             return None
         self._apply_snapshot(snapshot)
@@ -3104,7 +3137,7 @@ class Players:
             players=players,
         )
 
-    async def _fetch_snapshot(self) -> PlayerListSnapshot | None:
+    async def fetch_snapshot(self) -> PlayerListSnapshot | None:
         try:
             response = await self.app._relay.send("list")
         except Exception as xcp:
@@ -3234,6 +3267,12 @@ class Players:
 
     def connected_player_names(self) -> tuple[str, ...]:
         return tuple[str, ...](sorted(self._players, key=str.casefold))
+
+    def session_profiles(self) -> tuple[PlayerProfile, ...]:
+        return tuple(
+            PlayerProfile.model_validate({"name": name, "uuid": uuid})
+            for name in self.connected_player_names() if (uuid := self._player_uuids.get(self._player_key(name)))
+        )
 
 
 class Activities:

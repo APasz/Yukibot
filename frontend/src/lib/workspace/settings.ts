@@ -470,6 +470,8 @@ function searchableText(item: Field): string {
   const cached = searchIndex.get(item);
   if (cached !== undefined) return cached;
   const terms = [settingGroup(item), settingSource(item), item.label, item.key, item.description];
+  if ('renderer' in item && item.renderer === 'player-access')
+    terms.push('players blacklist admins');
   if ('extra' in item && item.extra)
     terms.push(item.extra.label, item.extra.key, item.extra.description);
   if ('pools' in item) {

@@ -129,6 +129,7 @@ class WorkspaceShell(WorkspaceModel):
     tabs: tuple[WorkspaceTab, ...]
     app_name: str
     properties: bool
+    player_access: bool = False
     artwork: bool
     updates: bool
     logs: bool

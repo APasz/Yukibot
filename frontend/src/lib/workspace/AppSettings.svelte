@@ -25,6 +25,7 @@
   import SettingField from './SettingField.svelte';
   import StructuredField from './StructuredField.svelte';
   import { fieldProblems, structuredEdits, structuredError, unchanged } from './structured';
+  import { remainingAccess, type PlayerAccess } from './player-access';
   import {
     adjustedLabels,
     dependencyNotices,
@@ -51,12 +52,18 @@
   let {
     path,
     active,
+    online,
+    openPlayers,
+    playersOpened,
     disabledReason,
     defaultPageSize,
     hiddenValueStyle,
   }: {
     path: InstancePath;
     active: boolean;
+    online: readonly string[];
+    openPlayers: boolean;
+    playersOpened: () => void;
     disabledReason?: string;
     defaultPageSize: AppSettingsPageSize;
     hiddenValueStyle: HiddenValueStyle;
@@ -74,6 +81,7 @@
   let status = $state('No changes');
   let adjusted = $state.raw<string[]>([]);
   let confirmReload = $state(false);
+  let disconnects = $state.raw<PlayerAccess['disconnects']>([]);
   let search = $state(readSearch());
   let filter = $state<Filter>('all');
   let editingKey = $state<string>();
@@ -103,6 +111,7 @@
   const limits = $derived(linkedMaximums(byKey, edits));
   const editors = $derived(pairRanges(fields, byKey, rangeBases));
   const nested = $derived(config?.structured?.fields ?? []);
+  const playerAccess = $derived(nested.find((item) => item.renderer === 'player-access'));
   const { conflicts, notices } = $derived.by(() => {
     const conflicts: Condition[] = [];
     const notices = drafts.size ? dependencyNotices(byKey, edits) : [];
@@ -218,8 +227,16 @@
     return () => {
       if (pending === 'load') pending = undefined;
       confirmReload = false;
+      disconnects = [];
       cancelReview();
     };
+  });
+
+  $effect(() => {
+    if (!active || !openPlayers || pending || !config) return;
+    playersOpened();
+    if (playerAccess) untrack(() => revealField(playerAccess.key));
+    else error = 'Player Access is unavailable on this node.';
   });
 
   function indexSettings(items: Setting[]) {
@@ -319,6 +336,8 @@
   async function submit(action: 'save' | 'reload') {
     if (!config || (action === 'save' ? saveBlock : reloadBlock)) return;
     confirmReload = false;
+    const confirmed = disconnects.map((player) => player.name);
+    disconnects = [];
     pending = action;
     error = '';
     const values = action === 'save' ? submittedValues(fields, edits) : {};
@@ -330,12 +349,33 @@
             action,
             values,
             revision: config.revision,
-            structured: action === 'save' ? structuredEdits(nestedEdits) : undefined,
+            structured: action === 'save' ? structuredEdits(nestedEdits, confirmed) : undefined,
           },
           signal: AbortSignal.timeout(45000),
         }),
         validationMessages,
       );
+      const access = result.structured?.fields.find((item) => item.renderer === 'player-access');
+      const previous = action === 'save' && playerAccess && nestedEdits.get(playerAccess.key);
+      if (previous && !access) {
+        stale = true;
+        error = 'Cannot verify Player Access. Load the latest settings before saving again.';
+        return;
+      }
+      if (access?.disconnects.length) {
+        disconnects = access.disconnects;
+        return;
+      }
+      if (access?.failure && previous && previous.renderer === 'player-access') {
+        const remaining = remainingAccess(access, previous);
+        replace(result);
+        if (remaining) nestedEdits.set(access.key, remaining);
+        stale = !access.can_edit;
+        error = access.failure;
+        status = 'Check Player Access';
+        revealField(access.key);
+        return;
+      }
       replace(result);
       status = action === 'save' ? 'Saved' : 'Reloaded from disk';
     } catch (reason) {
@@ -587,6 +627,8 @@
         {#if 'renderer' in item}
           <StructuredField
             {item}
+            {path}
+            {online}
             draft={nestedEdits.get(item.key)}
             open={openEditors.has(item.key)}
             review={reviewing === item.key ? reviewEditor : undefined}
@@ -710,7 +752,22 @@
   {/if}
 </div>
 
-{#if confirmReload}
+{#if disconnects.length && active}
+  <Dialog title="Save player access changes?" onclose={() => (disconnects = [])}>
+    <p>Minecraft may disconnect these players.</p>
+    <ul>
+      {#each disconnects as player}
+        <li><strong>{player.name}</strong> · {player.reason}</li>
+      {/each}
+    </ul>
+    {#snippet footerActions()}
+      <button onclick={() => (disconnects = [])}>Cancel</button>
+      <button class="danger" disabled={!!saveBlock} onclick={() => submit('save')}
+        >Save changes</button
+      >
+    {/snippet}
+  </Dialog>
+{:else if confirmReload}
   <Dialog title="Reload settings from disk?" onclose={() => (confirmReload = false)}>
     <p>This discards your unsaved edits and your pending changes on the node.</p>
     {#snippet footerActions()}
