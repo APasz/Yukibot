@@ -461,15 +461,7 @@ class App(Generic[ConfigT], ABC):
         self.dir_log.mkdir(exist_ok=True, parents=True)
         self.file_stdout, self.file_errout = (self.dir_log / name for name in CAPTURES)
 
-        self.mods = None
-        self.mod_catalog = None
-        if mod_cls:
-            if modcf_cls:
-                self.mods = Mod_Manager(cfg, mod_cls, modcf_cls)
-            else:
-                self.mods = Mod_Manager(cfg, mod_cls)
-            self.mods.bind_app(self)
-            self.add_mod_source(LocalModSource(self.mods))
+        self.mods, self.mod_catalog = self._build_local_mods(mod_cls, modcf_cls)
         self.settings = self._settings_manager(stg) if stg else None
         self.activity_manager = activity_manager
 
@@ -494,6 +486,18 @@ class App(Generic[ConfigT], ABC):
         self.save_file_write_level_override = cfg.save_file_write_level_override
 
         log.debug(f"{__name__} | {self.cmd_start=} @ {self.cmd_cwd=}")
+
+    def _build_local_mods(
+        self,
+        mod_cls: type[Mod] | None,
+        modcf_cls: type[Mod_Config] | None = None,
+    ) -> tuple[Mod_Manager, ModCatalog] | tuple[None, None]:
+        """Build the manager and its inventory together before exposing either."""
+        if mod_cls is None:
+            return None, None
+        manager = Mod_Manager(self.cfg, mod_cls, modcf_cls or Mod_Config)
+        manager.bind_app(self)
+        return manager, ModCatalog((LocalModSource(manager),))
 
     def _settings_manager(self, settings: App_Settings) -> Settings_Manager:
         settings.register_reference_source("players", lambda: reference_ids(self.connected_player_names()))

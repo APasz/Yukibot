@@ -28,6 +28,9 @@ from checks.installer_helpers import installer as installer
 from checks.storage_helpers import minecraft_with_mods
 from node_api.app_install_models import NodeAppInstallRequest, NodeAppInstallState
 from node_api.app_installer import NodeAppInstallerService
+from node_api.service import NodeApiService
+from web_api.workspace_shell import WorkspaceSection
+from web_dash.workspace import workspace_tabs
 
 _RELEASE = "1.20.1"
 _SERVER = b"test server"
@@ -281,6 +284,7 @@ def test_only_verified_installs_are_registered(
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft)
     assert app.cfg.managed_vanilla and app.cfg.version == AppVersion(main=_RELEASE, loader="vanilla")
+    assert app.mods is None and app.mod_catalog is None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
     assert app.config_file_write_level_for_root("server") == Power_Level.root
     assert app.config_file_read_level_for_root("mod-configs") == Power_Level.visitor
@@ -358,11 +362,35 @@ def test_jar_version_applies_before_settings_load(tmp_path: Path) -> None:
     with patch("apps.minecraft._detect_runtime_from_logs", side_effect=AssertionError("Unnecessary log scan")):
         app = minecraft_with_mods(tmp_path)
     assert app.cfg.version == AppVersion(main="26.4.1", loader="vanilla")
+    assert app.mods is None and app.mod_catalog is None
     assert app.settings is not None
     settings = app.settings.app
     access = settings.get_setting("white-list")
     assert access is not None and access.value is True
     assert settings.get_setting("pvp") is None
+
+
+@pytest.mark.parametrize("fabric_installed", [False, True])
+def test_mods_tab_tracks_loader_detection(tmp_path: Path, fabric_installed: bool) -> None:
+    if fabric_installed:
+        (tmp_path / "fabric-server-launch.jar").touch()
+    app = minecraft_with_mods(tmp_path)
+    node = NodeApiService()
+
+    def tabs() -> set[WorkspaceSection]:
+        entry = node.build_property_entry(app)
+        return {tab.id for tab in workspace_tabs(entry, Power_Level.root)}
+
+    async def check() -> None:
+        initial = tabs()
+        assert WorkspaceSection.MODS in initial
+        await app._matchers.match_runtime("Starting minecraft server version 1.20.1")
+        assert tabs() == (initial if fabric_installed else initial - {WorkspaceSection.MODS})
+        await app._matchers.match_runtime("Loading Minecraft 1.20.1 with Fabric Loader 0.16.1")
+        assert tabs() == initial
+
+    with patch.object(app, "persist_instance_config_overrides"):
+        asyncio.run(check())
 
 
 def test_ready_server_refreshes_generated_defaults_and_preserves_pending_edits(tmp_path: Path) -> None:

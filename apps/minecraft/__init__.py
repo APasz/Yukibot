@@ -2350,6 +2350,13 @@ class Minecraft_Config(App_Config):
         )
 
 
+def _minecraft_mod_class(cfg: Minecraft_Config, runtime: MinecraftRuntimeInfo | None) -> type[Mod_MC] | None:
+    """Keep mod support for legacy instances until the loader is known."""
+    loader = runtime.loader if runtime is not None else None
+    vanilla = cfg.managed_vanilla if loader is None else loader is MinecraftLoader.VANILLA
+    return None if vanilla else Mod_MC
+
+
 class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
     game_log_patterns = (
         LogPattern(_MINECRAFT_LOG),
@@ -2389,7 +2396,7 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             lambda: recipes.existing_path(self.directory, recipes.REGISTRY_PATH),
             lambda path: {item: item for item in recipes.read_registry(path).item_ids},
         ))
-        super().__init__(bot, am, cfg, settings, Mod_MC)
+        super().__init__(bot, am, cfg, settings, _minecraft_mod_class(cfg, self._runtime))
 
         self._file_settings: Path = file_settings
         self._server_properties: MinecraftServerPropertiesSnapshot | None = _load_server_properties_snapshot(
@@ -2671,11 +2678,17 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             self.directory, _KUBEJS_YUKI_ITEM_REGISTRY_SOURCE_PATH, _KUBEJS_YUKI_ITEM_REGISTRY_FALLBACK_SOURCE,
         )
 
-    def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo) -> bool:
+    async def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo) -> bool:
         current_runtime = self._runtime
         next_runtime = _overlay_runtime_info(current_runtime, runtime)
         if next_runtime == current_runtime or next_runtime is None:
             return False
+        mod_cls = _minecraft_mod_class(self.cfg, next_runtime)
+        if mod_cls is not _minecraft_mod_class(self.cfg, current_runtime):
+            mods, catalog = await run_blocking(self._build_local_mods, mod_cls)
+            if catalog is not None:
+                await catalog.refresh()
+            self.mods, self.mod_catalog = mods, catalog
         self._runtime = next_runtime
         self.cfg.version = next_runtime.version
         self.persist_instance_config_overrides()
@@ -2870,7 +2883,7 @@ class Matchers:
         runtime = _runtime_info_from_log_line(line)
         if runtime is None:
             return
-        if self.app._apply_runtime_snapshot(runtime):
+        if await self.app._apply_runtime_snapshot(runtime):
             loader_value = None
             if self.app.cfg.version is not None:
                 loader_value = self.app.cfg.version.loader
