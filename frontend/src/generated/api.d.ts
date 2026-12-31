@@ -8927,7 +8927,7 @@ export interface components {
         SpawnBiome: "pine_forest" | "burnt_forest" | "desert" | "snow" | "wasteland";
         /**
          * SpawnPoolRule
-         * @description Retained enemy shares in one biome pool; omitted replacement means no spawn.
+         * @description Simple group overrides. A missing replacement inherits the default policy.
          */
         SpawnPoolRule: {
             biome: components["schemas"]["SpawnBiome"];

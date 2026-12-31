@@ -1,17 +1,15 @@
-"""Wire types shared by the outdoor pool editor and the Undead Legacy adapter."""
+"""Wire types shared by the outdoor pool editor and the 7D2D adapter."""
 
-import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from _json_data import MAX_SAFE_INTEGER
 from apps._structured_settings import StructuredFieldBase
+from spawn_abundance.models import GameName, Percentage, SpawnBiome as SpawnBiome, require_entities
 
-DEFAULT_ABUNDANCE = 100
-Percentage = Annotated[int, Field(strict=True, ge=0, le=DEFAULT_ABUNDANCE)]
-GAME_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-GameName = Annotated[str, Field(strict=True, pattern=GAME_NAME.pattern, max_length=128)]
+_EditorPercentage = Annotated[Percentage, Field(le=MAX_SAFE_INTEGER)]
 
 
 class SpawnAbundanceKey(StrEnum):
@@ -19,30 +17,20 @@ class SpawnAbundanceKey(StrEnum):
     RANCHER = "RancherAbundance"
 
 
-class SpawnBiome(StrEnum):
-    FOREST = "pine_forest"
-    BURNT_FOREST = "burnt_forest"
-    DESERT = "desert"
-    SNOW = "snow"
-    WASTELAND = "wasteland"
-
-
 class SpawnPoolRule(BaseModel):
-    """Retained enemy shares in one biome pool; omitted replacement means no spawn."""
+    """Simple group overrides. A missing replacement inherits the default policy."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     biome: SpawnBiome
     group: GameName
     replacement_group: GameName | None = None
-    enemies: Annotated[dict[GameName, Percentage], Field(min_length=1)]
+    enemies: Annotated[dict[GameName, _EditorPercentage], Field(min_length=1)]
 
     @field_validator("enemies")
     @classmethod
     def validate_enemies(cls, enemies: dict[str, int]) -> dict[str, int]:
-        if "none" in enemies:
-            raise ValueError("The no-spawn entry is not an enemy.")
-        return dict(sorted(enemies.items()))
+        return dict(sorted(require_entities(enemies).items()))
 
 
 class OutdoorPool(BaseModel):

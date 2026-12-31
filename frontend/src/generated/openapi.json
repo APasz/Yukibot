@@ -27539,7 +27539,7 @@
             "patternProperties": {
               "^[A-Za-z_][A-Za-z0-9_]*$": {
                 "type": "integer",
-                "maximum": 100.0,
+                "maximum": 9007199254740991.0,
                 "minimum": 0.0
               }
             },
@@ -27559,7 +27559,7 @@
           "enemies"
         ],
         "title": "SpawnPoolRule",
-        "description": "Retained enemy shares in one biome pool; omitted replacement means no spawn."
+        "description": "Simple group overrides. A missing replacement inherits the default policy."
       },
       "SpawnPoolsField": {
         "properties": {

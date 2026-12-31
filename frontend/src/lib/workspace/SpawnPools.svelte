@@ -13,8 +13,8 @@
     poolIssues,
     replaceRule,
     setEnemy,
-    shareError,
-    shareScale,
+    weightError,
+    weightScale,
     type PoolsField,
     type Rule,
   } from './spawn-pools';
@@ -132,13 +132,13 @@
     </label>
     <label
       data-tooltip={rule
-        ? 'Redistribute removed weight across this pool.'
+        ? 'Automatic uses the standard zombie mix for Chuck and Rancher. Other reductions stay in this pool.'
         : 'Override an enemy to choose a replacement.'}
       >Pool replacement
       <select
         disabled={disabled || !rule}
         aria-invalid={rejectedPath?.[1] === 'replacement_group'}
-        value={rule ? (rule.replacement_group ?? '') : (pool.replacement ?? '')}
+        value={rule?.replacement_group ?? ''}
         onchange={(event) => {
           if (rule)
             update(
@@ -149,49 +149,57 @@
             );
         }}
       >
-        <option value="">No spawn</option>
+        <option value="">Automatic</option>
+        <option value="none">No spawn</option>
         {#each field.replacements as name}<option>{name}</option>{/each}
       </select>
     </label>
   </div>
   <div class="row heading" aria-hidden="true">
-    <span>Enemy</span><span>Original share retained</span><span>Quick edits</span>
+    <span>Enemy</span><span>Weight (% of original)</span><span>Quick edits</span>
   </div>
   {#each pool.enemies as enemy, index (poolId(pool) + '/' + enemy)}
     {@const label = enemyLabel(enemy)}
     {@const percent = enemyOverride(rule, enemy)}
     {@const member = familyEnemies?.has(enemy)}
-    {@const retained = percent ?? (member ? inherited : 100)}
-    {@const inputError = shareError(label, retained)}
+    {@const weight = percent ?? (member ? inherited : 100)}
+    {@const inputError = weightError(label, weight)}
     {@const errorId = inputError ? errorPrefix + '-' + index : undefined}
     <div class="row" class:explicit={percent !== undefined}>
       <div data-tooltip={enemy}>
         <strong>{label}</strong>
-        <small class:zero={retained === 0}>
+        <small class:zero={weight === 0}>
           {#if percent === undefined}{member ? family?.label : 'Stock'}
           {:else if percent === 0}Suppressed
           {:else if percent === 100}Pinned to stock
           {:else}Override{/if}
         </small>
       </div>
-      <div class="share">
+      <div class="weight">
         <Slider
-          label={label + ' share slider'}
-          scale={shareScale}
-          value={retained}
+          label={label + ' weight slider'}
+          scale={weightScale}
+          value={weight}
+          valueText={inputError ? undefined : weight + '% of original weight'}
+          stepCustom={(direction) => {
+            if (inputError) return;
+            const next = weight + (direction === 'higher' ? 1 : -1);
+            if (Number.isSafeInteger(next)) override(enemy, next);
+          }}
           {disabled}
           update={(next) => override(enemy, next)}
         />
         <input
-          aria-label={label + ' retained percentage'}
+          aria-label={label + ' weight percentage'}
           aria-describedby={errorId}
           aria-invalid={!!inputError ||
             (rejectedPath?.[1] === 'enemies' && rejectedPath[2] === enemy)}
           type="number"
-          {...shareScale}
+          min={weightScale.min}
+          step={weightScale.step}
           required
           {disabled}
-          {@attach showNumber(retained)}
+          {@attach showNumber(weight)}
           oninput={(event) => override(enemy, readNumber(event.currentTarget) ?? NaN)}
         />%
         {#if inputError && errorId}
@@ -251,11 +259,11 @@
     color: var(--mod-accent-text);
   }
   .quick,
-  .share {
+  .weight {
     display: flex;
     align-items: center;
   }
-  .share {
+  .weight {
     min-width: 0;
     --focus-outline-offset: -2px;
   }
@@ -301,7 +309,7 @@
     .heading {
       display: none;
     }
-    .share,
+    .weight,
     .quick {
       grid-column: 1 / -1;
     }

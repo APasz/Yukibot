@@ -12,13 +12,14 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from _json_data import MAX_SAFE_INTEGER
 from _security import Access_Control
 from apps._config import AppVersion, Mod_Config, ModType
-from apps._setting_metadata import SETTING_ISSUES, SettingValidationError
+from apps._setting_metadata import SETTING_ISSUES, SettingsConflictError, SettingValidationError
 from apps._setting_models import SettingsEdit
 from apps._settings import IntSettingSpec, Setting
 from apps._spawn_models import SpawnPoolsField
-from apps.sevendays import Mod_7D2D, SevenDays_Settings
+from apps.sevendays import Mod_7D2D, SevenDays_Settings, spawn_abundance
 from apps.sevendays.bag_timers import BAG_TIMER_CONFIG_PATH, BAG_TIMER_MOD, BagTimerKey, bag_timer_files
 from apps.sevendays.installation import UndeadLegacyInstallation
 from apps.sevendays.managed_mods import ManagedModDefinition
@@ -28,7 +29,8 @@ from apps.sevendays.spawn_abundance import (
     SPAWN_ABUNDANCE_MOD,
     SPAWN_ABUNDANCE_MOD_NAME,
     SPAWN_POOLS_KEY,
-    SpawnAbundanceConfig,
+    with_workspace_settings,
+    workspace_pools,
     SpawnAbundanceKey,
     SpawnBiome,
     SpawnPoolRule,
@@ -41,11 +43,20 @@ from checks.sevendays_helpers import _manager, _settings, install_ul_fixture, ou
 from node_api.app_operations import NodeAppOperationsService
 from node_api.mod_service import NodeModService
 from node_api.settings import NodeSettingEntry, NodeSettingList
+from spawn_abundance.catalogue import Catalogue, read_catalogue
+from spawn_abundance.generator import build_patches
+from spawn_abundance.models import Replacement, Rule, SpawnConfig
 
 
 @pytest.fixture
 def ul_root(tmp_path: Path) -> Path:
     return install_ul_fixture(tmp_path)
+
+
+def _config(
+    *, abundance: dict[SpawnAbundanceKey, int] | None = None, pools: tuple[SpawnPoolRule, ...] = (),
+) -> SpawnConfig:
+    return with_workspace_settings(SpawnConfig(version=2), abundance or {}, pools)
 
 
 def _mod_path(root: Path, name: str) -> Path:
@@ -123,7 +134,7 @@ def test_outdoor_settings_contract_and_mixed_save(ul_root: Path) -> None:
     assert properties["replacement_group"].nullable and properties["replacement_group"].optional
     enemies = properties["enemies"]
     assert enemies.kind == "map" and enemies.min_length == 1 and enemies.items
-    assert (enemies.items.kind, enemies.items.minimum, enemies.items.maximum) == ("int", "0", "100")
+    assert (enemies.items.kind, enemies.items.minimum, enemies.items.maximum) == ("int", "0", str(MAX_SAFE_INTEGER))
     pools = {(pool.biome, pool.group): pool for pool in field.pools}
     assert (SpawnBiome.DESERT, "ZombiesAll") in pools and (SpawnBiome.SNOW, "ZombiesAll") in pools
     assert pools[SpawnBiome.SNOW, "EnemyAnimalsSnow"].enemies == ("animalBear", "ulmAnimalScorpionFrostbite")
@@ -144,13 +155,13 @@ def test_outdoor_settings_contract_and_mixed_save(ul_root: Path) -> None:
 
     listing = save({"op": "set", "value": [override.model_dump(mode="json")]}, ChuckAbundance="25")
     assert listing.structured and listing.structured.fields[0].value == (override,)
-    assert load_spawn_abundance(ul_root) == SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 25}, pools=(override,))
+    assert load_spawn_abundance(ul_root) == _config(abundance={SpawnAbundanceKey.CHUCK: 25}, pools=(override,))
     generated = ET.parse(_mod_path(ul_root, "entitygroups.xml")).findall("append/entitygroup")
     weights = _weights(next(group for group in generated if group.attrib["name"].endswith("Night")))
     assert weights["zombieChuckFeral"] == Decimal(".1") and weights["zombieChuck"] == Decimal(".25")
     listing = save({"op": "remove"})
     assert listing.structured and not listing.structured.fields[0].value
-    assert load_spawn_abundance(ul_root) == SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 25})
+    assert load_spawn_abundance(ul_root) == _config(abundance={SpawnAbundanceKey.CHUCK: 25})
 
 
 def test_new_pool_snapshot_cannot_overwrite_external_slider_edits(ul_root: Path) -> None:
@@ -167,7 +178,7 @@ def test_new_pool_snapshot_cannot_overwrite_external_slider_edits(ul_root: Path)
         asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=123, edit=edit))
     assert manager.value_for(chuck, 123) == 25
     assert manager.app.pointer.read_bytes() == before
-    assert load_spawn_abundance(ul_root).abundance[SpawnAbundanceKey.CHUCK] == 10
+    assert load_spawn_abundance(ul_root).families["chuck"] == 10
     manager.load(123)
     assert manager.value_for(chuck, 123) == 10
 
@@ -212,15 +223,16 @@ def test_outdoor_edits_require_access_current_xml_and_valid_rules(ul_root: Path)
         asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
 
     valid = {"biome": "snow", "group": "ZombiesSnow", "enemies": {"zombieChuck": 0}}
+    desert = {"biome": "desert", "group": "ZombiesDesert", "enemies": {"zombieRancher": 150}}
     scorpions = {
         "biome": "snow", "group": "EnemyAnimalsSnow", "replacement_group": "ulmScorpions",
         "enemies": {"ulmAnimalScorpionFrostbite": 0},
     }
     with pytest.raises(HTTPException) as incompatible:
-        submit([valid, scorpions])
+        submit([valid, desert, scorpions])
     assert incompatible.value.status_code == 400
     issue, = SETTING_ISSUES.validate_python(incompatible.value.detail)
-    assert issue.loc == ("structured", "changes", SPAWN_POOLS_KEY, "value", 1, "replacement_group")
+    assert issue.loc == ("structured", "changes", SPAWN_POOLS_KEY, "value", 2, "replacement_group")
     assert "snow/EnemyAnimalsSnow" in issue.msg and "ulmScorpions" in issue.msg
     assert manager.revision(123) == revision and (ul_root / "serverconfig.xml").read_bytes() == original
     with pytest.raises(HTTPException) as denied:
@@ -229,7 +241,7 @@ def test_outdoor_edits_require_access_current_xml_and_valid_rules(ul_root: Path)
     for rules in (
         None, [valid, valid], [dict(valid, group="QuestZombies")], [dict(valid, replacement_group="Missing")],
         *([dict(valid, enemies=enemies)] for enemies in (
-            {}, {"none": 10}, {"zombieRancher": 10}, {"zombieChuck": 101}, {"zombieChuck": True},
+            {}, {"none": 10}, {"zombieRancher": 10}, {"zombieChuck": -1}, {"zombieChuck": True},
         )),
     ):
         with pytest.raises(HTTPException) as invalid:
@@ -257,7 +269,7 @@ def test_outdoor_edits_require_access_current_xml_and_valid_rules(ul_root: Path)
 def test_exact_retained_shares_and_preserved_variant_ratios(
     ul_root: Path, percentage: int, key: SpawnAbundanceKey, prefix: str, total: Decimal,
 ) -> None:
-    files = spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={key: percentage}))
+    files = spawn_abundance_files(ul_root, _config(abundance={key: percentage}))
     groups = ET.fromstring(files[_mod_path(ul_root, "entitygroups.xml")]).findall("append/entitygroup")
     assert len(groups) == 2
     night = next(group for group in groups if group.attrib["name"].endswith("Night"))
@@ -274,7 +286,7 @@ def test_exact_retained_shares_and_preserved_variant_ratios(
 
 
 def test_defaults_leave_stock_files_and_mods_untouched(ul_root: Path) -> None:
-    assert spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 100})) == {}
+    assert spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 100})) == {}
     settings = _settings(ul_root)
     settings.save()
     sync_spawn_abundance_mod(ul_root)
@@ -284,7 +296,7 @@ def test_defaults_leave_stock_files_and_mods_untouched(ul_root: Path) -> None:
 
 def test_generated_patches_target_only_selected_biome_spawners(ul_root: Path) -> None:
     originals = {p: p.read_bytes() for base in (ul_root / "Data", ul_root / "Mods/UndeadLegacy") for p in base.rglob("*.xml")}
-    files = spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 0}))
+    files = spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 0}))
     patches = ET.fromstring(files[_mod_path(ul_root, "spawning.xml")])
     assert {patch.attrib["xpath"] for patch in patches} == {
         f"/spawning/biome[@name='snow']/spawn[@entitygroup='{group}']/@entitygroup"
@@ -312,7 +324,7 @@ def test_sliders_save_reload_revert_and_default_independently(ul_root: Path) -> 
         )
         assert entry.uses_slider and entry.input_unit == "%"
         assert entry.current_input_value == "100%"
-        assert [choice.raw_value for choice in entry.choices] == ["0", "10", "25", "50", "75", "100"]
+        assert [choice.raw_value for choice in entry.choices] == ["0", "10", "25", "50", "75", "100", "150", "200"]
         assert NodeSettingEntry.from_mapping(entry.to_mapping()) == entry
     manager.update_setting(123, _setting(settings, SpawnAbundanceKey.CHUCK), "37")
     manager.load(123)
@@ -321,27 +333,32 @@ def test_sliders_save_reload_revert_and_default_independently(ul_root: Path) -> 
     manager.update_setting(123, _setting(settings, SpawnAbundanceKey.RANCHER), "0")
     assert not _mod_path(ul_root, "spawning.xml").exists()
     manager.save(123)
-    assert load_spawn_abundance(ul_root).abundance == {SpawnAbundanceKey.CHUCK: 37, SpawnAbundanceKey.RANCHER: 0}
+    assert load_spawn_abundance(ul_root).families == {"chuck": 37, "rancher": 0}
     assert not set(SpawnAbundanceKey).intersection(_read_sevendays_properties(settings.pointer))
     loaded = _settings(ul_root)
     assert _setting(loaded, SpawnAbundanceKey.CHUCK).value == 37
     assert _setting(loaded, SpawnAbundanceKey.RANCHER).value == 0
     manager.update_setting(123, _setting(settings, SpawnAbundanceKey.CHUCK), "100")
     manager.save(123)
-    assert load_spawn_abundance(ul_root).abundance == {SpawnAbundanceKey.RANCHER: 0}
+    assert load_spawn_abundance(ul_root).families == {"rancher": 0}
     manager.update_setting(123, _setting(settings, SpawnAbundanceKey.RANCHER), "100")
     manager.save(123)
-    assert not load_spawn_abundance(ul_root).abundance
+    assert not load_spawn_abundance(ul_root).families
     assert not list(ET.parse(_mod_path(ul_root, "spawning.xml")).getroot())
 
 
-def test_controls_are_only_exposed_for_ul(ul_root: Path) -> None:
+def test_controls_support_ul_and_vanilla(ul_root: Path) -> None:
     controls = [setting for setting in _settings(ul_root).options if setting.source_label == SPAWN_ABUNDANCE_MOD.label]
     assert {setting.key for setting in controls} == set(SpawnAbundanceKey)
     assert all(setting.group is SevenDaysSettingGroup.SPAWNING for setting in controls)
     (ul_root / ".yukibot/undead-legacy.json").unlink()
-    assert not any(setting.key in SpawnAbundanceKey for setting in _settings(ul_root).options)
-    assert not _settings(ul_root).structured_fields()
+    assert _settings(ul_root).structured_fields()[0].unavailable
+    (ul_root / "Mods/UndeadLegacy").rename(ul_root / "UL-offline")
+    vanilla = _settings(ul_root)
+    assert {setting.key for setting in vanilla.options if setting.source_label == SPAWN_ABUNDANCE_MOD.label} == set(SpawnAbundanceKey)
+    field, = vanilla.structured_fields()
+    assert not field.unavailable
+    assert next(pool for pool in field.pools if pool.group == "EnemyAnimalsSnow").enemies == ("animalBear",)
 
 
 def test_malformed_external_pool_config_keeps_settings_readable_and_blocks_writes(ul_root: Path) -> None:
@@ -361,14 +378,13 @@ def test_malformed_external_pool_config_keeps_settings_readable_and_blocks_write
 
 
 def test_catalogue_cache_invalidates_and_keeps_saved_rules_readable(ul_root: Path) -> None:
-    from apps.sevendays import spawn_abundance
-
     rule = SpawnPoolRule(biome=SpawnBiome.SNOW, group="ZombiesSnow", enemies={"zombieChuck": 0})
     settings = _settings(ul_root)
-    settings.save(pools=(rule,))
-    with patch.object(spawn_abundance, "_stock_groups", wraps=spawn_abundance._stock_groups) as parse:
+    with patch.object(spawn_abundance, "read_catalogue", wraps=read_catalogue) as parse:
+        settings.save(pools=(rule,))
         first, = settings.structured_fields()
         assert settings.structured_fields() == (first,)
+        sync_spawn_abundance_mod(ul_root)
         parse.assert_called_once()
         path = ul_root / "Data/Config/entitygroups.xml"
         path.write_text("<invalid/>")
@@ -378,7 +394,18 @@ def test_catalogue_cache_invalidates_and_keeps_saved_rules_readable(ul_root: Pat
         assert unavailable.source_revision != first.source_revision
 
 
-@pytest.mark.parametrize("value", ["-1", "101", "1.5", "true"])
+def test_launch_reloads_same_length_weight_edits(ul_root: Path) -> None:
+    (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text('{"version":2,"entities":{"animalBear":200}}')
+    sync_spawn_abundance_mod(ul_root)
+    path = ul_root / "Mods/UndeadLegacy/Config/entitygroups.xml"
+    source = path.read_text()
+    path.write_text(source.replace("animalBear, 20", "animalBear, 30"))
+    sync_spawn_abundance_mod(ul_root)
+    group, = ET.parse(_mod_path(ul_root, "entitygroups.xml")).findall("append/entitygroup")
+    assert _weights(group)["animalBear"] == 60
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "true"])
 def test_invalid_slider_values_are_not_saved(ul_root: Path, value: str) -> None:
     settings = _settings(ul_root)
     manager = _manager(settings)
@@ -390,6 +417,7 @@ def test_invalid_slider_values_are_not_saved(ul_root: Path, value: str) -> None:
 @pytest.mark.parametrize("contents", [
     '[]', '{"unknown": 1}', '{"abundance":{"ChuckAbundance":true}}',
     '{"abundance":{"ChuckAbundance":"50"}}', '{"abundance":{"ChuckAbundance":101}}',
+    '{"pools":[{"biome":"snow","group":"ZombiesSnow","enemies":{"zombieChuck":101}}]}',
     '{"abundance":{"UnknownEnemy":50}}', '{"pools":[{"biome":"snow","group":"bad\'xpath","enemies":{"zombieChuck":0}}]}',
 ])
 def test_invalid_configuration_fails_explicitly(ul_root: Path, contents: str) -> None:
@@ -400,8 +428,8 @@ def test_invalid_configuration_fails_explicitly(ul_root: Path, contents: str) ->
 
 
 def test_advanced_animal_rule_uses_ul_weights_and_preserves_other_animals(ul_root: Path) -> None:
-    config = SpawnAbundanceConfig(pools=(SpawnPoolRule(
-        biome=SpawnBiome.SNOW, group="EnemyAnimalsSnow", enemies={"ulmAnimalScorpionFrostbite": 50},
+    config = _config(pools=(SpawnPoolRule(
+        biome=SpawnBiome.SNOW, group="EnemyAnimalsSnow", replacement_group="none", enemies={"ulmAnimalScorpionFrostbite": 50},
     ),))
     files = spawn_abundance_files(ul_root, config)
     group = ET.fromstring(files[_mod_path(ul_root, "entitygroups.xml")]).find("append/entitygroup")
@@ -412,17 +440,17 @@ def test_advanced_animal_rule_uses_ul_weights_and_preserves_other_animals(ul_roo
         pointer.write_bytes(contents)
     settings = _settings(ul_root)
     settings.save()
-    assert load_spawn_abundance(ul_root).pools == config.pools
+    assert load_spawn_abundance(ul_root) == config
 
 
 def test_advanced_variant_override_takes_precedence_and_is_not_reintroduced(ul_root: Path) -> None:
-    config = SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 50}, pools=(SpawnPoolRule(
+    config = _config(abundance={SpawnAbundanceKey.CHUCK: 50}, pools=(SpawnPoolRule(
         biome=SpawnBiome.SNOW, group="ZombiesSnowNight", replacement_group="ZombiesNight",
         enemies={"zombieChuckFeral": 0, "zombieBoeFeral": 0},
     ),))
     with pytest.raises(ValueError, match="absent"):
         spawn_abundance_files(ul_root, config)
-    config = SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 50}, pools=(SpawnPoolRule(
+    config = _config(abundance={SpawnAbundanceKey.CHUCK: 50}, pools=(SpawnPoolRule(
         biome=SpawnBiome.SNOW, group="ZombiesSnowNight", replacement_group="ZombiesNight", enemies={"zombieChuckFeral": 0},
     ),))
     files = spawn_abundance_files(ul_root, config)
@@ -439,7 +467,7 @@ def test_controlled_enemies_are_excluded_from_replacements(ul_root: Path) -> Non
     assert group is not None
     group.text = (group.text or "") + "zombieBoe, .2\n"
     tree.write(pointer)
-    config = SpawnAbundanceConfig(pools=(SpawnPoolRule(
+    config = _config(pools=(SpawnPoolRule(
         biome=SpawnBiome.SNOW, group="ZombiesSnow", replacement_group="ZombiesAll",
         enemies={"zombieChuck": 0, "zombieBoe": 0},
     ),))
@@ -467,11 +495,11 @@ def test_invalid_source_weights_and_unsupported_syntax_fail_loudly(ul_root: Path
         group.text = contents
     tree.write(pointer)
     with pytest.raises(ValueError):
-        spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 50}))
+        spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 50}))
 
 
 def test_empty_replacement_mix_is_rejected(ul_root: Path) -> None:
-    config = SpawnAbundanceConfig(pools=(SpawnPoolRule(
+    config = _config(pools=(SpawnPoolRule(
         biome=SpawnBiome.SNOW, group="ZombiesSnow", replacement_group="ZombiesSnow",
         enemies={"zombieChuck": 0, "zombieMoe": 0},
     ),))
@@ -483,8 +511,8 @@ def test_replacement_requires_a_donor_only_when_the_merged_rule_removes_weight(u
     pin = SpawnPoolRule(
         biome=SpawnBiome.SNOW, group="ZombiesSnow", replacement_group="ZombiesSnow", enemies={"zombieMoe": 100},
     )
-    spawn_abundance_files(ul_root, SpawnAbundanceConfig(pools=(pin,)))
-    combined = SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 0}, pools=(pin,))
+    spawn_abundance_files(ul_root, _config(pools=(pin,)))
+    combined = _config(abundance={SpawnAbundanceKey.CHUCK: 0}, pools=(pin,))
     with pytest.raises(SettingValidationError) as invalid:
         spawn_abundance_files(ul_root, combined)
     assert invalid.value.issues[0].loc == ("structured", "changes", SPAWN_POOLS_KEY, "value", 0, "replacement_group")
@@ -493,7 +521,7 @@ def test_replacement_requires_a_donor_only_when_the_merged_rule_removes_weight(u
 def test_duplicate_rules_and_no_spawn_as_an_enemy_are_rejected() -> None:
     rule = SpawnPoolRule(biome=SpawnBiome.SNOW, group="ZombiesSnow", enemies={"zombieChuck": 0})
     with pytest.raises(ValidationError, match="Only one"):
-        SpawnAbundanceConfig(pools=(rule, rule))
+        _config(pools=(rule, rule))
     with pytest.raises(ValidationError, match="not an enemy"):
         SpawnPoolRule(biome=SpawnBiome.SNOW, group="ZombiesSnow", enemies={"none": 0})
 
@@ -507,17 +535,26 @@ def test_configuration_size_limit_is_enforced_on_read_and_write(ul_root: Path) -
         SPAWN_ABUNDANCE_MOD.files(ul_root, configuration=oversized, patches={})
 
 
+def test_indentation_cannot_invalidate_a_compact_configuration(ul_root: Path) -> None:
+    config = SpawnConfig(version=2, custom_families={f"f{i}": ("animalBear",) for i in range(7_000)})
+    compact = config.model_dump_json(exclude_defaults=True)
+    assert len(compact) < SPAWN_ABUNDANCE_MOD.max_configuration_bytes < len(config.model_dump_json(indent=2))
+    (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text(compact)
+    sync_spawn_abundance_mod(ul_root)
+    assert load_spawn_abundance(ul_root) == config
+
+
 def test_explicit_default_rule_is_saved_for_future_slider_changes(ul_root: Path) -> None:
     rule = SpawnPoolRule(
         biome=SpawnBiome.SNOW, group="ZombiesSnowNight", replacement_group="ZombiesNight",
         enemies={"zombieChuckFeral": 100},
     )
-    files = spawn_abundance_files(ul_root, SpawnAbundanceConfig(pools=(rule,)))
+    files = spawn_abundance_files(ul_root, _config(pools=(rule,)))
     assert files
     for pointer, contents in files.items():
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_bytes(contents)
-    assert load_spawn_abundance(ul_root).pools == (rule,)
+    assert workspace_pools(load_spawn_abundance(ul_root)) == (rule,)
     assert not list(ET.parse(_mod_path(ul_root, "entitygroups.xml")).getroot())
     assert not list(ET.parse(_mod_path(ul_root, "spawning.xml")).getroot())
     settings = _settings(ul_root)
@@ -531,8 +568,8 @@ def test_explicit_default_rule_is_saved_for_future_slider_changes(ul_root: Path)
 
 
 def test_zeroing_all_animals_preserves_the_first_entry_for_native_classification(ul_root: Path) -> None:
-    config = SpawnAbundanceConfig(pools=(SpawnPoolRule(
-        biome=SpawnBiome.SNOW, group="EnemyAnimalsSnow", enemies={"animalBear": 0, "ulmAnimalScorpionFrostbite": 0},
+    config = _config(pools=(SpawnPoolRule(
+        biome=SpawnBiome.SNOW, group="EnemyAnimalsSnow", replacement_group="none", enemies={"animalBear": 0, "ulmAnimalScorpionFrostbite": 0},
     ),))
     files = spawn_abundance_files(ul_root, config)
     generated = ET.fromstring(files[_mod_path(ul_root, "entitygroups.xml")]).find("append/entitygroup")
@@ -550,7 +587,7 @@ def test_zeroing_all_animals_preserves_the_first_entry_for_native_classification
 def test_explicit_default_rules_validate_their_references(
     ul_root: Path, group: str, replacement: str, enemy: str,
 ) -> None:
-    config = SpawnAbundanceConfig(pools=(SpawnPoolRule(
+    config = _config(pools=(SpawnPoolRule(
         biome=SpawnBiome.SNOW, group=group, replacement_group=replacement, enemies={enemy: 100},
     ),))
     with pytest.raises(ValueError):
@@ -569,7 +606,7 @@ def test_weights_must_fit_the_game_float_format(ul_root: Path, contents: str) ->
     group.text = contents
     tree.write(pointer)
     with pytest.raises(ValueError, match="weight"):
-        spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 50}))
+        spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 50}))
 
 
 def test_saved_abundance_survives_loading_before_version_discovery(ul_root: Path) -> None:
@@ -582,6 +619,7 @@ def test_saved_abundance_survives_loading_before_version_discovery(ul_root: Path
 
 @pytest.mark.parametrize("failure", [
     "missing_group", "unsupported_patch", "missing_spawner", "unknown_entity", "wrong_release", "missing_biome",
+    "unsupported_spawner",
 ])
 def test_unsupported_sources_fail_before_deployment(ul_root: Path, failure: str) -> None:
     if failure == "missing_group":
@@ -590,6 +628,9 @@ def test_unsupported_sources_fail_before_deployment(ul_root: Path, failure: str)
         (ul_root / "Mods/UndeadLegacy/Config/entitygroups.xml").write_text('<Subquake><remove xpath="//entitygroup"/></Subquake>')
     elif failure == "missing_spawner":
         (ul_root / "Mods/UndeadLegacy/Config/spawning.xml").write_text("<Subquake/>")
+    elif failure == "unsupported_spawner":
+        path = ul_root / "Mods/UndeadLegacy/Config/spawning.xml"
+        path.write_text(path.read_text().replace("<spawn ", "<unknown ", 1))
     elif failure == "unknown_entity":
         (ul_root / "Data/Config/entityclasses.xml").write_text("<entity_classes/>")
     elif failure == "missing_biome":
@@ -599,7 +640,7 @@ def test_unsupported_sources_fail_before_deployment(ul_root: Path, failure: str)
         installation = UndeadLegacyInstallation.model_validate_json(pointer.read_bytes())
         pointer.write_text(installation.model_copy(update={"version": "9.9.9"}).model_dump_json())
     with pytest.raises(ValueError):
-        spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 0}))
+        spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 0}))
     assert not _mod_path(ul_root, "entitygroups.xml").exists()
 
 
@@ -627,6 +668,29 @@ def test_save_failure_rolls_back_settings_bag_timers_and_both_spawn_patches(ul_r
     assert manager.has_pending_changes(123)
     manager.save(123)
     assert _mod_path(ul_root, "spawning.xml").exists()
+
+
+@pytest.mark.parametrize("launch", [False, True])
+@pytest.mark.parametrize("source", [SPAWN_ABUNDANCE_CONFIG_PATH, Path("Mods/UndeadLegacy/Config/spawning.xml")])
+def test_generation_conflicts_preserve_concurrent_edits(ul_root: Path, launch: bool, source: Path) -> None:
+    (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text('{"version":2,"families":{"chuck":25}}')
+    settings = _settings(ul_root)
+    original = settings.pointer.read_bytes()
+    pointer = ul_root / source
+    changed = pointer.read_bytes() + b"\n"
+
+    def edit_during_generation(catalogue: Catalogue, configuration: SpawnConfig) -> dict[str, ET.Element]:
+        pointer.write_bytes(changed)
+        return build_patches(catalogue, configuration)
+
+    with patch.object(spawn_abundance, "build_patches", side_effect=edit_during_generation), pytest.raises(SettingsConflictError):
+        if launch:
+            sync_spawn_abundance_mod(ul_root)
+        else:
+            settings.save()
+    assert pointer.read_bytes() == changed
+    assert settings.pointer.read_bytes() == original
+    assert not _mod_path(ul_root, "spawning.xml").exists()
 
 
 def test_launch_regenerates_files_and_skips_unchanged_writes(ul_root: Path) -> None:
@@ -659,7 +723,7 @@ def test_foreign_or_disabled_mods_are_not_overwritten(ul_root: Path, filename: s
     pointer = folder / filename
     pointer.write_text('<xml><Name value="ForeignMod"/></xml>')
     with pytest.raises(ValueError):
-        spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 0}))
+        spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 0}))
     assert pointer.read_text() == '<xml><Name value="ForeignMod"/></xml>'
 
 
@@ -670,7 +734,7 @@ def test_managed_paths_reject_symlinks(ul_root: Path, relative: Path, tmp_path_f
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError):
-        spawn_abundance_files(ul_root, SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 0}))
+        spawn_abundance_files(ul_root, _config(abundance={SpawnAbundanceKey.CHUCK: 0}))
     assert not list(outside.iterdir())
 
 
@@ -694,7 +758,7 @@ def test_default_generation_rejects_dangling_configuration_links(
         if definition is BAG_TIMER_MOD:
             bag_timer_files(ul_root, {})
         else:
-            spawn_abundance_files(ul_root, SpawnAbundanceConfig())
+            spawn_abundance_files(ul_root, _config())
 
 
 @pytest.mark.parametrize("definition", [BAG_TIMER_MOD, SPAWN_ABUNDANCE_MOD])
@@ -712,3 +776,79 @@ def test_managed_mod_errors_are_actionable(
         message = "mod metadata"
     with pytest.raises(ValueError, match=message):
         definition.files(ul_root, configuration=b"{}", patches={})
+
+
+def test_legacy_omitted_replacement_migrates_to_explicit_none(ul_root: Path) -> None:
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    pointer.write_text('{"pools":[{"biome":"snow","group":"EnemyAnimalsSnow","enemies":{"animalBear":0}}]}')
+    sync_spawn_abundance_mod(ul_root)
+    migrated = SpawnConfig.model_validate_json(pointer.read_bytes())
+    assert migrated.biomes[SpawnBiome.SNOW].groups["EnemyAnimalsSnow"].replacement == "none"
+    group, = ET.parse(_mod_path(ul_root, "entitygroups.xml")).findall("append/entitygroup")
+    assert _weights(group)["none"] == 70
+    assert workspace_pools(migrated)[0].replacement_group == "none"
+
+
+def test_advanced_rules_survive_settings_saves_and_regeneration(ul_root: Path) -> None:
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    pointer.write_text("""{
+        "version": 2,
+        "custom_families": {"wildlife": ["animalBear"]},
+        "families": {"chuck": {"percent": 10, "replacement": "standard"}, "wildlife": 50},
+        "biomes": {"snow": {"spawners": {"night": {"entities": {"zombieChuckFeral": 100}}}}}
+    }""")
+    settings = _settings(ul_root)
+    assert settings.structured_fields()[0].unavailable
+    before = load_spawn_abundance(ul_root)
+    manager = _manager(settings)
+    manager.update_setting(123, _setting(settings, SpawnAbundanceKey.CHUCK), "250")
+    manager.save(123)
+    current = load_spawn_abundance(ul_root)
+    assert current.biomes == before.biomes and current.custom_families == before.custom_families
+    assert current.families == {"chuck": Rule(percent=250, replacement=Replacement.STANDARD), "wildlife": 50}
+    generated = ET.parse(_mod_path(ul_root, "entitygroups.xml")).findall("append/entitygroup")
+    weights = _weights(next(group for group in generated if group.attrib["name"].endswith("Night")))
+    assert weights["zombieChuck"] == Decimal("2.5") and weights["zombieChuckFeral"] == Decimal(".1")
+    assert spawn_abundance_files(ul_root, current) == {}
+    with pytest.raises(ValueError, match="Advanced outdoor rules"):
+        settings.save(pools=())
+    assert load_spawn_abundance(ul_root) == current
+
+
+def test_reset_removes_only_the_edited_family_percentage() -> None:
+    config = SpawnConfig(version=2, families={"chuck": Rule(replacement=Replacement.NONE), "rancher": 100})
+    changed = with_workspace_settings(config, {SpawnAbundanceKey.CHUCK: 50}, None)
+    assert with_workspace_settings(changed, {}, None) == config
+    plain = SpawnConfig(version=2, families={"chuck": Rule(percent=50)})
+    assert with_workspace_settings(plain, {}, None) == SpawnConfig(version=2)
+
+
+def test_large_weights_survive_saves_without_rounding_in_the_editor(ul_root: Path) -> None:
+    percent = MAX_SAFE_INTEGER + 2
+    rule = {"biome": "snow", "group": "ZombiesSnow", "enemies": {"zombieChuck": percent}}
+    with pytest.raises(ValidationError):
+        SpawnPoolRule.model_validate(rule)
+    config = SpawnConfig.model_validate({
+        "version": 2, "biomes": {"snow": {"groups": {"ZombiesSnow": {"entities": rule["enemies"]}}}},
+    })
+    (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text(config.model_dump_json())
+    settings = _settings(ul_root)
+    assert settings.structured_fields()[0].unavailable
+    settings.save()
+    assert load_spawn_abundance(ul_root) == config
+
+
+def test_v2_no_implicit_no_spawn_for_animal_reductions(ul_root: Path) -> None:
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    pointer.write_text('{"version":2,"families":{"scorpions":50}}')
+    sync_spawn_abundance_mod(ul_root)
+    group, = ET.parse(_mod_path(ul_root, "entitygroups.xml")).findall("append/entitygroup")
+    assert _weights(group) == {"animalBear": 35, "ulmAnimalScorpionFrostbite": 15, "none": 50}
+
+
+def test_duplicate_configuration_keys_cannot_overwrite_rules(ul_root: Path) -> None:
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    pointer.write_text('{"version":2,"families":{"chuck":0,"chuck":100}}')
+    with pytest.raises(ValueError, match="Duplicate"):
+        sync_spawn_abundance_mod(ul_root)
+    assert not _mod_path(ul_root, "spawning.xml").exists()

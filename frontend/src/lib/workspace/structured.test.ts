@@ -261,18 +261,18 @@ test('a partially applied player save keeps only outstanding changes on the new 
 test('a pool keeps explicit no-spawn until the last enemy inherits', () => {
   const saved = setEnemy([], snow, 'zombieBoe', 100);
   const rule = saved[0]!;
-  expect(rule.replacement_group).toBe('ZombiesNight');
+  expect(rule.replacement_group).toBeNull();
   expect(setEnemy(saved, desert, 'zombieBoe')).toBe(saved);
   expect(setEnemy(saved, snow, 'zombieMoe')).toBe(saved);
   expect(setEnemy(saved, snow, 'zombieBoe', 100)).toBe(saved);
-  const noSpawn = replaceRule(saved, { ...rule, replacement_group: null });
+  const noSpawn = replaceRule(saved, { ...rule, replacement_group: 'none' });
   const both = setEnemy(noSpawn, snow, 'zombieMoe', 0);
   const second = setEnemy(both, desert, 'zombieMoe', 70);
   const rules = rulesByPool(second);
   expect(rulesByPool(second)).toBe(rules);
   expect(rules.get(poolId(snow))).toEqual({
     ...rule,
-    replacement_group: null,
+    replacement_group: 'none',
     enemies: { zombieBoe: 100, zombieMoe: 0 },
   });
   const firstRemoved = setEnemy(second, snow, 'zombieBoe');
@@ -291,12 +291,14 @@ test('changed installations flag incompatible rules without changing them', () =
   expect(issues.get('snow/ZombiesAll')?.message).toContain('zombieBoe');
   expect(issues.get('desert/ZombiesAll')?.message).toContain('no longer installed');
   expect(issues.get('snow/ZombiesAll')?.kind).toBe('catalogue');
-  const invalid = setEnemy([], snow, 'zombieBoe', 101);
-  expect(poolIssues({ ...pools, value: invalid }).get('snow/ZombiesAll')?.kind).toBe('share');
+  const invalid = setEnemy([], snow, 'zombieBoe', -1);
+  expect(poolIssues({ ...pools, value: invalid }).get('snow/ZombiesAll')?.kind).toBe('weight');
   expect(structuredError({ ...pools, pools: [snow], value })).toContain('desert/ZombiesAll');
   expect(setEnemy(value, snow, 'zombieBoe')).toEqual([value[1]]);
   expect(poolIssues({ ...pools, value }).size).toBe(0);
-  expect(poolIssues({ ...pools, replacements: [], value }).size).toBe(2);
+  const named = value.map((rule) => ({ ...rule, replacement_group: 'ZombiesNight' }));
+  expect(poolIssues({ ...pools, replacements: [], value: named }).size).toBe(2);
+  expect(poolIssues({ ...pools, value: setEnemy([], snow, 'zombieBoe', 250) }).size).toBe(0);
 });
 
 test('no change, removal and explicit null, empty or falsy values stay distinct', () => {

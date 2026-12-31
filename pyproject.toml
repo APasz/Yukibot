@@ -80,6 +80,7 @@ select = ["E731", "F401", "F402", "F811"]
 include = [
     "*.py",
     "apps",
+    "spawn_abundance",
     "node_api",
     "web_dash",
     "web_api",

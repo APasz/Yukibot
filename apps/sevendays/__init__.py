@@ -182,7 +182,7 @@ from apps.sevendays.spawn_abundance import (
     SPAWN_ABUNDANCE_KEYS,
     SPAWN_ABUNDANCE_MOD,
     SPAWN_POOLS_KEY,
-    SpawnAbundanceConfig,
+    configuration_revision,
     edited_spawn_pools,
     load_spawn_abundance,
     spawn_abundance_files,
@@ -190,6 +190,9 @@ from apps.sevendays.spawn_abundance import (
     spawn_catalogue_revision,
     spawn_pools_field,
     sync_spawn_abundance_mod,
+    watch_spawn_sources,
+    with_workspace_settings,
+    workspace_abundance,
 )
 from apps._save_models import SaveDestination, SaveFormat, SaveKind, SavePolicy, TerrainImport
 from apps._save_transactions import RECOVERY_REQUIRED, SaveRecoveryError, commit_saves, pending_import, require_save_path
@@ -2638,7 +2641,7 @@ class SevenDays_Settings(App_Settings):
         ]
         if self._undead_legacy:
             options.extend(undead_legacy_settings())
-            options.extend(spawn_abundance_settings())
+        options.extend(spawn_abundance_settings())
         options.extend(bag_timer_settings())
         super().__init__(pointer, options, version_getter=version_getter, allow_incompatible=allow_incompatible)
         config_dir = pointer.parent / "Data" / "Config"
@@ -2900,13 +2903,13 @@ class SevenDays_Settings(App_Settings):
             setting = self._setting_for_exact_key(key)
             if setting is not None:
                 setting.value = timers.get(key, USE_GAME_DEFAULT)
-        abundance = load_spawn_abundance(self.pointer.parent)
+        abundance = workspace_abundance(load_spawn_abundance(self.pointer.parent))
         for key in SPAWN_ABUNDANCE_KEYS:
             setting = self._setting_for_exact_key(key)
             if setting is not None:
-                setting.value = abundance.abundance.get(key, DEFAULT_ABUNDANCE)
+                setting.value = abundance.get(key, DEFAULT_ABUNDANCE)
         self._loaded_timers = timers
-        self._loaded_abundance = abundance.abundance
+        self._loaded_abundance = abundance
 
     def _validate_undead_legacy_settings(self, drafts: Mapping[str, DraftSettingValue]) -> None:
         if not self._undead_legacy:
@@ -2945,7 +2948,7 @@ class SevenDays_Settings(App_Settings):
         return self.pointer, self.rwgmixer_pointer
 
     def structured_fields(self) -> tuple[SpawnPoolsField, ...]:
-        if not self._undead_legacy or not all(self.get_setting(key) is not None for key in SPAWN_ABUNDANCE_KEYS):
+        if not self._undead_legacy and not (self.pointer.parent / "Data/Config/spawning.xml").is_file():
             return ()
         return (spawn_pools_field(self.pointer.parent),)
 
@@ -3024,30 +3027,29 @@ class SevenDays_Settings(App_Settings):
             if element is None:
                 raise ValueError(f"rwgmixer.xml is missing prefab_spawn_adjust for {definition.partial_name}")
             element.attrib["biomeTags"] = setting.value
-        check = watch_settings_files(
-            self.pointer.parent / BAG_TIMER_MOD.configuration_path,
-            self.pointer.parent / SPAWN_ABUNDANCE_MOD.configuration_path,
-        )
+        check = watch_spawn_sources(self.pointer.parent, self.pointer.parent / BAG_TIMER_MOD.configuration_path)
         saved_timers = load_bag_timers(self.pointer.parent)
         abundance = load_spawn_abundance(self.pointer.parent)
-        if saved_timers != self._loaded_timers or abundance.abundance != self._loaded_abundance:
+        saved_abundance = workspace_abundance(abundance)
+        if saved_timers != self._loaded_timers or saved_abundance != self._loaded_abundance:
             raise SettingsConflictError("Bag timers or spawn abundance changed on disk. Reload settings before saving.")
         if pools_revision is not None:
             try:
-                current = abundance.revision(spawn_catalogue_revision(self.pointer.parent))
+                current = configuration_revision(abundance, spawn_catalogue_revision(self.pointer.parent))
             except OSError:
                 raise SettingsConflictError("Outdoor pools are no longer available. Reload settings.") from None
             if current != pools_revision:
                 raise SettingsConflictError("Outdoor pools changed on disk. Reload settings before saving.")
         timers = self._managed_integer_overrides(BAG_TIMER_KEYS, saved_timers, default=USE_GAME_DEFAULT)
         percentages = self._managed_integer_overrides(
-            SPAWN_ABUNDANCE_KEYS, abundance.abundance, default=DEFAULT_ABUNDANCE,
+            SPAWN_ABUNDANCE_KEYS, saved_abundance, default=DEFAULT_ABUNDANCE,
         )
         mod_files = {
             **bag_timer_files(self.pointer.parent, timers),
             **spawn_abundance_files(
                 self.pointer.parent,
-                SpawnAbundanceConfig(abundance=percentages, pools=abundance.pools if pools is None else pools),
+                with_workspace_settings(abundance, percentages, pools),
+                submitted_pools=pools,
             ),
         }
         for path in mod_files:

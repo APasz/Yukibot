@@ -1,7 +1,7 @@
 """Ownership, safe paths, and transactional files for Settings-managed mods."""
 
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -126,8 +126,9 @@ class ManagedModDefinition:
         return changed
 
 
-def write_managed_mod_files(files: Mapping[Path, bytes]) -> None:
+def write_managed_mod_files(
+    files: Mapping[Path, bytes], *, before_replace: Callable[[], None] | None = None,
+) -> None:
     for pointer in files:
         pointer.parent.mkdir(parents=True, exist_ok=True)
-    if files:
-        atomic_write_files(files)
+    atomic_write_files(files, before_replace=before_replace)

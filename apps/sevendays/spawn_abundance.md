@@ -1,47 +1,109 @@
-# Outdoor enemy abundance
+# Spawn Abundance
 
-Supported baseline: managed UL 2.7.40 on game 2.6. Both sliders default to 100%. A lower value retains that percentage of the enemy family's original pool share, including its variants in their original proportions. Removed weight goes to the stock `ZombiesAll` or `ZombiesNight` mix. Roughly 8–10% produces GNS-like dilution, depending on the pool.
+Spawn Abundance adjusts outdoor zombies, hostile animals and wildlife in vanilla 7 Days to Die and managed Undead Legacy. The generator reads the installed definitions, creates dedicated entity groups and redirects only the matching biome spawners. It leaves shared groups, POIs, quests, hordes, population limits and respawn timers alone.
 
-Settings saves write `.yukibot/spawn-abundance.json` and generate `Mods/zzzz_Yukibot_SpawnAbundance/`. The configuration is the source of truth. Generated XML is refreshed before launch; unchanged files are not rewritten. Saving game settings and both managed mods is atomic. No DLL or additional client installation is required.
+Yukibot reads `.yukibot/spawn-abundance.json` in the instance directory. Saving settings or launching the server regenerates the protected XML modlet in `Mods/zzzz_Yukibot_SpawnAbundance/`. Restart to apply changes to new spawns. No client files or runtime DLL are required.
 
-Only matching biome spawners are redirected to dedicated groups. Original groups and non-biome spawners remain available to their existing consumers. With no explicit pool rules, returning both sliders to 100% removes the generated redirects after restart. Already spawned entities are unaffected. Zero-weight entries retain the first entity the game uses to classify a pool; its spawn selector skips those entries.
+## Start with one rule
 
-The generated groups use stock game definitions plus UL's own replacements and additions. They do not inherit other add-ons' changes to shared groups. Unsupported UL patch structures, missing sources, invalid weights, foreign managed folders, and unsafe output paths raise errors before deployment.
-
-## Explicit pool rules
-
-In the workspace, expand **Outdoor pools** under **Spawning**. Choose an installed biome and outdoor group. Switching either keeps edits in the previous pool. Admins can edit individual enemies and save every pool together with both family sliders.
-
-**Inherit** follows the family slider or stock value. **0%** suppresses that enemy. **100%** pins its stock share even if its family slider changes later. Percentages apply independently. Returning the last enemy to **Inherit** removes the pool rule.
-
-The first override starts with the family's usual replacement where available. Choose **No spawn** to leave removed weight unfilled. The replacement applies to the entire pool, including inherited reductions. A saved rule for a snow animal looks like this.
+This example doubles the weight of bears in every outdoor pool where they already appear.
 
 ```json
 {
-  "abundance": {
-    "ChuckAbundance": 25,
-    "RancherAbundance": 10
-  },
-  "pools": [
-    {
-      "biome": "snow",
-      "group": "EnemyAnimalsSnow",
-      "enemies": {
-        "ulmAnimalScorpionFrostbite": 50
-      }
-    }
-  ]
+  "version": 2,
+  "entities": { "animalBear": 200 }
 }
 ```
 
-Percentages must be whole numbers from 0 to 100. Omitted sliders mean 100%. Biomes are `pine_forest`, `burnt_forest`, `desert`, `snow`, and `wasteland`. Enemy names must occur in the selected pool. An explicit pool rule takes precedence over a slider for the named enemies; other slider targets remain effective. Settings saves preserve and validate explicit rules, including rules at 100% that reserve an enemy's original share for future slider changes.
+A percentage scales the original **weight**. Use whole numbers. Zero suppresses an entity, 100 pins its stock weight, and 200 doubles its weight. The game normalises the pool. Doubling a weight of 1 in a pool with 3 other units changes its share from 25% to 40%. Actual encounters also depend on the game's spawner selection and repeat avoidance.
 
-Without `replacement_group`, removed weight becomes `none`, preserving other animals' shares. Set `replacement_group` to a stock pool name to redistribute the reduction through its positive entries, excluding `none` and the rule's controlled enemies. This prevents a removed enemy from being reintroduced. Empty replacement mixes are rejected.
+A reduction sends the unused weight to eligible members of the same pool in their original proportions. Existing `none` weight stays unchanged. Chuck and Rancher default to the standard zombie mix. Increases add weight, so other entities' relative shares can fall even when their weights stay fixed.
 
-The editor flags saved rules that reference missing pools, enemies or replacements. Review them before saving. If the installed catalogue cannot be read, the saved rules remain visible and editing is disabled. Changes to the underlying XML while editing require loading the latest settings.
+## Families and exceptions
 
-Run integration checks with:
+The following example works with the installed 2.6 vanilla and Undead Legacy data. It reduces Chuck, keeps Feral Chuck at stock in the snow night group, increases Rancher and cuts two predators' weights in half. The wolf exception only changes how the removed weight is used.
+
+```json
+{
+  "version": 2,
+  "custom_families": {
+    "predators": ["animalWolf", "animalBear"]
+  },
+  "families": {
+    "chuck": 10,
+    "rancher": 150,
+    "predators": 50
+  },
+  "entities": {
+    "animalWolf": { "replacement": "none" }
+  },
+  "biomes": {
+    "snow": {
+      "groups": {
+        "ZombiesSnowNight": {
+          "entities": { "zombieChuckFeral": 100 }
+        }
+      }
+    }
+  }
+}
+```
+
+- Built-in names are `chuck`, `rancher` and `scorpions`. Use only families present in the selected installation. Scorpions use UL's `ulmAnimalScorpion` classes.
+- A base class such as `zombieBiker` in `families` or a custom member list includes its existing Feral, Radiated, Infernal and Charged variants. Use `entities` for exact class names.
+- Custom families contain class names. Unknown members, name conflicts and overlapping active family rules at the same scope are errors.
+- Selectors apply in order from global to biome to group to spawner. Within each scope, an exact entity overrides its family. Each property inherits independently. A narrower percentage replaces the broader percentage without multiplying it.
+- Set `replacement` on a scope for its default, or on a family or entity alongside an optional `percent`. An integer is shorthand for a percentage with inherited replacement. Remove the override to resume inheritance.
+
+For a single spawner, use its `id` from the biome's `spawning.xml`. This example changes only one of the pine forest spawners using `ZombiesAll`. Other spawners sharing that group keep their own settings.
+
+```json
+{
+  "version": 2,
+  "biomes": {
+    "pine_forest": {
+      "spawners": {
+        "dz02": {
+          "entities": { "zombieMoe": { "percent": 25, "replacement": "redistribute" } }
+        }
+      }
+    }
+  }
+}
+```
+
+## Replacement policies
+
+| Value | Destination of removed weight |
+|---|---|
+| Omitted or `"inherit"` | Nearest applicable policy, then the entity default |
+| `"redistribute"` | Other eligible members of the original pool |
+| `"standard"` | `ZombiesNight` for Night spawners, `ZombiesAll` for Day and Any |
+| `"none"` | No spawn. This can reduce local population for that cycle |
+| `{"group": "ZombiesAll"}` | A specific installed group, independent of time |
+
+The generator excludes `none`, zero weights and every entity with a percentage in the receiving pool, including explicit 100% pins. Named donors incorporate global, biome and matching donor-group percentages once. Spawner-specific exceptions remain local to that spawner. Replacements never chain recursively.
+
+A reduction with no eligible replacements fails validation. Choose another group or explicitly select `"none"` to leave the weight unfilled. This matters for single-species pools and for rules controlling every member of a pool.
+
+## Compatibility and saves
+
+The [generator](../../spawn_abundance/) has no Yukibot imports. Its input catalogue supports vanilla text and compact XML entries, plus the supported UL 2.7.40 patches on 2.6. Other add-ons' edits to shared groups are outside this catalogue. Changed XML formats and missing referenced entities or groups can prevent generation. Keep the first entry even at zero weight because the game uses it to classify the pool.
+
+The workspace supports Chuck, Rancher and per-group entity percentages. Type an exact value to go above the slider's 200% range. Returning a family slider to 100% clears its percentage override and preserves any replacement policy. In a pool, **100%** pins an enemy and **Inherit** removes its override.
+
+Automatic replacement inherits the defaults. A named group or No spawn applies to that whole group. For advanced hierarchies, edit the JSON directly. The pool editor disables itself to prevent loss of rules it cannot represent. Other settings saves preserve advanced data.
+
+Unversioned Yukibot settings migrate on the next successful save or launch. Old pool rules with an omitted replacement retain their previous no-spawn behaviour as an explicit `"none"`. New v2 rules inherit by default. The managed file limit is 256 KiB. Use `{"version": 2}` to clear overrides. Generated XML is disposable.
+
+## Read-only verification
+
+Run from the repository root. Supply the game directory and a v2 file. Add `--undead-legacy` for UL sources. The commands print to standard output and do not write game files.
 
 ```sh
-BOT_PROFILE=yuki .venv/bin/pytest checks/sevendays_spawn_abundance_check.py checks/sevendays_bag_timers_check.py checks/settings_check.py -q
+.venv/bin/python -m spawn_abundance --schema
+.venv/bin/python -m spawn_abundance /path/to/game settings.json
+.venv/bin/python -m spawn_abundance /path/to/game settings.json --undead-legacy --xml entitygroups
+.venv/bin/python -m spawn_abundance /path/to/game settings.json --xml spawning
+BOT_PROFILE=yuki .venv/bin/pytest checks/spawn_generator_check.py checks/sevendays_spawn_abundance_check.py -q
 ```

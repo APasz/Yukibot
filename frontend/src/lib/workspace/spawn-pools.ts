@@ -32,7 +32,7 @@ export const rulesByPool = cachedIndex(poolIndex<Rule>);
 export const catalogueNames = cachedIndex(
   (names: readonly string[]): ReadonlySet<string> => new Set(names),
 );
-type PoolIssue = { kind: 'catalogue' | 'share'; message: string };
+type PoolIssue = { kind: 'catalogue' | 'weight'; message: string };
 const problems = new WeakMap<PoolsField, ReadonlyMap<string, PoolIssue>>();
 
 function ruleIndex(rules: readonly Rule[], pool: Pool | Rule) {
@@ -60,7 +60,7 @@ export function setEnemy(rules: Rule[], pool: Pool, enemy: string, percent?: num
   const current: Rule = rules[index] ?? {
     biome: pool.biome,
     group: pool.group,
-    replacement_group: pool.replacement ?? null,
+    replacement_group: null,
     enemies: {},
   };
   const enemies =
@@ -69,22 +69,26 @@ export function setEnemy(rules: Rule[], pool: Pool, enemy: string, percent?: num
   return writeRule(rules, { ...current, enemies }, index);
 }
 
-export const shareScale = { min: 0, max: 100, step: 1 } as const;
+export const weightScale = { min: 0, max: 200, step: 1 } as const;
 
-export function shareError(enemy: string, percent: number) {
-  if (!Number.isInteger(percent) || percent < shareScale.min || percent > shareScale.max)
-    return `${enemy} needs a whole percentage from ${shareScale.min} to ${shareScale.max}.`;
+export function weightError(enemy: string, percent: number) {
+  if (!Number.isSafeInteger(percent) || percent < weightScale.min)
+    return `${enemy} needs a whole percentage of zero or more.`;
 }
 
 function ruleIssue(field: PoolsField, rule: Rule, pool?: Pool): PoolIssue | undefined {
   if (!pool) return { kind: 'catalogue', message: 'Pool no longer installed.' };
-  if (rule.replacement_group && !catalogueNames(field.replacements).has(rule.replacement_group))
+  if (
+    rule.replacement_group &&
+    rule.replacement_group !== 'none' &&
+    !catalogueNames(field.replacements).has(rule.replacement_group)
+  )
     return { kind: 'catalogue', message: 'Unknown replacement ' + rule.replacement_group + '.' };
   const enemies = catalogueNames(pool.enemies);
   for (const [enemy, percent] of Object.entries(rule.enemies)) {
     if (!enemies.has(enemy)) return { kind: 'catalogue', message: 'Unknown enemy ' + enemy + '.' };
-    const message = shareError(enemy, percent);
-    if (message) return { kind: 'share', message };
+    const message = weightError(enemy, percent);
+    if (message) return { kind: 'weight', message };
   }
 }
 

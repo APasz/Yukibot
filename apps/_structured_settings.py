@@ -11,6 +11,7 @@ from typing import Annotated, Literal, Self, TypedDict, cast
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, ValidationError, model_validator
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
+from _json_data import MAX_SAFE_INTEGER
 from apps._setting_metadata import (
     NumericBounds, ReferenceResolver, SettingHints, SettingPath, SettingSourceLabel, SettingsConflictError,
     SettingValidationError, numeric_bounds, validate_input_unit,
@@ -19,10 +20,6 @@ from apps._setting_metadata import (
 
 class _Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-
-
-# Integer identifiers beyond JavaScript's exact range must travel as decimal strings.
-_SAFE_INTEGER = (1 << 53) - 1
 
 
 def _require_float(value: object) -> float:
@@ -45,7 +42,7 @@ type MinMax[T: (int, float)] = Annotated[tuple[T, T], Field(json_schema_extra={"
 
 
 type SettingScalar = (
-    StrictStr | StrictBool | Annotated[int, Field(strict=True, ge=-_SAFE_INTEGER, le=_SAFE_INTEGER)]
+    StrictStr | StrictBool | Annotated[int, Field(strict=True, ge=-MAX_SAFE_INTEGER, le=MAX_SAFE_INTEGER)]
     | Annotated[float, BeforeValidator(_require_float)] | None
 )
 type SettingValue = SettingScalar | list[SettingValue] | dict[str, SettingValue]
@@ -146,7 +143,7 @@ class SettingShape(SettingHints):
             lower, upper = self._bounds
             if lower == upper and (self.exclusive_minimum or self.exclusive_maximum):
                 raise ValueError("Exclusive limits leave no valid values.")
-        if self.kind == "int" and any(abs(int(raw)) > _SAFE_INTEGER for raw in self.special_values):
+        if self.kind == "int" and any(abs(int(raw)) > MAX_SAFE_INTEGER for raw in self.special_values):
             raise ValueError("Structured special values must be safe JavaScript integers.")
         if (self.kind in {"list", "map"}) != (self.items is not None):
             raise ValueError("Only lists and maps require an item schema.")
