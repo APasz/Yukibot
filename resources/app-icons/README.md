@@ -16,7 +16,9 @@ from their official favicons. Minecraft uses Mojang's sample resource-pack icon.
 | `sevendays` | [7 Days to Die on Steam](https://store.steampowered.com/app/251570/) · [image](https://shared.fastly.steamstatic.com/community_assets/images/apps/251570/f6515dd177b2992aebcb563151fbe836a600f364.jpg) |
 | `undead_legacy` | [Undead Legacy](https://ul.subquake.com/) · [favicon](https://ul.subquake.com/images/favicon.ico) |
 
-The Minecraft installer uses the game icon for Vanilla and the following official loader images.
+Home and the workspace use the Minecraft icon for Vanilla and servers with no detected loader.
+Chat uses the same artwork as a fallback for game and system messages. Loader changes update
+all three views. The installer only offers loaders supported by the selected node and release.
 The bundled Fabric logo omits the original file’s EXIF data and timestamp.
 
 | Server software | Source |
@@ -24,9 +26,13 @@ The bundled Fabric logo omits the original file’s EXIF data and timestamp.
 | Fabric | [Fabric logo](https://fabricmc.net/assets/logo.png) |
 | Forge | [Forge touch icon](https://files.minecraftforge.net/static/images/apple-touch-icon.png) |
 | NeoForge | [NeoForged project icon](https://neoforged.net/img/authors/neoforged.png) |
+| Quilt | [Quilt project icon](https://quiltmc.org/favicon/android-chrome-192x192.png) |
+| Legacy Fabric | [Legacy Fabric logo](https://legacyfabric.net/res/img/logo.png) |
 
 Svelte callers use `AppIcon` with an app scope, optional installation profile or
 Minecraft `software`, and a size of `small`, `medium`, `large` or `fill`. Artwork lookup lives in
 `frontend/src/lib/app-icons.ts`.
-Unrecognised scopes and image-load failures use a generic app symbol. Add artwork
-and its lookup entry when adding an app adapter.
+Custom icons take precedence. If a custom icon fails to load, the current built-in
+icon appears until the URL changes or the browser reconnects. Missing or broken
+built-in icons use a generic app symbol. Add artwork and its lookup entry when
+adding an app adapter.

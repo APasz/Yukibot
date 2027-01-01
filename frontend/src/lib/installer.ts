@@ -1,5 +1,6 @@
 import { branchKind, type ReleaseKind } from './releases';
 import type { components } from '../generated/api';
+import { installableLoaders } from '../generated/installable-loaders';
 import defaults from '../generated/installer.json';
 
 const PREFLIGHT_SECRET = 'preflight-secret';
@@ -7,11 +8,8 @@ export const MAX_PORT = defaults.maxPort;
 export type InstallableLoader = components['schemas']['MinecraftLoaderBuild']['loader'];
 export type LoaderCatalog = components['schemas']['MinecraftLoaderCatalog'];
 export type ServerSoftware = 'vanilla' | InstallableLoader;
-export const softwareNames: Record<ServerSoftware, string> = {
-  vanilla: 'Vanilla',
-  ...defaults.minecraftLoaders,
-};
-const softwareOptions = Object.keys(softwareNames) as ServerSoftware[];
+export const softwareNames = defaults.minecraftLoaders;
+const softwareOptions: readonly ServerSoftware[] = ['vanilla', ...installableLoaders];
 const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
 
 export type InstallerConfiguration = components['schemas']['InstallerConfiguration'];

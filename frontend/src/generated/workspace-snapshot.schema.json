@@ -101,6 +101,18 @@
       "title": "KillControl",
       "type": "object"
     },
+    "MinecraftLoader": {
+      "enum": [
+        "vanilla",
+        "forge",
+        "neoforge",
+        "fabric",
+        "quilt",
+        "legacy_fabric"
+      ],
+      "title": "MinecraftLoader",
+      "type": "string"
+    },
     "PowerAction": {
       "enum": [
         "start",
@@ -365,6 +377,17 @@
             }
           ],
           "title": "Version Source"
+        },
+        "minecraft_loader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MinecraftLoader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "console_ready": {
           "title": "Console Ready",

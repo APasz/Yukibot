@@ -5,9 +5,9 @@
 
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { appIconSource } from './app-icons';
+  import { appIconSource, type MinecraftLoader } from './app-icons';
   import { imageSource } from './image-source.svelte';
-  import type { InstallProfile, ServerSoftware } from './installer';
+  import type { InstallProfile } from './installer';
 
   let {
     scope,
@@ -19,7 +19,7 @@
   }: {
     scope: string | null | undefined;
     profile?: InstallProfile;
-    software?: ServerSoftware;
+    software?: MinecraftLoader | null;
     override?: { src: string; opacity: number };
     size?: AppIconSize;
     loading?: 'eager' | 'lazy';

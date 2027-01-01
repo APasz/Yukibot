@@ -3496,6 +3496,7 @@ export interface components {
             status: string;
             /** Players */
             players: string | null;
+            minecraft_loader?: components["schemas"]["MinecraftLoader"] | null;
             /** Revision */
             revision: number;
         };
@@ -4623,6 +4624,7 @@ export interface components {
             scope_label?: string | null;
             /** @default standard */
             install_profile: components["schemas"]["AppInstallProfile"];
+            minecraft_loader?: components["schemas"]["MinecraftLoader"] | null;
             /** Player Count */
             player_count?: number | null;
             /** Player Capacity */
@@ -5448,6 +5450,11 @@ export interface components {
             /** @default 4 */
             max_heap_gib: components["schemas"]["MinecraftHeapGiB"];
         };
+        /**
+         * MinecraftLoader
+         * @enum {string}
+         */
+        MinecraftLoader: "vanilla" | "forge" | "neoforge" | "fabric" | "quilt" | "legacy_fabric";
         /** MinecraftLoaderBuild */
         MinecraftLoaderBuild: {
             /**
@@ -9813,6 +9820,7 @@ export interface components {
             version: string | null;
             /** Version Source */
             version_source: string | null;
+            minecraft_loader?: components["schemas"]["MinecraftLoader"] | null;
             /** Console Ready */
             console_ready: boolean;
             /** Players */

@@ -14,6 +14,7 @@
 <script lang="ts">
   import UpdateProgress from './UpdateProgress.svelte';
   import AppIcon from './AppIcon.svelte';
+  import { gameLabel } from './app-icons';
   import AppStateStrip from './AppStateStrip.svelte';
   import Icon from './Icon.svelte';
   import PowerControls from './PowerControls.svelte';
@@ -25,6 +26,9 @@
   let { app, node, stale }: { app: HomeApp; node: string; stale: boolean } = $props();
   const path = $derived({ node_name: node, app_name: app.name });
   const icon = $derived(app.icon && !stale ? artworkIcon(path, app.icon) : undefined);
+  const game = $derived(
+    app.scope_label && gameLabel(app.scope_label, app.scope, app.minecraft_loader),
+  );
   const groups = $derived(capabilityGroups(app.capabilities));
   const status = $derived(stale ? `Last known · ${app.state_label}` : app.state_label);
 
@@ -70,11 +74,12 @@
         <AppIcon
           scope={app.scope}
           profile={app.install_profile}
+          software={app.minecraft_loader}
           override={icon}
           size="fill"
           loading="lazy"
         />
-        {#if app.scope_label}<span class="sr-only">{app.scope_label}</span>{/if}
+        {#if game}<span class="sr-only">{game}</span>{/if}
       </span>
       <TooltipControl
         class="home-runtime"
@@ -85,7 +90,7 @@
         <Icon name={stateIcons[app.state]} />
       </TooltipControl>
       <div class="home-app-heading">
-        <h3><a href={app.href} data-tooltip={app.scope_label ?? undefined}>{app.title}</a></h3>
+        <h3><a href={app.href} data-tooltip={game ?? undefined}>{app.title}</a></h3>
         <div class="home-app-meta">
           {#if app.player_label != null}
             {@const playerLabel = `${stale ? 'Last-known players' : 'Players'}: ${app.player_label}`}

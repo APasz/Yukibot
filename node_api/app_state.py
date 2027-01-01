@@ -49,6 +49,7 @@ from apps._config import (
     ClientPackRelease,
     normalise_app_title_font,
 )
+from apps._install_types import MinecraftLoader
 from apps._property_models import PROPERTY_CONFLICT, AppPropertyValues, StartupPins, startup_override
 from apps._setting_metadata import SettingsConflictError
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
@@ -380,20 +381,22 @@ def _entry_player_names(value: object) -> tuple[str, ...]:
     return string_tuple({"connected_player_names": value}, "connected_player_names")
 
 
+def _parse_enum[T: StrEnum](enum_type: type[T], value: object, *, key: str) -> T:
+    if not isinstance(value, str):
+        raise ValueError(f"{key} is invalid.")
+    try:
+        return enum_type(value)
+    except ValueError as error:
+        raise ValueError(f"{key} is invalid.") from error
+
+
 def _parse_app_transition_state(
     value: object,
     *,
     key: str = "transition_state",
     default: NodeAppTransitionState = NodeAppTransitionState.NONE,
 ) -> NodeAppTransitionState:
-    if value is None:
-        return default
-    if not isinstance(value, str):
-        raise ValueError(f"{key} is invalid.")
-    try:
-        return NodeAppTransitionState(value)
-    except ValueError as error:
-        raise ValueError(f"{key} is invalid.") from error
+    return default if value is None else _parse_enum(NodeAppTransitionState, value, key=key)
 
 
 def _enum_value(value: StrEnum) -> str:
@@ -413,6 +416,9 @@ class NodeAppEntry:
     scope: Annotated[NodeNonBlankString, AfterValidator(str.strip)] | None = None
     install_profile: Annotated[AppInstallProfile, PlainSerializer(_enum_value)] = field(
         default=AppInstallProfile.STANDARD, kw_only=True
+    )
+    minecraft_loader: Annotated[MinecraftLoader, PlainSerializer(_enum_value)] | None = field(
+        default=None, kw_only=True
     )
     transition_state: Annotated[
         NodeAppTransitionState,
@@ -474,6 +480,8 @@ class NodeAppEntry:
 
     def __post_init__(self) -> None:
         self.install_profile.validate_scope(self.scope)
+        if self.minecraft_loader is not None:
+            MinecraftLoader.validate_scope(self.scope)
 
     def property_values(self) -> AppPropertyValues:
         points = self.resource_points
@@ -604,6 +612,7 @@ class NodeAppRuntimeSummary:
     activity_providers: tuple[NodeAppActivityProviderEntry, ...] = ()
     icon: IconImage | None = None
     banner: BannerImage | None = None
+    minecraft_loader: MinecraftLoader | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeAppRuntimeSummary:
@@ -612,12 +621,21 @@ class NodeAppRuntimeSummary:
         banner = payload.get("banner")
         enabled = payload.get("enabled")
         version = payload.get("version")
-        raw_version_source = payload.get("version_source", AppVersionSource.STARTUP.value)
+        raw_loader = payload.get("minecraft_loader")
+        loader = None if raw_loader is None else _parse_enum(
+            MinecraftLoader, raw_loader, key="Node app runtime summary minecraft_loader",
+        )
+        version_source = _parse_enum(
+            AppVersionSource, payload.get("version_source", AppVersionSource.STARTUP.value),
+            key="Node app runtime summary version_source",
+        )
         transition_state = _app_transition_state(payload, "transition_state")
         player_count = optional_int(payload, "player_count")
         player_capacity = optional_int(payload, "player_capacity")
         connected_player_names = string_tuple(payload, "connected_player_names")
-        relay_support = payload.get("relay_support")
+        relay_support = _parse_enum(
+            ChatRelaySupport, payload.get("relay_support"), key="Node app runtime summary relay_support",
+        )
         storage_percent = optional_int(payload, "storage_percent")
         storage_free_bytes = optional_int(payload, "storage_free_bytes")
         storage_total_bytes = optional_int(payload, "storage_total_bytes")
@@ -629,19 +647,6 @@ class NodeAppRuntimeSummary:
             raise ValueError("Node app runtime summary enabled is invalid.")
         if version is not None and not isinstance(version, str):
             raise ValueError("Node app runtime summary version is invalid.")
-        if not isinstance(relay_support, str):
-            raise ValueError("Node app runtime summary relay_support is invalid.")
-        if not isinstance(raw_version_source, str):
-            raise ValueError("Node app runtime summary version_source is invalid.")
-
-        try:
-            parsed_relay_support = ChatRelaySupport(relay_support)
-        except ValueError as xcp:
-            raise ValueError("Node app runtime summary relay_support is invalid.") from xcp
-        try:
-            version_source = AppVersionSource(raw_version_source)
-        except ValueError as xcp:
-            raise ValueError("Node app runtime summary version_source is invalid.") from xcp
 
         return cls(
             running=running,
@@ -649,10 +654,11 @@ class NodeAppRuntimeSummary:
             banner=BannerImage.model_validate(banner) if banner is not None else None,
             enabled=enabled,
             version=version,
+            minecraft_loader=loader,
             transition_state=transition_state,
             player_count=player_count,
             player_capacity=player_capacity,
-            relay_support=parsed_relay_support,
+            relay_support=relay_support,
             version_source=version_source,
             storage_percent=storage_percent,
             storage_free_bytes=storage_free_bytes,
@@ -675,6 +681,7 @@ class NodeAppRuntimeSummary:
             "banner": self.banner.model_dump(mode="json") if self.banner else None,
             "enabled": self.enabled,
             "version": self.version,
+            "minecraft_loader": self.minecraft_loader.value if self.minecraft_loader is not None else None,
             "transition_state": self.transition_state.value,
             "player_count": self.player_count,
             "player_capacity": self.player_capacity,

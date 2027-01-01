@@ -18,7 +18,7 @@ Choose **App header** under **Settings → Appearance**. The preference applies 
 
 All modes scroll the information strip and controls away. The expanded desktop banner targets a 6.25:1 display ratio. Its height is the workspace width divided by 6.25, rounded to the nearest pixel and clamped to 176–260 px. The default 1280 px workspace gives 205 px of artwork. Compact desktop stays at 70 px. At viewport widths up to 700 px the expanded and compact heights remain 158 and 74 px. The 10 px app colour strip sits above these heights.
 
-Auto clips the illustration as it scrolls so the document height stays constant. The icon follows the installation profile, and the instance retains its own title font and colour.
+Auto clips the illustration as it scrolls so the document height stays constant. The default icon follows the installation profile. When Minecraft detects a mod loader, the header shows its icon and name, such as **Minecraft · NeoForge**. The server name, title style and custom icon stay unchanged.
 
 The [app colour strip](src/lib/AppStateStrip.svelte) above the banner shares its patterns with Home. A bright line pulses along the centre while the app runs. Chevrons move out from the centre while starting and back in while stopping. The strip is solid at 60% opacity when stopped and dashed when disabled. Wide diagonal stripes indicate a crash or unexpected exit. Reduced motion keeps the bright centre and chevrons visible without animation.
 

@@ -129,6 +129,17 @@
           "$ref": "#/$defs/AppInstallProfile",
           "default": "standard"
         },
+        "minecraft_loader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MinecraftLoader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "player_count": {
           "anyOf": [
             {
@@ -528,6 +539,18 @@
     },
     "ImageVersion": {
       "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "MinecraftLoader": {
+      "enum": [
+        "vanilla",
+        "forge",
+        "neoforge",
+        "fabric",
+        "quilt",
+        "legacy_fabric"
+      ],
+      "title": "MinecraftLoader",
       "type": "string"
     },
     "Percent": {

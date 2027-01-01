@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 import identity
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
+from apps._install_types import MinecraftLoader
 from chat_contracts import CHAT_HISTORY_LIMIT, WEB_CHAT_MESSAGE_MAX_LENGTH
 from chat_hub import (
     DEFAULT_CHAT_AUTHOR_COLOR_HEX,
@@ -63,12 +64,14 @@ def test_chat_returns_retryable_errors_while_node_restarts(chat: ChatFixture, en
 
 
 def test_chat_configuration_reuses_escaped_markup_and_media(chat: ChatFixture) -> None:
+    chat.read_stats.return_value = replace(runtime_summary(), minecraft_loader=MinecraftLoader.QUILT)
     result = chat.client.get(f"{CHAT_API}/config", headers=AUTH)
     assert result.status_code == 200
     config = result.json()
     assert config["map_url"] == ENTRY.map_url
     assert config["scope"] == ENTRY.scope
     assert config["install_profile"] == ENTRY.install_profile.value
+    assert config["snapshot"]["minecraft_loader"] == "quilt"
     assert config["use_24_hour_time"] is True
     assert config["history_limit"] == CHAT_HISTORY_LIMIT
     assert config["max_message_length"] == WEB_CHAT_MESSAGE_MAX_LENGTH
@@ -317,12 +320,16 @@ def test_runtime_updates_reuse_history_until_a_replacement_arrives(chat: ChatFix
         updated = await next_snapshot(stream)
         assert updated.players == "2 / 8"
         assert updated.messages == initial.messages
+        modded = replace(stats, player_count=2, minecraft_loader=MinecraftLoader.FABRIC)
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=modded))
+        assert await next_snapshot(stream) == updated.model_copy(update={"minecraft_loader": MinecraftLoader.FABRIC})
         replacement = replace(chat.read_history.return_value, events=(event("Edited"),))
         chat.callbacks[0](_ModWebChatPanelSignal.chat(snapshot=replacement))
         edited = await next_snapshot(stream)
         assert edited.revision == initial.revision
         assert edited.messages[0].copy_text == "Edited"
         assert edited.players == updated.players
+        assert edited.minecraft_loader is MinecraftLoader.FABRIC
         chat.read_history.assert_awaited_once()
         await stream.aclose()
 

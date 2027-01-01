@@ -4,10 +4,26 @@ import standaloneCode from 'ajv/dist/standalone/index.js';
 
 const generated = new URL('../src/generated/', import.meta.url);
 const { components } = JSON.parse(await readFile(new URL('openapi.json', generated), 'utf8'));
-await writeFile(
-  new URL('app-settings-page-sizes.ts', generated),
-  `// Generated from the AppSettingsPageSize schema.\nexport const appSettingsPageSizes = ${JSON.stringify(components.schemas.AppSettingsPageSize.enum)} as const;\n`,
-);
+for (const [file, name, schema, values] of [
+  [
+    'installable-loaders',
+    'installableLoaders',
+    'MinecraftLoaderBuild',
+    components.schemas.MinecraftLoaderBuild.properties.loader.enum,
+  ],
+  [
+    'app-settings-page-sizes',
+    'appSettingsPageSizes',
+    'AppSettingsPageSize',
+    components.schemas.AppSettingsPageSize.enum,
+  ],
+]) {
+  if (!Array.isArray(values) || !values.length) throw new Error(`Missing ${name} enum.`);
+  await writeFile(
+    new URL(`${file}.ts`, generated),
+    `// Generated from the ${schema} schema.\nexport const ${name} = ${JSON.stringify(values)} as const;\n`,
+  );
+}
 
 const { PowerButtonStyle, BrowserIdentity } = components.schemas;
 await writeFile(

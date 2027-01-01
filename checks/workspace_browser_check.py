@@ -18,6 +18,7 @@ import pytest
 from fastapi import Request
 
 from _json_data import decode_json
+from apps._install_types import MinecraftLoader
 from checks.browser_layout import (
     assert_connected,
     assert_flush_toggle,
@@ -5206,7 +5207,6 @@ def _enable_updates(route: Route) -> None:
 def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
-    from apps._install_types import MinecraftLoader
     from apps._update_models import (
         AppUpdateBranchState, AppUpdateInfo, AppUpdateProviderKind, MinecraftUpdateDetails, UpdateCatalogue,
     )
@@ -6379,6 +6379,69 @@ def test_information_strip_reserves_spare_width_for_version(
     page.set_viewport_size({"width": 320, "height": 800})
     value.click()
     expect(facts.get_by_role("group", name="Game version")).to_contain_text(version)
+
+
+def test_workspace_header_follows_minecraft_loader(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.workspace_helpers import raster
+
+    custom = raster("PNG", (128, 128))
+    attempts = 0
+
+    def serve_icon(route: Route) -> None:
+        nonlocal attempts
+        if "/layers/b" in route.request.url:
+            attempts += 1
+            if attempts == 1:
+                route.fulfill(status=404)
+                return
+        route.fulfill(content_type="image/png", body=custom)
+
+    page.route("**/artwork/icon/layers/*", serve_icon)
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    hero = page.get_by_role("region", name="App status")
+    icon = hero.locator(".app-icon img")
+    game = hero.locator(".game")
+    expect(game).to_have_text("Minecraft")
+    default_icon = icon.get_attribute("src")
+    assert default_icon and "/minecraft-" in default_icon
+
+    def update(loader: MinecraftLoader, art: Literal["a", "b"] | None = None) -> None:
+        params: dict[str, str | float | bool] = {"app_name": "minecraft", "minecraft_loader": loader.value}
+        if art:
+            params["art"] = art
+        assert page.request.post(f"{workspace_preview}/running", params=params).ok
+
+    update(MinecraftLoader.NEOFORGE)
+    expect(game).to_have_text("Minecraft · NeoForge")
+    expect(icon).to_have_attribute("src", re.compile(r"/neoforge-.*\.png$"))
+    expect(icon).to_have_js_property("naturalWidth", 128)
+    expect(hero.get_by_role("heading")).to_have_text("Example server")
+    fits = "el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight"
+    for width in (1280, 390, 320):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert game.evaluate(fits), width
+
+    update(MinecraftLoader.NEOFORGE, "a")
+    expect(icon).to_have_attribute("src", re.compile("/artwork/icon/layers/a+"))
+    update(MinecraftLoader.FABRIC, "b")
+    expect(game).to_have_text("Minecraft · Fabric")
+    expect(icon).to_have_attribute("src", re.compile(r"/fabric-.*\.png$"))
+    update(MinecraftLoader.LEGACY_FABRIC, "b")
+    expect(game).to_have_text("Minecraft · Legacy Fabric")
+    expect(icon).to_have_attribute("src", re.compile(r"/legacy_fabric-.*\.png$"))
+    assert game.evaluate(fits)
+    assert attempts == 1
+    icon.dispatch_event("error")
+    expect(hero.locator(".app-icon svg")).to_be_visible()
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(icon).to_have_attribute("src", re.compile("/artwork/icon/layers/b+"))
+    expect(icon).to_have_js_property("naturalWidth", 128)
+    assert attempts == 2
+    update(MinecraftLoader.VANILLA)
+    expect(game).to_have_text("Minecraft")
+    expect(icon).to_have_attribute("src", default_icon)
 
 
 def _use_undead_legacy(page: Page) -> None:
@@ -9742,6 +9805,7 @@ def _serve_preview(port: int) -> None:
     @app.post("/running")
     def running(
         app_name: str = entry.name,
+        minecraft_loader: MinecraftLoader | None = None,
         art: Literal["a", "b"] | None = None,
         lit: bool = False,
         rebound: bool = False,
@@ -9762,6 +9826,7 @@ def _serve_preview(port: int) -> None:
             transition_state=transition,
             enabled=True,
             version=version,
+            minecraft_loader=minecraft_loader,
             player_count=None if players == "unknown" else int(players),
             connected_player_names=("Alex",) if players is True else (),
             player_capacity=8,

@@ -1,13 +1,14 @@
 """Presentation contracts for the standalone dashboard overview."""
 
 from enum import Enum
+from operator import is_none
 from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 from _json_data import MAX_SAFE_INTEGER
 from apps._artwork import IconImage
-from apps._install_types import AppInstallProfile
+from apps._install_types import AppInstallProfile, MinecraftLoader
 from apps._update_models import UpdateProgress as UpdateProgress
 from node_api.route_contracts import (
     NODE_LATENCY_TIMEOUT_SECONDS,
@@ -54,6 +55,7 @@ class HomeApp(HomeModel):
     scope: str | None = None
     scope_label: str | None = None
     install_profile: AppInstallProfile = AppInstallProfile.STANDARD
+    minecraft_loader: MinecraftLoader | None = Field(default=None, exclude_if=is_none)
     player_count: int | None = Field(default=None, ge=0)
     player_capacity: int | None = None
     player_label: str | None = None

@@ -2,6 +2,7 @@
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import AppIcon from './lib/AppIcon.svelte';
+  import { minecraftSoftwareLabel } from './lib/app-icons';
   import AppShell from './lib/AppShell.svelte';
   import LoaderBuildPicker from './lib/LoaderBuildPicker.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
@@ -123,7 +124,7 @@
   const appLabel = $derived.by(() => {
     if (selectedSoftware && draft && recipe) {
       const game = step === 'release' ? recipe.label : `${recipe.label} ${draft.branch}`;
-      return `${game} · ${softwareNames[selectedSoftware]}`;
+      return minecraftSoftwareLabel(game, selectedSoftware);
     }
     return profile && profile.profile !== 'standard' ? profile.label : recipe?.label;
   });

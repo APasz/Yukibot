@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { appIconSource } from './app-icons';
+import { appIconSource, gameLabel } from './app-icons';
 
 describe('app artwork', () => {
   it('covers every built-in app adapter, including apps outside the installer', () => {
@@ -24,12 +24,24 @@ describe('app artwork', () => {
     expect(appIconSource('gmod', 'undead_legacy')).toBe(appIconSource('gmod'));
   });
 
-  it('uses the game icon for Vanilla and each loader’s own artwork for modded servers', () => {
-    expect(appIconSource('minecraft', 'standard', 'vanilla')).toBe(appIconSource('minecraft'));
-    for (const loader of ['fabric', 'forge', 'neoforge'] as const) {
-      expect(appIconSource('minecraft', 'standard', loader)).toContain(`/${loader}.png`);
-      expect(appIconSource('gmod', 'standard', loader)).toBe(appIconSource('gmod'));
+  it('keeps the game icon and name for vanilla and undetected servers', () => {
+    for (const loader of ['vanilla', null, undefined] as const) {
+      expect(appIconSource('minecraft', 'standard', loader)).toBe(appIconSource('minecraft'));
+      expect(gameLabel('Minecraft', 'minecraft', loader)).toBe('Minecraft');
     }
+  });
+
+  it.each([
+    ['fabric', 'Fabric'],
+    ['forge', 'Forge'],
+    ['neoforge', 'NeoForge'],
+    ['quilt', 'Quilt'],
+    ['legacy_fabric', 'Legacy Fabric'],
+  ] as const)('uses %s artwork and name only for Minecraft', (loader, name) => {
+    expect(appIconSource('minecraft', 'standard', loader)).toContain(`/${loader}.png`);
+    expect(gameLabel('Minecraft', 'minecraft', loader)).toBe(`Minecraft · ${name}`);
+    expect(appIconSource('gmod', 'standard', loader)).toBe(appIconSource('gmod'));
+    expect(gameLabel("Garry's Mod", 'gmod', loader)).toBe("Garry's Mod");
   });
 
   it.each(['custom_app', '', '__proto__', 'constructor', 'toString'])(

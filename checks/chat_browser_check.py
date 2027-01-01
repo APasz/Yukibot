@@ -1,6 +1,7 @@
 """Opt-in compiled browser coverage for chat."""
 
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from playwright.sync_api import Browser, Page, Request, Route, expect
 
 import identity
+from apps._install_types import MinecraftLoader
 from chat_contracts import CHAT_HISTORY_LIMIT
 from chat_hub import ChatAuthor, ChatAuthorKind, ChatEndpointId, ChatLink, ChatMessageReference, ChatReferenceKind
 from checks.browser_layout import browser as browser
@@ -18,6 +20,7 @@ from checks.browser_server import serve_frontend
 from checks.chat_helpers import AUTH, CHAT_API, USER, ChatFixture, event
 from checks.chat_helpers import chat as chat
 from checks.identity_helpers import isolated_name_cache
+from checks.workspace_helpers import runtime_summary
 from relay_notices import GameEventNotice, RelayNoticeSeverity, RelayNoticeSource
 from web_dash.types import _ModWebChatPanelSignal
 
@@ -260,6 +263,16 @@ def test_chat_source_and_lazy_media(chat: ChatFixture, chat_page: Page) -> None:
             header.querySelector('.source').getBoundingClientRect().right === header.getBoundingClientRect().right
         """)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_chat_avatar_tracks_loader_without_new_messages(chat: ChatFixture, chat_page: Page) -> None:
+    icon = chat_page.locator(".chat-message.game .avatar img").first
+    initial_reads = chat.read_history.await_count
+    stats = runtime_summary()
+    for loader, name in ((MinecraftLoader.QUILT, "quilt"), (None, "minecraft")):
+        chat.callbacks[0](_ModWebChatPanelSignal.runtime(app_stats=replace(stats, minecraft_loader=loader)))
+        expect(icon).to_have_attribute("src", re.compile(rf"/{name}-.*\.png$"))
+    assert chat.read_history.await_count == initial_reads
 
 
 def test_chat_avatar_fallbacks_by_source(chat: ChatFixture, chat_page: Page, tmp_path: Path) -> None:

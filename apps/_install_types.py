@@ -42,6 +42,11 @@ class MinecraftLoader(enum.StrEnum):
     QUILT = "quilt"
     LEGACY_FABRIC = "legacy_fabric"
 
+    @staticmethod
+    def validate_scope(scope: str | None) -> None:
+        if scope != "minecraft":
+            raise ValueError("Minecraft loaders require the Minecraft scope.")
+
     @property
     def display_name(self) -> str:
         if self is MinecraftLoader.NEOFORGE:

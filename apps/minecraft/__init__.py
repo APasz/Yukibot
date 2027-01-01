@@ -43,6 +43,7 @@ from _security import Power_Level
 from apps._logs import LogPattern, LogSource
 from apps._app import (
     AM_Receiver,
+    App,
     AppActivityProvider,
     AppActivityProviderMetadata,
     AppPortClaim,
@@ -270,6 +271,7 @@ _MODLAUNCHER_ARGS_RUNTIME_RE = re.compile(
     r"ModLauncher running: args \[(?P<body>.*)\]",
     re.IGNORECASE,
 )
+_LEGACY_FABRIC_LAUNCHER = "legacy-fabric-server-launch.jar"
 _FABRIC_SERVER_JAR_RE = re.compile(
     r"fabric-server-mc\.(?P<mc>[^-]+)-loader\.(?P<loader>[^-]+)-launcher\.(?P<launcher>.+)\.jar",
     re.IGNORECASE,
@@ -500,62 +502,42 @@ class MinecraftRuntimeInfo:
             return f"{self.loader.display_name} {self.loader_version}"
         return self.loader.display_name
 
-
-def _overlay_runtime_info(
-    base: MinecraftRuntimeInfo | None, incoming: MinecraftRuntimeInfo | None
-) -> MinecraftRuntimeInfo | None:
-    if incoming is None:
-        return base
-    if base is None:
-        return incoming
-    return MinecraftRuntimeInfo(
-        minecraft_version=incoming.minecraft_version or base.minecraft_version,
-        loader=_overlay_runtime_loader(base.loader, incoming.loader),
-        loader_version=incoming.loader_version or base.loader_version,
-    )
+    def version_for_loader(self, loader: MinecraftLoader | None) -> str | None:
+        """Only borrow a build number from a compatible loader."""
+        if self.loader is None or self.loader is loader:
+            return self.loader_version
+        if self.loader is MinecraftLoader.FABRIC and loader is MinecraftLoader.LEGACY_FABRIC:
+            return self.loader_version
+        return None
 
 
 def _fill_runtime_info(
-    base: MinecraftRuntimeInfo | None, fallback: MinecraftRuntimeInfo | None
+    base: MinecraftRuntimeInfo | None, fallback: MinecraftRuntimeInfo | None, *, from_startup_log: bool = False,
 ) -> MinecraftRuntimeInfo | None:
     if fallback is None:
         return base
     if base is None:
         return fallback
+    loader = base.loader or fallback.loader
+    # Modded servers also emit the vanilla version announcement.
+    if from_startup_log and loader is MinecraftLoader.VANILLA and fallback.loader is not None:
+        loader = fallback.loader
     return MinecraftRuntimeInfo(
         minecraft_version=base.minecraft_version or fallback.minecraft_version,
-        loader=base.loader or fallback.loader,
-        loader_version=base.loader_version or fallback.loader_version,
+        loader=loader,
+        loader_version=base.version_for_loader(loader) or fallback.version_for_loader(loader),
     )
 
 
-def _overlay_runtime_loader(
-    base: MinecraftLoader | None, incoming: MinecraftLoader | None
-) -> MinecraftLoader | None:
-    if incoming is None:
-        return base
-    if base is None:
-        return incoming
-    if incoming is MinecraftLoader.VANILLA and base is not MinecraftLoader.VANILLA:
-        return base
-    return incoming
-
-
-def _runtime_info_from_config(cfg: "Minecraft_Config") -> MinecraftRuntimeInfo | None:
+def _runtime_info_from_config(cfg: Minecraft_Config) -> MinecraftRuntimeInfo | None:
     version = cfg.version
     if version is None:
         return None
-    loader: MinecraftLoader | None = None
-    if version.loader is not None:
-        loader = MinecraftLoader(version.loader)
-    runtime = MinecraftRuntimeInfo(
+    return MinecraftRuntimeInfo(
         minecraft_version=version.semantic_main,
-        loader=loader,
+        loader=MinecraftLoader(version.loader) if version.loader is not None else None,
         loader_version=version.framework,
     )
-    if runtime.minecraft_version is None and runtime.loader is None and runtime.loader_version is None:
-        return None
-    return runtime
 
 
 def _launcher_runtime(tokens: Sequence[str], *, loader: MinecraftLoader | None = None) -> MinecraftRuntimeInfo | None:
@@ -645,7 +627,7 @@ def _detect_fabric_runtime(directory: Path) -> MinecraftRuntimeInfo | None:
         )
     if (directory / "fabric-server-launch.jar").exists():
         return MinecraftRuntimeInfo(loader=MinecraftLoader.FABRIC)
-    if (directory / "legacy-fabric-server-launch.jar").exists():
+    if (directory / _LEGACY_FABRIC_LAUNCHER).is_file():
         return MinecraftRuntimeInfo(loader=MinecraftLoader.LEGACY_FABRIC)
     return None
 
@@ -714,7 +696,7 @@ def _detect_runtime_from_logs(*, directory: Path, server_log: Path | None) -> Mi
             with pointer.open(encoding=config.STR_ENCODE, errors="ignore") as stream:
                 for line in stream:
                     if detected := _runtime_info_from_log_line(line):
-                        runtime = _overlay_runtime_info(runtime, detected)
+                        runtime = _fill_runtime_info(detected, runtime, from_startup_log=True)
         except OSError as xcp:
             log.warning("Failed to inspect Minecraft log %s: %s", pointer, xcp)
     return runtime
@@ -2273,6 +2255,12 @@ class Minecraft_Settings(App_Settings):
         return {} if contents == document.source else {computer_craft_pointer: contents}
 
 
+def minecraft_loader(app: App) -> MinecraftLoader | None:
+    """Return the detected loader even before the server reports a game version."""
+    runtime = app._active_runtime if isinstance(app, Minecraft) else None
+    return runtime.loader if runtime else None
+
+
 def _minecraft_mod_class(cfg: Minecraft_Config, runtime: MinecraftRuntimeInfo | None) -> type[Mod_MC] | None:
     """Keep mod support for legacy instances until the loader is known."""
     loader = runtime.loader if runtime is not None else None
@@ -2621,7 +2609,15 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
 
     async def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo) -> bool:
         current_runtime = self._active_runtime
-        next_runtime = _overlay_runtime_info(current_runtime, runtime)
+        # Legacy Fabric reports itself as Fabric Loader. A saved identity alone may be stale.
+        if (
+            runtime.loader is MinecraftLoader.FABRIC
+            and current_runtime is not None
+            and current_runtime.loader is MinecraftLoader.LEGACY_FABRIC
+            and await run_blocking((self.directory / _LEGACY_FABRIC_LAUNCHER).is_file)
+        ):
+            runtime = replace(runtime, loader=MinecraftLoader.LEGACY_FABRIC)
+        next_runtime = _fill_runtime_info(runtime, current_runtime, from_startup_log=True)
         if next_runtime == current_runtime or next_runtime is None:
             return False
         if self.cfg.managed_install:

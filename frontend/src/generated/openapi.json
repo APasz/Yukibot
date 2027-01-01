@@ -11484,6 +11484,16 @@
             ],
             "title": "Players"
           },
+          "minecraft_loader": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MinecraftLoader"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision": {
             "type": "integer",
             "title": "Revision"
@@ -14716,6 +14726,16 @@
             "$ref": "#/components/schemas/AppInstallProfile",
             "default": "standard"
           },
+          "minecraft_loader": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MinecraftLoader"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "player_count": {
             "anyOf": [
               {
@@ -17389,6 +17409,18 @@
         "type": "object",
         "title": "MinecraftInstallOptions",
         "description": "Public node inputs. The RCON password stays on the owning node."
+      },
+      "MinecraftLoader": {
+        "type": "string",
+        "enum": [
+          "vanilla",
+          "forge",
+          "neoforge",
+          "fabric",
+          "quilt",
+          "legacy_fabric"
+        ],
+        "title": "MinecraftLoader"
       },
       "MinecraftLoaderBuild": {
         "properties": {
@@ -30307,6 +30339,16 @@
               }
             ],
             "title": "Version Source"
+          },
+          "minecraft_loader": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MinecraftLoader"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "console_ready": {
             "type": "boolean",

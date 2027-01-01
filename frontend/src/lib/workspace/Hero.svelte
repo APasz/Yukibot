@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import AppIcon from '../AppIcon.svelte';
+  import { gameLabel } from '../app-icons';
   import AppStateStrip from '../AppStateStrip.svelte';
   import Icon from '../Icon.svelte';
   import Activity from './Activity.svelte';
@@ -106,9 +107,15 @@
   />
   <div class="identity">
     <div class="icon">
-      <AppIcon scope={config.scope} profile={config.install_profile} override={icon} size="fill" />
+      <AppIcon
+        scope={config.scope}
+        profile={config.install_profile}
+        software={runtime.minecraft_loader}
+        override={icon}
+        size="fill"
+      />
     </div>
-    <div class="game">{config.game}</div>
+    <div class="game">{gameLabel(config.game, config.scope, runtime.minecraft_loader)}</div>
     <h2 class:raised={progress > 0} style={config.title_style ?? undefined}>
       {config.title}
     </h2>
@@ -354,9 +361,15 @@
     }
     .game {
       font-size: 10px;
+      line-height: 1.4;
+      letter-spacing: 0.06em;
+      white-space: normal;
+      text-wrap: balance;
+      max-height: 2lh;
       left: 34px;
       bottom: auto;
-      top: 20px;
+      top: 27px;
+      translate: 0 -50%;
       right: var(--status-space);
     }
     h2 {

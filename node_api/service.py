@@ -46,6 +46,7 @@ from apps._blueprint_models import (
     NodeBlueprintList,
     NodeBlueprintMutationResult,
 )
+from apps.minecraft import minecraft_loader
 from apps.sevendays.node_api import has_sandbox
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_auth import NodeApiScope
@@ -845,6 +846,7 @@ class NodeApiService:
             if isinstance(app_scope, str)
             else app_scope_from_name(app.name),
             install_profile=app.install_profile,
+            minecraft_loader=minecraft_loader(app),
             config_read_level=configs.lowest_read_level,
             config_write_level=configs.default_write_level,
             save_write_level=app.save_file_write_level,
@@ -1050,18 +1052,16 @@ class NodeApiService:
                 xcp,
             )
 
-        version = app.version_display
-        if version == "none":
-            version = None
-
         running = app.check_running()
         icon, banner = await run_blocking(artwork.workspace_images, app.directory, running, player_count)
+        version = app.version_display
         return NodeAppRuntimeSummary(
             running=running,
             icon=icon,
             banner=banner,
             enabled=app.cfg.enabled,
-            version=version,
+            version=None if version == "none" else version,
+            minecraft_loader=minecraft_loader(app),
             transition_state=self._app_mutations.transition_state(app.name),
             player_count=player_count,
             player_capacity=player_capacity,

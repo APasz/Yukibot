@@ -5,12 +5,15 @@ export function imageSource(
   preferred: () => string | null | undefined,
   fallback?: () => string | null,
 ) {
-  const source = $derived(preferred() ?? fallback?.() ?? null);
+  const preferredUrl = $derived(preferred() ?? null);
+  let primary = $derived(preferredUrl);
+  const source = $derived(primary ?? fallback?.() ?? null);
   let visible = $derived(source);
 
   $effect(() => {
-    if (visible === source) return;
+    if (primary === preferredUrl && visible === source) return;
     return on(window, 'online', () => {
+      primary = preferredUrl;
       visible = source;
     });
   });
@@ -21,8 +24,8 @@ export function imageSource(
     },
     failed(event: Event & { currentTarget: Element }) {
       if (event.currentTarget.getAttribute('src') !== visible) return;
-      const alternative = fallback?.() ?? null;
-      visible = visible === alternative ? null : alternative;
+      if (primary && primary !== fallback?.()) primary = null;
+      else visible = null;
     },
   };
 }

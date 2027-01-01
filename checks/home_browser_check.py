@@ -20,7 +20,7 @@ from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from apps._app import AppRuntimeFault, AppRuntimeFaultKind
 from apps._artwork import IconImage
-from apps._install_types import AppInstallProfile
+from apps._install_types import AppInstallProfile, MinecraftLoader
 from checks.browser_layout import browser as browser
 from checks.browser_layout import assert_connected, assert_strip_pulses, assert_strip_stale, strip_directions
 from checks.home_helpers import (
@@ -990,7 +990,8 @@ def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
         install_profile=AppInstallProfile.UNDEAD_LEGACY,
         supports_sevendays_sandbox_options=True,
     )
-    snapshot = replace(SNAPSHOT, app_entries=(vanilla, overhaul))
+    modded = replace(ENTRY, minecraft_loader=MinecraftLoader.FORGE)
+    snapshot = replace(SNAPSHOT, app_entries=(vanilla, overhaul, modded))
     with (
         patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
         patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
@@ -998,8 +999,9 @@ def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
     ):
         page.goto(base_url)
         images = page.locator(".home-art img")
-        expect(images).to_have_count(2)
-        expect(page.locator(".home-art")).to_have_text(["7 Days to Die", "Undead Legacy"])
+        expect(images).to_have_count(3)
+        expect(page.locator(".home-art")).to_have_text(["7 Days to Die", "Undead Legacy", "Minecraft · Forge"])
+        expect(images.last).to_have_attribute("src", re.compile(r"/assets/forge-.*\.png$"))
         expect(images.nth(1)).to_have_attribute("src", re.compile("undead_legacy"))
         expect(images.first).to_have_attribute("src", re.compile(r"/assets/sevendays-.*\.jpg$"))
         expect(images.nth(1)).to_have_js_property("naturalWidth", 64)

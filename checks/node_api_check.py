@@ -1665,6 +1665,10 @@ class NodeApiTests(unittest.TestCase):
         )
 
         self.assertIs(restored.version_source, AppVersionSource.STARTUP)
+        self.assertIsNone(restored.minecraft_loader)
+        for invalid in ("unknown", "", False, 0, []):
+            with self.subTest(loader=invalid), self.assertRaisesRegex(ValueError, "minecraft_loader"):
+                NodeAppRuntimeSummary.from_mapping({**restored.to_mapping(), "minecraft_loader": invalid})
 
     def test_console_stdout_append_event_round_trips_and_applies(self) -> None:
         initial = NodeConsoleStdoutSnapshot(
@@ -2756,6 +2760,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(entry.supports_chat)
         self.assertTrue(entry.steam_update_supported)
         self.assertIs(entry.install_profile, AppInstallProfile.STANDARD)
+        self.assertIsNone(entry.minecraft_loader)
         mapped = entry.to_mapping()
         mapped["steam_update_supported"] = False
         self.assertFalse(NodeAppEntry.from_mapping(mapped).steam_update_supported)
@@ -3056,6 +3061,10 @@ class NodeApiTests(unittest.TestCase):
             NodeAppEntry.from_mapping({**mapped, "install_profile": "undead_legacy"})
         with self.assertRaisesRegex(ValueError, "install_profile"):
             NodeAppEntry.from_mapping({**mapped, "install_profile": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Minecraft scope"):
+            NodeAppEntry.from_mapping({**mapped, "scope": "gmod", "minecraft_loader": "forge"})
+        with self.assertRaisesRegex(ValueError, "minecraft_loader"):
+            NodeAppEntry.from_mapping({**mapped, "scope": "minecraft", "minecraft_loader": "unknown"})
 
     def test_build_app_entry_captures_dashboard_metadata(self) -> None:
         class _MappedApp(NodeAppStub):

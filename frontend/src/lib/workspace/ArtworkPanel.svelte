@@ -196,7 +196,12 @@
           }}
         />
       {:else if slot === 'icon'}
-        <AppIcon scope={config.scope} profile={config.install_profile} size="large" />
+        <AppIcon
+          scope={config.scope}
+          profile={config.install_profile}
+          software={runtime.minecraft_loader}
+          size="large"
+        />
       {:else if fallback}
         <img src={fallback.src} alt="Default banner" />
       {:else}

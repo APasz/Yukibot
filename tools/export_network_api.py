@@ -9,7 +9,6 @@ from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 from textwrap import dedent
-from typing import get_args
 
 from fastapi import FastAPI
 from PIL import Image
@@ -19,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from apps import _map_models as maps  # noqa: E402
-from apps._install_types import MAX_INSTALL_PORT, InstallableLoader, MinecraftInstallOptions  # noqa: E402
+from apps._install_types import MAX_INSTALL_PORT, MinecraftInstallOptions, MinecraftLoader  # noqa: E402
 from apps._artwork import ARTWORK_EXTENSIONS, MAX_BINDINGS, ArtworkSlot, validate_artwork  # noqa: E402
 from web_api.theme import DEFAULT_PALETTE  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
@@ -137,7 +136,6 @@ def export_banners() -> dict[str, str]:
 
 
 def main() -> None:
-    loaders: tuple[InstallableLoader, ...] = get_args(InstallableLoader)
     application = FastAPI()
     application.include_router(create_network_router())
     application.include_router(create_preview_router())
@@ -206,7 +204,7 @@ def main() -> None:
         ("installer.json", {
             "maxPort": MAX_INSTALL_PORT,
             "minecraft": MinecraftInstallOptions().model_dump(),
-            "minecraftLoaders": {loader.value: loader.display_name for loader in loaders},
+            "minecraftLoaders": {loader.value: loader.display_name for loader in MinecraftLoader},
         }),
         ("map-limits.json", {
             "maxViewportTiles": maps.MAX_VIEWPORT_TILES,

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Detail from './Detail.svelte';
+  import { gameLabel } from '../app-icons';
   import Icon from '../Icon.svelte';
   import type { Configuration, Runtime } from './model';
   let {
@@ -61,7 +62,7 @@
       {/snippet}
       <dl>
         <dt>Game</dt>
-        <dd>{config.game}</dd>
+        <dd>{gameLabel(config.game, config.scope, runtime.minecraft_loader)}</dd>
         <dt>Version</dt>
         <dd>{runtime.version ?? 'Unknown'}</dd>
         {#if runtime.version_source}<dt>Source</dt>

@@ -251,14 +251,15 @@ class ModWebChatMixin(ModWebServiceSupport):
     ) -> ChatSnapshot:
         status = runtime_status(stats).label if stats is not None else "Status unknown"
         players = player_count_text(stats, require_capacity=True)
+        loader = stats.minecraft_loader if stats else None
         if previous is not None and updates is not None:
             if updates.refresh_chat or updates.snapshot is not None:
                 # A replacement can change names or messages without advancing the revision.
                 previous = None
             elif not updates.events:
-                if previous.status == status and previous.players == players:
+                if previous.status == status and previous.players == players and previous.minecraft_loader is loader:
                     return previous
-                return previous.model_copy(update={"status": status, "players": players})
+                return previous.model_copy(update={"status": status, "players": players, "minecraft_loader": loader})
 
         cached = {message.id: message for message in previous.messages} if previous else {}
         prior: ChatEvent | None = None
@@ -275,6 +276,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             endpoints=tuple(endpoint.label for endpoint in snapshot.endpoint_summaries),
             status=status,
             players=players,
+            minecraft_loader=loader,
             revision=snapshot.revision,
         )
 

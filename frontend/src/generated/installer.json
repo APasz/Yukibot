@@ -6,8 +6,11 @@
     "max_heap_gib": 4
   },
   "minecraftLoaders": {
-    "fabric": "Fabric",
+    "vanilla": "Vanilla",
     "forge": "Forge",
-    "neoforge": "NeoForge"
+    "neoforge": "NeoForge",
+    "fabric": "Fabric",
+    "quilt": "Quilt",
+    "legacy_fabric": "Legacy Fabric"
   }
 }

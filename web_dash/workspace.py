@@ -529,6 +529,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             tone=status.tone if status else "grey",
             version=stats.version if stats else None,
             version_source=version_tooltip(stats.version_source) if stats else None,
+            minecraft_loader=stats.minecraft_loader if stats else None,
             players=player_stats.connected_player_names if player_stats else (),
             console_ready=status is not None and status.state == "running",
             relay=WorkspaceRelay(

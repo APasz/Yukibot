@@ -308,6 +308,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             if entry.scope
             else None,
             install_profile=entry.install_profile,
+            minecraft_loader=entry.minecraft_loader,
             player_count=entry.player_count,
             player_capacity=entry.player_capacity,
             player_label=player_count_text(entry),

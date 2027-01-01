@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from apps._artwork import BannerImage, IconImage
 from apps._console_hints import ConsoleHints
-from apps._install_types import AppInstallProfile
+from apps._install_types import AppInstallProfile, MinecraftLoader
 from apps._names import NameGroups
 from apps._property_models import AppPropertyValues
 from apps._setting_metadata import SettingHints, SettingSourceLabel
@@ -81,6 +81,7 @@ class WorkspaceRuntime(WorkspaceModel):
     tone: BadgeTone
     version: str | None
     version_source: str | None
+    minecraft_loader: MinecraftLoader | None = Field(default=None, exclude_if=is_none)
     console_ready: bool
     players: tuple[str, ...]
     relay: WorkspaceRelay | None

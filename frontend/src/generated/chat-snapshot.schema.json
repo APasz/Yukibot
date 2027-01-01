@@ -216,6 +216,18 @@
         "web"
       ],
       "type": "string"
+    },
+    "MinecraftLoader": {
+      "enum": [
+        "vanilla",
+        "forge",
+        "neoforge",
+        "fabric",
+        "quilt",
+        "legacy_fabric"
+      ],
+      "title": "MinecraftLoader",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -253,6 +265,17 @@
         }
       ],
       "title": "Players"
+    },
+    "minecraft_loader": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MinecraftLoader"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "revision": {
       "title": "Revision",

@@ -45,6 +45,7 @@ from checks.storage_helpers import minecraft_with_mods
 from checks.update_helpers import reviewed_target, start_update
 from node_api.app_install_models import NodeAppInstallRecipe, NodeAppInstallRequest, NodeAppInstallState, NodeAppInstallStatus
 from node_api.app_installer import NodeAppInstallerService
+from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.service import NodeApiService
 from web_api.workspace_shell import WorkspaceSection
 from web_dash.workspace import workspace_tabs
@@ -512,20 +513,53 @@ def test_mods_tab_tracks_loader_detection(tmp_path: Path, fabric_installed: bool
     app = minecraft_with_mods(tmp_path)
     node = NodeApiService()
 
-    def tabs() -> set[WorkspaceSection]:
-        entry = node.build_property_entry(app)
+    def tabs(expected_loader: MinecraftLoader | None) -> set[WorkspaceSection]:
+        entry = NodeAppEntry.from_mapping(node.build_property_entry(app).to_mapping())
+        assert entry.minecraft_loader is expected_loader
         return {tab.id for tab in workspace_tabs(entry, Power_Level.root)}
 
     async def check() -> None:
-        initial = tabs()
+        initial = tabs(MinecraftLoader.FABRIC if fabric_installed else None)
         assert WorkspaceSection.MODS in initial
         await app._matchers.match_runtime("Starting minecraft server version 1.20.1")
-        assert tabs() == (initial if fabric_installed else initial - {WorkspaceSection.MODS})
+        detected = tabs(MinecraftLoader.FABRIC if fabric_installed else MinecraftLoader.VANILLA)
+        assert detected == (initial if fabric_installed else initial - {WorkspaceSection.MODS})
         await app._matchers.match_runtime("Loading Minecraft 1.20.1 with Fabric Loader 0.16.1")
-        assert tabs() == initial
+        assert tabs(MinecraftLoader.FABRIC) == initial
 
     with patch.object(app, "persist_instance_config_overrides"):
         asyncio.run(check())
+
+
+def _minecraft_with_fabric_log(directory: Path, game: str, build: str) -> Minecraft:
+    log = directory / "logs/latest.log"
+    log.parent.mkdir()
+    log.write_text(f"Loading Minecraft {game} with Fabric Loader {build}")
+    return minecraft_with_mods(directory)
+
+
+def test_legacy_fabric_tracks_launcher_and_live_versions(tmp_path: Path) -> None:
+    launcher = tmp_path / "legacy-fabric-server-launch.jar"
+    launcher.touch()
+    app = _minecraft_with_fabric_log(tmp_path, "1.8.9", "0.16.0")
+    assert app.cfg.version == AppVersion(main="1.8.9", loader="legacy_fabric", framework="0.16.0")
+
+    async def check() -> None:
+        message = "Loading Minecraft 1.8.9 with Fabric Loader 0.16.1"
+        await app._matchers.match_runtime(message)
+        assert app.cfg.version == AppVersion(main="1.8.9", loader="legacy_fabric", framework="0.16.1")
+        launcher.unlink()
+        await app._matchers.match_runtime(message)
+        assert app.cfg.version == AppVersion(main="1.8.9", loader="fabric", framework="0.16.1")
+
+    with patch.object(app, "persist_instance_config_overrides"):
+        asyncio.run(check())
+
+
+def test_loader_does_not_inherit_an_unrelated_build(tmp_path: Path) -> None:
+    (tmp_path / "quilt-server-launch.jar").touch()
+    app = _minecraft_with_fabric_log(tmp_path, "1.20.1", "0.16.1")
+    assert app.cfg.version == AppVersion(main="1.20.1", loader="quilt")
 
 
 def test_ready_server_refreshes_generated_defaults_and_preserves_pending_edits(tmp_path: Path) -> None:
@@ -1171,6 +1205,8 @@ def test_loader_installation(
     assert runtime and runtime.version == app.cfg.version
     asyncio.run(app._matchers.match_runtime("Loading Minecraft 1.21.1 with Fabric Loader 0.16.1"))
     assert app.cfg.version == runtime.version
+    stats = asyncio.run(NodeApiService().build_app_runtime_summary(app, include_storage=False, include_footprint=False))
+    assert NodeAppRuntimeSummary.from_mapping(stats.to_mapping()).minecraft_loader is loader
     _check_runtime_repair(app.updater, monkeypatch, game, _SERVER, *(() if fabric else (digest.encode(),)), installer)
 
 

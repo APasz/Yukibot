@@ -1,12 +1,13 @@
 """Browser contracts for the game chat relay."""
 
 from enum import StrEnum
+from operator import is_none
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from apps._install_types import AppInstallProfile
+from apps._install_types import AppInstallProfile, MinecraftLoader
 from chat_contracts import (
     CHAT_COLOR_PATTERN,
     CHAT_HEARTBEAT_SECONDS,
@@ -91,6 +92,7 @@ class ChatSnapshot(ChatModel):
     endpoints: tuple[str, ...]
     status: str
     players: str | None
+    minecraft_loader: MinecraftLoader | None = Field(default=None, exclude_if=is_none)
     revision: int
 
 

@@ -15,17 +15,12 @@ from pydantic import (
 from _errors import require_type
 from apps._install_types import (
     AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, MINECRAFT_LOADERS, CredentialScope, InstallCredentialKind,
-    InstallableLoader, InstallPort, MinecraftInstallOptions, optional_install_port, require_loader_support,
+    InstallableLoader, InstallPort, MinecraftInstallOptions, MinecraftLoader, optional_install_port, require_loader_support,
     require_minecraft_options,
 )
 
 _LOADERS = TypeAdapter(tuple[InstallableLoader, ...])
 _OPTIONAL_LOADER = TypeAdapter(InstallableLoader | None)
-
-
-def _require_loader_scope(scope: str) -> None:
-    if scope != "minecraft":
-        raise ValueError("Minecraft loaders require the Minecraft scope.")
 
 
 class NodeAppInstallState(enum.StrEnum):
@@ -251,7 +246,7 @@ class NodeAppInstallRecipe:
         for branch in self.branches:
             if not branch.minecraft_loaders:
                 continue
-            _require_loader_scope(self.scope)
+            MinecraftLoader.validate_scope(self.scope)
             if len(set(branch.minecraft_loaders)) != len(branch.minecraft_loaders):
                 raise ValueError("Minecraft loaders must be unique.")
             for loader in branch.minecraft_loaders:
@@ -394,7 +389,7 @@ class NodeAppInstallStatus:
     def __post_init__(self) -> None:
         self.profile.validate_scope(self.scope)
         if self.minecraft_loader is not None:
-            _require_loader_scope(self.scope)
+            MinecraftLoader.validate_scope(self.scope)
 
     @property
     def running(self) -> bool:
