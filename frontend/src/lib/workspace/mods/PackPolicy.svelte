@@ -1,16 +1,18 @@
 <script lang="ts">
   import EdgeLatch from '../../EdgeLatch.svelte';
-  import { policies, policy, setPolicy, type PackConfig } from './catalogue';
+  import { choiceGroupPattern, policies, policy, setPolicy, type PackConfig } from './catalogue';
 
   let {
     config,
     label = 'Client pack',
     canChangeInclusion,
+    groupDefaults = false,
     update,
   }: {
     config: PackConfig;
     label?: string;
     canChangeInclusion: boolean;
+    groupDefaults?: boolean;
     update: (next: PackConfig) => void;
   } = $props();
 </script>
@@ -38,17 +40,17 @@
     <label
       >Choice group<input
         required
-        pattern="\S+"
+        pattern={choiceGroupPattern.source}
         value={config.choice_group ?? ''}
         oninput={(event) => update({ ...config, choice_group: event.currentTarget.value })}
       /></label
     >
-    <EdgeLatch
-      label="Default choice"
-      bind:checked={
-        () => config.default_choice, (default_choice) => update({ ...config, default_choice })
-      }
-    />
+    {#if !groupDefaults}<EdgeLatch
+        label="Default choice"
+        bind:checked={
+          () => config.default_choice, (default_choice) => update({ ...config, default_choice })
+        }
+      />{/if}
   {/if}
 </div>
 

@@ -18,16 +18,24 @@ def managed_path(directory: Path, relative: Path) -> Path:
     return path
 
 
-def jar_text(archive: zipfile.ZipFile, member_name: str) -> str | None:
+def jar_bytes(archive: zipfile.ZipFile, member_name: str, limit: int) -> bytes | None:
     try:
         member = archive.getinfo(member_name)
     except KeyError:
         return None
-    if member.is_dir() or member.file_size > _MAX_METADATA_BYTES:
+    if member.is_dir() or member.file_size > limit:
         return None
     try:
-        return archive.read(member).decode("utf-8-sig")
-    except (EOFError, OSError, RuntimeError, UnicodeDecodeError, zipfile.BadZipFile, zlib.error):
+        return archive.read(member)
+    except (EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error):
+        return None
+
+
+def jar_text(archive: zipfile.ZipFile, member_name: str) -> str | None:
+    data = jar_bytes(archive, member_name, _MAX_METADATA_BYTES)
+    try:
+        return data.decode("utf-8-sig") if data is not None else None
+    except UnicodeDecodeError:
         return None
 
 

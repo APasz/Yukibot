@@ -64,7 +64,7 @@ from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionRe
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import DEFAULT_MINECRAFT_RCON_PORT, DEFAULT_MINECRAFT_SERVER_PORT, MinecraftLoader
 from apps._mod import Mod, humanise_mod_identifier
-from apps._mod_models import KubeJsFolder
+from apps._mod_models import CompatibilityTarget, KubeJsFolder, ModCompatibilityIssue
 from apps._player_access import MINECRAFT_NAME as _PLAYER_NAME_PATTERN, PlayerProfile, PlayerRole
 from apps._rcon import RconClient, rcon_password
 from apps._rcon_app import RconApp
@@ -99,6 +99,7 @@ from apps._structured_settings import SettingChange, StructuredField
 from apps._tailer import Tailer
 from apps._recipe_models import RecipeAddon, RecipeUnificationMode
 from apps.minecraft import computercraft, loaders, recipes
+from apps.minecraft.compatibility import CompatibilityCheck
 from apps.minecraft.configuration import VERSION_PATTERN, Minecraft_Config as Minecraft_Config, normalise_version
 from apps.minecraft.files import managed_path
 from apps.minecraft.item_icons import ItemIcons
@@ -1313,7 +1314,7 @@ class Mod_MC(Mod):
     def _read_metadata(self) -> None:
         self.declared_mods = read_mod_metadata(self.path)
         self._primary = next(
-            (mod for mod in self.declared_mods if mod.mod_id),
+            (mod for mod in self.declared_mods if mod.mod_id and not mod.nested),
             self.declared_mods[0] if self.declared_mods else None,
         )
         detected_page = _minecraft_mod_page(self._primary.homepage) if self._primary else None
@@ -2200,9 +2201,11 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
 
     @property
     def instance_config_overrides(self) -> Mapping[str, object]:
-        overrides = super().instance_config_overrides
+        overrides = dict(super().instance_config_overrides)
         if self.cfg.managed_install and self.cfg.max_heap_gib is not None:
-            return {**overrides, "max_heap_gib": self.cfg.max_heap_gib}
+            overrides["max_heap_gib"] = self.cfg.max_heap_gib
+        if "compatibility_overrides" in self.cfg.model_fields_set:
+            overrides["compatibility_overrides"] = list(self.cfg.compatibility_overrides)
         return overrides
 
     def _process_environment(self) -> Mapping[str, str]:
@@ -2523,8 +2526,35 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             self._rcon_host, self._rcon_port = endpoint
             self._relay = self._rcon_client()
 
+    def mod_compatibility(
+        self, target: CompatibilityTarget | None = None, *, revisions: dict[str, tuple[str, str]] | None = None,
+    ) -> tuple[ModCompatibilityIssue, ...]:
+        """Use the reviewed file revisions for both sides, or read each affected file state once."""
+        if self.mods is None:
+            return ()
+        mods = tuple(
+            (mod, mod.declared_mods) for mod in self.mods.list_mods(sort_by_added=False) if isinstance(mod, Mod_MC)
+        )
+        if not mods:
+            return ()
+        if revisions is None:
+            revisions = {}
+        targets: tuple[CompatibilityTarget, ...] = (target,) if target else ("server", "client")
+        return tuple(issue for side in targets for issue in CompatibilityCheck(self.cfg, side, revisions).check(mods))
+
+    def compatibility_blocker(self, target: CompatibilityTarget) -> str | None:
+        for issue in self.mod_compatibility(target):
+            if issue.status == "blocked":
+                action = "start the server" if target == "server" else "publish the client pack"
+                return f"Cannot {action}. {issue.message} Review compatibility in Mods."
+        return None
+
     async def start(self) -> bool:
         log.info(f"{__name__}.start")
+        if self.mods is not None:
+            await self.mods.reload_mods()
+            if blocker := await run_blocking(self.compatibility_blocker, "server"):
+                raise RuntimeError(blocker)
         self.clear_runtime_fault()
         self._server_ready.clear()
         self._kubejs_event_stream_ready = False

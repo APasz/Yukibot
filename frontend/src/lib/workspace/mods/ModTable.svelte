@@ -7,6 +7,7 @@
   import type { CheckSummary, UpdateChecks } from './factorio';
   import {
     operations,
+    issueLabel,
     placements,
     policies,
     playerPolicy,
@@ -152,6 +153,14 @@
                   </span>
                 {/if}
                 {#if row.notes}<Icon name="document" />{/if}
+                {#if item.issues?.length}
+                  <span
+                    class="mark"
+                    class:off={item.issues.some((issue) => issue.status !== 'overridden')}
+                  >
+                    <Icon name="alert" />Compatibility ({item.issues.length})
+                  </span>
+                {/if}
                 {@render status(check)}
                 {#if locked}<span class="compact-reason">{locked}</span>{/if}
                 <span class="mobile">{@render metadata()}</span>
@@ -198,6 +207,11 @@
         {@const showType = !['regular', 'client', 'builtin'].includes(row.mod_type)}
         {@const reasons = new Set(Object.values(row.disabled))}
         <div class="details" id={id + '-' + index}>
+          {#each item.issues ?? [] as issue (issue.id)}
+            <div class="reason" class:off={issue.status !== 'overridden'}>
+              <strong>{issueLabel(issue)}</strong> · {issue.message}
+            </div>
+          {/each}
           {#if row.description || row.notes}
             <div class="copy">
               {#if row.description}<p>{row.description}</p>{/if}

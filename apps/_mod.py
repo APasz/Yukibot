@@ -586,6 +586,21 @@ class Mod(ABC):
         return hash(self.path)
 
 
+def default_group_choice(group: str, choices: list[Mod]) -> Mod | None:
+    """Validate the group. No default mod means None is selected by default."""
+    if len(choices) < 2:
+        raise ValueError(f"Client-pack choice group {group!r} requires at least two mods")
+    allow_none = choices[0].cfg.client_pack.allow_none
+    if any(mod.cfg.client_pack.allow_none != allow_none for mod in choices):
+        raise ValueError(f"All mods in choice group {group!r} must use the same setting for None.")
+    defaults = [mod for mod in choices if mod.cfg.client_pack.default_choice]
+    if allow_none and not defaults:
+        return None
+    if len(defaults) != 1:
+        raise ValueError(f"Client-pack choice group {group!r} requires exactly one default; found {len(defaults)}")
+    return defaults[0]
+
+
 class Mod_Manager:
     _pending_folders: tuple[Path, Path | None] | None = None
     _instances: dict[tuple[Path, Path | None], "Mod_Manager"] = {}
@@ -962,18 +977,20 @@ class Mod_Manager:
         """Publish a complete inventory only after successful discovery and reconciliation."""
         original = await run_blocking_owned(self._discover_mods, mods)
         await self._enrich_metadata(tuple(mods.values()))
-        await run_blocking_owned(self._write_mods, tuple(mods.values()), original=original)
+        await run_blocking_owned(self._write_mods, tuple(mods.values()), original=original, discovery=True)
         self.index = mods
 
-    def _encode_mods(self, mods: tuple[Mod, ...]) -> bytes:
-        self.validate_client_pack_configuration(mods)
+    def _write_mods(
+        self, mods: tuple[Mod, ...], *, original: bytes | None = None, discovery: bool = False,
+    ) -> bytes | None:
+        """Return the bytes written so a cancelled edit can undo only its own write."""
+        # Manual file changes can break a choice group. Keep the inventory available for repair.
+        # Edits and client pack assembly still require valid groups.
+        if not discovery:
+            self.validate_client_pack_configuration(mods)
         self.shared_metadata.save_if_dirty()
         lines = (self._instance_config(mod).model_dump_json() for mod in mods)
-        return "\n".join(lines).encode(config.STR_ENCODE)
-
-    def _write_mods(self, mods: tuple[Mod, ...], *, original: bytes | None = None) -> bytes | None:
-        """Return the bytes written so a cancelled edit can undo only its own write."""
-        content = self._encode_mods(mods)
+        content = "\n".join(lines).encode(config.STR_ENCODE)
         if original is not None and self.db_path.read_bytes() != original:
             raise RuntimeError("Mod database changed. Refresh before retrying.")
         if content == original:
@@ -1001,13 +1018,7 @@ class Mod_Manager:
                 choice_groups.setdefault(client_pack.choice_group, []).append(mod)
 
         for group_name, choices in choice_groups.items():
-            if len(choices) < 2:
-                raise ValueError(f"Client-pack choice group {group_name!r} requires at least two mods")
-            default_count: int = sum(1 for mod in choices if mod.cfg.client_pack.default_choice)
-            if default_count != 1:
-                raise ValueError(
-                    f"Client-pack choice group {group_name!r} requires exactly one default; found {default_count}"
-                )
+            default_group_choice(group_name, choices)
 
     async def reload_mods(self) -> None:
         await self._load_mods({})

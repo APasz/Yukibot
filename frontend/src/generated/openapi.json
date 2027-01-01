@@ -5621,6 +5621,67 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/compatibility": {
+      "put": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Compatibility",
+        "operationId": "workspace_mod_compatibility",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModCompatibilityEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/pack/draft": {
       "put": {
         "tags": [
@@ -11545,6 +11606,11 @@
           "default_choice": {
             "type": "boolean",
             "title": "Default Choice",
+            "default": false
+          },
+          "allow_none": {
+            "type": "boolean",
+            "title": "Allow None",
             "default": false
           },
           "default_selected": {
@@ -17899,6 +17965,20 @@
             "type": "string",
             "title": "Revision"
           },
+          "compatibility": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ModCompatibilityIssue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compatibility"
+          },
           "sources": {
             "items": {
               "$ref": "#/components/schemas/ModSourceStatus"
@@ -18014,6 +18094,99 @@
           "client_required"
         ],
         "title": "ModClientRequirement"
+      },
+      "ModCompatibilityEdit": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "overrides": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Overrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "overrides"
+        ],
+        "title": "ModCompatibilityEdit"
+      },
+      "ModCompatibilityIssue": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Id"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "server",
+              "client"
+            ],
+            "title": "Target"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "duplicate",
+              "conflict",
+              "version",
+              "loader",
+              "metadata"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "blocked",
+              "warning",
+              "overridden"
+            ],
+            "title": "Status"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "mods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Mods"
+          },
+          "without": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Without",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "target",
+          "kind",
+          "status",
+          "message",
+          "mods"
+        ],
+        "title": "ModCompatibilityIssue",
+        "description": "A problem applies when all named mods are present and all alternatives in without are absent."
       },
       "ModDescriptionEdit": {
         "properties": {

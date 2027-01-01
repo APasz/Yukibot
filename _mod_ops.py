@@ -26,7 +26,7 @@ from apps._config import (
     ModSide,
     ModType,
 )
-from apps._mod import Mod, Mod_Manager
+from apps._mod import Mod, Mod_Manager, default_group_choice
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +88,7 @@ class ModArchiveEntry(ArchiveEntry):
     bundle_eligible: bool
     choice_group: str | None = None
     selected_by_default: bool = False
+    allow_none: bool = False
 
     @classmethod
     def from_mod(cls, mod: Mod) -> ModArchiveEntry:
@@ -108,6 +109,7 @@ class ModArchiveEntry(ArchiveEntry):
             platforms=mod.cfg.platforms,
             bundle_eligible=mod.downloadable,
             choice_group=mod.cfg.client_pack.choice_group,
+            allow_none=mod.cfg.client_pack.allow_none,
             selected_by_default=mod.cfg.client_pack.default_selected or mod.cfg.client_pack.default_choice,
         )
 
@@ -153,6 +155,8 @@ def _client_pack_manifest_metadata(entry: ModArchiveEntry) -> dict[str, object]:
     if entry.client_pack_policy is not ClientPackPolicy.REQUIRED:
         metadata["choice_group"] = entry.choice_group
         metadata["selected_by_default"] = entry.selected_by_default
+        if entry.allow_none:
+            metadata["allow_none"] = True
     return metadata
 
 
@@ -403,13 +407,10 @@ def select_client_pack_mods(
         choice_groups.setdefault(client_pack.choice_group, []).append(mod)
 
     for group_name, choices in choice_groups.items():
-        if len(choices) < 2:
-            raise ClientPackValidationError(f"Client-pack choice group {group_name!r} requires at least two mods")
-        defaults = tuple(mod for mod in choices if mod.cfg.client_pack.default_choice)
-        if len(defaults) != 1:
-            raise ClientPackValidationError(
-                f"Client-pack choice group {group_name!r} requires exactly one default; found {len(defaults)}"
-            )
+        try:
+            default = default_group_choice(group_name, choices)
+        except ValueError as error:
+            raise ClientPackValidationError(str(error)) from error
         if selection is None:
             selected_mods.extend(choices)
             continue
@@ -419,7 +420,10 @@ def select_client_pack_mods(
             raise ClientPackValidationError(
                 f"Client-pack choice group {group_name!r} has multiple selections: {selected}"
             )
-        selected_mods.append(explicitly_selected[0] if explicitly_selected else defaults[0])
+        if explicitly_selected:
+            selected_mods.append(explicitly_selected[0])
+        elif default is not None and not (selection.supplied and default.cfg.client_pack.allow_none):
+            selected_mods.append(default)
 
     selected_name_counts = Counter(mod.name.casefold() for mod in selected_mods)
     duplicate_names = sorted(

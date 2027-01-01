@@ -6,6 +6,7 @@ from pydantic import field_validator, model_validator
 
 from apps._config import App_Config, AppVersion, normalise_app_version, normalise_optional_text
 from apps._install_types import MINECRAFT_LOADERS, InstallableLoader, MinecraftHeapGiB, MinecraftLoader
+from apps._mod_models import CompatibilityId
 
 VERSION_PATTERN = re.compile(r"\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9_.-]+)?")
 
@@ -26,6 +27,7 @@ class Minecraft_Config(App_Config):
     max_heap_gib: MinecraftHeapGiB | None = None
     relay_advancements: bool = True
     pack_author: str = "Yukibot"
+    compatibility_overrides: tuple[CompatibilityId, ...] = ()
 
     @model_validator(mode="after")
     def validate_managed_runtime(self) -> "Minecraft_Config":

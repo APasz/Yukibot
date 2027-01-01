@@ -69,13 +69,14 @@
     | { kind: 'metadata'; ids?: string[] }
     | { kind: 'editor'; mode: Editor; row: Row; draft: LauncherDraft }
     | { kind: 'confirm'; action: Batch; rows: Row[] }
-    | { kind: 'packs' | 'upload' | 'list' };
+    | { kind: 'packs' | 'upload' | 'list' | 'compatibility' };
   type Review = Panel & { catalogue: Catalogue; outdated?: boolean };
   const titles = {
     properties: 'Properties',
     notes: 'Notes',
     requirement: 'Player requirement',
     packs: 'Mod packs',
+    compatibility: 'Mod compatibility',
     upload: 'Install mods',
     list: 'Mod list',
   };
@@ -125,7 +126,9 @@
   const workshop = $derived(workshopSource?.workshop);
   const manageWorkshop = $derived(!!workshop && !!catalogue?.can_manage_workshop);
   const hasPack = $derived(!!catalogue?.capabilities.supports_client_pack);
-  const items = $derived(indexCatalogue(rows));
+  const issues = $derived(catalogue?.compatibility ?? []);
+  const blockers = $derived(issues.filter((issue) => issue.status === 'blocked').length);
+  const items = $derived(indexCatalogue(rows, issues));
   const counts = $derived(summary(rows));
   const steam = $derived(exported ? items.filter((item) => item.workshop).length : 0);
   const ordered = $derived(orderedMods(items, exported ? 'source' : order));
@@ -286,6 +289,7 @@
     if (reportedProgress) sequence?.report(reportedProgress);
     if (value.catalogue) {
       catalogue = value.catalogue;
+      if (filter === 'compatibility' && !catalogue.compatibility?.length) filter = 'all';
       if (panel?.kind === 'metadata' && !hasMetadata) close();
       if (panel?.kind === 'workshop' && !manageWorkshop) close();
       if (selecting && !multi.length) cancelSelection();
@@ -560,6 +564,18 @@
           {#if counts.client_only}<span class="client">{counts.client_only} client only</span>{/if}
           {#if counts.server_disabled}<span class="off">{counts.server_disabled} disabled</span
             >{/if}
+          {#if issues.length}
+            <button
+              class="compatibility"
+              class:off={blockers > 0}
+              disabled={blocked}
+              onclick={() => show({ kind: 'compatibility' })}
+            >
+              <Icon name="alert" />Compatibility ({issues.length}){blockers
+                ? ' · ' + blockers + ' blocking'
+                : ''}
+            </button>
+          {/if}
         {/if}
       </div>
       <OverflowActions actions={toolbar} label="More mod actions" {active} />
@@ -626,6 +642,7 @@
         >
         {#if checks?.needsReview}<option value="review">Needs review ({checks.needsReview})</option
           >{/if}
+        {#if issues.length}<option value="compatibility">Compatibility issues</option>{/if}
         {#if workshopOnly}
           <option value="server_enabled">Mounted</option>
           <option value="client_only">Client only</option>
@@ -879,6 +896,16 @@
             <Upload {path} catalogue={review.catalogue} {run} />
           {/snippet}
         </DeferredPanel>
+      {:else if review.kind === 'compatibility'}
+        <DeferredPanel
+          active
+          label={titles.compatibility}
+          load={() => import('./Compatibility.svelte')}
+        >
+          {#snippet children(Compatibility)}
+            <Compatibility {path} catalogue={review.catalogue} {run} />
+          {/snippet}
+        </DeferredPanel>
       {:else if review.kind === 'packs'}
         <DeferredPanel active label={titles.packs} load={() => import('./Packs.svelte')}>
           {#snippet children(Packs)}
@@ -986,6 +1013,18 @@
     position: relative;
     flex: 0 0 min(36%, 26rem);
     min-width: 0;
+  }
+  .compatibility {
+    font-size: inherit;
+    border: 0;
+    padding: 4px 0;
+    background: transparent;
+    color: var(--mod-muted);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .compatibility.off {
+    color: var(--mod-warning);
   }
   /* Keep the counts in flow so even a wrapped summary retains its height. */
   .bar .summary:has(.activity) > :not(.activity) {

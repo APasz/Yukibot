@@ -3661,6 +3661,152 @@ def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> Non
     expect(dialog).not_to_be_visible()
 
 
+@pytest.mark.parametrize("width", [360, 1280])
+def test_workspace_mod_compatibility(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ModCompatibilityIssue
+    from apps._mod_workspace import ModCompatibilityEdit
+
+    def inject(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        row = catalogue.mods[0]
+        catalogue.compatibility = (
+            ModCompatibilityIssue(id="a" * 64, target="server", kind="missing", status="blocked",
+                                  message="Example requires library.", mods=(row.name,)),
+            ModCompatibilityIssue(id="b" * 64, target="client", kind="version", status="warning",
+                                  message="Check the version.", mods=(row.name,)),
+        )
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    page.set_viewport_size({"width": width, "height": 850})
+    page.route("**/mods/catalogue", inject)
+    page.route("**/mods/compatibility", lambda route: route.fulfill(json={"updated_count": 1, "message": "Saved."}))
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    page.get_by_label("Filter mods").select_option("compatibility")
+    expect(page.locator(".entry")).to_have_count(1)
+    page.locator(".entry .disclosure").click()
+    expect(page.locator(".entry")).to_contain_text("Example requires library.")
+    page.get_by_role("button", name="Compatibility (2) · 1 blocking", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Mod compatibility")
+    save = dialog.get_by_role("button", name="Save overrides")
+    expect(save).to_be_disabled()
+    expect(dialog.get_by_role("checkbox")).to_have_count(1)
+    dialog.get_by_text("Override this problem").click()
+    with page.expect_request("**/mods/compatibility") as request:
+        save.click()
+    assert ModCompatibilityEdit.model_validate(request.value.post_data_json).overrides == ("a" * 64,)
+
+
+def _open_choice_pack(page: Page, url: str, inject: Callable[[Route], None]) -> Locator:
+    from apps._mod_workspace import ModPackEdit
+
+    def save(route: Route) -> None:
+        if route.request.method == "PUT":
+            edit = ModPackEdit.model_validate(route.request.post_data_json)
+            route.fulfill(json={"updated_count": len(edit.mods), "message": "Saved."})
+        else:
+            route.continue_()
+
+    page.route("**/mods/catalogue", inject)
+    page.route("**/mods/pack", save)
+    page.goto(f"{url}/?app_name=minecraft&tab=mods")
+    _mod_action(page, "Client pack")
+    return page.get_by_role("dialog", name="Mod packs")
+
+
+def test_workspace_mod_group_none(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ClientPackConfig, ClientPackPolicy, ModCompatibilityIssue, ModPlacement
+    from apps._mod_workspace import ModPackEdit
+
+    def inject(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.published_version = "2026-07-04"
+        catalogue.pack_dirty = False
+        first, second = catalogue.mods[:2]
+        for row in (first, second):
+            row.placement = ModPlacement.CLIENT_ONLY
+            row.client_pack_eligible = True
+            row.client_pack = ClientPackConfig(
+                policy=ClientPackPolicy.ALTERNATIVE, choice_group="Renderer", allow_none=True, default_choice=row is first,
+            )
+        catalogue.compatibility = (
+            ModCompatibilityIssue(id="c" * 64, target="client", kind="version", status="warning",
+                                  message="Check this renderer.", mods=(first.name,)),
+        )
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    dialog = _open_choice_pack(page, workspace_preview, inject)
+    group = dialog.get_by_role("combobox", name="Renderer", exact=True)
+    expect(dialog.get_by_text("Check this renderer.", exact=False)).to_be_visible()
+    default = group.input_value()
+    group.select_option(label="None")
+    expect(dialog.get_by_text("Check this renderer.", exact=False)).to_have_count(0)
+    link = dialog.get_by_role("link", name="Download client pack").get_attribute("href")
+    assert link and "selected_only=true" in link and default not in link
+    dialog.get_by_text("Configure client pack").click()
+    choice = dialog.get_by_role("combobox", name="Renderer default")
+    choice.select_option(label="None")
+    dialog.get_by_text("Offer None in Renderer").click()
+    expect(choice).to_have_value(default)
+    dialog.get_by_text("Offer None in Renderer").click()
+    choice.select_option(label="None")
+    with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/mods/pack")) as request:
+        dialog.get_by_role("button", name="Save configuration").click()
+    changes = ModPackEdit.model_validate(request.value.post_data_json).mods
+    assert changes and all(item.allow_none and not item.default_choice for item in changes.values())
+
+
+def test_workspace_create_optional_choice_group(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ClientPackConfig, ModPlacement
+    from apps._mod_workspace import ModPackEdit
+
+    def inject(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        for name, row in zip(("Map A", "Map B", "Map C"), catalogue.mods[:3], strict=True):
+            row.placement = ModPlacement.CLIENT_ONLY
+            row.client_pack_eligible = True
+            row.client_pack = ClientPackConfig()
+            row.friendly = name
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    dialog = _open_choice_pack(page, workspace_preview, inject)
+    dialog.get_by_text("Configure client pack").click()
+    save = dialog.get_by_role("button", name="Save configuration")
+    for name in ("Map A", "Map B", "Map C"):
+        dialog.get_by_label("Mod policies").fill(name)
+        dialog.get_by_role("combobox", name=name, exact=True).select_option("alternative")
+        if name == "Map C":
+            dialog.get_by_label("Mod policies").fill("Map A")
+            expect(save).to_be_disabled()
+            dialog.get_by_label("Mod policies").fill(name)
+        dialog.get_by_label("Choice group", exact=True).fill("Map")
+        if name == "Map A":
+            expect(save).to_be_disabled()
+    dialog.get_by_label("Mod policies").fill("Map A")
+    dialog.get_by_role("combobox", name="Map A", exact=True).select_option("required")
+    choice = dialog.get_by_role("combobox", name="Map default")
+    expect(choice).to_have_value("")
+    expect(save).to_be_disabled()
+    choice.select_option(label="Map B")
+    expect(save).to_be_enabled()
+    dialog.get_by_text("Offer None in Map").click()
+    expect(choice.get_by_role("option")).to_have_count(3)
+    choice.select_option(label="None")
+    with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/mods/pack")) as request:
+        save.click()
+    changes = ModPackEdit.model_validate(request.value.post_data_json).mods
+    assert len(changes) == 2
+    assert all(item.choice_group == "Map" and item.allow_none and not item.default_choice for item in changes.values())
+
+
 def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 

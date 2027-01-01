@@ -2,9 +2,11 @@ import type { components } from '../../../generated/api';
 
 export type Schema = components['schemas'];
 export type Catalogue = Schema['ModCatalogue'];
+export type CompatibilityIssue = Schema['ModCompatibilityIssue'];
 export type Row = Schema['ModRow'];
 export type Batch = Schema['ModBatch']['action'];
 export type PackConfig = Schema['ClientPackConfig'];
+export const choiceGroupPattern = /^\S+$/;
 export type PackPolicy = PackConfig['policy'] | 'excluded';
 export type Edit = Schema['ModEdit']['change'];
 export type Operation = Batch | 'download';
@@ -52,7 +54,7 @@ export const orders = {
 };
 
 export type Order = keyof typeof orders;
-export type Filter = 'all' | Row['placement'] | PackPolicy | 'notes' | 'blocked';
+export type Filter = 'all' | Row['placement'] | PackPolicy | 'notes' | 'blocked' | 'compatibility';
 export type Origin = 'all' | Row['source'] | 'workshop' | 'manual';
 
 export function policy(config: PackConfig): PackPolicy {
@@ -74,6 +76,7 @@ export function setPolicy(value: PackPolicy): PackConfig {
     policy: value === 'excluded' ? 'required' : value,
     choice_group: null,
     default_choice: false,
+    allow_none: false,
     default_selected: value === 'optional',
   };
 }
@@ -113,6 +116,7 @@ export class CatalogueItem {
   constructor(
     readonly row: Row,
     readonly position?: number,
+    readonly issues?: readonly CompatibilityIssue[],
   ) {
     this.title = modTitle(row);
     this.workshop = workshopPage(row);
@@ -136,6 +140,7 @@ export class CatalogueItem {
       row.version,
       row.notes,
       row.description,
+      this.issues?.map((issue) => issue.message).join(' '),
       workshop?.id !== row.name ? workshop?.id : undefined,
       ...row.mod_pages.map((page) => page.name),
     ]
@@ -144,14 +149,34 @@ export class CatalogueItem {
   }
 }
 
-export function indexCatalogue(rows: readonly Row[]) {
+const issueStatuses = { blocked: 'Blocked', warning: 'Warning', overridden: 'Overridden' };
+
+export function issueLabel(issue: CompatibilityIssue) {
+  const side = issue.target === 'server' ? 'Server' : 'Client';
+  return side + ' · ' + issueStatuses[issue.status];
+}
+
+export function indexCatalogue(rows: readonly Row[], issues?: Catalogue['compatibility']) {
+  const byFile = new Map<string, CompatibilityIssue[]>();
+  for (const issue of issues ?? []) {
+    for (const name of [...issue.mods, ...issue.without]) {
+      const list = byFile.get(name);
+      if (list) list.push(issue);
+      else byFile.set(name, [issue]);
+    }
+  }
   let position = 0;
   return rows.map(
-    (row) => new CatalogueItem(row, row.source === 'scs_server_packages' ? ++position : undefined),
+    (row) =>
+      new CatalogueItem(
+        row,
+        row.source === 'scs_server_packages' ? ++position : undefined,
+        row.source === 'local' ? byFile.get(row.name) : undefined,
+      ),
   );
 }
 
-export function matches({ row, workshop }: CatalogueItem, filter: Filter, origin: Origin) {
+export function matches({ row, workshop, issues }: CatalogueItem, filter: Filter, origin: Origin) {
   if (origin === 'manual' || origin === 'workshop') {
     if ((origin === 'workshop') !== !!workshop) return false;
   } else if (origin !== 'all' && row.source !== origin) return false;
@@ -160,6 +185,8 @@ export function matches({ row, workshop }: CatalogueItem, filter: Filter, origin
       return true;
     case 'notes':
       return !!row.notes;
+    case 'compatibility':
+      return !!issues?.length;
     case 'blocked':
       return !!row.download_block_reason;
     case 'required':

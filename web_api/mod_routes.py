@@ -24,6 +24,7 @@ from apps._mod_workspace import (
     FactorioModVersions,
     FactorioPortalPath,
     ModBatch,
+    ModCompatibilityEdit,
     ModEdit,
     ModOutcome,
     ModPackEdit,
@@ -157,6 +158,16 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
 
         return await service().mod_command(
             request, node_name, app_name, "workshop", WorkshopSaved, payload, method="PUT", level=WORKSHOP_WRITE_ACCESS,
+        )
+
+    @router.put("/compatibility", operation_id="workspace_mod_compatibility", dependencies=write)
+    async def compatibility(
+        request: Request, node_name: str, app_name: str, payload: ModCompatibilityEdit,
+    ) -> ModPackSaved:
+        from _security import Power_Level
+
+        return await service().mod_command(
+            request, node_name, app_name, "compatibility", ModPackSaved, payload, method="PUT", level=Power_Level.admin,
         )
 
     @router.put("/pack", operation_id="workspace_save_client_pack", dependencies=write)

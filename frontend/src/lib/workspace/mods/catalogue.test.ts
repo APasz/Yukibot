@@ -43,6 +43,30 @@ function mod(fields: Partial<Row> = {}): Row {
   };
 }
 
+it('finds an affected mod and its optional provider by the compatibility message', () => {
+  const consumer = mod();
+  const library = mod({ name: 'library.jar', client_pack: setPolicy('optional') });
+  const items = indexCatalogue(
+    [consumer, library, mod({ name: 'other.jar' }), mod({ source: 'steam_workshop' })],
+    [
+      {
+        id: 'a'.repeat(64),
+        kind: 'missing',
+        target: 'client',
+        status: 'blocked',
+        message: 'Alpha requires a library.',
+        mods: [consumer.name],
+        without: [library.name],
+      },
+    ],
+  );
+  expect(visibleMods(items, 'requires', 'compatibility', 'all').map(({ row }) => row)).toEqual([
+    consumer,
+    library,
+  ]);
+  expect(visibleMods(items, '', 'compatibility', 'workshop')).toHaveLength(0);
+});
+
 it('keeps export positions stable when searching duplicate truncated titles by Workshop ID', () => {
   const items = indexCatalogue(
     ['123', '456'].map((id) =>

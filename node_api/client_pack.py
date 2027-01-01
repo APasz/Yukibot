@@ -514,6 +514,8 @@ class NodeClientPackService:
 
     def _prepare_publication(self, app: App, update: NodeClientPackPublishRequest) -> _PreparedPack:
         """Validate the final notes before assembling, hashing or checking the pack with providers."""
+        if isinstance(app, Minecraft) and (blocker := app.compatibility_blocker("client")):
+            raise ClientPackValidationError(blocker)
         snapshots = self.default_mod_snapshots(app)
         preview = client_pack_changelog(app.cfg, snapshots, update.changelog, include_automatic=update.include_automatic)
         try:
@@ -835,7 +837,7 @@ class NodeClientPackService:
                 raise http_exception(400, str(xcp)) from xcp
             except ModuleNotFoundError as xcp:
                 raise http_exception(404, str(xcp)) from xcp
-            if not entries:
+            if not entries and not (published_entries and request.pack_format.allows_empty_selection(pack_purpose)):
                 detail = self.empty_archive_detail(request)
                 self._log.warning(
                     "Node API archive request had no paths: app=%s enabled_only=%s selected=%s",

@@ -6,12 +6,13 @@ import zipfile
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from io import BytesIO
 from pathlib import Path
 
 from _json_data import decode_json, is_dict, is_list
 from apps._install_types import MinecraftLoader
 from apps._mod_models import ModSide
-from apps.minecraft.files import jar_text, manifest_attributes
+from apps.minecraft.files import jar_bytes, jar_text, manifest_attributes
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ class MinecraftModMetadata:
     dependencies: tuple[ModDependency, ...] = ()
     provides: tuple[str, ...] = ()
     side: ModSide | None = None
+    nested: bool = False
+    embedded_paths: tuple[str, ...] = ()
+    loader_range: str | None = None
 
 
 def _text(value: object) -> str | None:
@@ -105,6 +109,10 @@ def _forge_mods(source: str, loader: MinecraftLoader) -> Iterator[MinecraftModMe
     mods = document.get("mods")
     if not is_list(mods):
         return
+    # NeoForge versions and its language loader versions are independent.
+    loader_range = _text(document.get("loaderVersion")) if (
+        loader is MinecraftLoader.FORGE and document.get("modLoader") in ("javafml", "lowcodefml")
+    ) else None
     tables = document.get("dependencies")
     dependencies: dict[str, tuple[ModDependency, ...]] = {}
     for mod in mods:
@@ -120,6 +128,7 @@ def _forge_mods(source: str, loader: MinecraftLoader) -> Iterator[MinecraftModMe
             homepage=_text(mod.get("displayURL")),
             description=_text(mod.get("description")),
             dependencies=dependencies.get(mod_id, ()) if mod_id else (),
+            loader_range=loader_range,
         )
 
 
@@ -136,6 +145,14 @@ def _fabric_dependencies(document: Mapping[str, object]) -> Iterator[ModDependen
                 log.warning("Invalid %s entry for %s in fabric.mod.json", key, name)
                 continue
             yield ModDependency(mod_id, kind, ranges)
+
+
+def _embedded_paths(document: object, key: str) -> tuple[str, ...]:
+    if not is_dict(document) or not is_list(jars := document.get("jars")):
+        return ()
+    return tuple(dict.fromkeys(
+        path for jar in jars if is_dict(jar) and (path := _text(jar.get(key))) and path.endswith(".jar")
+    ))
 
 
 def _json_mod(source: str, loader: MinecraftLoader) -> Iterator[MinecraftModMetadata]:
@@ -168,6 +185,7 @@ def _json_mod(source: str, loader: MinecraftLoader) -> Iterator[MinecraftModMeta
         dependencies=tuple(_fabric_dependencies(document)) if loader is MinecraftLoader.FABRIC else (),
         provides=tuple(text for item in provides if (text := _text(item))) if isinstance(provides, list) else (),
         side=side,
+        embedded_paths=_embedded_paths(document, "file") if loader is MinecraftLoader.FABRIC else (),
     )
 
 
@@ -180,25 +198,63 @@ _DESCRIPTORS = (
 )
 
 
+# Bound embedded work per outer archive. Never extract or execute a mod.
+_MAX_EMBEDDED_BYTES = 32 * 1024 * 1024
+_MAX_EMBEDDED_JARS = 128
+
+
+def _declarations(archive: zipfile.ZipFile, name: str) -> list[MinecraftModMetadata]:
+    mods: list[MinecraftModMetadata] = []
+    for loader, member, parse in _DESCRIPTORS:
+        source = jar_text(archive, member)
+        if source is None:
+            continue
+        try:
+            mods.extend(parse(source, loader))
+        except (ValueError, RecursionError) as error:
+            log.warning("Cannot parse %s in %s: %s", member, name, error)
+    if any(mod.version is None for mod in mods):
+        version = _version(manifest_attributes(archive).get("implementation-version"))
+        if version:
+            mods = [mod if mod.version else replace(mod, version=version) for mod in mods]
+    return mods
+
+
+def _bundled(archive: zipfile.ZipFile, mods: list[MinecraftModMetadata]) -> Iterator[MinecraftModMetadata]:
+    paths = {path: {mod.loader} for mod in mods for path in mod.embedded_paths}
+    jarjar_loaders = {mod.loader for mod in mods if mod.loader in (MinecraftLoader.FORGE, MinecraftLoader.NEOFORGE)}
+    if jarjar_loaders and (source := jar_text(archive, "META-INF/jarjar/metadata.json")):
+        try:
+            for path in _embedded_paths(decode_json(source), "path"):
+                paths.setdefault(path, set()).update(jarjar_loaders)
+        except (ValueError, RecursionError) as error:
+            log.warning("Invalid JarJar metadata in %s: %s", archive.filename, error)
+    remaining = _MAX_EMBEDDED_BYTES
+    for index, (path, loaders) in enumerate(paths.items()):
+        if index >= _MAX_EMBEDDED_JARS:
+            log.warning("Too many embedded JARs in %s", archive.filename)
+            break
+        data = jar_bytes(archive, path, remaining)
+        if data is None:
+            log.warning("Cannot inspect embedded JAR %s in %s", path, archive.filename)
+            continue
+        remaining -= len(data)
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as child:
+                for mod in _declarations(child, path):
+                    if mod.loader in loaders:
+                        yield replace(mod, nested=True)
+        except (OSError, ValueError, zipfile.BadZipFile):
+            log.warning("Invalid embedded JAR %s in %s", path, archive.filename)
+
+
 def read_mod_metadata(pointer: Path) -> tuple[MinecraftModMetadata, ...]:
     """Keep usable declarations from a multi-loader JAR if another descriptor is malformed."""
     if not pointer.is_file():
         return ()
-    mods: list[MinecraftModMetadata] = []
     try:
         with zipfile.ZipFile(pointer) as archive:
-            for loader, member, parse in _DESCRIPTORS:
-                source = jar_text(archive, member)
-                if source is None:
-                    continue
-                try:
-                    mods.extend(parse(source, loader))
-                except (ValueError, RecursionError) as error:
-                    log.warning("Cannot parse %s in %s: %s", member, pointer.name, error)
-            if any(mod.version is None for mod in mods):
-                version = _version(manifest_attributes(archive).get("implementation-version"))
-                if version:
-                    return tuple(mod if mod.version else replace(mod, version=version) for mod in mods)
-    except (OSError, zipfile.BadZipFile):
+            mods = _declarations(archive, pointer.name)
+            return (*mods, *_bundled(archive, mods))
+    except (OSError, ValueError, zipfile.BadZipFile):
         return ()
-    return tuple(mods)

@@ -8,12 +8,14 @@
   let {
     draft,
     configurationChanged,
+    publicationBlocked,
     stale,
     onstale,
     run,
   }: {
     draft: PackDraft;
     configurationChanged: boolean;
+    publicationBlocked: boolean;
     stale: boolean;
     onstale: () => void;
     run: Run;
@@ -116,7 +118,7 @@
   </button>
   <button
     class="primary"
-    disabled={!ready}
+    disabled={!ready || publicationBlocked}
     onclick={() => run(() => draft.publish(), { pending: () => !!draft.conflict })}
     >Publish pack</button
   >

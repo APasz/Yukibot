@@ -5288,6 +5288,7 @@ class NodeApiTests(unittest.TestCase):
         app.name = "minecraft_alpha"
         app.friendly = "Minecraft Alpha"
         app.next_client_pack_version = "2026-08-11"
+        app.compatibility_blocker.return_value = None
         app.has_mod_manager = manager
         app.mod_capabilities = SimpleNamespace(supports_client_pack=True)
         app.cfg = App_Config(

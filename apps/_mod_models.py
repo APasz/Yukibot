@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
 from string import Formatter
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import SplitResult, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from modmux.models import Provider
@@ -36,6 +36,24 @@ CLIENT_PACK_FILENAME_PLACEHOLDERS: tuple[str, ...] = (
     "minecraft_version",
     "format",
 )
+
+
+CompatibilityId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+CompatibilityTarget = Literal["server", "client"]
+CompatibilityKind = Literal["missing", "duplicate", "conflict", "version", "loader", "metadata"]
+
+
+class ModCompatibilityIssue(BaseModel):
+    """A problem applies when all named mods are present and all alternatives in without are absent."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: CompatibilityId
+    target: CompatibilityTarget
+    kind: CompatibilityKind
+    status: Literal["blocked", "warning", "overridden"]
+    message: str
+    mods: tuple[str, ...]
+    without: tuple[str, ...] = ()
 
 
 class ModPackPreview(BaseModel):
@@ -519,6 +537,7 @@ class ClientPackConfig(BaseModel):
     policy: ClientPackPolicy = ClientPackPolicy.REQUIRED
     choice_group: str | None = None
     default_choice: StrictBool = False
+    allow_none: StrictBool = False
     default_selected: StrictBool = False
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -560,6 +579,8 @@ class ClientPackConfig(BaseModel):
             return self
         if self.choice_group is not None:
             raise ValueError("only alternative client-pack mods may have a choice group")
+        if self.allow_none:
+            raise ValueError("Only alternative groups can offer None.")
         if self.default_choice:
             raise ValueError("only alternative client-pack mods may be the default choice")
         if self.policy is not ClientPackPolicy.OPTIONAL and self.default_selected:

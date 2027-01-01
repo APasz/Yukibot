@@ -10,7 +10,14 @@
   import { modsPath, type InstancePath } from '../api';
   import SettingsPages from '../SettingsPages.svelte';
   import { settingsPage } from '../settings-list';
-  import { sameFields, type Catalogue, type Row, type PackConfig } from './catalogue';
+  import {
+    choiceGroupPattern,
+    issueLabel,
+    sameFields,
+    type Catalogue,
+    type Row,
+    type PackConfig,
+  } from './catalogue';
   import PackChangelog from './PackChangelog.svelte';
   import PackPolicy from './PackPolicy.svelte';
   import { PackDraft, packDetails } from './packDraft.svelte';
@@ -45,25 +52,49 @@
   const local = reviewed.mods.filter((row) => row.source === 'local' && row.mod_type !== 'builtin');
   const eligible = local.filter((row) => row.client_pack_eligible);
   const optional = eligible.filter((row) => row.client_pack.policy === 'optional');
-  const groups = new Map<string, Row[]>();
-  for (const row of eligible) {
-    const group = row.client_pack.choice_group;
-    if (group) {
+  const clientIssues = reviewed.compatibility?.filter((issue) => issue.target === 'client') ?? [];
+  const compatibilityBlocked = clientIssues.some((issue) => issue.status === 'blocked');
+  function groupChoices(rows: Row[], config: (row: Row) => PackConfig) {
+    const groups = new Map<string, [Row, ...Row[]]>();
+    for (const row of rows) {
+      const pack = config(row);
+      const group = pack.choice_group;
+      if (!group || !pack.included_in_client) continue;
       const members = groups.get(group);
       if (members) members.push(row);
       else groups.set(group, [row]);
     }
-  }
-  let choices = $state(
-    Array.from(groups, ([name, options]) => ({
+    return Array.from(groups, ([name, options]) => ({
       name,
       options,
-      selected: options.find((row) => row.client_pack.default_choice)?.name,
-    })),
-  );
+      allowNone: config(options[0]).allow_none,
+      selected: options.find((row) => config(row).default_choice)?.name ?? '',
+    }));
+  }
+  const savedGroups = groupChoices(eligible, (row) => row.client_pack);
+  function groupError(groups: typeof savedGroups) {
+    for (const group of groups) {
+      if (group.options.length < 2)
+        return `Add a second mod to ${group.name} or change its policy.`;
+      if (!group.allowNone && !group.selected) return `Select a default mod for ${group.name}.`;
+    }
+  }
+  const savedGroupError = groupError(savedGroups);
+  let choices = $state(savedGroups);
   let selected = $state(
     optional.filter((row) => row.client_pack.default_selected).map((row) => row.name),
   );
+  const selectedIssues = $derived.by(() => {
+    if (!clientIssues.length) return [];
+    const names = new Set(selected);
+    for (const row of eligible) if (row.client_pack.policy === 'required') names.add(row.name);
+    for (const group of choices) if (group.selected) names.add(group.selected);
+    return clientIssues.filter(
+      (issue) =>
+        issue.mods.every((name) => names.has(name)) &&
+        !issue.without.some((name) => names.has(name)),
+    );
+  });
   let includeKubeJs = $state(true);
   const previewFiles = [
     ['servers.dat', 'include_servers_dat'],
@@ -103,13 +134,7 @@
   );
   const published = reviewed.published_version && !reviewed.pack_dirty;
   const href = $derived.by(() => {
-    if (
-      disabled ||
-      !published ||
-      !details.data ||
-      details.failed ||
-      choices.some((group) => !group.selected)
-    )
+    if (disabled || !published || !details.data || details.failed || savedGroupError)
       return undefined;
     const query = new URLSearchParams({
       pack_purpose: 'client',
@@ -124,9 +149,36 @@
     return base + '?' + query;
   });
 
+  function policyFor(row: Row) {
+    return changed.get(row.id) ?? row.client_pack;
+  }
+  const active = local.filter((row) => row.placement !== 'server_disabled');
+  const draftGroups = $derived(groupChoices(active, policyFor));
+  const draftGroupError = $derived.by(() => {
+    // A filter can hide a required input and remove it from native form validation.
+    for (const config of changed.values()) {
+      if (config.policy === 'alternative' && !choiceGroupPattern.test(config.choice_group ?? ''))
+        return 'Enter a group name without spaces for each alternative.';
+    }
+    return groupError(draftGroups);
+  });
   function updatePolicy(row: Row, config: PackConfig) {
+    if (config.choice_group && config.choice_group !== policyFor(row).choice_group) {
+      const group = draftGroups.find((group) => group.name === config.choice_group);
+      config = { ...config, allow_none: group?.allowNone ?? false, default_choice: !group };
+    }
     if (sameFields(config, row.client_pack)) changed.delete(row.id);
     else changed.set(row.id, config);
+  }
+  function updateGroup(options: [Row, ...Row[]], allowNone: boolean, selected: string) {
+    const choice = selected || (allowNone ? '' : options[0].name);
+    for (const row of options) {
+      updatePolicy(row, {
+        ...policyFor(row),
+        allow_none: allowNone,
+        default_choice: row.name === choice,
+      });
+    }
   }
 
   const metadataChanged = $derived(
@@ -177,6 +229,12 @@
     >
     {#if reviewed.pack_dirty}<span>Unpublished changes</span>{/if}
   </div>
+  {#if compatibilityBlocked && reviewed.can_publish_pack}
+    <p class="notice warning">Review client problems in Mods → Compatibility before you publish.</p>
+  {/if}
+  {#if savedGroupError && !configuring && reviewed.can_publish_pack}
+    <p class="notice warning">Open Configure client pack. {savedGroupError}</p>
+  {/if}
   {#if details.failed}<p role="alert">Could not load pack details.</p>
   {:else if details.data}
     {#if published}
@@ -192,6 +250,7 @@
         <label
           >{group.name}
           <select bind:value={group.selected}>
+            {#if group.allowNone}<option value="">None</option>{/if}
             {#each group.options as row}<option value={row.name}>{row.friendly}</option>{/each}
           </select>
         </label>
@@ -208,6 +267,9 @@
           {/each}
         </details>
       {/if}
+      {#each selectedIssues as issue (issue.id)}
+        <p class="notice warning"><strong>{issueLabel(issue)}</strong> · {issue.message}</p>
+      {/each}
       {#if details.data.has_scripts}
         <label class="selection-row"
           ><input type="checkbox" bind:checked={includeKubeJs} /><SelectionLabel
@@ -305,6 +367,39 @@
               {/if}
             </details>
           {/if}
+          {#if draftGroups.length}
+            <p>
+              Put incompatible mods in the same choice group. Players can select one mod per group.
+            </p>
+            {#each draftGroups as group (group.name)}
+              <div class="policy">
+                <label
+                  >{group.name} default
+                  <select
+                    value={group.selected}
+                    required={!group.allowNone}
+                    onchange={(event) =>
+                      updateGroup(group.options, group.allowNone, event.currentTarget.value)}
+                  >
+                    {#if group.allowNone}
+                      <option value="">None</option>
+                    {:else if !group.selected}
+                      <option value="" disabled>Select a default mod</option>
+                    {/if}
+                    {#each group.options as row}<option value={row.name}>{row.friendly}</option
+                      >{/each}
+                  </select>
+                </label>
+                <EdgeLatch
+                  label={'Offer None in ' + group.name}
+                  bind:checked={
+                    () => group.allowNone,
+                    (enabled) => updateGroup(group.options, enabled, group.selected)
+                  }
+                />
+              </div>
+            {/each}
+          {/if}
           <label
             >Mod policies<input
               type="search"
@@ -317,12 +412,16 @@
               <PackPolicy
                 canChangeInclusion={row.can_change_pack_inclusion}
                 label={row.friendly}
-                config={changed.get(row.id) ?? row.client_pack}
+                config={policyFor(row)}
+                groupDefaults
                 update={(config) => updatePolicy(row, config)}
               />
             </div>
           {/each}
-          <button class="primary" disabled={stale || !dirty || draft?.tooLong || !!draft?.conflict}
+          {#if draftGroupError}<p class="notice warning">{draftGroupError}</p>{/if}
+          <button
+            class="primary"
+            disabled={stale || !dirty || !!draftGroupError || draft?.tooLong || !!draft?.conflict}
             ><Icon name="save" />{draft?.dirty
               ? 'Save configuration and draft'
               : 'Save configuration'}</button
@@ -341,7 +440,14 @@
         {:else if draft.saved.revision}<span>Draft saved</span>{/if}
       </summary>
       {#if editingNotes}
-        <PackChangelog {draft} configurationChanged={dirty} {run} {stale} {onstale} />
+        <PackChangelog
+          {draft}
+          publicationBlocked={compatibilityBlocked || !!savedGroupError}
+          configurationChanged={dirty}
+          {run}
+          {stale}
+          {onstale}
+        />
       {/if}
     </details>
   {/if}

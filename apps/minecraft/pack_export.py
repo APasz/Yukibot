@@ -50,6 +50,10 @@ class PackFormat(enum.StrEnum):
     def suffix(self) -> str:
         return ".mrpack" if self is PackFormat.MODRINTH else ".zip"
 
+    def allows_empty_selection(self, purpose: PackPurpose | None) -> bool:
+        """A launcher manifest still installs the selected game and loader without any mods."""
+        return purpose is PackPurpose.CLIENT and self is not PackFormat.GENERIC_ZIP
+
 
 class MinecraftPackExportError(ValueError):
     """The selected entries or Minecraft metadata cannot produce the requested format."""
@@ -404,7 +408,7 @@ async def _prepare_minecraft_pack_entries(
     http: httpx2.AsyncClient | None = None,
     preflight: bool = False,
 ) -> tuple[WritableArchiveEntry, ...]:
-    if not entries:
+    if not entries and not spec.format.allows_empty_selection(spec.purpose):
         raise MinecraftPackExportError("Minecraft pack requires at least one entry")
     _validate_purpose(entries, spec.purpose)
     export_entries: tuple[WritableArchiveEntry, ...]

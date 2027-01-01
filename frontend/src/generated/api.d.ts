@@ -1834,6 +1834,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/compatibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Compatibility */
+        put: operations["workspace_mod_compatibility"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/pack/draft": {
         parameters: {
             query?: never;
@@ -3518,6 +3535,11 @@ export interface components {
              * @default false
              */
             default_choice: boolean;
+            /**
+             * Allow None
+             * @default false
+             */
+            allow_none: boolean;
             /**
              * Default Selected
              * @default false
@@ -5614,6 +5636,8 @@ export interface components {
         ModCatalogue: {
             /** Revision */
             revision: string;
+            /** Compatibility */
+            compatibility?: components["schemas"]["ModCompatibilityIssue"][] | null;
             /** Sources */
             sources: components["schemas"]["ModSourceStatus"][];
             /** Mods */
@@ -5653,6 +5677,45 @@ export interface components {
             action: "update_client_required";
             /** Client Required */
             client_required: boolean;
+        };
+        /** ModCompatibilityEdit */
+        ModCompatibilityEdit: {
+            /** Revision */
+            revision: string;
+            /** Overrides */
+            overrides: string[];
+        };
+        /**
+         * ModCompatibilityIssue
+         * @description A problem applies when all named mods are present and all alternatives in without are absent.
+         */
+        ModCompatibilityIssue: {
+            /** Id */
+            id: string;
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "server" | "client";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "missing" | "duplicate" | "conflict" | "version" | "loader" | "metadata";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "blocked" | "warning" | "overridden";
+            /** Message */
+            message: string;
+            /** Mods */
+            mods: string[];
+            /**
+             * Without
+             * @default []
+             */
+            without: string[];
         };
         /**
          * ModDescriptionEdit
@@ -13505,6 +13568,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkshopSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_mod_compatibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModCompatibilityEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackSaved"];
                 };
             };
             /** @description Validation Error */

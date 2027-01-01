@@ -84,6 +84,11 @@
           "title": "Default Choice",
           "type": "boolean"
         },
+        "allow_none": {
+          "default": false,
+          "title": "Allow None",
+          "type": "boolean"
+        },
         "default_selected": {
           "default": false,
           "title": "Default Selected",
@@ -184,6 +189,21 @@
           "title": "Revision",
           "type": "string"
         },
+        "compatibility": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ModCompatibilityIssue"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compatibility"
+        },
         "sources": {
           "items": {
             "$ref": "#/$defs/ModSourceStatus"
@@ -278,6 +298,75 @@
         "pack_dirty"
       ],
       "title": "ModCatalogue",
+      "type": "object"
+    },
+    "ModCompatibilityIssue": {
+      "additionalProperties": false,
+      "description": "A problem applies when all named mods are present and all alternatives in without are absent.",
+      "properties": {
+        "id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "server",
+            "client"
+          ],
+          "title": "Target",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "missing",
+            "duplicate",
+            "conflict",
+            "version",
+            "loader",
+            "metadata"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "blocked",
+            "warning",
+            "overridden"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "mods": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Mods",
+          "type": "array"
+        },
+        "without": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Without",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "kind",
+        "status",
+        "message",
+        "mods"
+      ],
+      "title": "ModCompatibilityIssue",
       "type": "object"
     },
     "ModDistributionMode": {

@@ -2,11 +2,12 @@
 
 Use the server instance as the source for the client pack. Keep manual JAR uploads available at every step.
 
-- [ ] **1. Mod compatibility**
+- [x] **1. Mod compatibility**
   - [x] Read [mod declarations](../apps/minecraft/mod_metadata.py) for each loader and mod ID in a JAR. Retain dependency types, sides and version ranges for Fabric, Forge and NeoForge.
-  - [ ] Check both the server and the selected client pack for missing dependencies, duplicate IDs, conflicts and unsupported versions.
-  - [ ] Show warnings on the affected rows in **Mods**. Add a filter and a summary in the toolbar.
-  - [ ] Let admins review and override confirmed problems before startup or publication.
+  - [x] Check the server and every permitted client selection for missing dependencies, duplicate IDs, conflicts and unsupported versions.
+  - [x] Show warnings on the affected rows in **Mods**. Add a filter and a summary in the toolbar.
+  - [x] Let admins review and override confirmed problems before startup or publication.
+  - [x] Let admins offer **None** in an alternative group and set the default to a mod or **None**.
 
 - [ ] **2. Client pack distribution**
   - [x] Include KubeJS client, server and startup scripts, assets and data. Let admins filter paths and exclude individual files.
@@ -32,3 +33,14 @@ Use the server instance as the source for the client pack. Keep manual JAR uploa
 - [ ] **6. Reproducible releases and rollback (deferred)**
   - [ ] Save the runtime versions, JARs, hashes, configuration, scripts and client choices for each release.
   - [ ] Restore a release without replacing world data. Test the restored server and client together.
+
+## Compatibility rules
+
+The [checker](../apps/minecraft/compatibility.py) uses the active loader's declarations. It checks server-enabled mods before launch. Before publication it checks all eligible client mods, including optional mods that are off by default.
+
+- Two alternatives in the same group cannot load together. A dependency is guaranteed if the requesting mod provides it, a required mod provides it, or every member of a group that requires a choice provides it. A group that offers **None** cannot guarantee a dependency.
+- If a manual file change breaks a group, **Mods** stays available. Repair the group in **Configure client pack** before publication. If a player selects no files, Modrinth and CurseForge downloads still include the launcher manifest. A generic ZIP requires at least one file.
+- The client pack dialog shows the issues that apply to the player's selection. Publication requires a fix or an admin override for every confirmed problem, including problems outside that selection.
+- The [version checks](../apps/minecraft/version_ranges.py) support numeric Maven intervals and unions for [Forge](https://docs.minecraftforge.net/en/1.20.x/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/). They support [Fabric](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec) comparisons, wildcards, caret, tilde and alternative ranges. Unknown versions and unsupported comparisons produce warnings. A recommendation never blocks startup or publication.
+- The scanner reads the first level of declared Fabric and JarJar archives in memory. It limits each outer file to 128 embedded JARs and 32 MiB of embedded data. It does not run mod code. If the loader can choose between bundled versions, uncertain problems produce warnings.
+- Each override identifies the instance's server or client problem, runtime, and affected installations and file revisions. Changing an unrelated mod leaves the override in effect. Admins can revoke overrides in **Mods → Compatibility**. The node records changes in its audit log.

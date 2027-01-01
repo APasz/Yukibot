@@ -26,6 +26,8 @@ from ._mod_models import (
     ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
+    CompatibilityId,
+    ModCompatibilityIssue,
     LauncherProviderUrls,
     ModAction,
     ModDownloadBlockReason,
@@ -333,6 +335,10 @@ class ModPackSaved(BaseModel):
     message: str
 
 
+class ModCompatibilityEdit(ModRequest):
+    overrides: tuple[CompatibilityId, ...]
+
+
 def _unique_ids(ids: tuple[str, ...]) -> tuple[str, ...]:
     if len(ids) != len(set(ids)):
         raise ValueError("Select each mod only once.")
@@ -442,6 +448,7 @@ class ModRow(BaseModel):
 
 class ModCatalogue(BaseModel):
     revision: str
+    compatibility: tuple[ModCompatibilityIssue, ...] | None = None
     sources: tuple[ModSourceStatus, ...]
     mods: tuple[ModRow, ...]
     capabilities: AppModCapabilities

@@ -24,6 +24,7 @@ from apps._app import App
 from apps._launcher_models import LauncherLookup, LauncherLookupMode
 from apps._mod_models import (
     ModAction,
+    ModCompatibilityIssue,
     ModDownloadBlockReason,
     ModPlacement,
     ModSourceKind,
@@ -43,6 +44,7 @@ from apps._mod_workspace import (
     InstalledMod,
     ModBatch,
     ModCatalogue,
+    ModCompatibilityEdit,
     ModClientRequirement,
     ModDescriptionEdit,
     ModEdit,
@@ -72,6 +74,7 @@ from apps.factorio import Mod_Factorio, factorio_mod_page, mod_portal
 from apps.factorio.mod_portal import ModPortal, ModState, PortalError, Resolution, UploadedRelease
 from apps.factorio.portal_http import MAX_CONCURRENT_LOOKUPS
 from apps.gmod import Gmod
+from apps.minecraft import Minecraft
 from apps.minecraft.pack_export import PackPurpose
 
 from .client_pack import NodeClientPackService
@@ -223,8 +226,14 @@ def _revision(app: App, inventory: TimedModInventory, level: Power_Level, runnin
         cfg.join_direct_ip_address or cfg.join_address,
         app.friendly,
         cfg.client_pack_excluded_kubejs_scripts,
+        app.cfg.compatibility_overrides if isinstance(app, Minecraft) else (),
     )
     return sha256(repr(state).encode()).hexdigest()
+
+
+def _compatibility(app: Minecraft, inventory: TimedModInventory) -> tuple[ModCompatibilityIssue, ...]:
+    revisions = {entry.name: entry.installation_state for entry in inventory.mods if entry.source is ModSourceKind.LOCAL}
+    return app.mod_compatibility(revisions=revisions)
 
 
 class NodeModWorkspace:
@@ -260,6 +269,7 @@ class NodeModWorkspace:
             can_publish = app.mod_capabilities.supports_client_pack and level >= Power_Level.admin
             catalogue = ModCatalogue(
                 revision=revision,
+                compatibility=await run_blocking(_compatibility, app, inventory) if isinstance(app, Minecraft) else None,
                 sources=inventory.source_statuses,
                 can_manage_workshop=_can_manage_workshop(app, level),
                 mods=tuple(_row(app, entry, level, running) for entry in inventory.mods),
@@ -307,6 +317,28 @@ class NodeModWorkspace:
             raise HTTPException(403, "Client-pack management is unavailable.")
         inventory, _, _ = await self._review(app, actor, revision)
         return inventory
+
+    async def configure_compatibility(self, app: App, actor: int, payload: ModCompatibilityEdit) -> ModPackSaved:
+        if not isinstance(app, Minecraft):
+            raise HTTPException(400, "Only Minecraft supports these compatibility checks.")
+        async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
+            inventory = await self._pack_inventory(app, actor, payload.revision)
+            issues = await run_blocking(_compatibility, app, inventory)
+            overrides = set(payload.overrides)
+            if not overrides <= {issue.id for issue in issues if issue.status != "warning"}:
+                raise HTTPException(409, "Only confirmed problems can be overridden. Review the current list.")
+            await self._review(app, actor, payload.revision, previous=inventory)
+            previous = app.cfg.compatibility_overrides
+            app.cfg.compatibility_overrides = tuple(sorted(overrides))
+            try:
+                app.persist_instance_config_overrides()
+            except Exception:
+                app.cfg.compatibility_overrides = previous
+                raise
+            changed = overrides.symmetric_difference(previous)
+            audit_log("mods.compatibility", app_name=app.name, actor_user_id=actor,
+                      added=sorted(overrides.difference(previous)), removed=sorted(set(previous) - overrides))
+            return ModPackSaved(updated_count=len(changed), message="Saved compatibility overrides.")
 
     async def configure_pack(self, app: App, actor: int, payload: ModPackEdit) -> ModPackSaved:
         async with self.service.scope_lock(app):

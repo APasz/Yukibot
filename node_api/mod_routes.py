@@ -37,6 +37,7 @@ from apps._mod_workspace import (
     FactorioModVersions,
     FactorioPortalPath,
     ModBatch,
+    ModCompatibilityEdit,
     ModEdit,
     ModFeed,
     ModOutcome,
@@ -158,6 +159,11 @@ def register_mod_routes(
     async def _edit(app_name: str, request: Request, payload: ModEdit) -> ModOutcome:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.edit(app, actor, payload)
+
+    @api.put(f"{mods_path}/compatibility")
+    async def _compatibility(app_name: str, request: Request, payload: ModCompatibilityEdit) -> ModPackSaved:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.configure_compatibility(app, actor, payload)
 
     @api.put(f"{mods_path}/pack")
     async def _pack(app_name: str, request: Request, payload: ModPackEdit) -> ModPackSaved:
