@@ -1,6 +1,7 @@
 """File checks shared by Minecraft provisioning, mod metadata and recipes."""
 
 import zipfile
+import zlib
 from pathlib import Path
 
 from _file import has_linked_component
@@ -26,7 +27,7 @@ def jar_text(archive: zipfile.ZipFile, member_name: str) -> str | None:
         return None
     try:
         return archive.read(member).decode("utf-8-sig")
-    except (OSError, RuntimeError, UnicodeDecodeError, zipfile.BadZipFile):
+    except (EOFError, OSError, RuntimeError, UnicodeDecodeError, zipfile.BadZipFile, zlib.error):
         return None
 
 

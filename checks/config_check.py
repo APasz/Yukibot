@@ -152,7 +152,7 @@ class AppModCapabilitiesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a changelog"):
             ClientPackRelease(version="2026-07-04", changelog="  ")
 
-    def test_client_pack_kubejs_paths_are_typed_and_restricted_to_script_roots(self) -> None:
+    def test_client_pack_kubejs_paths_are_typed_and_restricted_to_pack_folders(self) -> None:
         script = ClientPackKubeJsScript(
             relative_path=" server_scripts/recipes/custom.js ",
             included=False,
@@ -160,8 +160,9 @@ class AppModCapabilitiesTests(unittest.TestCase):
 
         self.assertEqual(script.relative_path, "server_scripts/recipes/custom.js")
         self.assertFalse(script.included)
-        with self.assertRaisesRegex(ValueError, "server_scripts or startup_scripts"):
-            ClientPackKubeJsScript(relative_path="../secrets.txt")
+        for path in ("../secrets.txt", "config/common.properties", "assets/../config/private", "/data/file"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "relative KubeJS file path"):
+                ClientPackKubeJsScript(relative_path=path)
         with self.assertRaisesRegex(ValueError, "example.js"):
             ClientPackKubeJsScript(relative_path="startup_scripts/example.js")
 

@@ -44,6 +44,11 @@ class Minecraft_Config(App_Config):
     def managed_modded(self) -> bool:
         return self.managed_install and self.version is not None and self.version.loader != MinecraftLoader.VANILLA
 
+    def invalidate_pack_for_version(self, version: AppVersion | None) -> None:
+        """The published pack hash includes the game version and loader build."""
+        if self.client_pack_published_hash is not None and version != self.version:
+            self.client_pack_content_dirty = True
+
     @property
     def update_loader(self) -> InstallableLoader | None:
         """Leave older instances usable if their release leaves the supported list."""

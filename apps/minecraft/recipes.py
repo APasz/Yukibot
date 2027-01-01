@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from _file import atomic_create_bytes, atomic_write_files
 from apps._app import App
 from apps._config_files import ConfigAccessError, ConfigChangedError, config_revision
+from apps._mod_models import KubeJsFolder
 from apps._recipe_models import (
     SCHEMA_VERSION, AddRecipe, CookingRecipe, DeleteRecipe, ItemRegistry, ItemRegistryState, RecipeAddon, RecipeBook,
     RecipeEdit, RecipeKind, RecipeMutation, RecipeRemoval, RecipeState, RecipeUnificationMode, RemovalFilter, ReplaceRecipe,
@@ -24,7 +25,7 @@ log = logging.getLogger(__name__)
 DATA_PATH = Path(".yukibot")
 BOOK_PATH = DATA_PATH / "recipes.json"
 REGISTRY_PATH = DATA_PATH / "registries/items.json"
-SCRIPT_PATH = Path("kubejs/server_scripts/yuki_recipes.js")
+SCRIPT_PATH = Path("kubejs") / KubeJsFolder.SERVER_SCRIPTS / "yuki_recipes.js"
 _CHANGED = "The recipe book changed. Reload Recipes before saving."
 
 ADDONS = {

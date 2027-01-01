@@ -335,7 +335,11 @@ The installer selects the newest compatible **Minecraft version**. The default *
 
 The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install. The installer does not install mods. Add them and their dependencies in **Mods** before you start the server.
 
-To change or repair a loader, stop the server and open **Update**. Select a build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build if the publisher still lists it. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you restart the server.
+To change or repair a loader, stop the server and open **Update**. Select a build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build if the publisher still lists it. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you restart the server. If the loader build changes, republish the client pack to enable downloads.
+
+For a [custom pack](design/minecraft-custom-packs.md), open **Mods → Client pack → Configure client pack → KubeJS files**. The pack includes files from `client_scripts`, `server_scripts`, `startup_scripts`, `assets` and `data` under `kubejs/` by default. It skips links and `example.js` in script folders.
+
+Review these files before you republish an older pack. Filter by path and clear the checkbox for each file you want to exclude. An exclusion still applies if you remove the file and later restore it at the same path. Save the configuration before you publish.
 
 The game and RCON need different TCP ports. The defaults are 25565 for the game and 25575 for RCON. Keep the RCON port private. You can reuse these ports because only one Minecraft instance can run per node.
 

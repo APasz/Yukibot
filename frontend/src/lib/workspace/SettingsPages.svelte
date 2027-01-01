@@ -38,10 +38,14 @@
       </select>
     {/if}
     {#if total > limit}
-      <button aria-label="Previous page" disabled={!start} onclick={() => onpage(start - limit)}
-        ><Icon name="arrow-left" /></button
+      <button
+        type="button"
+        aria-label="Previous page"
+        disabled={!start}
+        onclick={() => onpage(start - limit)}><Icon name="arrow-left" /></button
       >
       <button
+        type="button"
         aria-label="Next page"
         disabled={start + limit >= total}
         onclick={() => onpage(start + limit)}><Icon name="arrow-right" /></button

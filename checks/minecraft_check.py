@@ -16,8 +16,11 @@ import config
 from _relay_embeds import build_app_lifecycle_embed
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._config import Mod_Config, ModType
+from apps._install_types import MinecraftLoader
 from apps._mod import Mod_Manager
+from apps._mod_models import ModSide
 from apps.minecraft import recipes
+from apps.minecraft.mod_metadata import DependencyKind, ModDependency
 from apps.minecraft import (
     Activities as MinecraftActivities,
 )
@@ -161,6 +164,136 @@ class MinecraftRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MinecraftModVersionDetectionTests(unittest.TestCase):
+    def _scan_jar(self, members: dict[str, str]) -> Mod_MC:
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        mod = Mod_MC(Mod_Config(name="custom.jar", directory=directory))
+        with zipfile.ZipFile(mod.path, "w") as archive:
+            for name, content in members.items():
+                archive.writestr(name, content)
+        mod.sync_metadata()
+        return mod
+
+    def test_forge_dependencies_stay_with_the_declaring_mod(self) -> None:
+        mod = self._scan_jar({
+            "META-INF/MANIFEST.MF": "Implementation-Version: 12.0.2\n",
+            "META-INF/mods.toml": """
+                [[mods]]
+                modId="controlling"
+                version="${file.jarVersion}"
+                [[mods]]
+                modId="addon"
+                version="1.0"
+                [[dependencies.controlling]]
+                modId="searchables"
+                mandatory=true
+                side="CLIENT"
+                versionRange="[1.0,)"
+                [[dependencies.addon]]
+                modId="extra"
+                mandatory=false
+            """,
+        })
+        primary, addon = mod.declared_mods
+        self.assertEqual(mod.native_metadata_id(), "controlling")
+        self.assertEqual((primary.version, addon.version), ("12.0.2", "1.0"))
+        self.assertEqual(primary.dependencies, (
+            ModDependency("searchables", DependencyKind.REQUIRED, ("[1.0,)",), ModSide.CLIENT),
+        ))
+        self.assertEqual(addon.dependencies, (ModDependency("extra", DependencyKind.OPTIONAL, ()),))
+
+    def test_multi_loader_jar_preserves_separate_rules_and_catalogue_identity(self) -> None:
+        mod = self._scan_jar({
+            "META-INF/neoforge.mods.toml": """
+                [[mods]]
+                modId="example"
+                displayName="NeoForge Example"
+                [[dependencies.example]]
+                modId="neoforge"
+                versionRange="[21.1,)"
+                [[dependencies.example]]
+                modId="legacy"
+                type="incompatible"
+                side="SERVER"
+            """,
+            "fabric.mod.json": json.dumps({
+                "id": "example", "name": "Fabric Example", "environment": "client", "provides": ["alias"],
+                "depends": {"minecraft": ["1.20.1", "1.21.1"], "fabricloader": ">=0.15.11"},
+                "breaks": {"old": "*"}, "conflicts": {"other": "<2"},
+            }),
+        })
+        neo, fabric = mod.declared_mods
+        self.assertEqual(mod.friendly, "NeoForge Example")
+        self.assertEqual((neo.loader, fabric.loader), (MinecraftLoader.NEOFORGE, MinecraftLoader.FABRIC))
+        self.assertEqual(neo.dependencies, (
+            ModDependency("neoforge", DependencyKind.REQUIRED, ("[21.1,)",)),
+            ModDependency("legacy", DependencyKind.INCOMPATIBLE, (), ModSide.SERVER),
+        ))
+        self.assertEqual(fabric.side, ModSide.CLIENT)
+        self.assertEqual(fabric.provides, ("alias",))
+        self.assertEqual(fabric.dependencies, (
+            ModDependency("minecraft", DependencyKind.REQUIRED, ("1.20.1", "1.21.1")),
+            ModDependency("fabricloader", DependencyKind.REQUIRED, (">=0.15.11",)),
+            ModDependency("old", DependencyKind.INCOMPATIBLE, ("*",)),
+            ModDependency("other", DependencyKind.DISCOURAGED, ("<2",)),
+        ))
+
+    def test_incomplete_declaration_does_not_mask_an_identified_mod(self) -> None:
+        mod = self._scan_jar({
+            "META-INF/mods.toml": '[[mods]]\ndisplayName="Incomplete"',
+            "fabric.mod.json": '{"id":"example","name":"Example","version":"1.2.3"}',
+        })
+        self.assertEqual((mod.native_metadata_id(), mod.friendly, mod.version), ("example", "Example", "1.2.3"))
+        self.assertEqual(len(mod.declared_mods), 2)
+
+    def test_damaged_compressed_descriptor_does_not_hide_another_loader(self) -> None:
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        mod = Mod_MC(Mod_Config(name="custom.jar", directory=directory))
+        member = "META-INF/mods.toml"
+        with zipfile.ZipFile(mod.path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(member, '[[mods]]\nmodId="broken"')
+            archive.writestr("fabric.mod.json", '{"id":"example"}')
+        # Set the reserved DEFLATE block type in the first member.
+        with mod.path.open("r+b") as stream:
+            stream.seek(stream.read().index(member.encode()) + len(member))
+            stream.write(b"\xff")
+        mod.sync_metadata()
+        self.assertEqual(mod.native_metadata_id(), "example")
+
+    def test_repeated_forge_ids_share_their_dependency_table(self) -> None:
+        with self.assertLogs("apps.minecraft.mod_metadata", level="WARNING") as logs:
+            mod = self._scan_jar({
+                "META-INF/neoforge.mods.toml": """
+                    [[mods]]
+                    modId="example"
+                    [[mods]]
+                    modId="example"
+                    [[dependencies.example]]
+                    modId="invalid"
+                    type="suggested"
+                    [[dependencies.example]]
+                    modId="valid"
+                """,
+            })
+        self.assertEqual(len(logs.output), 1)
+        first, second = mod.declared_mods
+        self.assertEqual(first.dependencies, (ModDependency("valid", DependencyKind.REQUIRED, ()),))
+        self.assertIs(first.dependencies, second.dependencies)
+
+    def test_bad_declarations_do_not_hide_valid_dependencies(self) -> None:
+        with self.assertLogs("apps.minecraft.mod_metadata", level="WARNING"):
+            mod = self._scan_jar({
+                "META-INF/mods.toml": "[[bad",
+                "fabric.mod.json": json.dumps({
+                    "id": "example", "depends": {"invalid": [None, "*"], "valid": "*"},
+                }),
+            })
+        declaration, = mod.declared_mods
+        self.assertEqual(declaration.dependencies, (ModDependency("valid", DependencyKind.REQUIRED, ("*",)),))
+        mod.path.write_bytes(b"invalid")
+        mod.sync_metadata()
+        self.assertEqual(mod.declared_mods, ())
+        self.assertIsNone(mod.native_metadata_id())
+
     def test_detects_versions_from_current_sample_file_names(self) -> None:
         cases = {
             "ChatImage-1.4.7+1.20.1+forge.jar": "1.4.7",

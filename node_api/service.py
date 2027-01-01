@@ -790,7 +790,7 @@ class NodeApiService:
 
     async def _build_live_app_entry(self, app: App) -> NodeAppEntry:
         player_snapshot = await self._app_player_snapshot(app)
-        return self.build_app_entry(
+        return await self.build_app_entry(
             app,
             icon=await run_blocking(artwork.icon_image, app.directory),
             transition_state=self._app_mutations.transition_state(app.name),
@@ -882,7 +882,7 @@ class NodeApiService:
             activity_providers=self._activity_provider_entries(app.activity_provider_entries),
         )
 
-    def build_app_entry(
+    async def build_app_entry(
         self,
         app: App[ConfigT],
         *,
@@ -892,6 +892,10 @@ class NodeApiService:
         player_capacity: int | None = None,
         connected_player_names: tuple[str, ...] = (),
     ) -> NodeAppEntry:
+        scripts, previews = (
+            await run_blocking(self._client_packs.listing_files, app)
+            if app.mod_capabilities.supports_launcher_formats else ((), ())
+        )
         return replace(
             self.build_property_entry(app),
             icon=icon,
@@ -907,9 +911,9 @@ class NodeApiService:
             client_pack_content_dirty=app.cfg.client_pack_content_dirty,
             client_pack_published_changelog=app.cfg.client_pack_published_changelog,
             client_pack_releases=app.client_pack_releases,
-            client_pack_kubejs_scripts=self._client_packs.kubejs_scripts(app),
+            client_pack_kubejs_scripts=scripts,
             client_pack_metadata=self._client_packs.metadata(app),
-            client_pack_file_previews=self._client_packs.file_previews(app),
+            client_pack_file_previews=previews,
             runtime_fault=getattr(app, "runtime_fault", None),
             update_progress=app.update_progress,
             map_url=app.public_map_url,

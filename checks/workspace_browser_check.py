@@ -3728,6 +3728,56 @@ def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
     assert details["draft"] == {"revision": None, "changelog": ""}
 
 
+def test_workspace_kubejs_files_keep_filtered_changes(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ClientPackKubeJsScript
+    from apps._mod_workspace import ModPackEdit, ModPackSettings
+
+    asset = "assets/example/textures/items/gear.png"
+    script = "client_scripts/tooltip.js"
+    paths = (asset, *(f"assets/example/{index}.png" for index in range(32)), script)
+
+    def files(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.pack_settings = ModPackSettings(
+            kubejs_scripts=tuple(ClientPackKubeJsScript(relative_path=name, included=name != script) for name in paths),
+        )
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    page.route("**/mods/catalogue", files)
+    page.route("**/mods/pack", lambda route: route.fulfill(json={"updated_count": 0, "message": "Saved."})
+               if route.request.method == "PUT" else route.continue_())
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    _mod_action(page, "Client pack")
+    dialog = page.get_by_role("dialog", name="Mod packs")
+    dialog.get_by_text("Configure client pack").click()
+    dialog.get_by_text("KubeJS files (33 of 34)").click()
+    dialog.get_by_label("Rows per page").select_option(label="8 rows")
+    save = dialog.get_by_role("button", name="Save configuration")
+    dialog.get_by_text(asset).click()
+    dialog.get_by_role("button", name="Next page").click()
+    expect(dialog.get_by_text(asset)).to_have_count(0)
+    dialog.get_by_role("button", name="Previous page").click()
+    expect(dialog.get_by_role("checkbox", name=asset)).not_to_be_checked()
+    dialog.get_by_text(asset).click()
+    expect(save).to_be_disabled()
+    dialog.get_by_text(asset).click()
+    dialog.get_by_role("button", name="Next page").click()
+    dialog.get_by_label("Filter by path").fill("CLIENT")
+    expect(dialog.get_by_text(asset)).to_have_count(0)
+    expect(dialog.get_by_text("KubeJS files (32 of 34)")).to_be_visible()
+    dialog.get_by_text(script).click()
+    expect(dialog.get_by_text("KubeJS files (33 of 34)")).to_be_visible()
+    with page.expect_request(lambda request: request.method == "PUT" and request.url.endswith("/mods/pack")) as saved:
+        save.click()
+    edit = ModPackEdit.model_validate(saved.value.post_data_json)
+    assert edit.kubejs_scripts and {item.relative_path: item.included for item in edit.kubejs_scripts} == {
+        path: path != asset for path in paths
+    }
+
+
 def test_workspace_mods_pack_shared_notes(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -5238,6 +5288,8 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
     drawer.get_by_role("button", name="Verify installed").click()
     expect(drawer.get_by_role("cell", name="47.4.11", exact=True)).to_have_count(2)
+    republish = drawer.get_by_text("republish the client pack", exact=False)
+    expect(republish).to_have_count(0)
     expect(drawer.get_by_text("The original heap limit is unknown. The new limit is 4 GiB.", exact=False)).to_be_visible()
     expect(drawer.get_by_role("button", name="Start verification")).to_be_enabled()
     back = drawer.get_by_role("button", name="Back", exact=True)
@@ -5248,6 +5300,7 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     review = drawer.get_by_role("button", name="Review update")
     review.click()
     expect(drawer.get_by_role("cell", name="47.4.12-beta", exact=True)).to_be_visible()
+    expect(republish).to_be_visible()
     back.click()
     expect(toggle).to_be_checked()
     toggle.uncheck()

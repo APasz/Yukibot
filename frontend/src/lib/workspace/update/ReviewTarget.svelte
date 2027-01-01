@@ -118,6 +118,9 @@
             ? 'Verify reinstalls the current loader build.'
             : 'Check that your mods support the selected loader build.'}
           The Minecraft version, worlds, mods and server settings stay the same.
+          {#if review.target.id !== info.installed_branch_id}
+            After the update, republish the client pack to enable downloads.
+          {/if}
         {:else if info.provider_kind === 'beammp'}
           {verify
             ? 'Verify reinstalls the installed version.'

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import enum
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from threading import Event
@@ -11,16 +11,18 @@ import httpx2
 
 import config
 from _async_utils import run_blocking_cancellable
+from _file import has_linked_component
 from _mod_ops import (
     ArchiveDataEntry,
     ArchiveEntry,
+    ClientPackValidationError,
     ModArchiveEntry,
     WritableArchiveEntry,
     compress_archive_entries,
     validate_archive_entries,
 )
 from apps._config import ClientPackKubeJsScript, ModSide
-from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
+from apps._mod_models import KubeJsFolder
 from apps._provider_http import HTTP_ERRORS, provider_message, provider_requests, provider_session
 
 _NO_EXCLUDED_KUBEJS_SCRIPTS: frozenset[str] = frozenset()
@@ -78,32 +80,64 @@ class MinecraftPackSpec:
             raise MinecraftPackExportError("Minecraft loader version is required for launcher pack exports")
 
 
+def client_pack_kubejs_roots(instance_directory: Path) -> Iterator[Path]:
+    """Use the same local directories for catalogue revisions and publication."""
+    base = instance_directory / "kubejs"
+    if has_linked_component(instance_directory, base) or not base.is_dir():
+        return
+    for folder in KubeJsFolder:
+        root = base / folder
+        if not has_linked_component(base, root) and root.is_dir():
+            yield root
+
+
+def _kubejs_files(directory: Path) -> Iterator[Path]:
+    """Use directory entry metadata and keep links outside the client pack."""
+    for path in directory.iterdir():
+        if path.info.is_dir(follow_symlinks=False):
+            if not path.is_junction():
+                yield from _kubejs_files(path)
+        elif path.info.is_file(follow_symlinks=False):
+            yield path
+
+
+def _kubejs_paths(instance_directory: Path) -> Iterator[str]:
+    base = instance_directory / "kubejs"
+    try:
+        for root in client_pack_kubejs_roots(instance_directory):
+            folder = KubeJsFolder(root.name)
+            for path in _kubejs_files(root):
+                if folder.is_example(path.name):
+                    continue
+                relative = path.relative_to(base).as_posix()
+                if "\\" in relative or relative != relative.strip():
+                    raise ClientPackValidationError(f"Ambiguous KubeJS file path: {relative!r}")
+                yield relative
+    except OSError as error:
+        raise ClientPackValidationError(f"Cannot read KubeJS files: {error}") from error
+
+
+def updated_kubejs_exclusions(
+    instance_directory: Path, files: tuple[ClientPackKubeJsScript, ...], previous: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Only change exclusions for files the administrator reviewed."""
+    discovered = set(_kubejs_paths(instance_directory))
+    if discovered != {file.relative_path for file in files}:
+        raise ClientPackValidationError("KubeJS files changed. Reload the client pack and try again.")
+    excluded = [path for path in previous if path not in discovered]
+    excluded.extend(file.relative_path for file in files if not file.included)
+    return tuple(sorted(excluded, key=str.casefold))
+
+
 def discover_client_pack_kubejs_scripts(
     instance_directory: Path,
     *,
     excluded_paths: frozenset[str] = _NO_EXCLUDED_KUBEJS_SCRIPTS,
 ) -> tuple[ClientPackKubeJsScript, ...]:
-    kubejs_directory = instance_directory / "kubejs"
-    scripts: list[ClientPackKubeJsScript] = []
-    for directory_name in CLIENT_PACK_KUBEJS_SCRIPT_ROOTS:
-        script_directory = kubejs_directory / directory_name
-        if not script_directory.is_dir():
-            continue
-        for script_path in script_directory.rglob("*"):
-            if (
-                not script_path.is_file()
-                or script_path.is_symlink()
-                or script_path.name.casefold() == "example.js"
-            ):
-                continue
-            relative_path = script_path.relative_to(kubejs_directory).as_posix()
-            scripts.append(
-                ClientPackKubeJsScript(
-                    relative_path=relative_path,
-                    included=relative_path not in excluded_paths,
-                )
-            )
-    return tuple(sorted(scripts, key=lambda script: script.relative_path.casefold()))
+    return tuple(
+        ClientPackKubeJsScript(relative_path=path, included=path not in excluded_paths)
+        for path in sorted(_kubejs_paths(instance_directory), key=str.casefold)
+    )
 
 
 def client_pack_kubejs_entries(
@@ -111,17 +145,11 @@ def client_pack_kubejs_entries(
     *,
     excluded_paths: frozenset[str],
 ) -> tuple[ArchiveEntry, ...]:
-    scripts = discover_client_pack_kubejs_scripts(
-        instance_directory,
-        excluded_paths=excluded_paths,
-    )
+    source = instance_directory / "kubejs"
+    destination = PurePosixPath("overrides/kubejs")
     return tuple(
-        ArchiveEntry(
-            source_path=instance_directory / "kubejs" / script.relative_path,
-            archive_path=PurePosixPath("overrides/kubejs") / script.relative_path,
-        )
-        for script in scripts
-        if script.included
+        ArchiveEntry(source_path=source / path, archive_path=destination / path)
+        for path in sorted(_kubejs_paths(instance_directory), key=str.casefold) if path not in excluded_paths
     )
 
 

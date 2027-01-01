@@ -645,7 +645,8 @@ class App(Generic[ConfigT], ABC):
             overrides["client_pack_releases"] = [
                 release.model_dump(mode="json") for release in client_pack_releases
             ]
-        if self.cfg.client_pack_published_mods:
+        # Instance overrides are merged. Empty lists must replace previously saved entries.
+        if "client_pack_published_mods" in self.cfg.model_fields_set:
             overrides["client_pack_published_mods"] = [
                 mod.model_dump(mode="json") for mod in self.cfg.client_pack_published_mods
             ]
@@ -656,7 +657,7 @@ class App(Generic[ConfigT], ABC):
             overrides["client_pack_name_changes"] = [
                 change.model_dump(mode="json") for change in self.cfg.client_pack_name_changes
             ]
-        if self.cfg.client_pack_excluded_kubejs_scripts:
+        if "client_pack_excluded_kubejs_scripts" in self.cfg.model_fields_set:
             overrides["client_pack_excluded_kubejs_scripts"] = list(
                 self.cfg.client_pack_excluded_kubejs_scripts
             )

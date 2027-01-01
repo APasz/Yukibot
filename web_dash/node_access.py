@@ -63,7 +63,7 @@ class LocalNodeAppAccess:
     async def entry(self, *, properties_only: bool = False) -> NodeAppEntry:
         if properties_only:
             return self._api.build_property_entry(self._app)
-        return self._api.build_app_entry(self._app)
+        return await self._api.build_app_entry(self._app)
 
     async def names(self) -> tuple[NameGroupEntry, ...] | None:
         return await self._api.names.groups(self._app)

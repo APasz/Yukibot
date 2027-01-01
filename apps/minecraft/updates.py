@@ -289,12 +289,15 @@ class MinecraftUpdater(Update_Manager):
             await run_blocking_owned(change.replace, runtime, before.script_stamp)
             # Instance metadata shares a registry with other apps. Commit on the node's owning loop.
             self._check_installation(before)
+            was_dirty = self._cfg.client_pack_content_dirty
+            self._cfg.invalidate_pack_for_version(runtime.version)
             self._cfg.max_heap_gib = before.heap_gib
             try:
                 self._persist_installation(runtime.version)
                 change.pending = False
             except Exception:
                 self._cfg.max_heap_gib = before.saved_heap_gib
+                self._cfg.client_pack_content_dirty = was_dirty
                 raise
         except (Exception, asyncio.CancelledError) as error:
             await run_blocking_owned(change.rollback)

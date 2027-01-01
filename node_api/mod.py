@@ -464,7 +464,7 @@ class NodeClientPackConfigUpdateRequest(BaseModel):
         if self.kubejs_scripts is not None:
             script_paths = tuple(script.relative_path for script in self.kubejs_scripts)
             if len(script_paths) != len(set(script_paths)):
-                raise ValueError("client-pack configuration contains duplicate KubeJS script paths")
+                raise ValueError("The client pack contains duplicate KubeJS file paths.")
         return self
 
 

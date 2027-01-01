@@ -10,7 +10,7 @@ import zipfile
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, get_ident
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
@@ -21,8 +21,9 @@ from pydantic import ValidationError
 import config
 from _security import Power_Level
 from apps import _release_download
-from apps._config import AppVersion
+from apps._config import AppVersion, ClientPackKubeJsScript, ClientPackModSnapshot
 from apps._config_files import ConfigAccessError
+from apps._instances import AppInstanceStore
 from apps._install_types import (
     InstallableLoader, LoaderRange, MinecraftInstallOptions, MinecraftLoader, MinecraftLoaderCatalog,
 )
@@ -1224,6 +1225,55 @@ def fabric_updater(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyP
     return updater
 
 
+def test_app_listing_scans_kubejs_off_the_event_loop(tmp_path: Path) -> None:
+    app = minecraft_with_mods(tmp_path)
+    asset = app.directory / "kubejs/assets/icon.png"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"icon")
+    node = NodeApiService()
+    owner = get_ident()
+    scan = node._client_packs.kubejs_scripts
+
+    def read_files(instance: Minecraft) -> tuple[ClientPackKubeJsScript, ...]:
+        assert get_ident() != owner
+        return scan(instance)
+
+    with patch.object(node._client_packs, "kubejs_scripts", side_effect=read_files):
+        entry = asyncio.run(node.build_app_entry(app))
+    assert [file.relative_path for file in entry.client_pack_kubejs_scripts] == ["assets/icon.png"]
+
+
+def test_detected_loader_change_invalidates_an_unmanaged_pack(tmp_path: Path) -> None:
+    app = minecraft_with_mods(tmp_path)
+    line = "Loading Minecraft 1.20.1 with Fabric Loader "
+    asyncio.run(app._matchers.match_runtime(line + "0.16.1"))
+    app.publish_client_pack("a" * 64, changelog="First release.")
+    with patch.object(app, "persist_instance_config_overrides") as persist:
+        asyncio.run(app._matchers.match_runtime(line + "0.16.1"))
+        assert not app.has_unpublished_client_pack_changes
+        asyncio.run(app._matchers.match_runtime(line + "0.16.2"))
+        assert app.has_unpublished_client_pack_changes
+        persist.assert_called_once_with()
+
+
+def test_empty_pack_lists_replace_saved_instance_values(fabric_updater: MinecraftUpdater) -> None:
+    app = fabric_updater.app
+    assert isinstance(app, Minecraft)
+    mod = ClientPackModSnapshot(name="example.jar", friendly="Example")
+    store = AppInstanceStore(app.file_instances)
+    app.cfg.client_pack_excluded_kubejs_scripts = ("client_scripts/ui.js",)
+    app.publish_client_pack("a" * 64, changelog="First release.", mods=(mod,))
+    saved = store.instance(app.cfg.instance_key)
+    assert saved["client_pack_published_mods"] == [mod.model_dump(mode="json")]
+    assert saved["client_pack_excluded_kubejs_scripts"] == ["client_scripts/ui.js"]
+
+    app.cfg.client_pack_excluded_kubejs_scripts = ()
+    app.publish_client_pack("b" * 64, changelog="Scripts only.", mods=())
+    saved = store.instance(app.cfg.instance_key)
+    assert saved["client_pack_published_mods"] == []
+    assert saved["client_pack_excluded_kubejs_scripts"] == []
+
+
 def test_mixed_prerelease_numbers_require_downgrade_consent(
     fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1239,6 +1289,7 @@ def test_loader_update_and_repair(fabric_updater: MinecraftUpdater, monkeypatch:
     updater = fabric_updater
     app = updater.app
     assert isinstance(app, Minecraft)
+    app.publish_client_pack("a" * 64, changelog="First release.")
     directory = app.directory
     protected = ("world/level.dat", "mods/mod.jar", "config/mod.toml", "libraries/extra.jar", "user_jvm_args.txt")
     for name in protected:
@@ -1272,15 +1323,20 @@ def test_loader_update_and_repair(fabric_updater: MinecraftUpdater, monkeypatch:
             updater.review(update, stale)
         saved = Path("apps/minecraft/instances.json").read_text()
         assert "0.20.1" in saved and _SECRET not in saved
+        assert app.has_unpublished_client_pack_changes
+        assert json.loads(saved)["alpha"]["client_pack_content_dirty"]
+        app.publish_client_pack("b" * 64, changelog="Updated Fabric.")
         (directory / "run.sh").unlink()
         (directory / "server.jar").write_bytes(b"corrupt")
         mock_download(monkeypatch, game, _SERVER, b"fabric")
         await start_update(updater, verify, reviewed_target(updater))
+        assert not app.has_unpublished_client_pack_changes
         assert (directory / "server.jar").read_bytes() == _SERVER
         assert "-Xmx6G" in (directory / "run.sh").read_text()
         mock_download(monkeypatch, game, _SERVER, b"fabric")
         await start_update(updater, update, reviewed_target(updater, "0.19.9", confirm=True))
         assert updater.info().installed_version == "0.19.9"
+        assert app.has_unpublished_client_pack_changes
 
     asyncio.run(exercise())
     assert all((directory / name).read_bytes() == value for name, value in preserved.items())
@@ -1296,6 +1352,7 @@ def test_loader_update_rolls_back(
     updater = fabric_updater
     app = updater.app
     assert isinstance(app, Minecraft)
+    app.publish_client_pack("a" * 64, changelog="First release.")
     directory = app.directory
     script = directory / "run.sh"
     if failure == "settings":
@@ -1322,6 +1379,7 @@ def test_loader_update_rolls_back(
     asyncio.run(run())
     assert updater.status().state is AppUpdateState.FAILED
     assert updater.info().installed_version == "0.19.10"
+    assert not app.has_unpublished_client_pack_changes
     assert not app.update_guard.required
     assert {path: path.read_bytes() if path.is_file() else None for path in directory.rglob("*")} == original
     assert script.is_symlink() == (failure == "linked")

@@ -152,7 +152,7 @@ from checks.node_api_helpers import (
     _setting,
     _TestMod,
 )
-from checks.storage_helpers import blueprint_game, legacy_blueprint_owners, manager_for, name_group
+from checks.storage_helpers import blueprint_game, legacy_blueprint_owners, manager_for, minecraft_with_mods, name_group
 from deployment_metadata import DeploymentMetadata
 from maintenance import MaintenanceService
 from node_api.app_installer import (
@@ -3056,7 +3056,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertNotIn("log_lines", str(entries[0].to_mapping()))
 
     def test_node_app_entry_rejects_incompatible_or_unknown_profiles(self) -> None:
-        mapped = NodeApiService().build_app_entry(_build_app(Mock())).to_mapping()
+        mapped = asyncio.run(NodeApiService().build_app_entry(_build_app(Mock()))).to_mapping()
         with self.assertRaisesRegex(ValueError, "requires the sevendays app scope"):
             NodeAppEntry.from_mapping({**mapped, "install_profile": "undead_legacy"})
         with self.assertRaisesRegex(ValueError, "install_profile"):
@@ -3097,13 +3097,13 @@ class NodeApiTests(unittest.TestCase):
             patch.object(config, "PUBLIC_ADDR", "play.example.test"),
             patch.object(config, "PUBLIC_IP", "203.0.113.10"),
         ):
-            entry = NodeApiService().build_app_entry(
+            entry = asyncio.run(NodeApiService().build_app_entry(
                 app,
                 transition_state=NodeAppTransitionState.STARTING,
                 player_count=2,
                 player_capacity=8,
                 connected_player_names=("Alice", "Bob"),
-            )
+            ))
 
         self.assertEqual(entry.name, app.name)
         self.assertEqual(entry.node, config.MOD_WEB_SERVER.node_name)
@@ -3144,7 +3144,7 @@ class NodeApiTests(unittest.TestCase):
     def test_build_app_entry_defaults_startup_points_to_running_points(self) -> None:
         app = _build_app(Mock())
         app.cfg.resource_points = AppResourcePointProfile(running=config.ResourcePointSet(cpu_points=2, ram_points=3))
-        entry = NodeApiService().build_app_entry(app)
+        entry = asyncio.run(NodeApiService().build_app_entry(app))
         self.assertEqual(
             entry.resource_points,
             NodeAppResourcePointSummary(
@@ -3220,7 +3220,7 @@ class NodeApiTests(unittest.TestCase):
             live.assert_not_awaited()
             previews.assert_not_called()
         entry = NodeAppEntry.from_mapping(response.json())
-        live_entry = service.build_app_entry(app)
+        live_entry = asyncio.run(service.build_app_entry(app))
         self.assertEqual(entry.client_pack_published_version, "2026-07-03")
         self.assertTrue(live_entry.supports_settings)
         self.assertEqual(entry.supports_settings, live_entry.supports_settings)
@@ -3239,7 +3239,7 @@ class NodeApiTests(unittest.TestCase):
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
         steam_app._steam_game_server_login_token = "token-value"
 
-        entry = NodeApiService().build_app_entry(steam_app)
+        entry = asyncio.run(NodeApiService().build_app_entry(steam_app))
         mapped = entry.to_mapping()
 
         self.assertIsNotNone(entry.steam_game_server_login_token_status)
@@ -3255,7 +3255,7 @@ class NodeApiTests(unittest.TestCase):
             patch.object(_SteamGameServerLoginTokenApp, "steam_game_server_login_token_status", "sensitive input"),
             self.assertRaisesRegex(TypeError, "must return SteamGameServerLoginTokenStatus") as failure,
         ):
-            NodeApiService().build_app_entry(app)
+            asyncio.run(NodeApiService().build_app_entry(app))
         self.assertNotIn("sensitive input", str(failure.exception))
 
     def test_unreadable_token_config_does_not_break_app_listing_or_leak_values(self) -> None:
@@ -3266,14 +3266,14 @@ class NodeApiTests(unittest.TestCase):
 
         app = _build_app(Mock(), app_type=DamagedConfig)
         with self.assertLogs("node_api.service", level="WARNING") as logs:
-            entry = NodeApiService().build_app_entry(app)
+            entry = asyncio.run(NodeApiService().build_app_entry(app))
         self.assertIsNone(entry.steam_game_server_login_token_status)
         self.assertNotIn("sensitive input", str(logs.output))
 
     def test_build_app_entry_captures_relay_advancement_metadata(self) -> None:
         app = _build_app(Mock(), app_type=_RelayApp)
 
-        entry = NodeApiService().build_app_entry(app)
+        entry = asyncio.run(NodeApiService().build_app_entry(app))
 
         self.assertFalse(entry.relay_advancements_enabled)
         self.assertEqual(entry.relay_advancement_term, "Advancement")
@@ -3290,7 +3290,7 @@ class NodeApiTests(unittest.TestCase):
         app = _build_console_action_app(actions=(action,))
         app.rcon_requires_online_players_default = True
 
-        entry = NodeApiService().build_app_entry(app)
+        entry = asyncio.run(NodeApiService().build_app_entry(app))
 
         self.assertTrue(entry.rcon_requires_online_players)
 
@@ -3299,7 +3299,7 @@ class NodeApiTests(unittest.TestCase):
         app.set_activity_providers((_DayCounter(app),))
         app.cfg.disabled_activity_provider_ids = ("day",)
 
-        entry = NodeApiService().build_app_entry(app)
+        entry = asyncio.run(NodeApiService().build_app_entry(app))
 
         self.assertEqual(len(entry.activity_providers), 1)
         self.assertEqual(entry.activity_providers[0].provider_id, "day")
@@ -3332,7 +3332,7 @@ class NodeApiTests(unittest.TestCase):
         app.cfg.relay_notice_player_death = False
         app.cfg.relay_notice_progress = False
 
-        entry = NodeApiService().build_app_entry(app)
+        entry = asyncio.run(NodeApiService().build_app_entry(app))
 
         self.assertFalse(entry.relay_notice_player_session)
         self.assertFalse(entry.relay_notice_player_death)
@@ -4566,14 +4566,32 @@ class NodeApiTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             asyncio.run(exercise(Path(temp_dir)))
 
+    def test_invalid_kubejs_path_keeps_listing_available_and_blocks_publication(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            invalid = directory / "kubejs/data/example.json "
+            invalid.parent.mkdir(parents=True)
+            invalid.touch()
+            app = minecraft_with_mods(directory)
+            service = NodeApiService()
+            with self.assertLogs("node_api.client_pack", level="WARNING"):
+                self.assertEqual(service._client_packs.kubejs_scripts(app), ())
+            with self.assertRaisesRegex(HTTPException, "Ambiguous KubeJS file path") as raised:
+                self._publish_pack(app, "Initial release.")
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertIsNone(app.cfg.client_pack_published_hash)
+
     def test_update_client_pack_config_persists_minecraft_kubejs_exclusions(
         self,
     ) -> None:
         with TemporaryDirectory() as temp_dir:
             instance_directory = Path(temp_dir)
-            script_directory = instance_directory / "kubejs" / "server_scripts"
-            script_directory.mkdir(parents=True)
-            (script_directory / "events.js").write_text("events", encoding="utf-8")
+            paths = ("assets/test/gear.png", "client_scripts/ui.js", "data/test/gear.json", "server_scripts/events.js")
+            missing = "startup_scripts/hidden.js"
+            for name in paths:
+                path = instance_directory / "kubejs" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"original")
             manager = Mock()
             manager.reload_mods = AsyncMock()
             manager.update_client_pack_configs = AsyncMock(return_value=())
@@ -4589,6 +4607,7 @@ class NodeApiTests(unittest.TestCase):
                 apps_dir=instance_directory,
                 mods_dir=None,
                 scope="minecraft",
+                client_pack_excluded_kubejs_scripts=(paths[0], missing),
             )
             service = NodeApiService()
             _allow_permissions(service)
@@ -4605,11 +4624,8 @@ class NodeApiTests(unittest.TestCase):
                             include_servers_dat=False,
                             include_options_txt=False,
                         ),
-                        kubejs_scripts=(
-                            ClientPackKubeJsScript(
-                                relative_path="server_scripts/events.js",
-                                included=False,
-                            ),
+                        kubejs_scripts=tuple(
+                            ClientPackKubeJsScript(relative_path=name, included=name == paths[0]) for name in paths
                         ),
                     ),
                     actor_user_id=42,
@@ -4617,10 +4633,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertEqual(result["updated_count"], 0)
-        self.assertEqual(
-            app.cfg.client_pack_excluded_kubejs_scripts,
-            ("server_scripts/events.js",),
-        )
+        self.assertEqual(app.cfg.client_pack_excluded_kubejs_scripts, (*paths[1:], missing))
         self.assertEqual(app.cfg.client_pack_metadata.name, "Example Pack")
         self.assertFalse(app.cfg.client_pack_metadata.include_servers_dat)
         self.assertFalse(app.cfg.client_pack_metadata.include_options_txt)
@@ -4791,13 +4804,28 @@ class NodeApiTests(unittest.TestCase):
                     app.cfg.client_pack_metadata = ClientPackMetadataConfig(
                         name="Example Pack", include_servers_dat=published, include_options_txt=published,
                     )
-                    entries = packs.entries(
-                        ClientPackSelection(), app=cast(App, app), include_kubejs_scripts=True,
-                        include_servers_dat=not published, include_options_txt=not published,
+                    _, entries = packs._client_download_entries(
+                        cast(App, app), NodeDownloadRequest(include_servers_dat=not published, include_options_txt=not published),
                     )
                     self.assertEqual([entry.archive_path.as_posix() for entry in entries], ["required.jar"])
                     if not published:
                         self.assertEqual(packs.file_previews(cast(App, app)), ())
+
+            asset = root / "kubejs/assets/example/icon.png"
+            asset.parent.mkdir(parents=True)
+            asset.write_bytes(b"icon")
+            request = NodeDownloadRequest(mod_names=(required.name,))
+            with (
+                patch.object(packs, "_kubejs_entries", wraps=packs._kubejs_entries) as scan,
+                patch.object(packs, "_override_entries", wraps=packs._override_entries) as override_scan,
+            ):
+                full, selected = packs._client_download_entries(cast(App, app), request)
+                scan.assert_called_once()
+                override_scan.assert_called_once()
+            self.assertEqual(full[-1].archive_path.as_posix(), "overrides/kubejs/assets/example/icon.png")
+            self.assertIs(full[-1], selected[-1])
+            full, selected = packs._client_download_entries(cast(App, app), NodeDownloadRequest(include_kubejs_scripts=False))
+            self.assertEqual(full[:-1], selected)
 
     def test_client_pack_server_name_uses_node_label_when_available(self) -> None:
         service = NodeApiService()
@@ -8510,6 +8538,48 @@ class NodeApiTests(unittest.TestCase):
                     )
 
             self.assertEqual(raised.exception.status_code, 409)
+
+    def test_loader_change_during_preflight_blocks_publication_without_a_workspace_review(self) -> None:
+        app = minecraft_with_mods(Path(self.enterContext(TemporaryDirectory())))
+        app.cfg.version = AppVersion(main="1.20.1", loader="forge", framework="47.4.9")
+
+        async def change_loader(**_kwargs: object) -> None:
+            app.cfg.version = AppVersion(main="1.20.1", loader="forge", framework="47.4.10")
+
+        entries = (ArchiveDataEntry(PurePosixPath("overrides/options.txt"), b"options"),)
+        with (
+            patch.object(NodeClientPackService, "entries", return_value=entries),
+            patch.object(NodeClientPackService, "_preflight_curseforge_client_pack", side_effect=change_loader),
+            self.assertRaisesRegex(HTTPException, "server version changed") as raised,
+        ):
+            self._publish_pack(app, "Initial release.")
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIsNone(app.cfg.client_pack_published_hash)
+
+    def test_loader_change_during_client_pack_hashing_preserves_dirty_state(self) -> None:
+        app = minecraft_with_mods(Path(self.enterContext(TemporaryDirectory())))
+        app.cfg.version = AppVersion(main="1.20.1", loader="forge", framework="47.4.9")
+        app.cfg.client_pack_published_hash = "a" * 64
+        app.cfg.client_pack_published_version = "2026-07-04"
+        service = NodeApiService()
+
+        async def change_loader(**_kwargs: object) -> str:
+            app.cfg.version = AppVersion(main="1.20.1", loader="forge", framework="47.4.10")
+            app.cfg.client_pack_content_dirty = True
+            return "a" * 64
+
+        entries = (ArchiveDataEntry(PurePosixPath("overrides/options.txt"), b"options"),)
+        with (
+            patch.object(service._client_packs, "content_hash", side_effect=change_loader),
+            patch.object(service._client_packs, "_client_download_entries", return_value=(entries, entries)),
+            patch("node_api.client_pack.export_minecraft_pack") as export,
+            self.assertRaises(HTTPException) as raised,
+        ):
+            asyncio.run(service.build_mod_download_response(app=app, request=NodeDownloadRequest(client_pack=True)))
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertTrue(app.cfg.client_pack_content_dirty)
+        self.assertIsNone(app.cfg.client_pack_current_hash)
+        export.assert_not_awaited()
 
     def test_client_pack_download_blocks_while_configuration_is_dirty_even_when_hash_matches(
         self,

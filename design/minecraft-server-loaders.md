@@ -68,6 +68,8 @@ The node prepares a separate runtime. If `run.sh` changes after review, review t
 
 The node keeps the previous files until it saves the instance settings. It uses hard links to publish new files. If another process creates a new file at the same path first, the update stops and leaves that file in place.
 
+The [client pack](minecraft-custom-packs.md) includes the loader version in its publication hash. If the build changes, the node saves the new version and marks the pack as changed in the same operation. This also applies when Yukibot detects a new loader build on a manually installed server. Republish the pack to enable downloads. A repair of the same build preserves the current publication status.
+
 If installation or saving fails, the node restores the originals. If restoration fails, it retains the backup and blocks launch. After an interruption, run **Update** successfully to clear the launch block.
 
 ## Adding a release or loader

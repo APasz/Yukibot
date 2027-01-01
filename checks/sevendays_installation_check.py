@@ -482,7 +482,7 @@ def test_loaded_overhaul_uses_its_launcher_and_disables_steam_updater(
     assert app.cmd_start == ["sh", installation.UNDEAD_LEGACY_LAUNCHER]
     assert app.updater is None
     assert app.install_profile is AppInstallProfile.UNDEAD_LEGACY
-    entry = NodeApiService().build_app_entry(app)
+    entry = asyncio.run(NodeApiService().build_app_entry(app))
     assert entry.scope == "sevendays"
     payload = entry.to_mapping()
     assert payload["install_profile"] == "undead_legacy"

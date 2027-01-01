@@ -409,21 +409,31 @@ class ClientPackPolicy(enum.StrEnum):
                 return "Alternative"
 
 
-CLIENT_PACK_KUBEJS_SCRIPT_ROOTS = ("server_scripts", "startup_scripts")
+class KubeJsFolder(enum.StrEnum):
+    """Folders eligible for distribution under overrides/kubejs."""
+
+    SERVER_SCRIPTS = "server_scripts"
+    STARTUP_SCRIPTS = "startup_scripts"
+    CLIENT_SCRIPTS = "client_scripts"
+    ASSETS = "assets"
+    DATA = "data"
+
+    def is_example(self, filename: str) -> bool:
+        return self not in (self.ASSETS, self.DATA) and filename.casefold() == "example.js"
 
 
 def normalise_client_pack_kubejs_script_path(raw: object) -> str:
     if not isinstance(raw, str):
-        raise ValueError("client-pack KubeJS script paths must be strings")
+        raise ValueError("client-pack KubeJS paths must be strings")
     path = PurePosixPath(raw.strip().replace("\\", "/"))
     if (
         path.is_absolute()
         or len(path.parts) < 2
-        or path.parts[0] not in CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
+        or path.parts[0] not in KubeJsFolder
         or any(part in {"", ".", ".."} for part in path.parts)
     ):
-        raise ValueError("client-pack KubeJS script paths must be relative to server_scripts or startup_scripts")
-    if path.name.casefold() == "example.js":
+        raise ValueError(f"Expected a relative KubeJS file path under one of: {', '.join(KubeJsFolder)}")
+    if KubeJsFolder(path.parts[0]).is_example(path.name):
         raise ValueError("the built-in KubeJS example.js cannot be included in client packs")
     return path.as_posix()
 

@@ -884,6 +884,7 @@
           {#snippet children(Packs)}
             <Packs
               {path}
+              defaultPageSize={pageSize}
               catalogue={review.catalogue}
               {run}
               {blocked}

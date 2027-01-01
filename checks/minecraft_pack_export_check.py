@@ -48,6 +48,7 @@ from apps.minecraft.pack_export import (
     discover_client_pack_kubejs_scripts,
     export_minecraft_pack,
     preflight_minecraft_pack,
+    updated_kubejs_exclusions,
 )
 
 
@@ -815,6 +816,39 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 set(archive.namelist()),
                 {"modrinth.index.json", "server-overrides/mods/server.jar"},
+            )
+
+    async def test_kubejs_content_preserves_paths_bytes_and_exclusions(self) -> None:
+        files = {
+            "assets/custom/textures/item/gear.png": b"\x89PNG\x00\xff",
+            "assets/custom/example.js": b"asset",
+            "client_scripts/tooltips.js": b"// client",
+            "data/custom/recipes/gear.json": b"{}",
+        }
+        base = self.root / "kubejs"
+        for name, content in files.items():
+            path = base / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        (base / "config").mkdir()
+        (base / "config/common.properties").write_text("private")
+        (base / "client_scripts/example.js").touch()
+        (base / "assets/linked").symlink_to(base / "config", target_is_directory=True)
+        (base / "data/private").symlink_to(base / "config/common.properties")
+        (base / "startup_scripts").symlink_to(base / "config", target_is_directory=True)
+
+        discovered = discover_client_pack_kubejs_scripts(self.root)
+        self.assertEqual([item.relative_path for item in discovered if item.included], sorted(files))
+        with self.assertRaisesRegex(ClientPackValidationError, "KubeJS files changed"):
+            updated_kubejs_exclusions(self.root, discovered[:-1], ())
+        excluded = frozenset({"data/custom/recipes/gear.json"})
+        entries = client_pack_kubejs_entries(self.root, excluded_paths=excluded)
+        with patch.object(config, "DIR_ZIPS", self.zips):
+            archive_path = await export_minecraft_pack(entries, self._spec(PackFormat.MODRINTH), "kubejs")
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(
+                {name: archive.read(name) for name in archive.namelist() if name != "modrinth.index.json"},
+                {f"overrides/kubejs/{name}": content for name, content in files.items() if name not in excluded},
             )
 
     def test_discovers_configurable_kubejs_scripts_and_excludes_examples(self) -> None:

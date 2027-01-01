@@ -6,7 +6,10 @@
   import Icon from '../../Icon.svelte';
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { resource } from '../../resource.svelte';
+  import { minimumPageSize, type AppSettingsPageSize } from '../../user-settings';
   import { modsPath, type InstancePath } from '../api';
+  import SettingsPages from '../SettingsPages.svelte';
+  import { settingsPage } from '../settings-list';
   import { sameFields, type Catalogue, type Row, type PackConfig } from './catalogue';
   import PackChangelog from './PackChangelog.svelte';
   import PackPolicy from './PackPolicy.svelte';
@@ -16,6 +19,7 @@
 
   let {
     path,
+    defaultPageSize,
     catalogue,
     run,
     blocked,
@@ -23,6 +27,7 @@
     onstale,
   }: {
     path: InstancePath;
+    defaultPageSize: AppSettingsPageSize;
     catalogue: Catalogue;
     run: Run;
     blocked: boolean;
@@ -59,7 +64,7 @@
   let selected = $state(
     optional.filter((row) => row.client_pack.default_selected).map((row) => row.name),
   );
-  let scripts = $state(true);
+  let includeKubeJs = $state(true);
   const previewFiles = [
     ['servers.dat', 'include_servers_dat'],
     ['options.txt', 'include_options_txt'],
@@ -73,7 +78,25 @@
   );
   let filter = $state('');
   let metadata = $state(settings?.metadata ? { ...settings.metadata } : null);
-  let scriptSettings = $state(settings?.kubejs_scripts?.map((item) => ({ ...item })));
+  const kubeJsFiles = settings?.kubejs_scripts ?? [];
+  const initiallyIncluded = kubeJsFiles.reduce((count, file) => count + Number(file.included), 0);
+  const fileChanges = new SvelteMap<string, boolean>();
+  const includedCount = $derived.by(() => {
+    let count = initiallyIncluded;
+    for (const included of fileChanges.values()) count += included ? 1 : -1;
+    return count;
+  });
+  let showKubeJs = $state(false);
+  let fileFilter = $state('');
+  let filePageSize = $state(untrack(() => defaultPageSize));
+  let filePage = $state(0);
+  const visibleFiles = $derived.by(() => {
+    const term = fileFilter.trim().toLowerCase();
+    return term
+      ? kubeJsFiles.filter((file) => file.relative_path.toLowerCase().includes(term))
+      : kubeJsFiles;
+  });
+  const files = $derived(settingsPage(visibleFiles, filePageSize, filePage));
   const changed = new SvelteMap<string, PackConfig>();
   const base = $derived(
     `/api/node-proxy/${encodeURIComponent(path.node_name)}/apps/${encodeURIComponent(path.app_name)}/mods/download`,
@@ -92,7 +115,7 @@
       pack_purpose: 'client',
       pack_format: format,
       selected_only: 'true',
-      include_kubejs_scripts: String(scripts),
+      include_kubejs_scripts: String(includeKubeJs),
       include_servers_dat: String(overrides.include_servers_dat),
       include_options_txt: String(overrides.include_options_txt),
     });
@@ -109,12 +132,7 @@
   const metadataChanged = $derived(
     !!metadata && !!settings?.metadata && !sameFields(metadata, settings.metadata),
   );
-  const scriptsChanged = $derived(
-    scriptSettings?.some(
-      (script, i) => script.included !== settings?.kubejs_scripts?.[i]?.included,
-    ) ?? false,
-  );
-  const dirty = $derived(changed.size > 0 || metadataChanged || scriptsChanged);
+  const dirty = $derived(changed.size > 0 || metadataChanged || fileChanges.size > 0);
   let configuring = $state(false);
   let editingNotes = $state(false);
   const filtered = $derived.by(() => {
@@ -135,7 +153,12 @@
               revision,
               mods: Object.fromEntries(changed),
               metadata: metadataChanged ? metadata : undefined,
-              kubejs_scripts: scriptsChanged ? scriptSettings : undefined,
+              kubejs_scripts: fileChanges.size
+                ? kubeJsFiles.map((file) => ({
+                    relative_path: file.relative_path,
+                    included: fileChanges.get(file.relative_path) ?? file.included,
+                  }))
+                : undefined,
             },
           }),
         ).message;
@@ -187,8 +210,8 @@
       {/if}
       {#if details.data.has_scripts}
         <label class="selection-row"
-          ><input type="checkbox" bind:checked={scripts} /><SelectionLabel
-            text="Include KubeJS scripts"
+          ><input type="checkbox" bind:checked={includeKubeJs} /><SelectionLabel
+            text="Include KubeJS scripts, assets and data"
           /></label
         >
       {/if}
@@ -242,13 +265,46 @@
             <EdgeLatch label="Offer servers.dat" bind:checked={metadata.include_servers_dat} />
             <EdgeLatch label="Offer options.txt" bind:checked={metadata.include_options_txt} />
           {/if}
-          {#each scriptSettings ?? [] as script}
-            <label class="selection-row"
-              ><input type="checkbox" bind:checked={script.included} /><SelectionLabel
-                text={script.relative_path}
-              /></label
-            >
-          {/each}
+          {#if kubeJsFiles.length}
+            <details bind:open={showKubeJs}>
+              <summary>KubeJS files ({includedCount} of {kubeJsFiles.length})</summary>
+              {#if showKubeJs}
+                <p>New files are included by default. Clear a checkbox to exclude a file.</p>
+                <label
+                  >Filter by path<input
+                    type="search"
+                    bind:value={fileFilter}
+                    oninput={() => (filePage = 0)}
+                  /></label
+                >
+                {#if visibleFiles.length > minimumPageSize}
+                  <SettingsPages
+                    total={visibleFiles.length}
+                    start={files.start}
+                    limit={files.limit}
+                    bind:pageSize={filePageSize}
+                    onpage={(index) => (filePage = Math.floor(index / files.limit))}
+                  />
+                {/if}
+                {#each files.rows as file (file.relative_path)}
+                  <label class="selection-row">
+                    <input
+                      type="checkbox"
+                      checked={fileChanges.get(file.relative_path) ?? file.included}
+                      onchange={(event) => {
+                        const included = event.currentTarget.checked;
+                        if (included === file.included) fileChanges.delete(file.relative_path);
+                        else fileChanges.set(file.relative_path, included);
+                      }}
+                    />
+                    <SelectionLabel text={file.relative_path} />
+                  </label>
+                {:else}
+                  <p>No files match this path.</p>
+                {/each}
+              {/if}
+            </details>
+          {/if}
           <label
             >Mod policies<input
               type="search"

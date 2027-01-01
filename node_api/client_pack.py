@@ -52,7 +52,7 @@ from apps._config import (
     normalise_client_pack_mod_snapshots,
 )
 from apps._mod import Mod, RunningModClassificationError
-from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS, ModPackPreview, normalise_client_pack_changelog
+from apps._mod_models import ModPackPreview, normalise_client_pack_changelog
 from apps.minecraft import Minecraft
 from apps.minecraft.pack_export import (
     MinecraftPackExportError,
@@ -60,9 +60,11 @@ from apps.minecraft.pack_export import (
     PackFormat,
     PackPurpose,
     client_pack_kubejs_entries,
+    client_pack_kubejs_roots,
     discover_client_pack_kubejs_scripts,
     export_minecraft_pack,
     preflight_minecraft_pack,
+    updated_kubejs_exclusions,
 )
 from apps.sevendays import SevenDays
 from apps.sevendays.client_pack import (
@@ -85,6 +87,17 @@ from .mod_files import artifact_state, reviewed_mod
 from .route_contracts import HttpExceptionFactory
 
 type _PackEntries = tuple[WritableArchiveEntry, ...]
+
+
+def _excluded_overrides(settings: ClientPackMetadataConfig | NodeDownloadRequest | None) -> set[str]:
+    excluded: set[str] = set()
+    if settings is None:
+        return excluded
+    if not settings.include_options_txt:
+        excluded.add("overrides/options.txt")
+    if not settings.include_servers_dat:
+        excluded.add("overrides/servers.dat")
+    return excluded
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,10 +250,20 @@ class NodeClientPackService:
     def kubejs_scripts(app: App[ConfigT]) -> tuple[ClientPackKubeJsScript, ...]:
         if not isinstance(app, Minecraft):
             return ()
-        return discover_client_pack_kubejs_scripts(
-            app.directory,
-            excluded_paths=frozenset(app.cfg.client_pack_excluded_kubejs_scripts),
-        )
+        try:
+            return discover_client_pack_kubejs_scripts(
+                app.directory,
+                excluded_paths=frozenset(app.cfg.client_pack_excluded_kubejs_scripts),
+            )
+        except ClientPackValidationError as error:
+            # Keep app listings available. Saving exclusions and publishing still require a complete scan.
+            logging.getLogger(__name__).warning("KubeJS files unavailable: app=%s error=%s", app.name, error)
+            return ()
+
+    def listing_files(
+        self, app: App,
+    ) -> tuple[tuple[ClientPackKubeJsScript, ...], tuple[ClientPackFilePreview, ...]]:
+        return self.kubejs_scripts(app), self.file_previews(app)
 
     @staticmethod
     def metadata(app: App[ConfigT]) -> ClientPackMetadataConfig | None:
@@ -263,12 +286,12 @@ class NodeClientPackService:
     @classmethod
     def source_stamp(cls, app: App[ConfigT]) -> tuple[str, ...]:
         """Track pack inputs outside the mod inventory without creating fallback directories."""
-        roots = [cls._preview_overrides_dir(app)]
+        overrides = cls._preview_overrides_dir(app)
+        folders = (artifact_state(overrides)[1],) if overrides is not None and any(overrides.iterdir()) else ()
         if isinstance(app, Minecraft):
-            roots.extend(app.directory / "kubejs" / name for name in CLIENT_PACK_KUBEJS_SCRIPT_ROOTS)
-        folders = tuple(
-            artifact_state(root)[1] for root in roots if root is not None and root.is_dir() and any(root.iterdir())
-        )
+            return folders + tuple(
+                artifact_state(root, follow_file_links=False)[1] for root in client_pack_kubejs_roots(app.directory)
+            )
         if isinstance(app, SevenDays):
             # Both inputs affect the generated client layout independently of the Mods folder.
             files = (PLATFORM_CONFIG_NAME, UNDEAD_LEGACY_MANIFEST)
@@ -316,17 +339,8 @@ class NodeClientPackService:
         *,
         app: App[ConfigT],
         include_kubejs_scripts: bool,
-        include_servers_dat: bool | None = None,
-        include_options_txt: bool | None = None,
     ) -> _PackEntries:
         metadata = self.metadata(app)
-        if metadata is not None and (include_servers_dat is False or include_options_txt is False):
-            metadata = metadata.model_copy(
-                update={
-                    "include_servers_dat": metadata.include_servers_dat and include_servers_dat is not False,
-                    "include_options_txt": metadata.include_options_txt and include_options_txt is not False,
-                }
-            )
         entries = (
             *build_client_pack_entries(app.has_mod_manager, selection, client_overrides_dir=None),
             *self._override_entries(app=app, metadata=metadata),
@@ -347,14 +361,12 @@ class NodeClientPackService:
                 *entries,
                 *self._minecraft_extra_entries(app=app, metadata=metadata),
             )
-        if not include_kubejs_scripts:
-            return entries
-        return (
-            *entries,
-            *client_pack_kubejs_entries(
-                app.directory,
-                excluded_paths=frozenset(app.cfg.client_pack_excluded_kubejs_scripts),
-            ),
+        return entries + self._kubejs_entries(app) if include_kubejs_scripts else entries
+
+    @staticmethod
+    def _kubejs_entries(app: Minecraft) -> tuple[ArchiveEntry, ...]:
+        return client_pack_kubejs_entries(
+            app.directory, excluded_paths=frozenset(app.cfg.client_pack_excluded_kubejs_scripts),
         )
 
     @staticmethod
@@ -412,6 +424,8 @@ class NodeClientPackService:
             lock_acquired_at = perf_counter()
             await self._load_mods(app, reviewed)
             inventory_loaded_at = perf_counter()
+            cfg = app.cfg
+            previous_scripts = cfg.client_pack_excluded_kubejs_scripts
             excluded_kubejs_scripts: tuple[str, ...] | None = None
             if update.metadata is not None and not isinstance(app, Minecraft):
                 raise http_exception(409, "Client-pack metadata is only supported for Minecraft apps.")
@@ -419,25 +433,15 @@ class NodeClientPackService:
                 if not isinstance(app, Minecraft):
                     raise http_exception(
                         409,
-                        "KubeJS client-pack scripts are only supported for Minecraft apps.",
+                        "KubeJS client-pack files are only supported for Minecraft apps.",
                     )
-                discovered_paths = {script.relative_path for script in await run_blocking(self.kubejs_scripts, app)}
-                submitted_paths = {script.relative_path for script in update.kubejs_scripts}
-                if submitted_paths != discovered_paths:
-                    raise http_exception(
-                        409,
-                        "KubeJS scripts changed since the client-pack configuration was loaded; reload and try again.",
+                try:
+                    excluded_kubejs_scripts = await run_blocking(
+                        updated_kubejs_exclusions, app.directory, update.kubejs_scripts, previous_scripts,
                     )
-                excluded_kubejs_scripts = tuple(
-                    sorted(
-                        (script.relative_path for script in update.kubejs_scripts if not script.included),
-                        key=str.casefold,
-                    )
-                )
-            cfg = app.cfg
-            previous_scripts = cfg.client_pack_excluded_kubejs_scripts
+                except ClientPackValidationError as error:
+                    raise http_exception(409, str(error)) from error
             previous_metadata = cfg.client_pack_metadata
-            previous_dirty = cfg.client_pack_content_dirty
             previous_configs: dict[str, ClientPackConfig] = {}
             changes: dict[str, ClientPackConfig] = {}
             required_level = Power_Level.admin
@@ -467,6 +471,7 @@ class NodeClientPackService:
             except (ModuleNotFoundError, ValueError) as xcp:
                 raise http_exception(409, str(xcp)) from xcp
 
+            previous_dirty = cfg.client_pack_content_dirty
             try:
                 if excluded_kubejs_scripts is not None:
                     cfg.client_pack_excluded_kubejs_scripts = excluded_kubejs_scripts
@@ -538,6 +543,7 @@ class NodeClientPackService:
             lock_acquired_at = perf_counter()
             if confirm_review is None:
                 await self._load_mods(app, None)
+            version_before_review = app.cfg.version
             inventory_loaded_at = perf_counter()
             try:
                 pack = await run_blocking_owned(self._prepare_publication, app, update)
@@ -569,6 +575,8 @@ class NodeClientPackService:
             # Hashing and launcher checks can outlive both the reviewed files and the actor's access.
             if confirm_review is not None:
                 await confirm_review()
+            elif app.cfg.version != version_before_review:
+                raise http_exception(409, "The server version changed. Review the client pack and publish again.")
             validated_at = perf_counter()
             try:
                 version = app.publish_client_pack(
@@ -696,30 +704,38 @@ class NodeClientPackService:
         self, app: App, request: NodeDownloadRequest,
     ) -> tuple[_PackEntries, _PackEntries]:
         """Return the published inputs for verification and the requested subset for export."""
-        published = self.entries(None, app=app, include_kubejs_scripts=True)
+        kubejs = self._kubejs_entries(app) if isinstance(app, Minecraft) else ()
+        base = self.entries(None, app=app, include_kubejs_scripts=False)
+        published = base + kubejs
         if (
             not request.mod_names
-            and request.include_kubejs_scripts
             and request.include_servers_dat
             and request.include_options_txt
             and all(
                 not isinstance(entry, ModArchiveEntry) or entry.client_pack_policy is ClientPackPolicy.REQUIRED
-                for entry in published
+                for entry in base
             )
         ):
-            return published, published
+            return published, published if request.include_kubejs_scripts else base
 
         selection = ClientPackSelection(
             selected_mod_names=frozenset(request.mod_names),
             supplied=request.selected_only or bool(request.mod_names),
         )
-        return published, self.entries(
-            selection,
-            app=app,
-            include_kubejs_scripts=request.include_kubejs_scripts,
-            include_servers_dat=request.include_servers_dat,
-            include_options_txt=request.include_options_txt,
-        )
+        if not isinstance(app, Minecraft):
+            return published, self.entries(selection, app=app, include_kubejs_scripts=False)
+
+        # Select from the verified inputs. A second scan could add unreviewed overrides.
+        mod_names = {mod.name for mod in select_client_pack_mods(app.has_mod_manager, selection)}
+        excluded = _excluded_overrides(request)
+
+        def included(entry: WritableArchiveEntry) -> bool:
+            if isinstance(entry, ModArchiveEntry):
+                return entry.mod_name in mod_names
+            return not excluded or entry.archive_path.as_posix().casefold() not in excluded
+
+        selected = tuple(entry for entry in base if included(entry))
+        return published, selected + kubejs if request.include_kubejs_scripts else selected
 
     async def build_mod_download_response(
         self,
@@ -734,6 +750,8 @@ class NodeClientPackService:
 
             capabilities = app.mod_capabilities
             pack_purpose = request.resolved_pack_purpose
+            published_hash = app.cfg.client_pack_published_hash
+            server_version = app.cfg.version
             if pack_purpose is PackPurpose.CLIENT:
                 if not capabilities.supports_client_pack:
                     raise http_exception(400, f"{app.friendly} does not support client pack generation.")
@@ -834,6 +852,12 @@ class NodeClientPackService:
                 current_hash = await self.content_hash(app=app, entries=published_entries)
             except ClientPackValidationError as xcp:
                 raise http_exception(400, str(xcp)) from xcp
+            if (
+                app.cfg.client_pack_content_dirty
+                or app.cfg.client_pack_published_hash != published_hash
+                or app.cfg.version != server_version
+            ):
+                raise http_exception(409, "The client pack changed. Reload it and try again.")
             if app.cfg.client_pack_current_hash != current_hash:
                 app.record_client_pack_content_hash(current_hash)
                 self._invalidate_mod_inventory(app.name)
@@ -973,23 +997,14 @@ class NodeClientPackService:
             return ()
         if not overrides_dir.is_dir():
             raise ClientPackValidationError(f"Client overrides directory is missing: {overrides_dir}")
-        excluded_names: set[str] = set()
-        if metadata is not None:
-            if not metadata.include_options_txt:
-                excluded_names.add("options.txt")
-            if not metadata.include_servers_dat:
-                excluded_names.add("servers.dat")
-        return tuple(
-            ArchiveEntry(
-                source_path=file_path,
-                archive_path=PurePosixPath("overrides") / file_path.relative_to(overrides_dir),
-            )
-            for file_path in sorted(
-                (path for path in overrides_dir.rglob("*") if path.is_file()),
-                key=lambda path: path.as_posix(),
-            )
-            if file_path.parent != overrides_dir or file_path.name.casefold() not in excluded_names
-        )
+        excluded = _excluded_overrides(metadata)
+        files = (path for path in overrides_dir.rglob("*") if path.is_file())
+        entries: list[ArchiveEntry] = []
+        for path in sorted(files, key=Path.as_posix):
+            destination = PurePosixPath("overrides") / path.relative_to(overrides_dir)
+            if not excluded or destination.as_posix().casefold() not in excluded:
+                entries.append(ArchiveEntry(source_path=path, archive_path=destination))
+        return tuple(entries)
 
     def _minecraft_extra_entries(
         self,

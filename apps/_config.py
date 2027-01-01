@@ -1191,7 +1191,7 @@ class App_Config(BaseModel):
             raise TypeError("client_pack_excluded_kubejs_scripts must be a sequence")
         paths = tuple(normalise_client_pack_kubejs_script_path(value) for value in raw)
         if len(paths) != len(set(paths)):
-            raise ValueError("client-pack excluded KubeJS script paths must be unique")
+            raise ValueError("Excluded KubeJS file paths must be unique.")
         return tuple(sorted(paths, key=str.casefold))
 
     @field_validator("notes", mode="before")

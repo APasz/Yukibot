@@ -7,8 +7,6 @@ import logging
 import os
 import re
 import shlex
-import tomllib
-import zipfile
 from asyncio.locks import Event
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -66,6 +64,7 @@ from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionRe
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import DEFAULT_MINECRAFT_RCON_PORT, DEFAULT_MINECRAFT_SERVER_PORT, MinecraftLoader
 from apps._mod import Mod, humanise_mod_identifier
+from apps._mod_models import KubeJsFolder
 from apps._player_access import MINECRAFT_NAME as _PLAYER_NAME_PATTERN, PlayerProfile, PlayerRole
 from apps._rcon import RconClient, rcon_password
 from apps._rcon_app import RconApp
@@ -101,9 +100,10 @@ from apps._tailer import Tailer
 from apps._recipe_models import RecipeAddon, RecipeUnificationMode
 from apps.minecraft import computercraft, loaders, recipes
 from apps.minecraft.configuration import VERSION_PATTERN, Minecraft_Config as Minecraft_Config, normalise_version
-from apps.minecraft.files import jar_text, managed_path, manifest_attributes
+from apps.minecraft.files import managed_path
 from apps.minecraft.item_icons import ItemIcons
 from apps.minecraft.installation import install_releases, validate_install_request
+from apps.minecraft.mod_metadata import MinecraftModMetadata, read_mod_metadata
 from apps.minecraft.updates import MinecraftUpdater
 from apps._java_properties import parse_properties, replace_properties
 from config import Activity_Manager
@@ -298,12 +298,7 @@ _MINECRAFT_MOD_COMPATIBILITY_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _MINECRAFT_MOD_LOADER_TOKENS = frozenset({"forge", "fabric", "quilt", "neoforge"})
-_MINECRAFT_FORGE_METADATA_PATHS = ("META-INF/neoforge.mods.toml", "META-INF/mods.toml")
-_MINECRAFT_FABRIC_METADATA_PATH = "fabric.mod.json"
-_MINECRAFT_QUILT_METADATA_PATH = "quilt.mod.json"
 _KUBEJS_SERVER_SCRIPTS_RELATIVE_PATH = recipes.SCRIPT_PATH.parent
-_KUBEJS_STARTUP_SCRIPTS_RELATIVE_PATH = Path("kubejs/startup_scripts")
-_KUBEJS_CLIENT_SCRIPTS_RELATIVE_PATH = Path("kubejs/client_scripts")
 _KUBEJS_YUKI_LOG_SCRIPT_NAME = "yuki_log.js"
 _KUBEJS_YUKI_ITEM_REGISTRY_SCRIPT_NAME = "yuki_item_registry.js"
 _KUBEJS_SCRIPT_SUFFIXES = frozenset[str]({".js"})
@@ -334,13 +329,13 @@ _KUBEJS_SCRIPT_CONFIG_ROOTS: tuple[_KubeJsScriptConfigRoot, ...] = (
     _KubeJsScriptConfigRoot(
         id="kubejs-startup-scripts",
         label="KubeJS Startup Scripts",
-        relative_path=_KUBEJS_STARTUP_SCRIPTS_RELATIVE_PATH,
+        relative_path=Path("kubejs") / KubeJsFolder.STARTUP_SCRIPTS,
         write_notice="KubeJS startup script saved. Restart Minecraft to apply it.",
     ),
     _KubeJsScriptConfigRoot(
         id="kubejs-client-scripts",
         label="KubeJS Client Scripts",
-        relative_path=_KUBEJS_CLIENT_SCRIPTS_RELATIVE_PATH,
+        relative_path=Path("kubejs") / KubeJsFolder.CLIENT_SCRIPTS,
         write_notice="KubeJS client script saved. Restart clients to apply it.",
     ),
 )
@@ -483,6 +478,11 @@ class MinecraftRuntimeInfo:
     minecraft_version: str | None = None
     loader: MinecraftLoader | None = None
     loader_version: str | None = None
+
+    def apply_to(self, cfg: Minecraft_Config) -> None:
+        version = self.version
+        cfg.invalidate_pack_for_version(version)
+        cfg.version = version
 
     @property
     def version(self) -> AppVersion | None:
@@ -1114,138 +1114,6 @@ def _detect_minecraft_mod_friendly(name: str) -> str:
     return humanise_mod_identifier(base_name, split_single_camel=True)
 
 
-def _string_mapping(value: object) -> Mapping[str, object] | None:
-    if not isinstance(value, Mapping):
-        return None
-    mapping = cast(Mapping[object, object], value)
-    if not all(isinstance(key, str) for key in mapping):
-        return None
-    return cast(Mapping[str, object], mapping)
-
-
-def _nonempty_metadata_text(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-@dataclass(frozen=True, slots=True)
-class MinecraftModMetadata:
-    mod_id: str | None = None
-    display_name: str | None = None
-    version: str | None = None
-    homepage: str | None = None
-    description: str | None = None
-
-
-def _usable_minecraft_mod_version(value: object) -> str | None:
-    version = _nonempty_metadata_text(value)
-    if version is None or (version.startswith("${") and version.endswith("}")):
-        return None
-    return version
-
-
-def _forge_mod_metadata(payload: object) -> MinecraftModMetadata | None:
-    metadata = _string_mapping(payload)
-    if metadata is None:
-        return None
-    raw_mods = metadata.get("mods")
-    if not isinstance(raw_mods, list):
-        return None
-    for raw_mod in cast(list[object], raw_mods):
-        mod = _string_mapping(raw_mod)
-        if mod is not None:
-            return MinecraftModMetadata(
-                mod_id=_nonempty_metadata_text(mod.get("modId")),
-                display_name=_nonempty_metadata_text(mod.get("displayName")),
-                version=_usable_minecraft_mod_version(mod.get("version")),
-                homepage=_nonempty_metadata_text(mod.get("displayURL")),
-                description=_nonempty_metadata_text(mod.get("description")),
-            )
-    return None
-
-
-def _fabric_mod_metadata(payload: object) -> MinecraftModMetadata | None:
-    metadata = _string_mapping(payload)
-    if metadata is None:
-        return None
-    contact = _string_mapping(metadata.get("contact"))
-    return MinecraftModMetadata(
-        mod_id=_nonempty_metadata_text(metadata.get("id")),
-        display_name=_nonempty_metadata_text(metadata.get("name")),
-        version=_usable_minecraft_mod_version(metadata.get("version")),
-        homepage=None if contact is None else _nonempty_metadata_text(contact.get("homepage")),
-        description=_nonempty_metadata_text(metadata.get("description")),
-    )
-
-
-def _quilt_mod_metadata(payload: object) -> MinecraftModMetadata | None:
-    metadata = _string_mapping(payload)
-    quilt_loader = None if metadata is None else _string_mapping(metadata.get("quilt_loader"))
-    quilt_metadata = None if quilt_loader is None else _string_mapping(quilt_loader.get("metadata"))
-    if quilt_loader is None:
-        return None
-    contact = None if quilt_metadata is None else _string_mapping(quilt_metadata.get("contact"))
-    return MinecraftModMetadata(
-        mod_id=_nonempty_metadata_text(quilt_loader.get("id")),
-        display_name=None if quilt_metadata is None else _nonempty_metadata_text(quilt_metadata.get("name")),
-        version=_usable_minecraft_mod_version(quilt_loader.get("version")),
-        homepage=None if contact is None else _nonempty_metadata_text(contact.get("homepage")),
-        description=(None if quilt_metadata is None else _nonempty_metadata_text(quilt_metadata.get("description"))),
-    )
-
-
-def _minecraft_metadata_with_manifest_version(
-    archive: zipfile.ZipFile,
-    metadata: MinecraftModMetadata,
-) -> MinecraftModMetadata:
-    if metadata.version is not None:
-        return metadata
-    manifest_version = _usable_minecraft_mod_version(manifest_attributes(archive).get("implementation-version"))
-    return metadata if manifest_version is None else replace(metadata, version=manifest_version)
-
-
-def _minecraft_mod_metadata(pointer: Path) -> MinecraftModMetadata | None:
-    if not pointer.is_file():
-        return None
-    try:
-        with zipfile.ZipFile(pointer, "r") as archive:
-            for member_name in _MINECRAFT_FORGE_METADATA_PATHS:
-                raw_metadata = jar_text(archive, member_name)
-                if raw_metadata is None:
-                    continue
-                try:
-                    metadata = _forge_mod_metadata(tomllib.loads(raw_metadata))
-                except tomllib.TOMLDecodeError:
-                    continue
-                if metadata is not None:
-                    return _minecraft_metadata_with_manifest_version(archive, metadata)
-
-            raw_fabric_metadata = jar_text(archive, _MINECRAFT_FABRIC_METADATA_PATH)
-            if raw_fabric_metadata is not None:
-                try:
-                    fabric_payload = cast(object, json.loads(raw_fabric_metadata))
-                    metadata = _fabric_mod_metadata(fabric_payload)
-                except json.JSONDecodeError:
-                    metadata = None
-                if metadata is not None:
-                    return _minecraft_metadata_with_manifest_version(archive, metadata)
-
-            raw_quilt_metadata = jar_text(archive, _MINECRAFT_QUILT_METADATA_PATH)
-            if raw_quilt_metadata is not None:
-                try:
-                    quilt_payload = cast(object, json.loads(raw_quilt_metadata))
-                    metadata = _quilt_mod_metadata(quilt_payload)
-                except json.JSONDecodeError:
-                    metadata = None
-                if metadata is not None:
-                    return _minecraft_metadata_with_manifest_version(archive, metadata)
-    except (OSError, zipfile.BadZipFile):
-        return None
-    return None
-
-
 def _minecraft_mod_page(raw_url: str | None) -> ModPageLink | None:
     if raw_url is None:
         return None
@@ -1435,18 +1303,20 @@ def _squaremap_internal_webserver_port(pointer: Path) -> int | None:
     return webserver_port
 
 
-_EMPTY_MOD_METADATA = MinecraftModMetadata()
-
-
 class Mod_MC(Mod):
-    _detected_metadata = _EMPTY_MOD_METADATA
+    declared_mods: tuple[MinecraftModMetadata, ...] = ()
+    _primary: MinecraftModMetadata | None = None
 
     async def install(self, src: Path, atomic: bool = True):
         await self._handle_drop(src, atomic)
 
     def _read_metadata(self) -> None:
-        self._detected_metadata = _minecraft_mod_metadata(self.path) or _EMPTY_MOD_METADATA
-        detected_page = _minecraft_mod_page(self._detected_metadata.homepage)
+        self.declared_mods = read_mod_metadata(self.path)
+        self._primary = next(
+            (mod for mod in self.declared_mods if mod.mod_id),
+            self.declared_mods[0] if self.declared_mods else None,
+        )
+        detected_page = _minecraft_mod_page(self._primary.homepage) if self._primary else None
         if detected_page is not None:
             detected_provider = known_mod_page_provider_for_url(detected_page.url)
             has_page = any(
@@ -1468,16 +1338,16 @@ class Mod_MC(Mod):
         return super().default_mod_type()
 
     def detect_version(self) -> str | None:
-        return self._detected_metadata.version or _detect_minecraft_mod_version(self.name)
+        return (self._primary.version if self._primary else None) or _detect_minecraft_mod_version(self.name)
 
     def detect_friendly(self) -> str | None:
-        return self._detected_metadata.display_name or _detect_minecraft_mod_friendly(self.name)
+        return (self._primary.display_name if self._primary else None) or _detect_minecraft_mod_friendly(self.name)
 
     def detect_description(self) -> str | None:
-        return self._detected_metadata.description
+        return self._primary.description if self._primary else None
 
     def native_metadata_id(self) -> str | None:
-        return self._detected_metadata.mod_id
+        return self._primary.mod_id if self._primary else None
 
     def metadata_fallback_id(self) -> str:
         return _detect_minecraft_mod_base_name(self.name).casefold()
@@ -2300,8 +2170,8 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         self._runtime = _detect_minecraft_runtime(
             directory=cfg.directory, server_log=cfg.server_log_file, cfg=cfg,
         )
-        if self._runtime is not None:
-            cfg.version = self._runtime.version
+        if self._runtime is not None and not cfg.managed_install:
+            self._runtime.apply_to(cfg)
         settings = Minecraft_Settings(file_settings, allow_incompatible=True, version_getter=lambda: cfg.version)
         settings.register_reference_source("items", file_reference_source(
             lambda: recipes.existing_path(self.directory, recipes.REGISTRY_PATH),
@@ -2633,7 +2503,7 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
                 await catalog.refresh()
             self.mods, self.mod_catalog = mods, catalog
         self._runtime = next_runtime
-        self.cfg.version = next_runtime.version
+        next_runtime.apply_to(self.cfg)
         self.persist_instance_config_overrides()
         return True
 
