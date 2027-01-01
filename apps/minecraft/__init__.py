@@ -103,7 +103,7 @@ from apps.minecraft.compatibility import CheckMode, CompatibilityCheck
 from apps.minecraft.configuration import VERSION_PATTERN, Minecraft_Config as Minecraft_Config, normalise_version
 from apps.minecraft.files import managed_path
 from apps.minecraft.item_icons import ItemIcons
-from apps.minecraft.installation import install_releases, validate_install_request
+from apps.minecraft.installation import install_releases, launch_settings, validate_install_request
 from apps.minecraft.mod_metadata import MinecraftModMetadata, read_mod_metadata
 from apps.minecraft.updates import MinecraftUpdater
 from apps._java_properties import parse_properties, replace_properties
@@ -2167,6 +2167,9 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         self.cmd_start = ["bash", "run.sh"]
         if cfg.managed_properties:
             self._properties_access = Power_Level.root
+        if cfg.managed_install and cfg.java_major is None:
+            if major := launch_settings(cfg.directory).java_major:
+                cfg.java_major = major
         self.process = None
         self._runtime = _detect_minecraft_runtime(
             directory=cfg.directory, server_log=cfg.server_log_file, cfg=cfg,
@@ -2204,6 +2207,9 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
         overrides = dict(super().instance_config_overrides)
         if self.cfg.managed_install and self.cfg.max_heap_gib is not None:
             overrides["max_heap_gib"] = self.cfg.max_heap_gib
+        if self.cfg.managed_install and self.cfg.java_major is not None:
+            overrides["java_major"] = self.cfg.java_major
+            overrides["java_revision"] = self.cfg.java_revision
         if "compatibility_overrides" in self.cfg.model_fields_set:
             overrides["compatibility_overrides"] = list(self.cfg.compatibility_overrides)
         if "dependency_substitutes" in self.cfg.model_fields_set:

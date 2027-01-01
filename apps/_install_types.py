@@ -3,10 +3,11 @@
 import enum
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from operator import is_none
-from typing import Annotated, Final, Literal, cast
+from typing import Annotated, Final, Literal, cast, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, model_validator
 
 INSTALL_PREFLIGHT_SECRET: Final = "preflight-secret"
 DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
@@ -21,6 +22,10 @@ STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = (
 
 type InstallPort = Annotated[int, Field(strict=True, ge=1, le=MAX_INSTALL_PORT)]
 type MinecraftHeapGiB = Annotated[int, Field(strict=True, ge=1)]
+_JavaMajor = Literal[8, 17, 21, 25]
+MinecraftJava = Annotated[_JavaMajor, BeforeValidator(TypeAdapter(StrictInt).validate_python)]
+MANAGED_JAVA: Final[tuple[MinecraftJava, ...]] = tuple(sorted(get_args(_JavaMajor)))
+MINECRAFT_RELEASE_PATTERN: Final = r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$"
 _INSTALL_PORT = TypeAdapter(InstallPort)
 
 
@@ -134,6 +139,39 @@ _MODDED_RELEASE_PATTERN = rf"^(?:{'|'.join(map(re.escape, MINECRAFT_LOADERS))})$
 type ModdedGameVersion = Annotated[str, Field(pattern=_MODDED_RELEASE_PATTERN)]
 
 
+@lru_cache(maxsize=len(MINECRAFT_LOADERS) + 1)
+def minecraft_java_versions(game_version: str) -> tuple[MinecraftJava, ...]:
+    """Recommend the first eligible runtime without fetching every Mojang release manifest."""
+    if not re.fullmatch(MINECRAFT_RELEASE_PATTERN, game_version):
+        raise ValueError("Invalid Minecraft release.")
+    version = tuple(map(int, game_version.split(".")))
+    if version >= (26, 1):
+        minimum = 25
+    elif version >= (1, 20, 5):
+        minimum = 21
+    elif version >= (1, 17):
+        minimum = 17
+    else:
+        minimum = 8
+    return tuple(major for major in MANAGED_JAVA if major >= minimum)
+
+
+def validate_java_versions(game_version: str, versions: tuple[MinecraftJava, ...]) -> None:
+    """Older nodes omit the choices. A current node must put the release recommendation first."""
+    if versions and versions != minecraft_java_versions(game_version):
+        raise ValueError("Invalid Java versions for this release.")
+
+
+def minecraft_java(game_version: str, selected: MinecraftJava | None, *, required: int | None = None) -> MinecraftJava:
+    """Enforce both the catalogue minimum and Mojang's verified requirement when available."""
+    versions = minecraft_java_versions(game_version)
+    major = selected if selected is not None else versions[0]
+    minimum = versions[0] if required is None else max(versions[0], required)
+    if major < minimum:
+        raise ValueError(f"Minecraft {game_version} requires Java {minimum} or later.")
+    return major
+
+
 def require_loader_support(game_version: str, loader: InstallableLoader) -> LoaderRange:
     try:
         return MINECRAFT_LOADERS[game_version][loader]
@@ -187,6 +225,7 @@ class MinecraftInstallOptions(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     mod_loader: MinecraftLoaderBuild | None = Field(default=None, exclude_if=is_none)
+    java_major: MinecraftJava | None = Field(default=None, exclude_if=is_none)
     accept_eula: bool = False
     rcon_port: InstallPort = DEFAULT_MINECRAFT_RCON_PORT
     max_heap_gib: MinecraftHeapGiB = DEFAULT_MINECRAFT_HEAP_GIB
@@ -199,6 +238,8 @@ def require_minecraft_options(
         raise ValueError("Accept the Minecraft EULA before installing.")
     if options.rcon_port == (game_port or DEFAULT_MINECRAFT_SERVER_PORT):
         raise ValueError("Game and RCON ports must be different.")
+    if options.java_major is not None:
+        minecraft_java(game_version, options.java_major)
     build = options.mod_loader
     if build and require_loader_support(game_version, build.loader).version_key(build.version) is None:
         raise ValueError(f"{build.loader.display_name} {build.version} is unavailable for Minecraft {game_version}.")

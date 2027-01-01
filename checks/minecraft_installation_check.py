@@ -25,7 +25,8 @@ from apps._config import AppVersion, ClientPackKubeJsScript, ClientPackModSnapsh
 from apps._config_files import ConfigAccessError
 from apps._instances import AppInstanceStore
 from apps._install_types import (
-    InstallableLoader, LoaderRange, MinecraftInstallOptions, MinecraftLoader, MinecraftLoaderCatalog,
+    MANAGED_JAVA, InstallableLoader, LoaderRange, MinecraftInstallOptions, MinecraftLoader, MinecraftLoaderCatalog,
+    minecraft_java_versions,
 )
 from apps._java_properties import parse_properties
 from apps._release_cache import ReleaseCache
@@ -61,10 +62,10 @@ _REQUEST = {
 }
 
 
-def _version(url: str | None = None, *, game: str = _RELEASE, major: int = 17) -> bytes:
+def _version(url: str | None = None, *, game: str = _RELEASE, major: int | None = None) -> bytes:
     checksum = hashlib.sha1(_SERVER).hexdigest()
     return json.dumps({
-        "id": game, "javaVersion": {"majorVersion": major},
+        "id": game, "javaVersion": {"majorVersion": major or minecraft_java_versions(game)[0]},
         "downloads": {"server": {
             "url": url or f"https://piston-data.mojang.com/v1/objects/{checksum}/server.jar",
             "size": len(_SERVER), "sha1": checksum,
@@ -117,7 +118,7 @@ def _reset_loader_catalogs(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NodeAppInstallerService:
     monkeypatch.setenv("APP_COMM_PASS", _SECRET)
-    for major in (8, 17):
+    for major in MANAGED_JAVA:
         monkeypatch.setitem(java._releases, major, ReleaseCache())
     monkeypatch.setattr(installation, "_cache", ReleaseCache[tuple[installation.MinecraftRelease, ...]]())
     return installer_service(tmp_path, monkeypatch, "minecraft")
@@ -135,6 +136,10 @@ def _request(**changes: object) -> NodeAppInstallRequest:
     {"minecraft": {"accept_eula": True, "max_heap_gib": 0}},
     {"minecraft": {"accept_eula": True, "max_heap_gib": 1.5}},
     {"minecraft": {"accept_eula": True, "rcon_password": "ignore"}},
+    {"minecraft": {"accept_eula": True, "java_major": 8}},
+    {"minecraft": {"accept_eula": True, "java_major": 19}},
+    {"minecraft": {"accept_eula": True, "java_major": "21"}},
+    {"minecraft": {"accept_eula": True, "java_major": 21.0}},
 ])
 def test_install_requires_explicit_consent_and_valid_options(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
@@ -197,6 +202,9 @@ def test_catalog_and_preflight(service: NodeAppInstallerService, monkeypatch: py
         assert [branch.minecraft_loaders for branch in recipe.branches] == [
             (MinecraftLoader.FABRIC,), (MinecraftLoader.FABRIC, MinecraftLoader.FORGE),
             (MinecraftLoader.FABRIC, MinecraftLoader.FORGE), (MinecraftLoader.FORGE,),
+        ]
+        assert [branch.java_versions for branch in recipe.branches] == [
+            (25,), (17, 21, 25), (8, 17, 21, 25), (8, 17, 21, 25),
         ]
         assert NodeAppInstallRecipe.from_mapping(recipe.to_mapping()) == recipe
         ready = await service.preflight_install(actor_user_id=42, request=_request())
@@ -420,6 +428,7 @@ def test_only_verified_installs_are_registered(
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft)
     assert app.cfg.managed_install and app.cfg.version == AppVersion(main=_RELEASE, loader="vanilla")
+    assert app.cfg.java_major == 17
     assert not app.supports_updates
     assert app.mods is None and app.mod_catalog is None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
@@ -453,6 +462,26 @@ def test_only_verified_installs_are_registered(
     assert shlex.split(script.read_text(), comments=True) == [
         "exec", str(cached), "-Xmx6G", "-jar", f"server-{_RELEASE}.jar", "nogui",
     ]
+
+
+@pytest.mark.parametrize("required", [17, 25])
+def test_selected_java_is_checked_before_download_and_saved(
+    service: NodeAppInstallerService, monkeypatch: pytest.MonkeyPatch, required: int,
+) -> None:
+    version = _version(major=required)
+    get = mock_download(monkeypatch, _manifest(version), version, *_runtime(21), _SERVER)
+    request = _request(minecraft={"accept_eula": True, "max_heap_gib": 6, "java_major": 21})
+    status = asyncio.run(run_install(service, request))
+    if required > 21:
+        assert status.state is NodeAppInstallState.FAILED
+        assert "requires Java 25" in (status.detail or "")
+        assert get.call_count == 2
+        return
+    assert status.state is NodeAppInstallState.READY and status.app_name
+    app = service._resolve_manager(None).apps[status.app_name]
+    assert isinstance(app, Minecraft) and app.cfg.java_major == 21
+    assert "temurin-21-" in (app.directory / "run.sh").read_text()
+    assert json.loads(Path("apps/minecraft/instances.json").read_text())["alpha"]["java_major"] == 21
 
 
 def test_instances_can_share_default_ports_but_not_directories(
@@ -1171,7 +1200,8 @@ def test_loader_installation(
     monkeypatch.setattr(LoaderInstall, "_run_installer", install)
     mock_download(
         monkeypatch, _manifest(game, release), *catalog,
-        game, *_runtime(), _SERVER, *(() if fabric else (digest.encode(),)), b"corrupt" if failure == "checksum" else installer,
+        game, *_runtime(minecraft_java_versions(release)[0]), _SERVER, *(() if fabric else (digest.encode(),)),
+        b"corrupt" if failure == "checksum" else installer,
     )
     request = _modded_request(loader, version, release)
     status = asyncio.run(run_install(service, request))
@@ -1193,6 +1223,7 @@ def test_loader_installation(
     app = service._resolve_manager(None).apps[status.app_name]
     assert isinstance(app, Minecraft) and app.cfg.managed_modded
     assert app.cfg.max_heap_gib == 6 and isinstance(app.updater, MinecraftUpdater)
+    assert app.cfg.java_major == minecraft_java_versions(release)[0]
     assert app.cfg.version == AppVersion(main=release, loader=loader, framework=version)
     assert app.mods is not None and app.mod_catalog is not None
     assert app.config_file_read_level_for_root("server") == Power_Level.root
@@ -1216,7 +1247,7 @@ def fabric_updater(service: NodeAppInstallerService, monkeypatch: pytest.MonkeyP
     game = _version(game=_DUAL_RELEASE)
     monkeypatch.setattr(fabric_loader, "_FABRIC_INSTALLER_SHA256", hashlib.sha256(b"fabric").hexdigest())
     monkeypatch.setattr(LoaderInstall, "_run_installer", _fake_installer)
-    mock_download(monkeypatch, _manifest(game, _DUAL_RELEASE), _FABRIC_LIST, game, *_runtime(), _SERVER, b"fabric")
+    mock_download(monkeypatch, _manifest(game, _DUAL_RELEASE), _FABRIC_LIST, game, *_runtime(21), _SERVER, b"fabric")
     status = asyncio.run(run_install(service, _modded_request("fabric", "0.19.10")))
     assert status.app_name and status.state is NodeAppInstallState.READY
     updater = service._resolve_manager(None).apps[status.app_name].updater
@@ -1283,6 +1314,60 @@ def test_mixed_prerelease_numbers_require_downgrade_consent(
     asyncio.run(fabric_updater.refresh())
     with pytest.raises(RuntimeError, match="downgrade"):
         fabric_updater.review(AppUpdateOperationKind.UPDATE, reviewed_target(fabric_updater, "0.20.2-beta.2"))
+
+
+def test_java_switch_preserves_client_pack_and_survives_loader_changes(
+    fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    updater = fabric_updater
+    app = updater.app
+    assert isinstance(app, Minecraft)
+    app.publish_client_pack("a" * 64, changelog="Initial release.")
+    verify = AppUpdateOperationKind.VERIFY
+    current = reviewed_target(updater)
+    server_identity = app.check_mods("server").runtime
+    client_identity = app.check_mods("client").runtime
+    with pytest.raises(ValueError, match="Java 17"):
+        updater.review(verify, current.model_copy(update={"java_major": 17}))
+    target = current.model_copy(update={"java_major": 25})
+    version = _version(game=_DUAL_RELEASE)
+
+    async def exercise() -> None:
+        mock_download(monkeypatch, version, *_runtime(25), _SERVER, b"fabric")
+        original_fields = app.cfg.model_fields_set.copy()
+        with patch.object(app, "persist_instance_config_overrides", side_effect=OSError("Disk full")):
+            with pytest.raises(RuntimeError, match="Restored"):
+                await start_update(updater, verify, target)
+        assert app.cfg.model_fields_set == original_fields
+        script = app.directory / "run.sh"
+        assert app.cfg.java_major == 21 and "temurin-21-" in script.read_text()
+        assert app.check_mods("server").runtime == server_identity
+        assert not app.has_unpublished_client_pack_changes
+        mock_download(monkeypatch, version, _SERVER, b"fabric")
+        refreshed = reviewed_target(updater)
+        await start_update(updater, verify, refreshed.model_copy(update={"java_major": 25}))
+        assert not app.has_unpublished_client_pack_changes
+        with pytest.raises(UpdateBranchConflict):
+            updater.review(verify, refreshed)
+        assert json.loads(Path("apps/minecraft/instances.json").read_text())["alpha"]["java_major"] == 25
+        assert app.check_mods("client").runtime == client_identity
+        assert app.cfg.java_revision == 1
+        mock_download(monkeypatch, version, _SERVER, b"fabric")
+        await start_update(updater, verify, reviewed_target(updater).model_copy(update={"java_major": 21}))
+        assert app.check_mods("server").runtime != server_identity
+        assert app.check_mods("client").runtime == client_identity
+        assert not app.has_unpublished_client_pack_changes
+        mock_download(monkeypatch, version, _SERVER, b"fabric")
+        await start_update(updater, verify, reviewed_target(updater).model_copy(update={"java_major": 25}))
+        for action, branch in ((AppUpdateOperationKind.UPDATE, "0.20.1"), (verify, None)):
+            mock_download(monkeypatch, version, _SERVER, b"fabric")
+            await start_update(updater, action, reviewed_target(updater, branch))
+            assert updater.info().settings.java_major == 25
+            assert app.cfg.java_revision == 3
+            assert "temurin-25-" in script.read_text()
+        assert app.has_unpublished_client_pack_changes
+
+    asyncio.run(exercise())
 
 
 def test_loader_update_and_repair(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1508,21 +1593,41 @@ def test_loader_shutdown_during_publication(fabric_updater: MinecraftUpdater, mo
     assert not tuple(updater.app.directory.glob(".yukibot-loader-*"))
 
 
+@pytest.mark.parametrize(("binary", "heap", "expected"), [
+    ("managed", "-Xmx6G", (21, 6)),
+    ("managed", "-Xmx2048M", (21, None)),
+    ("managed", "", (21, None)),
+    ("/usr/bin/java", "-Xmx6G", (None, 6)),
+    ("unknown", "-Xmx6G", (None, 6)),
+])
+def test_legacy_launch_settings_are_independent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str, heap: str, expected: tuple[int | None, int | None],
+) -> None:
+    monkeypatch.setattr(config, "DIR_OPT", tmp_path / "shared cache")
+    if binary == "managed":
+        binary = str(config.DIR_OPT / "minecraft-java" / f"temurin-21-{'a' * 64}" / "bin/java")
+    (tmp_path / "run.sh").write_text(f"#!/bin/bash\nexec {shlex.quote(binary)} {heap} -jar server.jar nogui\n")
+    assert installation.launch_settings(tmp_path) == expected
+
+
 def test_legacy_managed_heap_recovery(fabric_updater: MinecraftUpdater, monkeypatch: pytest.MonkeyPatch) -> None:
     updater = fabric_updater
     app = updater.app
     assert isinstance(app, Minecraft)
     app.cfg.max_heap_gib = None
+    app.cfg.java_major = None
     details = updater.info().minecraft
     assert details and details.max_heap_gib == 6 and not details.default_heap
+    assert details.java_major == 21 and details.java_versions == (21, 25)
     target = reviewed_target(updater)
     (app.directory / "run.sh").unlink()
     with pytest.raises(UpdateBranchConflict):
         updater.review(AppUpdateOperationKind.VERIFY, target)
     details = updater.info().minecraft
     assert details and details.max_heap_gib == 4 and details.default_heap
-    monkeypatch.setitem(java._releases, 17, ReleaseCache())
-    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), *_runtime(heap_gib=4), _SERVER, b"fabric")
+    assert details.java_major is None
+    monkeypatch.setitem(java._releases, 21, ReleaseCache())
+    mock_download(monkeypatch, _version(game=_DUAL_RELEASE), *_runtime(21, heap_gib=4), _SERVER, b"fabric")
 
     async def repair() -> None:
         await start_update(updater, AppUpdateOperationKind.VERIFY, reviewed_target(updater))
@@ -1530,6 +1635,7 @@ def test_legacy_managed_heap_recovery(fabric_updater: MinecraftUpdater, monkeypa
     asyncio.run(repair())
     assert "-Xmx4G" in (app.directory / "run.sh").read_text()
     assert app.cfg.max_heap_gib == 4
+    assert app.cfg.java_major == 21
 
 
 @pytest.mark.parametrize("game,loader,build", [

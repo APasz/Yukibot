@@ -191,6 +191,25 @@ describe('installer drafts', () => {
     expect(() => installRequest(minecraft, draft)).toThrow('loader build');
   });
 
+  it('defaults to the recommended Java version and drops unavailable choices on refresh', () => {
+    const managed: InstallRecipe = {
+      ...minecraft,
+      branches: [{ ...minecraft.branches[0]!, java_versions: [17, 21, 25] }],
+    };
+    const draft = installDraft(managed);
+    draft.minecraft = { accept_eula: true, rcon_port: 25575, max_heap_gib: 4 };
+    expect(installRequest(managed, draft).minecraft?.java_major).toBe(17);
+    draft.minecraft.java_major = 21;
+    expect(installRequest(managed, refreshInstallDraft(managed, draft)).minecraft?.java_major).toBe(
+      21,
+    );
+    const legacy = refreshInstallDraft(minecraft, draft);
+    expect(installRequest(minecraft, legacy).minecraft).not.toHaveProperty('java_major');
+    expect(draft.minecraft.java_major).toBe(21);
+    draft.minecraft.java_major = 8;
+    expect(() => installRequest(managed, draft)).toThrow('Java version');
+  });
+
   it('validates vanilla settings and requires consent for each new install', () => {
     const draft = installDraft(minecraft);
     expect(draft.minecraft).toEqual({ accept_eula: false, rcon_port: 25575, max_heap_gib: 4 });

@@ -13,6 +13,7 @@ from weakref import WeakValueDictionary
 
 import config
 from _async_utils import run_blocking_cancellable, run_blocking_owned
+from apps._install_types import MANAGED_JAVA, MinecraftJava
 from apps._installation_models import NativeInstallProgress
 from apps._platform import AppPlatform, LINUX_X86_64
 from apps._release_cache import ReleaseCache
@@ -23,11 +24,28 @@ _JAVA = Path("bin/java")
 _VERSION = re.compile(r'version "(?:1\.)?(\d+)[."]')
 _PROBE_TIMEOUT_SECONDS = 15
 JAVA_READY_PERCENT = 45
-_releases = defaultdict[int, ReleaseCache[tuple[str, GitHubAsset]]](ReleaseCache)
+_releases = defaultdict[MinecraftJava, ReleaseCache[tuple[str, GitHubAsset]]](ReleaseCache)
 _install_locks = WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path], asyncio.Lock]()
 
 
-def _runtime_asset(release: GitHubRelease, major: int) -> GitHubAsset:
+def _runtime_cache() -> Path:
+    return config.DIR_OPT.absolute() / "minecraft-java"
+
+
+def managed_java_major(binary: Path) -> MinecraftJava | None:
+    """Recognise an older managed launcher without running or trusting its executable."""
+    if binary.parts[-2:] != _JAVA.parts:
+        return None
+    home = binary.parent.parent
+    if home.parent != _runtime_cache():
+        return None
+    match = re.fullmatch(r"temurin-([0-9]+)-[a-f0-9]{64}", home.name)
+    if not match:
+        return None
+    return next((major for major in MANAGED_JAVA if str(major) == match[1]), None)
+
+
+def _runtime_asset(release: GitHubRelease, major: MinecraftJava) -> GitHubAsset:
     if AppPlatform.current() != LINUX_X86_64:
         raise ValueError("Minecraft requires a Linux x86-64 node.")
     if release.draft or release.prerelease:
@@ -39,7 +57,7 @@ def _runtime_asset(release: GitHubRelease, major: int) -> GitHubAsset:
     raise ValueError(f"No verified Linux x86-64 runtime is available for Java {major}.")
 
 
-def _check_java(home: Path, major: int, heap_gib: int) -> None:
+def _check_java(home: Path, major: MinecraftJava, heap_gib: int) -> None:
     binary = home / _JAVA
     if home.is_symlink() or binary.parent.is_symlink() or binary.is_symlink() or not binary.is_file():
         raise ValueError(f"Invalid Java {major} runtime at {home}.")
@@ -57,7 +75,9 @@ def _check_java(home: Path, major: int, heap_gib: int) -> None:
         raise ValueError(f"The runtime did not report Java {major}.")
 
 
-def _publish_runtime(archive: Path, home: Path, major: int, heap_gib: int, cancelled: Event) -> None:
+def _publish_runtime(
+    archive: Path, home: Path, major: MinecraftJava, heap_gib: int, cancelled: Event,
+) -> None:
     """Only publish a complete, tested runtime. Its path must survive instance promotion."""
     def checked_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
         if cancelled.is_set():
@@ -85,7 +105,7 @@ def _publish_runtime(archive: Path, home: Path, major: int, heap_gib: int, cance
             _check_java(home, major, heap_gib)
 
 
-async def ensure_java(major: int, heap_gib: int, report: NativeInstallProgress) -> Path:
+async def ensure_java(major: MinecraftJava, heap_gib: int, report: NativeInstallProgress) -> Path:
     """Use one immutable directory per published JRE build across instances."""
     repository = f"adoptium/temurin{major}-binaries"
     label = f"Temurin Java {major}"
@@ -103,7 +123,7 @@ async def ensure_java(major: int, heap_gib: int, report: NativeInstallProgress) 
 
     url, asset = await _releases[major].for_install(fetch, name=f"temurin-{major}")
     digest = asset.sha256
-    cache = config.DIR_OPT.absolute() / "minecraft-java"
+    cache = _runtime_cache()
     await run_blocking_owned(prepare_private_cache_directory, cache)
     home = cache / f"temurin-{major}-{digest}"
 

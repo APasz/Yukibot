@@ -5,6 +5,7 @@ import {
   listedTarget,
   loaderCatalog,
   matches,
+  proposedJava,
   releaseValue,
   savedTarget,
   updateCommand,
@@ -54,7 +55,14 @@ describe('game update targets', () => {
     const info: Info = {
       ...steam,
       provider_kind: 'minecraft',
-      minecraft: { game_version: '1.21.1', loader: 'fabric', max_heap_gib: 4, default_heap: false },
+      minecraft: {
+        game_version: '1.21.1',
+        loader: 'fabric',
+        max_heap_gib: 4,
+        default_heap: false,
+        java_major: 21,
+        java_versions: [21, 25],
+      },
       branches: [{ ...stable, branch_id: '0.20.1' }, branch],
       installed_branch_id: branch.branch_id,
     };
@@ -65,7 +73,19 @@ describe('game update targets', () => {
       prereleases: [branch.branch_id],
     });
     expect(loaderCatalog(steam)).toBeUndefined();
+    const settings = info.minecraft!;
+    expect(proposedJava({ ...settings, java_major: 25 })).toBe(25);
+    expect(proposedJava({ ...settings, java_major: 17 })).toBe(21);
+    expect(proposedJava({ ...settings, java_major: null })).toBe(21);
+    expect(proposedJava({ ...settings, java_versions: [] })).toBeUndefined();
     expect(verifyTarget(info)?.id).toBe(branch.branch_id);
+    const repair: Review = { ...review, action: 'verify', target: listedTarget(branch) };
+    expect(updateCommand(repair, false, '', 25)).toMatchObject({
+      java_major: 25,
+      action: 'verify',
+      update_branch_id: branch.branch_id,
+    });
+    expect(updateCommand(review, true, '')).not.toHaveProperty('java_major');
     expect(matches(info, branch.branch_id, '0.20.2-BETA')).toBe(false);
     expect(verifyTarget({ ...info, installed_branch_id: '0.20.2-BETA' })).toBeUndefined();
   });

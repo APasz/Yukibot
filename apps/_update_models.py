@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator, model_validator
 
-from apps._install_types import InstallableLoader, MinecraftHeapGiB
+from apps._install_types import InstallableLoader, MinecraftHeapGiB, MinecraftJava, validate_java_versions
 
 
 # The catalogue also supports explicit Refresh (true) and local-only progress reads (false).
@@ -58,6 +58,7 @@ class AppUpdateTarget(UpdateModel):
     revision: UpdateRevision
     confirm_downgrade: StrictBool = False
     custom_branch: StrictBool = False
+    java_major: MinecraftJava | None = Field(default=None, exclude_if=is_none)
     beta_password: SecretStr | None = Field(default=None, min_length=1, max_length=256, repr=False, exclude=True)
 
     @field_validator("beta_password", mode="before")
@@ -136,6 +137,13 @@ class MinecraftUpdateDetails(UpdateModel):
     loader: InstallableLoader
     max_heap_gib: MinecraftHeapGiB
     default_heap: StrictBool
+    java_major: MinecraftJava | None = None
+    java_versions: tuple[MinecraftJava, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_choices(self) -> "MinecraftUpdateDetails":
+        validate_java_versions(self.game_version, self.java_versions)
+        return self
 
 
 class AppUpdateInfo(UpdateModel):

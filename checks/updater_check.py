@@ -611,12 +611,22 @@ class UpdaterTests(unittest.TestCase):
         }
         settings = {"game_version": "1.21.1", "loader": "fabric", "max_heap_gib": 4, "default_heap": False}
         AppUpdateInfo.model_validate({**info, "minecraft": settings})
+        for versions in ([17, 21, 25], [25, 21], [21, 21]):
+            with self.assertRaisesRegex(ValueError, "Invalid Java versions"):
+                AppUpdateInfo.model_validate({**info, "minecraft": {**settings, "java_versions": versions}})
         with self.assertRaisesRegex(ValueError, "Minecraft settings"):
             AppUpdateInfo.model_validate(info)
         with self.assertRaisesRegex(ValueError, "Minecraft settings"):
             AppUpdateInfo.model_validate({**info, "provider_kind": "steamcmd", "minecraft": settings})
         with self.assertRaisesRegex(ValueError, "max_heap_gib"):
             AppUpdateInfo.model_validate({**info, "minecraft": {**settings, "max_heap_gib": True}})
+
+    def test_steam_update_rejects_java_selection(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            updater = SteamCmd_Update_Manager(_FakeApp(Path(temp_dir)))
+            target = asyncio.run(_public_target(updater)).model_copy(update={"java_major": 21})
+            with self.assertRaisesRegex(ValueError, "Java selection"):
+                updater.review(AppUpdateOperationKind.UPDATE, target)
 
     def test_steam_update_config_rejects_unknown_selected_branch(self) -> None:
         with self.assertRaisesRegex(ValueError, "selected steam branch"):

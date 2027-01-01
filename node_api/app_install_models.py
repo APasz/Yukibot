@@ -15,11 +15,12 @@ from pydantic import (
 from _errors import require_type
 from apps._install_types import (
     AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, MINECRAFT_LOADERS, CredentialScope, InstallCredentialKind,
-    InstallableLoader, InstallPort, MinecraftInstallOptions, MinecraftLoader, optional_install_port, require_loader_support,
-    require_minecraft_options,
+    InstallableLoader, InstallPort, MinecraftInstallOptions, MinecraftJava, MinecraftLoader, minecraft_java_versions,
+    optional_install_port, require_loader_support, require_minecraft_options, validate_java_versions,
 )
 
 _LOADERS = TypeAdapter(tuple[InstallableLoader, ...])
+_JAVA_VERSIONS = TypeAdapter(tuple[MinecraftJava, ...])
 _OPTIONAL_LOADER = TypeAdapter(InstallableLoader | None)
 
 
@@ -56,11 +57,13 @@ class NodeAppInstallBranch:
     branch_id: str
     label: str
     minecraft_loaders: tuple[InstallableLoader, ...] = field(default_factory=tuple)
+    java_versions: tuple[MinecraftJava, ...] = field(default_factory=tuple)
 
     @classmethod
     def native(cls, scope: str, branch_id: str, label: str) -> "NodeAppInstallBranch":
-        loaders = tuple(MINECRAFT_LOADERS.get(branch_id, ())) if scope == "minecraft" else ()
-        return cls(branch_id, label, loaders)
+        if scope != "minecraft":
+            return cls(branch_id, label)
+        return cls(branch_id, label, tuple(MINECRAFT_LOADERS.get(branch_id, ())), minecraft_java_versions(branch_id))
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeAppInstallBranch":
@@ -68,12 +71,15 @@ class NodeAppInstallBranch:
             branch_id=_required_text(payload, "branch_id", label="install branch id"),
             label=_required_text(payload, "label", label="install branch label"),
             minecraft_loaders=_LOADERS.validate_python(payload["minecraft_loaders"]) if "minecraft_loaders" in payload else (),
+            java_versions=_JAVA_VERSIONS.validate_python(payload.get("java_versions", ())),
         )
 
     def to_mapping(self) -> dict[str, object]:
         payload: dict[str, object] = {"branch_id": self.branch_id, "label": self.label}
         if self.minecraft_loaders:
             payload["minecraft_loaders"] = [loader.value for loader in self.minecraft_loaders]
+        if self.java_versions:
+            payload["java_versions"] = list(self.java_versions)
         return payload
 
 
@@ -244,9 +250,10 @@ class NodeAppInstallRecipe:
         if len(branches_by_id) != len(self.branches):
             raise ValueError("Install recipe branches must be unique.")
         for branch in self.branches:
-            if not branch.minecraft_loaders:
+            if not branch.minecraft_loaders and not branch.java_versions:
                 continue
             MinecraftLoader.validate_scope(self.scope)
+            validate_java_versions(branch.branch_id, branch.java_versions)
             if len(set(branch.minecraft_loaders)) != len(branch.minecraft_loaders):
                 raise ValueError("Minecraft loaders must be unique.")
             for loader in branch.minecraft_loaders:

@@ -17611,6 +17611,23 @@
               }
             ]
           },
+          "java_major": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  8,
+                  17,
+                  21,
+                  25
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Java Major"
+          },
           "accept_eula": {
             "type": "boolean",
             "title": "Accept Eula",
@@ -17726,6 +17743,37 @@
           "default_heap": {
             "type": "boolean",
             "title": "Default Heap"
+          },
+          "java_major": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  8,
+                  17,
+                  21,
+                  25
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Java Major"
+          },
+          "java_versions": {
+            "items": {
+              "type": "integer",
+              "enum": [
+                8,
+                17,
+                21,
+                25
+              ]
+            },
+            "type": "array",
+            "title": "Java Versions",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -22115,6 +22163,19 @@
             },
             "type": "array",
             "title": "Minecraft Loaders"
+          },
+          "java_versions": {
+            "items": {
+              "type": "integer",
+              "enum": [
+                8,
+                17,
+                21,
+                25
+              ]
+            },
+            "type": "array",
+            "title": "Java Versions"
           }
         },
         "type": "object",
@@ -30172,6 +30233,23 @@
             "type": "boolean",
             "title": "Custom Branch",
             "default": false
+          },
+          "java_major": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  8,
+                  17,
+                  21,
+                  25
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Java Major"
           },
           "beta_password": {
             "anyOf": [

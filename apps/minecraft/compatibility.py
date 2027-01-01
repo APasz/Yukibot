@@ -55,7 +55,10 @@ class CompatibilityCheck:
         version = cfg.version
         self.loader = MinecraftLoader(version.loader) if version and version.loader in MinecraftLoader else None
         self.runtime = version.model_dump_json() if version else None
-        self.builtins: dict[str, str | None] = {"minecraft": version.main if version else None, "java": None}
+        java = str(cfg.java_major) if target == "server" and cfg.java_major is not None else None
+        if java:
+            self.runtime = f"{self.runtime}:java={java}:{cfg.java_revision}"
+        self.builtins: dict[str, str | None] = {"minecraft": version.main if version else None, "java": java}
         if self.loader is not None and self.loader in _LOADER_IDS and version:
             self.builtins[_LOADER_IDS[self.loader]] = version.framework
             if self.loader is MinecraftLoader.QUILT:
@@ -195,7 +198,7 @@ class CompatibilityCheck:
             if not self._report_issues:
                 return
             version = self.builtins[name]
-            results = [(owner, version, match_version(declaration.loader, version, ranges))]
+            results = [(owner, version, match_version(declaration.loader, version, ranges, major_only=name == "java"))]
         else:
             results = [
                 (mod, item.version, match_version(declaration.loader, item.version, ranges))

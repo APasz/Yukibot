@@ -5508,6 +5508,8 @@ export interface components {
          */
         MinecraftInstallOptions: {
             mod_loader?: components["schemas"]["MinecraftLoaderBuild"] | null;
+            /** Java Major */
+            java_major?: (8 | 17 | 21 | 25) | null;
             /**
              * Accept Eula
              * @default false
@@ -5558,6 +5560,13 @@ export interface components {
             max_heap_gib: components["schemas"]["MinecraftHeapGiB"];
             /** Default Heap */
             default_heap: boolean;
+            /** Java Major */
+            java_major?: (8 | 17 | 21 | 25) | null;
+            /**
+             * Java Versions
+             * @default []
+             */
+            java_versions: (8 | 17 | 21 | 25)[];
         };
         /** MirrorAction */
         MirrorAction: {
@@ -7093,6 +7102,8 @@ export interface components {
             label: string;
             /** Minecraft Loaders */
             minecraft_loaders?: ("fabric" | "forge" | "neoforge")[];
+            /** Java Versions */
+            java_versions?: (8 | 17 | 21 | 25)[];
         };
         /** NodeAppInstallCatalog */
         NodeAppInstallCatalog: {
@@ -9789,6 +9800,8 @@ export interface components {
              * @default false
              */
             custom_branch: boolean;
+            /** Java Major */
+            java_major?: (8 | 17 | 21 | 25) | null;
             /** Beta Password */
             beta_password?: string | null;
             action: components["schemas"]["AppUpdateOperationKind"];

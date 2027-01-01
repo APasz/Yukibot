@@ -1,5 +1,5 @@
 import type { components } from '../../../generated/api';
-import type { LoaderCatalog } from '../../installer';
+import type { JavaMajor, LoaderCatalog } from '../../installer';
 
 type Schemas = components['schemas'];
 export type Catalogue = Schemas['UpdateCatalogue'];
@@ -14,6 +14,12 @@ export type Review = { action: Command['action']; target: Target; revision: stri
 
 export const recoveryMessage =
   'Launch blocked after an incomplete installation. Run Update successfully to enable launch.';
+
+export function proposedJava(minecraft: Info['minecraft']): JavaMajor | undefined {
+  const versions = minecraft?.java_versions;
+  const installed = minecraft?.java_major;
+  return installed && versions?.includes(installed) ? installed : versions?.[0];
+}
 
 export function loaderCatalog(info: Info): LoaderCatalog | undefined {
   if (!info.minecraft) return;
@@ -79,7 +85,12 @@ export function requiresPassword({ branch }: Target) {
   return !!branch?.password_required && !branch.password_saved;
 }
 
-export function updateCommand(review: Review, consent: boolean, password: string): Command {
+export function updateCommand(
+  review: Review,
+  consent: boolean,
+  password: string,
+  java?: JavaMajor,
+): Command {
   const { action, target, saved, revision } = review;
   const downgrade = requiresConsent(target);
   if (downgrade && !consent) throw new Error('Confirm the possible downgrade first.');
@@ -91,6 +102,7 @@ export function updateCommand(review: Review, consent: boolean, password: string
     update_branch_id: target.id,
     custom_branch: !target.branch,
     confirm_downgrade: downgrade && consent,
+    ...(java && { java_major: java }),
     ...(password && { beta_password: password }),
   };
 }

@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Final
 
 import config
-from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY, optional_install_port
+from apps._install_types import (
+    FACTORIO_DEFAULT_SAVE_FILE, DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY, minecraft_java, optional_install_port,
+)
 from apps._app import App
 from apps._config import (
     App_Config,
@@ -302,6 +304,9 @@ class AppInstanceInstaller:
         if request.minecraft is not None:
             next_payload["managed_install"] = True
             next_payload["max_heap_gib"] = request.minecraft.max_heap_gib
+            if request.initial_version is None:
+                raise ValueError("A Minecraft installation requires a game version.")
+            next_payload["java_major"] = minecraft_java(request.initial_version.semantic_main, request.minecraft.java_major)
         if request.factorio_update is not None:
             next_payload["factorio_update"] = request.factorio_update.model_dump(mode="json", exclude_none=True)
             next_payload["factorio_save_file"] = FACTORIO_DEFAULT_SAVE_FILE

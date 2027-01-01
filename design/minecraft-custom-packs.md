@@ -21,10 +21,10 @@ Use the server instance as the source for the client pack. Keep manual JAR uploa
   - [x] Support admin overrides for substitute mods. Store each override on the instance.
   - [x] Apply the same rules to the download request and the selection shown in the browser.
 
-- [ ] **4. Java selection**
-  - [ ] Recommend a Java version for each Minecraft release. Offer managed Java 8, 17, 21 and 25 runtimes.
-  - [ ] Save the selected version on the instance. Preserve it during loader updates and repairs.
-  - [ ] Show the current and proposed Java versions in the update review.
+- [x] **4. Java selection**
+  - [x] Recommend a Java version for each Minecraft release. Offer managed Java 8, 17, 21 and 25 runtimes.
+  - [x] Save the selected version on the instance. Preserve it during loader updates and repairs.
+  - [x] Show the current and proposed Java versions in the update review.
 
 - [ ] **5. Mod browser and updates (deferred)**
   - [ ] Browse individual mods on Modrinth and CurseForge. Filter releases by the instance's game version and loader.
@@ -44,6 +44,14 @@ The [checker](../apps/minecraft/compatibility.py) uses the active loader's decla
 - The [version checks](../apps/minecraft/version_ranges.py) support numeric Maven intervals and unions for [Forge](https://docs.minecraftforge.net/en/1.20.x/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/). They support [Fabric](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec) comparisons, wildcards, caret, tilde and alternative ranges. Unknown versions and unsupported comparisons produce warnings. A recommendation never blocks startup or publication.
 - The scanner reads the first level of declared Fabric and JarJar archives in memory. It limits each outer file to 128 embedded JARs and 32 MiB of embedded data. It does not run mod code. If the loader can choose between bundled versions, uncertain problems produce warnings.
 - Each override identifies the instance's server or client problem, runtime, and affected installations and file revisions. Changing an unrelated mod leaves the override in effect. Admins can revoke overrides in **Mods → Compatibility**. The node records changes in its audit log.
+
+## Server Java
+
+Use **Java version** to select a runtime during installation. For a managed modded server, use **Update** or **Verify / repair** to change it. The [release table](minecraft-server-loaders.md#supported-releases) lists the recommended versions.
+
+Review **Mods → Compatibility** when Yukibot first detects Java on an older managed server or when you change the Java major version. Both events expire server overrides and substitutes. Returning to a previous Java version does not restore those approvals.
+
+Requirements that depend on an unknown Java patch remain advisory. Client checks do not assume that players use the server's Java version. A Java change alone keeps client approvals and the published pack available.
 
 ## Client dependencies
 

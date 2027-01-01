@@ -1,9 +1,7 @@
-"""Change the loader build on a stopped, managed Minecraft server."""
+"""Change the loader or Java version on a stopped, managed Minecraft server."""
 
 import asyncio
 import logging
-import re
-import shlex
 import shutil
 import tempfile
 from dataclasses import dataclass, field
@@ -13,24 +11,24 @@ from typing import override
 
 from _async_utils import run_blocking_owned, wait_with_deferred_cancellation
 from _file import FileStamp
+from apps._app import App
 from apps._install_types import (
-    DEFAULT_MINECRAFT_HEAP_GIB, MINECRAFT_LOADERS, InstallableLoader, LoaderRange, MinecraftLoaderBuild,
-    MinecraftLoaderCatalog, require_loader_support,
+    DEFAULT_MINECRAFT_HEAP_GIB, MINECRAFT_LOADERS, InstallableLoader, LoaderRange, MinecraftJava, MinecraftLoaderBuild,
+    MinecraftLoaderCatalog, minecraft_java_versions, require_loader_support,
 )
 from apps._update_models import (
     AppUpdateBranchState, AppUpdateInfo, AppUpdateOperationKind, AppUpdateProviderKind, AppUpdateState,
     AppUpdateTarget, MinecraftUpdateDetails, UpdateBranchConflict,
 )
-from apps._updater import AppUpdateOperationResult, ReleaseListing, UpdateManagerApp, Update_Manager
+from apps._updater import AppUpdateOperationResult, ReleaseListing, Update_Manager
 from apps.minecraft.configuration import Minecraft_Config
 from apps.minecraft.files import managed_path
-from apps.minecraft.installation import LAUNCH_SCRIPT, PreparedRuntime, runtime_release
+from apps.minecraft.installation import LAUNCH_SCRIPT, PreparedRuntime, launch_settings, runtime_release
 from apps.minecraft.loaders import provider
 from apps.minecraft.loaders.base import BuildOrder, build_order
 from apps.minecraft.loaders.forge_base import USER_JVM_ARGS
 
 log = logging.getLogger(__name__)
-_MAX_SCRIPT_BYTES = 16 * 1024
 
 type _Builds = tuple[AppUpdateBranchState, ...]
 
@@ -40,12 +38,14 @@ class _ReviewedInstallation(AppUpdateInfo):
 
     script_stamp: FileStamp | None
     saved_heap_gib: int | None
+    saved_java_major: MinecraftJava | None
+    java_revision: int
 
     @property
-    def heap_gib(self) -> int:
+    def settings(self) -> MinecraftUpdateDetails:
         if self.minecraft is None:
             raise ValueError("Missing Minecraft update settings.")
-        return self.minecraft.max_heap_gib
+        return self.minecraft
 
 
 def _script_stamp(directory: Path) -> FileStamp | None:
@@ -53,22 +53,6 @@ def _script_stamp(directory: Path) -> FileStamp | None:
         return FileStamp.from_stat((directory / LAUNCH_SCRIPT).lstat())
     except FileNotFoundError:
         return None
-
-
-def _script_heap(directory: Path) -> int | None:
-    """Read only the heap argument from older Yukibot wrappers. Never execute them."""
-    script = managed_path(directory, LAUNCH_SCRIPT)
-    try:
-        with script.open("rb") as stream:
-            data = stream.read(_MAX_SCRIPT_BYTES + 1)
-        if len(data) > _MAX_SCRIPT_BYTES:
-            return None
-        command = shlex.split(data.decode(), comments=True)
-        if len(command) >= 3 and command[0] == "exec" and (match := re.fullmatch(r"-Xmx([1-9][0-9]*)G", command[2])):
-            return int(match[1])
-    except (OSError, ValueError):
-        return None
-    return None
 
 
 def _version_key(support: LoaderRange, version: str) -> BuildOrder:
@@ -170,10 +154,9 @@ class _RuntimeChange:
 
 
 class MinecraftUpdater(Update_Manager):
-    def __init__(self, app: UpdateManagerApp) -> None:
+    def __init__(self, app: App[Minecraft_Config]) -> None:
         super().__init__(app)
-        if not isinstance(app.cfg, Minecraft_Config):
-            raise TypeError("Expected Minecraft settings.")
+        self._edit_config = app.edit_instance_config
         self._cfg = app.cfg
         version = self._cfg.version
         loader = self._cfg.update_loader
@@ -200,10 +183,14 @@ class MinecraftUpdater(Update_Manager):
         return (await self._provider.fetch_catalog(self._game)).map(_branches)
 
     def _details(self) -> MinecraftUpdateDetails:
-        heap = self._cfg.max_heap_gib or _script_heap(self.app.directory)
+        major, heap = self._cfg.java_major, self._cfg.max_heap_gib
+        if major is None or heap is None:
+            script = launch_settings(self.app.directory)
+            major = major or script.java_major
+            heap = heap or script.heap_gib
         return MinecraftUpdateDetails(
             game_version=self._game, loader=self._loader, max_heap_gib=heap or DEFAULT_MINECRAFT_HEAP_GIB,
-            default_heap=heap is None,
+            default_heap=heap is None, java_major=major, java_versions=minecraft_java_versions(self._game),
         )
 
     def _installed(self) -> str:
@@ -238,6 +225,7 @@ class MinecraftUpdater(Update_Manager):
         installed = self._installed()
         return _ReviewedInstallation(
             script_stamp=_script_stamp(self.app.directory), saved_heap_gib=self._cfg.max_heap_gib,
+            saved_java_major=self._cfg.java_major, java_revision=self._cfg.java_revision,
             provider_kind=AppUpdateProviderKind.MINECRAFT,
             provider_label=f"{self._loader.display_name} · Minecraft {self._game}",
             installed_branch_id=installed, selected_branch_id=installed, installed_version=installed,
@@ -252,18 +240,21 @@ class MinecraftUpdater(Update_Manager):
     async def _execute(
         self, kind: AppUpdateOperationKind, branch: AppUpdateBranchState, target: AppUpdateTarget,
     ) -> AppUpdateOperationResult:
-        del target
         before = self._installation_before_operation
         if not isinstance(before, _ReviewedInstallation):
             raise ValueError("Missing Minecraft update settings.")
         build = MinecraftLoaderBuild(loader=self._loader, version=branch.branch_id)
+        settings = before.settings
+        major = target.java_major or settings.java_major
         release = await runtime_release(self._game)
         work = Path(tempfile.mkdtemp(dir=self.app.directory, prefix=".yukibot-loader-"))
         change = _RuntimeChange(self.app.directory, work)
         try:
             change.staged.mkdir()
             self._report(f"Preparing {self._loader.display_name} {build.version}.", 0)
-            runtime = await release.prepare_runtime(change.staged, build, before.heap_gib, self._report)
+            runtime = await release.prepare_runtime(
+                change.staged, build, settings.max_heap_gib, self._report, java_major=major,
+            )
             self._report("Installing verified runtime files.", 98)
             task = asyncio.create_task(self._publish(change, runtime, before, kind))
             cancelled = await wait_with_deferred_cancellation(task)
@@ -271,7 +262,10 @@ class MinecraftUpdater(Update_Manager):
             cleanup = asyncio.create_task(run_blocking_owned(change.cleanup))
             interrupted = await wait_with_deferred_cancellation(cleanup)
         verb = "Repaired" if kind is AppUpdateOperationKind.VERIFY else "Installed"
-        message = f"{verb} {self._loader.display_name} {build.version} for Minecraft {self._game}."
+        message = (
+            f"{verb} {self._loader.display_name} {build.version} for Minecraft {self._game} "
+            f"with Java {runtime.java_major}."
+        )
         if cancelled or interrupted:
             self._finish_operation(state=AppUpdateState.SUCCEEDED, summary=message, resulting_version=build.version)
             raise asyncio.CancelledError
@@ -289,16 +283,17 @@ class MinecraftUpdater(Update_Manager):
             await run_blocking_owned(change.replace, runtime, before.script_stamp)
             # Instance metadata shares a registry with other apps. Commit on the node's owning loop.
             self._check_installation(before)
-            was_dirty = self._cfg.client_pack_content_dirty
-            self._cfg.invalidate_pack_for_version(runtime.version)
-            self._cfg.max_heap_gib = before.heap_gib
             try:
-                self._persist_installation(runtime.version)
-                change.pending = False
+                with self._edit_config() as cfg:
+                    cfg.invalidate_pack_for_version(runtime.version)
+                    cfg.max_heap_gib = before.settings.max_heap_gib
+                    cfg.java_major = runtime.java_major
+                    if runtime.java_major != before.settings.java_major:
+                        cfg.java_revision += 1
+                    self.app.apply_version(runtime.version, persist=False)
             except Exception:
-                self._cfg.max_heap_gib = before.saved_heap_gib
-                self._cfg.client_pack_content_dirty = was_dirty
-                raise
+                raise RuntimeError("Could not save the Minecraft settings.") from None
+            change.pending = False
         except (Exception, asyncio.CancelledError) as error:
             await run_blocking_owned(change.rollback)
             if created:
@@ -311,6 +306,7 @@ class MinecraftUpdater(Update_Manager):
     def _check_installation(self, before: _ReviewedInstallation) -> None:
         if (
             self._installed() != before.installed_version or self._cfg.max_heap_gib != before.saved_heap_gib
+            or self._cfg.java_major != before.saved_java_major or self._cfg.java_revision != before.java_revision
             or self.app.check_running()
         ):
             raise UpdateBranchConflict("The server changed. Review the update again.")

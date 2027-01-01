@@ -5,6 +5,7 @@
   import { minecraftSoftwareLabel } from './lib/app-icons';
   import AppShell from './lib/AppShell.svelte';
   import LoaderBuildPicker from './lib/LoaderBuildPicker.svelte';
+  import JavaPicker from './lib/JavaPicker.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import Avatar from './lib/Avatar.svelte';
   import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
@@ -178,6 +179,8 @@
       },
       { label: 'Server name', value: payload.friendly_name },
     ];
+    if (payload.minecraft?.java_major)
+      items.push({ label: 'Java version', value: `Java ${payload.minecraft.java_major}` });
     if (payload.minecraft)
       items.push({ label: 'Maximum Java heap', value: `${payload.minecraft.max_heap_gib} GiB` });
     items.push({
@@ -220,6 +223,11 @@
     return software.find((choice) => choice.id === selectedSoftware)?.releases ?? [];
   });
   const branchKind = $derived(recipe && draft ? releaseKind(recipe, draft) : null);
+  const javaVersions = $derived(
+    draft?.minecraft
+      ? branches.find((branch) => branch.branch_id === draft?.branch)?.java_versions
+      : undefined,
+  );
   const releaseHintId = $props.id();
   type WizardStatus = {
     tone: 'busy' | 'ready' | 'warning' | 'error';
@@ -498,14 +506,17 @@
     const latest = choice.releases[0];
     if (locked || !draft?.minecraft || !latest) return;
     goTo('release');
-    draft.branch = latest.branch_id;
-    void selectLoader(choice.id === 'vanilla' ? null : choice.id);
+    changeRelease(latest.branch_id, choice.id === 'vanilla' ? null : choice.id);
   }
 
-  function changeRelease(branch: string): void {
+  function changeRelease(
+    branch: string,
+    loader: InstallableLoader | null = modLoader?.loader ?? null,
+  ): void {
     if (!draft) return;
+    if (draft.minecraft && draft.branch !== branch) delete draft.minecraft.java_major;
     draft.branch = branch;
-    if (modLoader) void selectLoader(modLoader.loader);
+    if (draft.minecraft) void selectLoader(loader);
   }
 
   function isBuildList(versions: unknown): versions is string[] {
@@ -1182,6 +1193,9 @@
                         <p role="status">Loading {softwareNames[modLoader.loader]} builds…</p>
                       </div>
                     {/if}
+                  {/if}
+                  {#if javaVersions?.length}
+                    <JavaPicker versions={javaVersions} bind:value={draft.minecraft.java_major} />
                   {/if}
                   <p class="muted field-cell-wide">
                     The node installs Java. Minecraft creates the world on first start.

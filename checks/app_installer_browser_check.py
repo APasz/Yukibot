@@ -250,6 +250,8 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         fabric.click()
         expect(selected_icon).to_have_attribute("src", icons["Fabric"])
         expect(release).to_have_value("26.4.1")
+        java = page.get_by_label("Java version", exact=True)
+        expect(java.locator("option")).to_have_text(["Java 25 (recommended)"])
         expect(release.locator("option")).to_have_text(["Latest stable (26.4.1)", "1.21.1", "1.16.5"])
         expect(next_step).to_be_disabled()
         expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Choose a build")
@@ -287,6 +289,9 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
             "0.20.1", "0.12.12", "0.20.3-beta (prerelease)", "0.20.2 (newer)",
         ])
         build.select_option("0.12.12")
+        expect(java).to_have_value("8")
+        java.select_option("17")
+        expect(page.get_by_text("Mojang recommends Java 8.", exact=False)).to_be_visible()
         next_step.click()
         expect(page.locator(".selected-app")).to_have_text("Minecraft 1.16.5 · Fabric")
         expect(selected_icon).to_have_attribute("src", icons["Fabric"])
@@ -294,20 +299,23 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         review = page.get_by_role("button", name="Review install")
         review.click()
         expect(page.locator("dl")).to_contain_text("Fabric 0.12.12")
+        expect(page.locator("dl")).to_contain_text("Java 17")
         assert requests[-1]["branch_id"] == "1.16.5"
         assert requests[-1]["minecraft"] == {
             "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
-            "mod_loader": {"loader": "fabric", "version": "0.12.12"},
+            "java_major": 17, "mod_loader": {"loader": "fabric", "version": "0.12.12"},
         }
         back = page.get_by_role("button", name="Back", exact=True)
         back.click()
         back.click()
         expect(build).to_have_value("0.12.12")
+        expect(java).to_have_value("17")
         back.click()
         expect(build).to_have_count(0)
         expect(selected_icon).to_have_attribute("src", icons["Vanilla"])
         page.get_by_role("button", name="NeoForge", exact=True).click()
         expect(release.locator("option")).to_have_text(["1.21.1"])
+        expect(java).to_have_value("21")
         expect(build).to_have_value("21.1.9")
         expect(build.locator("option")).to_have_count(1)
         expect(toggle).not_to_be_checked()
@@ -325,7 +333,7 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         assert requests[-1]["branch_id"] == "1.21.1"
         assert requests[-1]["minecraft"] == {
             "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
-            "mod_loader": {"loader": "neoforge", "version": "21.1.10-beta"},
+            "java_major": 21, "mod_loader": {"loader": "neoforge", "version": "21.1.10-beta"},
         }
         status = replace(STATUS, scope="minecraft", minecraft_loader=MinecraftLoader.NEOFORGE)
         job = InstallJob(status=status, running=status.running).model_dump(mode="json")
@@ -392,6 +400,9 @@ def test_forge_recommended_build(browser: Browser, width: int) -> None:
         expect(release).to_have_value("1.20.1")
         assert steps.bounding_box() == step_bounds
         expect(release.locator("option")).to_have_text(releases)
+        java = page.get_by_label("Java version", exact=True)
+        expect(java.locator("option")).to_have_text(["Java 17 (recommended)", "Java 21", "Java 25"])
+        java.select_option("21")
         build = page.get_by_label("Loader version")
         expect(build).to_have_value("47.4.10")
         expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
@@ -406,6 +417,7 @@ def test_forge_recommended_build(browser: Browser, width: int) -> None:
             "stable": ["14.23.5.2859", "14.23.5.2854"], "prereleases": ["14.23.5.2860"],
         }))
         release.select_option("1.12.2")
+        expect(java).to_have_value("8")
         expect(build).to_have_value("14.23.5.2859")
         expect(build.locator("option")).to_have_count(2)
         toggle.check()
@@ -418,7 +430,7 @@ def test_forge_recommended_build(browser: Browser, width: int) -> None:
         assert requests[-1]["branch_id"] == "1.12.2"
         assert requests[-1]["minecraft"] == {
             "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
-            "mod_loader": {"loader": "forge", "version": "14.23.5.2860"},
+            "java_major": 8, "mod_loader": {"loader": "forge", "version": "14.23.5.2860"},
         }
 
 
@@ -465,7 +477,7 @@ def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
         expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
         expect(page.locator("dl")).to_contain_text("6 GiB")
         assert requests[-1]["branch_id"] == "1.12.2"
-        assert requests[-1]["minecraft"] == {"accept_eula": True, "max_heap_gib": 6, "rcon_port": 25675}
+        assert requests[-1]["minecraft"] == {"accept_eula": True, "max_heap_gib": 6, "rcon_port": 25675, "java_major": 8}
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")

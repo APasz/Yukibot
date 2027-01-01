@@ -2,10 +2,10 @@
 
 import re
 
-from pydantic import field_validator, model_validator
+from pydantic import NonNegativeInt, field_validator, model_validator
 
 from apps._config import App_Config, AppVersion, normalise_app_version, normalise_optional_text
-from apps._install_types import MINECRAFT_LOADERS, InstallableLoader, MinecraftHeapGiB, MinecraftLoader
+from apps._install_types import MINECRAFT_LOADERS, InstallableLoader, MinecraftHeapGiB, MinecraftJava, MinecraftLoader
 from apps._launcher_models import CurseForgeModMetadata
 from apps._mod_models import CompatibilityId, ModSubstitute, require_unique_dependencies
 
@@ -26,6 +26,9 @@ class Minecraft_Config(App_Config):
     managed_vanilla: bool = False
     managed_install: bool = False
     max_heap_gib: MinecraftHeapGiB | None = None
+    java_major: MinecraftJava | None = None
+    # Returning to a previous Java version must not revive its server approvals.
+    java_revision: NonNegativeInt = 0
     relay_advancements: bool = True
     pack_author: str = "Yukibot"
     compatibility_overrides: tuple[CompatibilityId, ...] = ()

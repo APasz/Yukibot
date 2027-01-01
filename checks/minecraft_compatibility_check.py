@@ -4,7 +4,7 @@ import asyncio
 import json
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 import pytest
@@ -785,6 +785,78 @@ def test_expired_substitute_cannot_silently_change_the_published_selection(game:
         assert download.status_code == 409
         assert game.cfg.client_pack_content_dirty
         assert game.compatibility_blocker("client")
+
+
+@pytest.mark.parametrize(("loader", "ranges", "expected"), [
+    (MinecraftLoader.FABRIC, (">=17.0.10", ">=17"), Match.YES),
+    (MinecraftLoader.FABRIC, (">=17.0.10 <17",), Match.NO),
+    (MinecraftLoader.FABRIC, (">=17.0.0 <18",), Match.YES),
+    (MinecraftLoader.FABRIC, ("<17.0",), Match.NO),
+    (MinecraftLoader.FABRIC, ("17.0.x",), Match.UNKNOWN),
+    (MinecraftLoader.FABRIC, (">=21 >=unknown",), Match.UNKNOWN),
+    (MinecraftLoader.FORGE, ("[17.0.10,)",), Match.UNKNOWN),
+    (MinecraftLoader.FORGE, ("[17.0,18)",), Match.YES),
+    (MinecraftLoader.FORGE, ("(,17.0)",), Match.NO),
+    (MinecraftLoader.FORGE, ("[17,18),[17.0.10,)",), Match.YES),
+])
+def test_java_major_ranges(loader: MinecraftLoader, ranges: tuple[str, ...], expected: Match) -> None:
+    assert match_version(loader, "17", ranges, major_only=True) is expected
+
+
+def test_java_patch_requirement_is_advisory_when_only_the_major_is_known(game: Minecraft) -> None:
+    game.cfg.java_major = 17
+    fabric(game, "map.jar", depends={"java": ">=17.0.10"})
+    asyncio.run(game.has_mod_manager.reload_mods())
+    issue, = game.mod_compatibility("server")
+    assert issue.kind == "version" and issue.status == "warning"
+    game.cfg.java_major = 21
+    assert not game.mod_compatibility("server")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_java_change_only_rechecks_server_requirements_and_approvals(game: Minecraft, legacy: bool) -> None:
+    game.cfg.java_major = None if legacy else 17
+    fabric(game, "map.jar", depends={"api": "*", "other": "*", "java": ">=21"})
+    fabric(game, "fork.jar")
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        assert current.compatibility
+        assert {(issue.target, issue.status) for issue in current.compatibility if issue.kind == "version"} == {
+            ("server", "warning" if legacy else "blocked"), ("client", "warning"),
+        }
+        edits = [
+            ModSubstituteEdit(requirement=item.requirement, provider="fork.jar").model_dump(mode="json")
+            for item in substitutes(client, current).requirements if item.requirement.dependency == "api"
+        ]
+        client.put(COMPATIBILITY, json=dict(
+            revision=current.revision, substitutes=edits,
+            overrides=[issue.id for issue in current.compatibility if issue.status == "blocked"],
+        )).raise_for_status()
+        assert not game.compatibility_blocker("server")
+        client.post(f"{MODS}/publish", json=dict(revision=catalogue(client).revision, changelog="Release.")).raise_for_status()
+        before = catalogue(client)
+    if legacy:
+        cfg = game.cfg.model_copy(update={"managed_install": True})
+        binary = config.DIR_OPT.absolute() / "minecraft-java" / f"temurin-21-{'b' * 64}" / "bin/java"
+        (game.directory / "run.sh").write_text(f"exec '{binary}' -Xmx4G -jar server.jar nogui\n")
+        with patch.object(config, "DIR_LOG", game.directory / "logs"), patch("apps._rcon.rcon_password", return_value="test"):
+            game = Minecraft(Mock(), Mock(), cfg)
+        assert game.cfg.java_major == 21
+    else:
+        game.cfg.java_major = 21
+    with TestClient(_node_workspace(game)[0]) as client:
+        after = catalogue(client)
+        assert before.revision != after.revision and not after.pack_dirty
+        assert after.expired_substitutes == 1
+        assert {item.requirement.target: item.status for item in substitutes(client, after).requirements if item.provider} == {
+            "client": "active", "server": "expired",
+        }
+        assert after.compatibility
+        server = [issue for issue in after.compatibility if issue.target == "server"]
+        assert len(server) == 2 and all(issue.kind == "missing" and issue.status == "blocked" for issue in server)
+        assert any(issue.target == "client" and issue.status == "overridden" for issue in after.compatibility)
+        assert client.get(f"{MODS}/download?pack_purpose=client").status_code == 200
 
 
 def test_unavailable_requirement_can_only_be_removed(game: Minecraft) -> None:

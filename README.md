@@ -333,7 +333,9 @@ Select **Minecraft**. Under **Server software**, choose **Vanilla** for a server
 
 The installer selects the newest compatible **Minecraft version**. The default **Loader version** is the recommended Forge build or the newest stable Fabric or NeoForge build. Use the switch to show additional builds. If there’s no recommended build, turn on the switch and select a build to continue.
 
-The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install. The installer does not install mods. Add them and their dependencies in **Mods** before you start the server.
+**Java version** defaults to the recommended runtime for the Minecraft release. The node manages Java 8, 17, 21 and 25. You can select a newer version if your loader and mods support it. The maximum Java heap defaults to 4 GiB.
+
+Accept the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before you install. The installer does not install mods. Add them and their dependencies in **Mods** before you start the server.
 
 In **Mods**, select **Compatibility issues** to filter the list. Open **Compatibility** in the toolbar to review the affected files. Confirmed server problems block startup. Confirmed client problems block publication if any allowed selection fails. Warnings do not block either action. Admins can override a specific problem for this instance. Review it again if an affected file or the runtime changes.
 
@@ -345,7 +347,9 @@ In **Client pack**, select the mods you want. Yukibot selects their [required de
 
 Open **Client pack → Changelog and publication → Launcher files** to check Modrinth and CurseForge matches. Review **Different file** and **Unverified** entries first. If a file has no exact match, the pack includes the installed JAR when downloads are allowed. This preserves private and customised builds. See [client pack distribution](design/minecraft-custom-packs.md#client-pack-distribution).
 
-To change or repair a loader, stop the server and open **Update**. Select a build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build if the publisher still lists it. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you restart the server. If the loader build changes, republish the client pack to enable downloads.
+To change or repair a loader, stop the server and open **Update**. Select a build and review the change. Confirm any loader downgrade. **Verify / repair** reinstalls the current build if the publisher still lists it. Both actions keep the Minecraft version, loader type, worlds and mods.
+
+In the review, keep the saved **Java version** or select another one. A [Java change](design/minecraft-custom-packs.md#server-java) expires server compatibility overrides and substitutes. This also applies when Yukibot first detects Java on an older managed server. Check **Mods → Compatibility** before you restart. Republish the client pack if the loader build changes.
 
 For a [custom pack](design/minecraft-custom-packs.md), open **Mods → Client pack → Configure client pack → KubeJS files**. The pack includes files from `client_scripts`, `server_scripts`, `startup_scripts`, `assets` and `data` under `kubejs/` by default. It skips links and `example.js` in script folders.
 

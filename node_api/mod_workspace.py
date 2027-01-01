@@ -235,7 +235,8 @@ def _revision(app: App, inventory: TimedModInventory, level: Power_Level, runnin
         cfg.join_direct_ip_address or cfg.join_address,
         app.friendly,
         cfg.client_pack_excluded_kubejs_scripts,
-        (app.cfg.compatibility_overrides, app.cfg.dependency_substitutes, app.cfg.client_pack_published_substitutes)
+        (app.cfg.java_major, app.cfg.java_revision, app.cfg.compatibility_overrides, app.cfg.dependency_substitutes,
+         app.cfg.client_pack_published_substitutes)
         if isinstance(app, Minecraft) else (),
     )
     return sha256(repr(state).encode()).hexdigest()

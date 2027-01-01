@@ -7,6 +7,7 @@ const PREFLIGHT_SECRET = 'preflight-secret';
 export const MAX_PORT = defaults.maxPort;
 export type InstallableLoader = components['schemas']['MinecraftLoaderBuild']['loader'];
 export type LoaderCatalog = components['schemas']['MinecraftLoaderCatalog'];
+export type JavaMajor = NonNullable<components['schemas']['MinecraftInstallOptions']['java_major']>;
 export type ServerSoftware = 'vanilla' | InstallableLoader;
 export const softwareNames = defaults.minecraftLoaders;
 const softwareOptions: readonly ServerSoftware[] = ['vanilla', ...installableLoaders];
@@ -160,14 +161,13 @@ export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft):
     instanceKey: draft.identityCustomized ? draft.instanceKey : recipe.default_instance_key,
     subfolder: draft.identityCustomized ? draft.subfolder : recipe.default_subfolder,
   };
-  const loader = refreshed.minecraft?.mod_loader?.loader;
-  if (
-    refreshed.minecraft &&
-    loader &&
-    (branch !== draft.branch || !supportsLoader(selected, loader))
-  ) {
+  if (refreshed.minecraft) {
     refreshed.minecraft = { ...refreshed.minecraft };
-    delete refreshed.minecraft.mod_loader;
+    const { mod_loader, java_major } = refreshed.minecraft;
+    if (mod_loader && !supportsLoader(selected, mod_loader.loader))
+      delete refreshed.minecraft.mod_loader;
+    if (java_major && !selected?.java_versions?.includes(java_major))
+      delete refreshed.minecraft.java_major;
   }
   return refreshed;
 }
@@ -323,10 +323,13 @@ export function installRequest(
   const gamePort = draft.port.trim();
   const port = gamePort ? installPort(gamePort, 'Game') : null;
   const branch = recipe.branches.find((item) => item.branch_id === draft.branch);
+  const java = draft.minecraft?.java_major ?? branch?.java_versions?.[0];
   if (draft.minecraft) {
     const { accept_eula, max_heap_gib, rcon_port, mod_loader } = draft.minecraft;
     if (mod_loader && (!mod_loader.version || !supportsLoader(branch, mod_loader.loader)))
       throw new Error('Choose an available Minecraft loader build.');
+    if (java && !branch?.java_versions?.includes(java))
+      throw new Error('Select an available Java version.');
     if (installPort(rcon_port, 'RCON') === (port ?? recipe.default_port))
       throw new Error('Game and RCON ports must be different.');
     if (!Number.isSafeInteger(max_heap_gib) || max_heap_gib < 1)
@@ -352,6 +355,7 @@ export function installRequest(
     ...(draft.minecraft && {
       minecraft: {
         ...draft.minecraft,
+        ...(java && { java_major: java }),
         ...(draft.minecraft.mod_loader && { mod_loader: { ...draft.minecraft.mod_loader } }),
       },
     }),

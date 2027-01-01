@@ -6,7 +6,7 @@ The [installer](../README.md#app-installer) sets up new servers. Use [Game updat
 
 Vanilla is available for all listed releases. The table shows the oldest Fabric Loader build that Yukibot offers for each release.
 
-| Minecraft | Minimum Fabric Loader | Forge | NeoForge | Java |
+| Minecraft | Minimum Fabric Loader | Forge | NeoForge | Recommended Java |
 | --- | --- | --- | --- | --- |
 | [26.4.1](https://fabricmc.net/2026/12/08/264.html) | 0.20.1 | — | — | 25 |
 | [1.21.11](https://fabricmc.net/2025/12/05/12111.html) | 0.18.1 | — | — | 21 |
@@ -52,6 +52,8 @@ Forge 1.16.5 and later and NeoForge also load files outside the Java class path.
 
 [Server preparation](../apps/minecraft/installation.py) writes a wrapper that runs the verified Java binary with `exec`, the selected heap and `nogui`. Keep instance paths relative so promotion preserves them.
 
+The node lists eligible Java versions in ascending order. The first version is the recommendation. The installer and update review share the [Java picker](../frontend/src/lib/JavaPicker.svelte). Newer versions show a compatibility warning. Before downloading Java, the node checks the selected major against the verified Mojang release metadata.
+
 The node shares each [Java build](../apps/minecraft/java.py) across servers. Concurrent installations and updates on the same event loop share one download. Each server checks Java with its own heap size.
 
 New servers use `managed_install`. The saved `AppVersion.loader` and `AppVersion.framework` take precedence over old logs and libraries. Older servers with `managed_vanilla` keep runtime detection because their launch scripts may have changed. Both flags restrict access to `server.properties` to Root.
@@ -62,7 +64,8 @@ The [Minecraft updater](../apps/minecraft/updates.py) requires a stopped server 
 
 - **Update** installs the selected build. Downgrades require confirmation.
 - **Verify / repair** reinstalls the saved build, even when the picker hides previews. If the publisher removes the build, select an available build and use **Update**.
-- Both actions use the saved heap size. For an older installation, read the heap size from the generated `run.sh`. If the size is unavailable, show the 4 GiB default in review. Save the size after a successful operation.
+- Both actions keep the saved Java major and heap size unless you select a different Java version. The node can install a newer patch of the same major.
+- For older installations, the node reads the managed Java path and heap limit from `run.sh`. If either value is unavailable, the review proposes the recommended Java version or the 4 GiB default. The node saves these settings after a successful operation.
 
 The node prepares a separate runtime. If `run.sh` changes after review, review the update again. The node installs only the files listed by the loader and server preparation steps. It preserves existing `user_jvm_args.txt`, world data, mods, server settings and credentials. It leaves unrelated files and older libraries in place.
 

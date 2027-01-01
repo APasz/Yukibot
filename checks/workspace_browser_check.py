@@ -5626,7 +5626,8 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     from playwright.sync_api import expect
 
     from apps._update_models import (
-        AppUpdateBranchState, AppUpdateInfo, AppUpdateProviderKind, MinecraftUpdateDetails, UpdateCatalogue,
+        AppUpdateBranchState, AppUpdateInfo, AppUpdateOperationKind, AppUpdateProviderKind, MinecraftUpdateDetails,
+        UpdateCatalogue, UpdateCommand,
     )
 
     info = AppUpdateInfo(
@@ -5634,6 +5635,7 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
         selected_branch_id="47.4.11", installed_branch_id="47.4.11", installed_version="47.4.11",
         minecraft=MinecraftUpdateDetails(
             game_version="1.20.1", loader=MinecraftLoader.FORGE, max_heap_gib=4, default_heap=True,
+            java_major=21, java_versions=(17, 21, 25),
         ),
         branches=tuple(
             AppUpdateBranchState(
@@ -5656,10 +5658,24 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     expect(build.locator("option")).to_have_text(["47.4.10 (recommended)", "47.4.9"])
     drawer.get_by_role("button", name="Verify installed").click()
     expect(drawer.get_by_role("cell", name="47.4.11", exact=True)).to_have_count(2)
+    java = drawer.get_by_label("Java version", exact=True)
+    expect(java).to_have_value("21")
+    java.select_option("17")
+    expect(drawer.get_by_role("row", name="Java 21 17", exact=True)).to_be_visible()
+    expect(drawer.get_by_text("Review server overrides", exact=False)).to_be_visible()
     republish = drawer.get_by_text("republish the client pack", exact=False)
     expect(republish).to_have_count(0)
     expect(drawer.get_by_text("The original heap limit is unknown. The new limit is 4 GiB.", exact=False)).to_be_visible()
+    page.route("**/update/start", lambda route: route.fulfill(status=400, json={"detail": "Test rejection."}))
+    with page.expect_request("**/update/start") as request:
+        drawer.get_by_role("button", name="Start verification").click()
+    command = UpdateCommand.model_validate(request.value.post_data_json)
+    assert command.java_major == 17
+    assert command.action is AppUpdateOperationKind.VERIFY
+    assert command.update_branch_id == "47.4.11"
+    expect(error_toast(page)).to_contain_text("Test rejection.")
     expect(drawer.get_by_role("button", name="Start verification")).to_be_enabled()
+    expect(java).to_have_value("17")
     back = drawer.get_by_role("button", name="Back", exact=True)
     back.click()
     toggle = drawer.get_by_label("Show newer builds and prereleases")
@@ -5668,6 +5684,7 @@ def test_game_update_minecraft_loader(workspace_preview: str, page: Page, width:
     review = drawer.get_by_role("button", name="Review update")
     review.click()
     expect(drawer.get_by_role("cell", name="47.4.12-beta", exact=True)).to_be_visible()
+    expect(java).to_have_value("21")
     expect(republish).to_be_visible()
     back.click()
     expect(toggle).to_be_checked()

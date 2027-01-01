@@ -1,10 +1,12 @@
 <script lang="ts">
   import ErrorToast from '../../notifications/ErrorToast.svelte';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { ApiError, errorMessage } from '../../api';
   import Icon from '../../Icon.svelte';
+  import JavaPicker from '../../JavaPicker.svelte';
   import {
     installedValue,
+    proposedJava,
     releaseValue,
     requiresConsent,
     requiresPassword,
@@ -38,12 +40,15 @@
   const downgrade = $derived(requiresConsent(review.target));
   const required = $derived(requiresPassword(review.target));
   const minecraft = $derived(info.minecraft);
+  // A rejected request refreshes the catalogue. Keep this review's choice until the user leaves.
+  let java = $state(untrack(() => proposedJava(minecraft)));
   const changes = $derived.by(() => {
     const version = [
       steam ? 'Build' : minecraft ? 'Loader' : 'Version',
       installedValue(info) ?? 'Unknown',
       releaseValue(branch) ?? 'Unknown',
     ];
+    if (minecraft && java) return [version, ['Java', minecraft.java_major ?? 'Unknown', java]];
     if (minecraft || info.provider_kind === 'beammp') return [version];
     return [
       [steam ? 'Branch' : 'Channel', info.installed_branch_id ?? 'Unknown', review.target.id],
@@ -68,7 +73,7 @@
     if (disabled) return;
     error = '';
     try {
-      const command = updateCommand(review, consent, password);
+      const command = updateCommand(review, consent, password, java);
       password = '';
       consent = false;
       await session.start(command);
@@ -99,6 +104,15 @@
       {:else}
         <div class="message">{info.provider_label} · Maximum heap {minecraft.max_heap_gib} GiB</div>
       {/if}
+      {#if minecraft.java_versions?.length}
+        <div class="java">
+          <JavaPicker
+            versions={minecraft.java_versions}
+            bind:value={java}
+            disabled={session.submitting}
+          />
+        </div>
+      {/if}
     {/if}
     <table>
       <thead><tr><th>Change</th><th>Current</th><th>After success</th></tr></thead>
@@ -117,7 +131,10 @@
           {verify
             ? 'Verify reinstalls the current loader build.'
             : 'Check that your mods support the selected loader build.'}
-          The Minecraft version, worlds, mods and server settings stay the same.
+          The Minecraft version, worlds and mods stay the same.
+          {#if java && java !== minecraft.java_major}
+            Review server overrides and substitutes again after the Java change.
+          {/if}
           {#if review.target.id !== info.installed_branch_id}
             After the update, republish the client pack to enable downloads.
           {/if}
@@ -213,7 +230,8 @@
   label.warning {
     cursor: pointer;
   }
-  .password {
+  .password,
+  .java {
     padding: 12px;
     border-bottom: 1px solid var(--mod-border);
   }

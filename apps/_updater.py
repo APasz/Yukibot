@@ -532,6 +532,11 @@ class Update_Manager(ABC):
             raise RuntimeError(branch.verify_blocked)
         if target.beta_password is not None and info.provider_kind is not AppUpdateProviderKind.STEAMCMD:
             raise ValueError("Only Steam branches accept beta passwords.")
+        if target.java_major is not None:
+            if info.minecraft is None:
+                raise ValueError("Java selection requires a Minecraft server.")
+            if target.java_major not in info.minecraft.java_versions:
+                raise ValueError(f"Java {target.java_major} is unavailable for Minecraft {info.minecraft.game_version}.")
         if branch.password_required and not branch.password_saved and target.beta_password is None:
             raise ValueError("This branch requires a beta password.")
         if branch.confirm_downgrade and not target.confirm_downgrade:
