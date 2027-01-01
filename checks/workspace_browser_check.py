@@ -3924,6 +3924,43 @@ def test_workspace_kubejs_files_keep_filtered_changes(workspace_preview: str, pa
     }
 
 
+@pytest.mark.parametrize("width", [360, 1280])
+def test_workspace_mods_pack_launcher_files(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import LauncherFileReview, ModPackPreview
+
+    name = "custom-" + "long-" * 20 + "build.jar"
+    preview = ModPackPreview(automation="available", changelog="Release.", launcher_files=(
+        LauncherFileReview(name="private.jar", modrinth="local", curseforge="local"),
+        LauncherFileReview(name=name, modrinth="mismatch", curseforge="unverified"),
+        LauncherFileReview(name="public.jar", modrinth="exact", curseforge="exact"),
+    ))
+    page.set_viewport_size({"width": width, "height": 800})
+    page.route("**/pack/preview", lambda route: route.fulfill(json=preview.model_dump(mode="json")))
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    _mod_action(page, "Client pack")
+    dialog = page.get_by_role("dialog", name="Mod packs")
+    dialog.get_by_text("Changelog and publication").click()
+    files = dialog.get_by_text("Launcher files (3) · 1 to review")
+    expect(files).to_be_visible()
+    expect(dialog.locator(".files strong").first).to_have_text(name)
+    expect(dialog.get_by_text("Modrinth · Different file")).to_be_visible()
+    expect(dialog.get_by_text("CurseForge · Unverified")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Publish pack")).to_be_enabled()
+    files.click()
+    with page.expect_response("**/pack/preview"):
+        dialog.get_by_label("Changelog", exact=True).fill("Updated notes.")
+    expect(dialog.get_by_role("button", name="Publish pack")).to_be_enabled()
+    expect(dialog.locator(".files")).to_have_count(0)
+    files.click()
+    dialog.get_by_text("Include automatic changes").click()
+    dialog.get_by_label("Changelog", exact=True).fill("Manual notes.")
+    expect(dialog.get_by_text("Modrinth · Different file")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Publish pack")).to_be_enabled()
+    assert dialog.evaluate("(dialog) => dialog.scrollWidth <= dialog.clientWidth")
+
+
 def test_workspace_mods_pack_shared_notes(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 

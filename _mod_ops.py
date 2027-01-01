@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import uuid
 import zipfile
 from collections import Counter
@@ -63,6 +65,8 @@ class ArchiveEntry:
 class ArchiveDataEntry:
     archive_path: PurePosixPath
     content: bytes
+    # A launcher manifest can install files that are absent from the ZIP.
+    reserved_paths: tuple[PurePosixPath, ...] = ()
 
 
 type WritableArchiveEntry = ArchiveEntry | ArchiveDataEntry
@@ -140,7 +144,11 @@ def _client_pack_manifest_metadata(entry: ModArchiveEntry) -> dict[str, object]:
         "curseforge": (
             None
             if curseforge is None
-            else curseforge.model_dump(mode="json", include={"project_id", "file_id"})
+            else curseforge.model_dump(
+                mode="json", exclude_none=True,
+                include={"project_id", "file_id", "sha1", "size"} if curseforge.verified and curseforge.sha1
+                else {"project_id", "file_id"},
+            )
         ),
         "modrinth": (
             None
@@ -209,12 +217,16 @@ def _client_pack_hash(
                 ).encode("utf-8"),
             )
         source = entry.source_path
-        if source.is_symlink():
+        try:
+            source_info = source.lstat()
+        except FileNotFoundError as error:
+            raise ClientPackValidationError(f"Client-pack entry is missing: {source}") from error
+        if stat.S_ISLNK(source_info.st_mode):
             raise ClientPackValidationError(f"Client-pack entry cannot be a symbolic link: {source}")
-        source_is_directory = source.is_dir()
+        source_is_directory = stat.S_ISDIR(source_info.st_mode)
         if source_is_directory:
             if not hash_file_contents:
-                _update_source_fingerprint(digest, source)
+                _update_source_fingerprint(digest, source, source_info)
             directories: list[Path] = []
             files: list[Path] = []
             for root, directory_names, file_names in source.walk(on_error=_raise_archive_scan_error):
@@ -240,10 +252,10 @@ def _client_pack_hash(
                 if not hash_file_contents:
                     _update_source_fingerprint(digest, path)
             files.sort(key=lambda path: path.as_posix())
-        elif source.is_file():
+        elif stat.S_ISREG(source_info.st_mode):
             files = [source]
         else:
-            raise ClientPackValidationError(f"Client-pack entry is missing: {source}")
+            raise ClientPackValidationError(f"Unsupported client-pack source: {source}")
         for path in files:
             check_archive_cancelled(cancelled)
             archive_path = (
@@ -256,7 +268,7 @@ def _client_pack_hash(
             _update_content_hash(digest, archive_path.as_posix().encode("utf-8"))
             expected_hash = expected_hashes.get(archive_path)
             if not hash_file_contents:
-                _update_source_fingerprint(digest, path)
+                _update_source_fingerprint(digest, path, None if source_is_directory else source_info)
                 _update_content_hash(digest, json.dumps(expected_hash).encode("utf-8"))
                 unverified_paths.discard(archive_path)
                 continue
@@ -304,11 +316,12 @@ def client_pack_source_fingerprint(
     )
 
 
-def _update_source_fingerprint(digest: _HashDigest, path: Path) -> None:
-    stat = path.stat()
+def _update_source_fingerprint(digest: _HashDigest, path: Path, info: os.stat_result | None = None) -> None:
+    if info is None:
+        info = path.stat()
     signature = (
-        path.absolute().as_posix(), stat.st_dev, stat.st_ino, stat.st_mode,
-        stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+        path.absolute().as_posix(), info.st_dev, info.st_ino, info.st_mode,
+        info.st_size, info.st_mtime_ns, info.st_ctime_ns,
     )
     _update_content_hash(digest, json.dumps(signature, separators=(",", ":")).encode("utf-8"))
 
@@ -539,6 +552,8 @@ def _process_archive_entries(
             check_archive_cancelled(cancelled)
             if isinstance(entry, ArchiveDataEntry):
                 member_path = reserve_archive_path(entry.archive_path)
+                for path in entry.reserved_paths:
+                    reserve_archive_path(path)
                 if archive is not None:
                     archive.writestr(member_path, entry.content)
                 continue

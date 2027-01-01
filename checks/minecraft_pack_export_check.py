@@ -17,6 +17,7 @@ from unittest.mock import patch
 import config
 import httpx2
 from _async_utils import run_blocking
+from _json_data import decode_json
 from _mod_ops import (
     ArchiveDataEntry,
     ArchiveEntry,
@@ -48,8 +49,25 @@ from apps.minecraft.pack_export import (
     discover_client_pack_kubejs_scripts,
     export_minecraft_pack,
     preflight_minecraft_pack,
+    review_launcher_file,
     updated_kubejs_exclusions,
 )
+
+
+def _sha1(data: bytes) -> str:
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()
+
+
+def _modrinth_paths(archive: zipfile.ZipFile) -> list[str]:
+    index = decode_json(archive.read("modrinth.index.json"))
+    assert isinstance(index, dict)
+    files = index["files"]
+    assert isinstance(files, list)
+    paths: list[str] = []
+    for file in files:
+        assert isinstance(file, dict) and isinstance(file["path"], str)
+        paths.append(file["path"])
+    return paths
 
 
 class _PackMod(Mod):
@@ -83,11 +101,12 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
         client_pack: ClientPackConfig | None = None,
         platforms: ModPlatformMetadata | None = None,
         download_block_reason: ModDownloadBlockReason | None = None,
+        content: bytes | None = None,
     ) -> _PackMod:
         config_path = self.root / (
             f"{name}.client" if placement is ModPlacement.CLIENT_ONLY else name
         )
-        config_path.write_bytes(name.encode())
+        config_path.write_bytes(name.encode() if content is None else content)
         return _PackMod(
             Mod_Config(
                 name=name,
@@ -110,13 +129,14 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                     version_id="shared-version",
                     download_url="https://cdn.modrinth.com/data/shared/shared.jar",
                     filename="remote-shared.jar",
-                    sha1="1" * 40,
-                    sha512="2" * 128,
-                    size=101,
+                    sha1=_sha1(b"shared.jar"),
+                    sha512=hashlib.sha512(b"shared.jar").hexdigest(),
+                    size=len(b"shared.jar"),
                 ),
                 curseforge=CurseForgeModMetadata(
                     page_url="https://www.curseforge.com/minecraft/mc-mods/shared/files/1001",
                     project_id=101,
+                    sha1=_sha1(b"shared.jar"),
                     file_id=1001,
                     verified=True,
                 ),
@@ -134,13 +154,14 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                     version_id="client-version",
                     download_url="https://cdn.modrinth.com/data/client/client.jar",
                     filename="remote-client.jar",
-                    sha1="3" * 40,
-                    sha512="4" * 128,
-                    size=202,
+                    sha1=_sha1(b"client.jar"),
+                    sha512=hashlib.sha512(b"client.jar").hexdigest(),
+                    size=len(b"client.jar"),
                 ),
                 curseforge=CurseForgeModMetadata(
                     page_url="https://www.curseforge.com/minecraft/mc-mods/client/files/2002",
                     project_id=202,
+                    sha1=_sha1(b"client.jar"),
                     file_id=2002,
                     verified=True,
                 ),
@@ -223,9 +244,9 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             files["mods/remote-shared.jar"]["hashes"],
-            {"sha1": "1" * 40, "sha512": "2" * 128},
+            {"sha1": _sha1(b"shared.jar"), "sha512": hashlib.sha512(b"shared.jar").hexdigest()},
         )
-        self.assertEqual(files["mods/remote-shared.jar"]["fileSize"], 101)
+        self.assertEqual(files["mods/remote-shared.jar"]["fileSize"], len(b"shared.jar"))
 
     async def test_exports_curseforge_manifest_and_bundles_local_mods(self) -> None:
         with patch.object(config, "DIR_ZIPS", self.zips):
@@ -260,11 +281,14 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_curseforge_preflight_does_not_read_payloads_or_create_an_archive(self) -> None:
+    async def test_curseforge_preflight_reuses_reviewed_digests_without_creating_an_archive(self) -> None:
         entries = self._entries()
+        for entry in entries:
+            if isinstance(entry, ModArchiveEntry):
+                review_launcher_file(entry)
         with (
             patch.object(config, "DIR_ZIPS", self.zips),
-            patch.object(Path, "open", side_effect=AssertionError("Preflight opened a payload")),
+            patch.object(Path, "open", side_effect=AssertionError("Preflight reopened a payload")),
         ):
             await preflight_minecraft_pack(entries, self._spec(PackFormat.CURSEFORGE))
 
@@ -450,6 +474,7 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
         mods = tuple(
             self._mod(
                 f"remote-{index}.jar",
+                content=bytes([index % 3]),
                 platforms=ModPlatformMetadata(
                     modrinth=ModrinthModMetadata(
                         page_url=f"https://modrinth.com/mod/remote-{index}/version/version-{index}",
@@ -457,9 +482,9 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                         version_id=f"version-{index}",
                         download_url=f"https://cdn.modrinth.com/data/remote-{index % 3}.jar",
                         filename=f"remote-{index}.jar",
-                        sha1=str(index % 3) * 40,
-                        sha512=str(index % 3) * 128,
-                        size=100 + index % 3,
+                        sha1=_sha1(bytes([index % 3])),
+                        sha512=hashlib.sha512(bytes([index % 3])).hexdigest(),
+                        size=1,
                     )
                 ),
             )
@@ -482,7 +507,36 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(peak_active_requests, 2)
         self.assertCountEqual(requested, [f"/data/remote-{index}.jar" for index in range(3)])
 
-    async def test_modrinth_export_rejects_incomplete_remote_metadata_before_preflight(self) -> None:
+    async def test_modrinth_renamed_download_cannot_overwrite_a_local_jar(self) -> None:
+        shared, client, *_ = self._entries()
+        assert isinstance(shared, ModArchiveEntry) and shared.platforms.modrinth
+        shared.platforms.modrinth.filename = "CLIENT.jar"
+        entries = (shared, client)
+        spec = self._spec(PackFormat.MODRINTH)
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(404 if request.url.path.endswith("/client.jar") else 200)
+
+        await preflight_minecraft_pack(entries, spec)
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+            with patch.object(config, "DIR_ZIPS", self.zips):
+                path = await export_minecraft_pack(entries, spec, "collision", http=http)
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(_modrinth_paths(archive), ["mods/shared.jar"])
+            self.assertEqual(archive.read("overrides/mods/client.jar"), b"client.jar")
+
+    async def test_modrinth_preflight_reserves_remote_and_fallback_paths_in_overrides(self) -> None:
+        entries = self._entries()
+        mods = self.overrides / "mods"
+        mods.mkdir()
+        for name in ("remote-shared.jar", "shared.jar"):
+            override = mods / name
+            override.write_bytes(b"other")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "duplicate paths"):
+                await preflight_minecraft_pack(entries, self._spec(PackFormat.MODRINTH))
+            override.unlink()
+
+    async def test_modrinth_export_bundles_incomplete_remote_metadata_without_network(self) -> None:
         incomplete = self._mod(
             "incomplete.jar",
             platforms=ModPlatformMetadata(
@@ -495,37 +549,71 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        with self.assertRaisesRegex(MinecraftPackExportError, "missing filename, sha1, sha512, size"):
-            await export_minecraft_pack(
-                (ModArchiveEntry.from_mod(incomplete),),
-                self._spec(PackFormat.MODRINTH),
-                "incomplete",
+        with patch.object(config, "DIR_ZIPS", self.zips), patch("apps.minecraft.pack_export.provider_session") as remote:
+            path = await export_minecraft_pack(
+                (ModArchiveEntry.from_mod(incomplete),), self._spec(PackFormat.MODRINTH), "incomplete",
             )
+            remote.assert_not_called()
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(archive.read("overrides/mods/incomplete.jar"), b"incomplete.jar")
+            self.assertEqual(_modrinth_paths(archive), [])
 
-    async def test_modrinth_export_rejects_unreachable_remote_url_before_writing(self) -> None:
-        blocked = asyncio.Future[httpx2.Response]()
-
+    async def test_modrinth_download_failure_only_bundles_permitted_files(self) -> None:
         async def handle_request(request: httpx2.Request) -> httpx2.Response:
-            if request.url.path.endswith("/client.jar"):
-                return await blocked
-            await asyncio.sleep(0)
-            return httpx2.Response(404)
+            return httpx2.Response(404 if request.url.path.endswith("/shared.jar") else 200)
 
-        async with asyncio.timeout(2), httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
-            with (
-                patch.object(config, "DIR_ZIPS", self.zips),
-                self.assertRaisesRegex(MinecraftPackExportError, r"shared\.jar .*not reachable.*HTTP 404") as raised,
-            ):
-                await export_minecraft_pack(
-                    self._entries(),
-                    self._spec(PackFormat.MODRINTH),
-                    "unreachable",
-                    http=http,
-                )
+        entries = self._entries()
+        first = entries[0]
+        assert isinstance(first, ModArchiveEntry)
+        spec = self._spec(PackFormat.MODRINTH)
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)) as http:
+            with patch.object(config, "DIR_ZIPS", self.zips):
+                path = await export_minecraft_pack(entries, spec, "fallback", http=http)
+                with zipfile.ZipFile(path) as archive:
+                    self.assertEqual(archive.read("overrides/mods/shared.jar"), b"shared.jar")
+                    self.assertEqual(_modrinth_paths(archive), ["mods/remote-client.jar"])
+                with self.assertRaisesRegex(MinecraftPackExportError, r"shared\.jar .*not reachable.*HTTP 404") as raised:
+                    await export_minecraft_pack((replace(first, bundle_eligible=False),), spec, "blocked", http=http)
+                self.assertNotIn("https://", str(raised.exception))
+                self.assertFalse((self.zips / "blocked.mrpack").exists())
 
-            self.assertTrue(blocked.cancelled())
-            self.assertNotIn("https://", str(raised.exception))
-        self.assertFalse((self.zips / "unreachable.mrpack").exists())
+    async def test_customised_same_size_file_replaces_both_remotes_without_changing_metadata(self) -> None:
+        entry = self._entries()[0]
+        assert isinstance(entry, ModArchiveEntry)
+        self.assertEqual(review_launcher_file(entry).modrinth, "exact")
+        entry.source_path.write_bytes(b"custom.jar")
+        review = review_launcher_file(entry)
+        self.assertEqual((review.modrinth, review.curseforge), ("mismatch", "mismatch"))
+        for format, manifest in ((PackFormat.MODRINTH, "modrinth.index.json"), (PackFormat.CURSEFORGE, "manifest.json")):
+            with self.subTest(format=format), patch.object(config, "DIR_ZIPS", self.zips):
+                with patch("apps.minecraft.pack_export.provider_session") as remote:
+                    path = await export_minecraft_pack((entry,), self._spec(format), "custom")
+                    remote.assert_not_called()
+                with zipfile.ZipFile(path) as archive:
+                    self.assertEqual(json.loads(archive.read(manifest))["files"], [])
+                    self.assertEqual(archive.read("overrides/mods/shared.jar"), b"custom.jar")
+                with self.assertRaisesRegex(MinecraftPackExportError, "Cannot bundle shared.jar"):
+                    await export_minecraft_pack((replace(entry, bundle_eligible=False),), self._spec(format), "blocked")
+        entry.source_path.write_bytes(b"shared.jar")
+        self.assertEqual(review_launcher_file(entry).curseforge, "exact")
+
+    def test_launcher_checks_are_independent_and_require_all_supplied_hashes(self) -> None:
+        entry = self._entries()[0]
+        assert isinstance(entry, ModArchiveEntry)
+        modrinth = entry.platforms.modrinth
+        curseforge = entry.platforms.curseforge
+        assert modrinth and curseforge
+        original = client_pack_content_hash((entry,), format_name="test")
+        for key, value in (("sha1", "0" * 40), ("sha512", "0" * 128), ("size", 1)):
+            with self.subTest(key=key):
+                entry.platforms.modrinth = modrinth.model_copy(update={key: value})
+                review = review_launcher_file(entry)
+                self.assertEqual((review.modrinth, review.curseforge), ("mismatch", "exact"))
+        entry.platforms.modrinth = modrinth
+        entry.platforms.curseforge = curseforge.model_copy(update={"size": 1})
+        review = review_launcher_file(entry)
+        self.assertEqual((review.modrinth, review.curseforge), ("exact", "mismatch"))
+        self.assertNotEqual(original, client_pack_content_hash((entry,), format_name="test"))
 
     async def test_cancelled_download_check_stops_export_before_writing(self) -> None:
         async def cancel_request(request: httpx2.Request) -> httpx2.Response:
@@ -546,7 +634,9 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                     policy=ClientPackPolicy.ALTERNATIVE, choice_group="renderer", default_choice=file_id == 1001,
                 ),
                 platforms=ModPlatformMetadata(
-                    curseforge=CurseForgeModMetadata(project_id=101, file_id=file_id, verified=True),
+                    curseforge=CurseForgeModMetadata(
+                        project_id=101, file_id=file_id, verified=True, sha1=_sha1(f"release-{file_id}.jar".encode()),
+                    ),
                 ),
             ))
             for file_id in (1001, 1002)
@@ -562,13 +652,13 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
         first = self._mod(
             "first.jar",
             platforms=ModPlatformMetadata(
-                curseforge=CurseForgeModMetadata(project_id=101, file_id=1001, verified=True)
+                curseforge=CurseForgeModMetadata(project_id=101, file_id=1001, verified=True, sha1=_sha1(b"first.jar"))
             ),
         )
         second = self._mod(
             "second.jar",
             platforms=ModPlatformMetadata(
-                curseforge=CurseForgeModMetadata(project_id=101, file_id=1002, verified=True)
+                curseforge=CurseForgeModMetadata(project_id=101, file_id=1002, verified=True, sha1=_sha1(b"second.jar"))
             ),
         )
 
@@ -582,7 +672,7 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                 "duplicate",
             )
 
-    async def test_curseforge_export_allows_unverified_metadata(self) -> None:
+    async def test_curseforge_export_bundles_unverified_metadata(self) -> None:
         unverified = self._mod(
             "unverified.jar",
             platforms=ModPlatformMetadata(
@@ -599,7 +689,8 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
 
         with zipfile.ZipFile(archive_path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-        self.assertEqual(manifest["files"], [{"projectID": 101, "fileID": 1001, "required": True}])
+            self.assertEqual(archive.read("overrides/mods/unverified.jar"), b"unverified.jar")
+        self.assertEqual(manifest["files"], [])
 
     async def test_curseforge_export_allows_vanilla_profiles(self) -> None:
         spec = replace(self._spec(PackFormat.CURSEFORGE), loader="vanilla", loader_version=None)
@@ -621,7 +712,7 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
             download_block_reason=ModDownloadBlockReason.OTHER,
         )
 
-        with self.assertRaisesRegex(MinecraftPackExportError, "non-downloadable local mods without metadata: blocked.jar"):
+        with self.assertRaisesRegex(MinecraftPackExportError, "Cannot bundle blocked.jar"):
             await export_minecraft_pack(
                 (ModArchiveEntry.from_mod(blocked),),
                 self._spec(PackFormat.CURSEFORGE),
@@ -760,9 +851,9 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                     version_id="server-version",
                     download_url="https://cdn.modrinth.com/data/server/server.jar",
                     filename="server.jar",
-                    sha1="1" * 40,
-                    sha512="2" * 128,
-                    size=101,
+                    sha1=_sha1(b"server.jar"),
+                    sha512=hashlib.sha512(b"server.jar").hexdigest(),
+                    size=len(b"server.jar"),
                 )
             ),
         )

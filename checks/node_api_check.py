@@ -5173,7 +5173,7 @@ class NodeApiTests(unittest.TestCase):
                 patch.object(service._client_packs, "entries", return_value=(ArchiveDataEntry(PurePosixPath("mod.bin"), b"mod"),)),
                 patch.object(service._client_packs, "content_hash", new=AsyncMock(return_value="a" * 64)),
                 patch.object(service._client_packs, "default_mod_snapshots", return_value=()),
-                patch.object(service._client_packs, "_preflight_curseforge_client_pack", new=preflight),
+                patch.object(service._client_packs, "_preflight_launcher_packs", new=preflight),
                 patch("node_api.names.save_name_group", return_value=saved) as save,
             ):
                 publishing = asyncio.create_task(service.publish_client_pack_config(
@@ -5211,7 +5211,7 @@ class NodeApiTests(unittest.TestCase):
             patch.object(service._client_packs, "entries") as entries,
             patch.object(service._client_packs, "content_hash") as content_hash,
             patch.object(service._client_packs, "default_mod_snapshots", return_value=()),
-            patch.object(service._client_packs, "_preflight_curseforge_client_pack") as preflight,
+            patch.object(service._client_packs, "_preflight_launcher_packs") as preflight,
         ):
             with self.assertRaisesRegex(HTTPException, "must be at most") as invalid:
                 asyncio.run(service.publish_client_pack_config(
@@ -8550,7 +8550,7 @@ class NodeApiTests(unittest.TestCase):
         entries = (ArchiveDataEntry(PurePosixPath("overrides/options.txt"), b"options"),)
         with (
             patch.object(NodeClientPackService, "entries", return_value=entries),
-            patch.object(NodeClientPackService, "_preflight_curseforge_client_pack", side_effect=change_loader),
+            patch.object(NodeClientPackService, "_preflight_launcher_packs", side_effect=change_loader),
             self.assertRaisesRegex(HTTPException, "server version changed") as raised,
         ):
             self._publish_pack(app, "Initial release.")
@@ -8564,14 +8564,14 @@ class NodeApiTests(unittest.TestCase):
         app.cfg.client_pack_published_version = "2026-07-04"
         service = NodeApiService()
 
-        async def change_loader(**_kwargs: object) -> str:
+        def change_loader(*_args: object, **_kwargs: object) -> str:
             app.cfg.version = AppVersion(main="1.20.1", loader="forge", framework="47.4.10")
             app.cfg.client_pack_content_dirty = True
             return "a" * 64
 
         entries = (ArchiveDataEntry(PurePosixPath("overrides/options.txt"), b"options"),)
         with (
-            patch.object(service._client_packs, "content_hash", side_effect=change_loader),
+            patch("node_api.client_pack.client_pack_content_hash", side_effect=change_loader),
             patch.object(service._client_packs, "_client_download_entries", return_value=(entries, entries)),
             patch("node_api.client_pack.export_minecraft_pack") as export,
             self.assertRaises(HTTPException) as raised,

@@ -9,11 +9,11 @@ Use the server instance as the source for the client pack. Keep manual JAR uploa
   - [x] Let admins review and override confirmed problems before startup or publication.
   - [x] Let admins offer **None** in an alternative group and set the default to a mod or **None**.
 
-- [ ] **2. Client pack distribution**
+- [x] **2. Client pack distribution**
   - [x] Include KubeJS client, server and startup scripts, assets and data. Let admins filter paths and exclude individual files.
   - [x] Require publication after a loader build change. Keep the published pack available after a repair of the same build.
-  - [ ] Verify each launcher file against the installed JAR. Show mismatches before publication.
-  - [ ] Bundle the local JAR when an exact match is unavailable and download permissions allow it. Test private and customised builds.
+  - [x] Verify each launcher file against the installed JAR. Show mismatches before publication.
+  - [x] Bundle the local JAR when an exact match is unavailable and download permissions allow it. Test private and customised builds.
 
 - [ ] **3. Client dependencies**
   - [ ] Select required dependencies when a player selects a mod. Show which mod requires each locked selection.
@@ -44,3 +44,12 @@ The [checker](../apps/minecraft/compatibility.py) uses the active loader's decla
 - The [version checks](../apps/minecraft/version_ranges.py) support numeric Maven intervals and unions for [Forge](https://docs.minecraftforge.net/en/1.20.x/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/). They support [Fabric](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec) comparisons, wildcards, caret, tilde and alternative ranges. Unknown versions and unsupported comparisons produce warnings. A recommendation never blocks startup or publication.
 - The scanner reads the first level of declared Fabric and JarJar archives in memory. It limits each outer file to 128 embedded JARs and 32 MiB of embedded data. It does not run mod code. If the loader can choose between bundled versions, uncertain problems produce warnings.
 - Each override identifies the instance's server or client problem, runtime, and affected installations and file revisions. Changing an unrelated mod leaves the override in effect. Admins can revoke overrides in **Mods → Compatibility**. The node records changes in its audit log.
+
+## Client pack distribution
+
+The [launcher checks](../apps/minecraft/pack_export.py) compare the installed JAR with each provider file independently. They cover optional mods and all alternatives. Downloads include only the player's selection.
+
+- Modrinth requires the provider filename, size, SHA-1 and SHA-512. If the provider filename conflicts with another mod, Yukibot uses the installed filename. If the download URL is unreachable at export, Yukibot uses the installed JAR when permitted.
+- CurseForge requires verified project and file IDs and a matching SHA-1. Yukibot also compares the size when available. With `CURSEFORGE_API_KEY` set, the node requests missing hashes by [file ID](https://docs.curseforge.com/rest-api/#get-files) during review or publication. It saves the results with the release so downloads work without a key.
+- A file with no exact match uses the installed JAR. Yukibot keeps the saved launcher links. If download permissions prohibit bundling, the export fails. Generic ZIP files use local content only.
+- If a pack file changes during export, Yukibot discards the archive. Refresh the mod list and review the changes before you publish again.

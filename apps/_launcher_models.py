@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
@@ -15,7 +16,6 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -232,6 +232,18 @@ def _https_url(value: str) -> str:
 
 _HttpsUrl = Annotated[str, AfterValidator(_https_url)]
 _Description = Annotated[str | None, BeforeValidator(normalise_optional_text)]
+_FileSize = Annotated[int, Field(strict=True, gt=0)]
+
+
+def _file_hash(raw: object, *, algorithm: str, length: int) -> str:
+    digest = _normalise_required_text(raw, field_name=algorithm).casefold()
+    if len(digest) != length or any(character not in "0123456789abcdef" for character in digest):
+        raise ValueError(f"{algorithm} must be a {length}-character hexadecimal digest")
+    return digest
+
+
+_Sha1 = Annotated[str, BeforeValidator(partial(_file_hash, algorithm="SHA-1", length=40))]
+_Sha512 = Annotated[str, BeforeValidator(partial(_file_hash, algorithm="SHA-512", length=128))]
 
 
 class ModrinthModMetadata(BaseModel):
@@ -241,9 +253,9 @@ class ModrinthModMetadata(BaseModel):
     download_url: _HttpsUrl
     description: _Description = None
     filename: str | None = None
-    sha1: str | None = None
-    sha512: str | None = None
-    size: Annotated[int, Field(strict=True, gt=0)] | None = None
+    sha1: _Sha1 | None = None
+    sha512: _Sha512 | None = None
+    size: _FileSize | None = None
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -265,17 +277,6 @@ class ModrinthModMetadata(BaseModel):
         validated_archive_member_path(raw, archive_label="Modrinth filename")
         return raw
 
-    @field_validator("sha1", "sha512", mode="before")
-    @classmethod
-    def validate_hash(cls, raw: object, info: ValidationInfo) -> str | None:
-        if raw is None:
-            return None
-        digest = _normalise_required_text(raw, field_name=f"Modrinth {info.field_name}").casefold()
-        expected_length = 40 if info.field_name == "sha1" else 128
-        if len(digest) != expected_length or any(character not in "0123456789abcdef" for character in digest):
-            raise ValueError(f"Modrinth {info.field_name} must be a {expected_length}-character hexadecimal digest")
-        return digest
-
 
 class CurseForgeModMetadata(CurseForgeFileReference):
     model_config = ConfigDict(extra="ignore")
@@ -283,6 +284,8 @@ class CurseForgeModMetadata(CurseForgeFileReference):
     page_url: _HttpsUrl | None = None
     description: _Description = None
     verified: bool = False
+    sha1: _Sha1 | None = None
+    size: _FileSize | None = None
 
 
 class ModPlatformMetadata(BaseModel):

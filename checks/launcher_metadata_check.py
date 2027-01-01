@@ -12,6 +12,7 @@ import httpx2
 from modmux.models import Provider
 
 import config
+from _json_data import decode_json
 from apps._config import (
     CurseForgeFileReference,
     LauncherProviderUrls,
@@ -26,6 +27,7 @@ from apps._launcher_metadata import (
     discover_bulk_launcher_metadata,
     discover_launcher_metadata,
     discover_mod_pages,
+    fetch_curseforge_files,
     launcher_project_page_url,
     resolve_launcher_metadata,
 )
@@ -43,6 +45,33 @@ from apps._launcher_models import (
 
 
 class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
+    async def test_curseforge_batches_isolate_invalid_and_ambiguous_files(self) -> None:
+        valid = {"algo": 1, "value": "a" * 40}
+        batches = iter(([1, 2, 3, 4, 5, 6], [7]))
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            ids = next(batches)
+            self.assertEqual(decode_json(request.content), {"fileIds": ids})
+            if ids == [7]:
+                return httpx2.Response(200, json={"data": [{"id": 7, "modId": 10, "hashes": [valid]}]})
+            return httpx2.Response(200, json={"data": [
+                {"id": 1, "modId": 10, "hashes": [{"algo": 1, "value": "invalid"}]},
+                {"id": 2, "modId": 10, "hashes": [valid]},
+                {"id": 2, "modId": 11, "hashes": [valid]},
+                {"id": 3, "modId": 10, "hashes": [{**valid, "algo": True}]},
+                {"id": 4, "modId": 10, "hashes": [valid, {**valid, "value": "b" * 40}]},
+                {"id": 5, "modId": 10, "hashes": [valid]},
+                {"id": 8, "modId": 10, "hashes": [valid]},
+            ]})
+
+        with (
+            patch("apps._launcher_metadata._curseforge_api_key", return_value="test"),
+            patch("apps._launcher_metadata._CURSEFORGE_FILE_BATCH_SIZE", 6),
+        ):
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+                files = await fetch_curseforge_files(set(range(1, 8)), http=http)
+        self.assertEqual(set(files), {5, 7})
+
     def test_curseforge_fingerprint_uses_normalised_murmur2(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "example.jar"
@@ -148,6 +177,8 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                                             "id": 456,
                                             "modId": 123,
                                             "fileFingerprint": exact_fingerprint,
+                                            "hashes": [{"algo": 1, "value": exact_sha1.upper()}],
+                                            "fileLength": len(b"mod-data"),
                                         },
                                     }
                                 ]
@@ -215,6 +246,8 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         )
         assert exact.platforms.curseforge is not None
         self.assertEqual(exact.platforms.curseforge.file_id, 456)
+        self.assertEqual(exact.platforms.curseforge.sha1, exact_sha1)
+        self.assertEqual(exact.platforms.curseforge.size, len(b"mod-data"))
         self.assertIs(unmatched.status, BulkLauncherMetadataStatus.UNMATCHED)
         self.assertEqual(discovery.provider_errors, ())
         self.assertEqual(request_paths.count("/v2/version_files"), 1)
@@ -1052,7 +1085,9 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
                 request.url.host == "api.curseforge.com"
                 and request.url.path == "/v1/mods/32274/files/5789363"
             ):
-                return httpx2.Response(200, json={"data": {"modId": 32274, "id": 5789363}})
+                return httpx2.Response(200, json={"data": {
+                    "modId": 32274, "id": 5789363, "fileLength": 456, "hashes": [{"algo": 1, "value": "3" * 40}],
+                }})
             if request.url.host == "api.curseforge.com" and request.url.path == "/v1/mods/32274":
                 return httpx2.Response(
                     200,
@@ -1106,6 +1141,8 @@ class LauncherMetadataTests(unittest.IsolatedAsyncioTestCase):
         assert persisted.curseforge is not None
         self.assertEqual(persisted.modrinth.page_url, modrinth_page)
         self.assertEqual(persisted.curseforge.page_url, curseforge_page)
+        self.assertEqual(persisted.curseforge.sha1, "3" * 40)
+        self.assertEqual(persisted.curseforge.size, 456)
 
     async def test_file_page_resolution_retains_each_successful_provider(self) -> None:
         modrinth_page = "https://modrinth.com/mod/example/version/version-id"

@@ -10,7 +10,8 @@ import struct
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
-from itertools import chain
+from functools import lru_cache
+from itertools import batched, chain
 from pathlib import Path
 from typing import cast
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -25,7 +26,8 @@ from pydantic import SecretStr
 
 import config
 from _async_utils import run_blocking, run_blocking_owned
-from _json_data import is_list
+from _file import FileStamp, file_stamp
+from _json_data import is_integer, is_list
 from apps._launcher_models import (
     BulkLauncherMetadataDiscovery,
     BulkLauncherMetadataEntry,
@@ -120,6 +122,7 @@ class _LocalFileIdentity:
     size: int
     sha1: str
     fingerprint: int | None
+    sha512: str | None
 
     @property
     def curseforge_fingerprint(self) -> int:
@@ -141,6 +144,7 @@ type _ModrinthMatch = tuple[ModrinthModMetadata, ModType | None]
 
 
 _CURSEFORGE_FINGERPRINT_WHITESPACE = b"\t\n\r "
+_CURSEFORGE_FILE_BATCH_SIZE = 50
 _UINT32_MASK = 0xFFFFFFFF
 _SCAN_WORKERS = 4
 
@@ -176,25 +180,39 @@ def _local_file_identity(
     *,
     logical_filename: str | None = None,
     fingerprint: bool = False,
+    sha512: bool = False,
 ) -> _LocalFileIdentity:
     filename = path.name if logical_filename is None else logical_filename.strip()
     if not filename or Path(filename).name != filename:
         raise ValueError("Local mod filename must be a single file name.")
     digest = hashlib.sha1(usedforsecurity=False)
+    strong_digest = hashlib.sha512() if sha512 else None
     fingerprint_data = bytearray()
     size = 0
     with path.open("rb") as file:
         while chunk := file.read(1024 * 1024):
             size += len(chunk)
             digest.update(chunk)
+            if strong_digest is not None:
+                strong_digest.update(chunk)
             if fingerprint:
                 fingerprint_data.extend(chunk.translate(None, _CURSEFORGE_FINGERPRINT_WHITESPACE))
     return _LocalFileIdentity(
         filename=filename,
         size=size,
         sha1=digest.hexdigest(),
+        sha512=strong_digest.hexdigest() if strong_digest is not None else None,
         fingerprint=_murmur2_32(fingerprint_data) if fingerprint else None,
     )
+
+
+@lru_cache(maxsize=2048)
+def launcher_file_identity(path: Path, stamp: FileStamp) -> _LocalFileIdentity:
+    """Reuse both provider digests across previews and exports until the installation changes."""
+    identity = _local_file_identity(path, sha512=True)
+    if file_stamp(path) != stamp:
+        raise ValueError(f"{path.name} changed during verification. Refresh the mod list.")
+    return identity
 
 
 def _optional_text(value: object) -> str | None:
@@ -474,7 +492,7 @@ def _required_text(payload: Mapping[str, object], key: str, *, label: str) -> st
 
 def _required_positive_int(payload: Mapping[str, object], key: str, *, label: str) -> int:
     value = payload.get(key)
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    if not is_integer(value) or value <= 0:
         raise ValueError(f"{label} metadata is missing a positive integer {key}.")
     return value
 
@@ -629,19 +647,14 @@ async def _curseforge_metadata_from_reference(
     response.raise_for_status()
     payload = _required_mapping(cast(object, response.json()), label="CurseForge file response")
     file_payload = _required_mapping(payload.get("data"), label="CurseForge file")
-    project_id = _required_positive_int(file_payload, "modId", label="CurseForge file")
-    file_id = _required_positive_int(file_payload, "id", label="CurseForge file")
-    if (project_id, file_id) != (reference.project_id, reference.file_id):
+    metadata = _curseforge_file(file_payload)
+    if (metadata.project_id, metadata.file_id) != (reference.project_id, reference.file_id):
         raise ValueError(
             "CurseForge returned a different project/file pair: "
-            f"expected {reference.project_id}/{reference.file_id}, got {project_id}/{file_id}."
+            f"expected {reference.project_id}/{reference.file_id}, got {metadata.project_id}/{metadata.file_id}."
         )
-    return CurseForgeModMetadata(
-        project_id=project_id,
-        file_id=file_id,
-        description=await _curseforge_project_description(project_id, http=http),
-        verified=True,
-    )
+    metadata.description = await _curseforge_project_description(metadata.project_id, http=http)
+    return metadata
 
 
 async def _resolve_curseforge(
@@ -682,13 +695,61 @@ async def _resolve_curseforge_project_id(
 
 def _curseforge_sha1(file_payload: Mapping[str, object]) -> str | None:
     raw_hashes = file_payload.get("hashes")
-    if not isinstance(raw_hashes, list):
+    if not is_list(raw_hashes):
         return None
-    for raw_hash in cast(list[object], raw_hashes):
+    digest = None
+    for raw_hash in raw_hashes:
         file_hash = _required_mapping(raw_hash, label="CurseForge file hash")
-        if file_hash.get("algo") == 1:
-            return _optional_text(file_hash.get("value"))
-    return None
+        algorithm = file_hash.get("algo")
+        if is_integer(algorithm) and algorithm == 1:
+            value = _required_text(file_hash, "value", label="CurseForge SHA-1").casefold()
+            if digest is not None and digest != value:
+                raise ValueError("CurseForge returned conflicting SHA-1 hashes.")
+            digest = value
+    return digest
+
+
+def _curseforge_file(file: Mapping[str, object]) -> CurseForgeModMetadata:
+    """Keep provider evidence separate from the local fingerprint used to find a candidate."""
+    return CurseForgeModMetadata(
+        project_id=_required_positive_int(file, "modId", label="CurseForge file"),
+        file_id=_required_positive_int(file, "id", label="CurseForge file"),
+        sha1=_curseforge_sha1(file),
+        size=_required_positive_int(file, "fileLength", label="CurseForge file") if "fileLength" in file else None,
+        verified=True,
+    )
+
+
+async def fetch_curseforge_files(
+    file_ids: set[int], *, http: httpx2.AsyncClient | None = None,
+) -> dict[int, CurseForgeModMetadata]:
+    """Resolve saved IDs in batches. Never send private JAR contents or hashes."""
+    if not file_ids or not (key := _curseforge_api_key()):
+        return {}
+    files: dict[int, CurseForgeModMetadata | None] = {}
+    async with provider_session(http) as client:
+        for batch in batched(sorted(file_ids), _CURSEFORGE_FILE_BATCH_SIZE):
+            try:
+                response = await client.post(
+                    "https://api.curseforge.com/v1/mods/files", headers={"x-api-key": key}, json={"fileIds": batch},
+                )
+                response.raise_for_status()
+                payload = _required_mapping(cast(object, response.json()), label="CurseForge files")
+                data = payload.get("data")
+                if not is_list(data):
+                    raise ValueError("Invalid CurseForge file list.")
+            except PROVIDER_ERRORS as error:
+                log.warning("Could not verify CurseForge files: %s", provider_message(error))
+                break
+            for raw in data:
+                try:
+                    file = _curseforge_file(_required_mapping(raw, label="CurseForge file"))
+                except ValueError as error:
+                    log.warning("Skipping invalid CurseForge file: %s", provider_message(error))
+                    continue
+                if file.file_id in batch and files.setdefault(file.file_id, file) != file:
+                    files[file.file_id] = None
+    return {key: file for key, file in files.items() if file and file.sha1}
 
 
 async def _curseforge_project_description(
@@ -1322,13 +1383,6 @@ async def _bulk_modrinth_exact_matches(
     return matches
 
 
-@dataclass(frozen=True, slots=True)
-class _FingerprintMatch:
-    project_id: int
-    file_id: int
-    sha1: str | None
-
-
 async def _bulk_curseforge_exact_matches(
     targets: tuple[LauncherMetadataTarget, ...],
     identities: Mapping[str, _LocalFileIdentity],
@@ -1352,18 +1406,14 @@ async def _bulk_curseforge_exact_matches(
     if not isinstance(raw_matches, list):
         raise ValueError("CurseForge returned invalid exact fingerprint matches.")
     requested = set(fingerprints)
-    files: dict[int, _FingerprintMatch | None] = {}
+    files: dict[int, CurseForgeModMetadata | None] = {}
     for raw_match in cast(list[object], raw_matches):
         match = _required_mapping(raw_match, label="CurseForge fingerprint match")
         file = _required_mapping(match.get("file"), label="CurseForge fingerprint file")
         fingerprint = file.get("fileFingerprint")
         if isinstance(fingerprint, bool) or not isinstance(fingerprint, int) or fingerprint not in requested:
             raise ValueError("CurseForge returned an invalid file fingerprint.")
-        candidate = _FingerprintMatch(
-            project_id=_required_positive_int(file, "modId", label="CurseForge fingerprint file"),
-            file_id=_required_positive_int(file, "id", label="CurseForge fingerprint file"),
-            sha1=_curseforge_sha1(file),
-        )
+        candidate = _curseforge_file(file)
         # Multiple files can share a fingerprint. Never choose one by response order.
         if files.setdefault(fingerprint, candidate) != candidate:
             files[fingerprint] = None
@@ -1394,7 +1444,9 @@ async def _bulk_curseforge_exact_matches(
     for target in targets:
         local = identities[target.mod_name]
         matched = files.get(local.curseforge_fingerprint)
-        if matched is None or (matched.sha1 and matched.sha1.casefold() != local.sha1):
+        if matched is None or (matched.sha1 and matched.sha1 != local.sha1) or (
+            matched.size is not None and matched.size != local.size
+        ):
             continue
         project_id, file_id = matched.project_id, matched.file_id
         project = projects_by_id.get(project_id)
@@ -1402,13 +1454,9 @@ async def _bulk_curseforge_exact_matches(
             raise ValueError(f"CurseForge omitted bulk project metadata for {project_id}.")
         project_page_url = _curseforge_project_page_url(project)
         file_page_url = f"{project_page_url}/files/{file_id}"
-        matches[target.mod_name] = CurseForgeModMetadata(
-            page_url=file_page_url,
-            project_id=project_id,
-            file_id=file_id,
-            description=_optional_text(project.get("summary")),
-            verified=True,
-        )
+        matches[target.mod_name] = matched.model_copy(update={
+            "page_url": file_page_url, "description": _optional_text(project.get("summary")),
+        })
     log.info(
         "Bulk CurseForge fingerprint lookup completed: fingerprints=%s matches=%s projects=%s",
         len(fingerprints),

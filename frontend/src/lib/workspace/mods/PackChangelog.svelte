@@ -2,11 +2,13 @@
   import EdgeLatch from '../../EdgeLatch.svelte';
   import Icon from '../../Icon.svelte';
   import { resource } from '../../resource.svelte';
+  import type { Schema } from './catalogue';
   import type { PackDraft } from './packDraft.svelte';
   import type { Run } from './requests';
 
   let {
     draft,
+    checkFiles,
     configurationChanged,
     publicationBlocked,
     stale,
@@ -14,6 +16,7 @@
     run,
   }: {
     draft: PackDraft;
+    checkFiles: boolean;
     configurationChanged: boolean;
     publicationBlocked: boolean;
     stale: boolean;
@@ -25,17 +28,44 @@
   const canPreview = $derived(!stale && !configurationChanged && !draft.conflict && !draft.tooLong);
   const preview = resource(
     'changelog preview',
-    () => draft.automatic && canPreview,
+    () => (draft.automatic || checkFiles) && canPreview,
     (signal) => draft.preview(signal, onstale),
   );
-  const merged = $derived(
-    canPreview && draft.automatic && !preview.failed && !preview.loading ? preview.data : null,
-  );
+  const merged = $derived(canPreview && !preview.failed && !preview.loading ? preview.data : null);
+  const status: Record<Schema['LauncherFileStatus'], string> = {
+    exact: 'Exact match',
+    mismatch: 'Different file',
+    unverified: 'Unverified',
+    local: 'Local only',
+  };
+  // Edits to the notes do not change the reviewed mod catalogue.
+  const files = $derived(canPreview && !preview.failed ? (preview.data?.launcher_files ?? []) : []);
+  const review = $derived.by(() => {
+    const warnings: typeof files = [];
+    const other: typeof files = [];
+    for (const file of files) {
+      if (needsReview(file.modrinth) || needsReview(file.curseforge)) warnings.push(file);
+      else other.push(file);
+    }
+    return { count: warnings.length, files: warnings.concat(other) };
+  });
+  const hasWarnings = $derived(review.count > 0);
+  let showFiles = $derived(hasWarnings);
   const release = $derived(draft.automatic ? merged?.changelog : draft.notes);
-  const length = $derived(merged ? Array.from(merged.changelog).length : draft.length);
-  const ready = $derived(
-    canPreview && !!release && length <= draft.limit && merged?.automation !== 'unavailable',
+  const length = $derived(
+    draft.automatic && merged ? Array.from(merged.changelog).length : draft.length,
   );
+  const ready = $derived(
+    canPreview &&
+      (!checkFiles || !!merged) &&
+      !!release &&
+      length <= draft.limit &&
+      (!draft.automatic || merged?.automation !== 'unavailable'),
+  );
+
+  function needsReview(value: Schema['LauncherFileStatus']) {
+    return value === 'mismatch' || value === 'unverified';
+  }
 
   function save() {
     void run(
@@ -83,6 +113,13 @@
   <div class="review">
     {#if configurationChanged}
       <p class="notice warning">Save configuration changes before publishing.</p>
+    {:else if checkFiles && preview.failed}
+      <p class="notice warning" role="alert">
+        Could not check launcher files. Retry before publishing.
+      </p>
+      <button onclick={() => preview.reload()}>Retry preview</button>
+    {:else if checkFiles && preview.loading && !preview.data}
+      <p class="muted" role="status">Checking launcher files…</p>
     {:else if !draft.automatic}
       <p class="muted">Only your notes will be published.</p>
     {:else if preview.loading}
@@ -109,6 +146,30 @@
         </p>
       {/if}
       <pre>{release}</pre>
+    {/if}
+    {#if files.length}
+      <details bind:open={showFiles} class:warning={hasWarnings}>
+        <summary
+          >Launcher files ({files.length}){review.count
+            ? ' · ' + review.count + ' to review'
+            : ''}</summary
+        >
+        <p>
+          Launchers download exact matches. The pack includes the installed JAR if no file matches
+          or the Modrinth link is unavailable.
+        </p>
+        {#if showFiles}
+          <div class="files">
+            {#each review.files as file (file.name)}
+              <div>
+                <strong>{file.name}</strong>
+                <div>Modrinth · {status[file.modrinth]}</div>
+                <div>CurseForge · {status[file.curseforge]}</div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </details>
     {/if}
   </div>
 {/if}
@@ -139,6 +200,24 @@
     gap: 0.5rem;
     flex-wrap: wrap;
     font-size: 0.8rem;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding-block: 6px;
+  }
+  details.warning summary {
+    color: var(--mod-warning-text);
+  }
+  .files {
+    max-height: 14rem;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: 0.8rem;
+  }
+  .files > div {
+    padding-block: 6px;
+    border-bottom: 1px solid var(--mod-border);
   }
   .heading span {
     font-variant-numeric: tabular-nums;

@@ -7,6 +7,7 @@ import enum
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from operator import is_none
 from pathlib import PurePosixPath
 from string import Formatter
 from typing import Annotated, Literal
@@ -56,11 +57,24 @@ class ModCompatibilityIssue(BaseModel):
     without: tuple[str, ...] = ()
 
 
+type LauncherFileStatus = Literal["exact", "local", "unverified", "mismatch"]
+
+
+class LauncherFileReview(BaseModel):
+    """Distribution decisions for one installed file. Never expose provider URLs or hashes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: str
+    modrinth: LauncherFileStatus
+    curseforge: LauncherFileStatus
+
+
 class ModPackPreview(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     automation: Literal["available", "unchanged", "unavailable", "disabled"]
     changelog: str
+    launcher_files: tuple[LauncherFileReview, ...] | None = Field(default=None, exclude_if=is_none)
 
 
 def normalise_client_pack_changelog(raw: object, *, required: bool = False) -> str | None:

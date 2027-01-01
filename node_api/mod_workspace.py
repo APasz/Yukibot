@@ -6,7 +6,7 @@ import asyncio
 import errno
 import logging
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
@@ -361,21 +361,26 @@ class NodeModWorkspace:
             result = await self.packs.update_config(app=app, update=update, actor_user_id=actor, reviewed=entries)
             return ModPackSaved.model_validate(result)
 
+    async def _pack_confirmation(self, app: App, actor: int, revision: str) -> Callable[[], Awaitable[None]]:
+        """Recheck the reviewed files and actor after slow provider or filesystem work."""
+        inventory = await self._pack_inventory(app, actor, revision)
+
+        async def confirm() -> None:
+            await self._review(app, actor, revision, previous=inventory)
+
+        return confirm
+
     async def preview_pack(self, app: App, actor: int, payload: ModPublishRequest) -> ModPackPreview:
         async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
             # Name edits also hold the pack lock and can change the reviewed notes.
-            await self._pack_inventory(app, actor, payload.revision)
-            return await run_blocking_owned(self.packs.preview_changelog, app, payload)
+            confirm = await self._pack_confirmation(app, actor, payload.revision)
+            return await self.packs.preview_pack(app, payload, confirm_review=confirm)
 
     async def publish(self, app: App, actor: int, payload: ModPublishRequest) -> ModPublished:
         async with self.service.scope_lock(app):
-            inventory = await self._pack_inventory(app, actor, payload.revision)
-
-            async def confirm_review() -> None:
-                await self._review(app, actor, payload.revision, previous=inventory)
-
+            confirm = await self._pack_confirmation(app, actor, payload.revision)
             result = await self.packs.publish_config(
-                app=app, update=payload, actor_user_id=actor, confirm_review=confirm_review,
+                app=app, update=payload, actor_user_id=actor, confirm_review=confirm,
             )
             return ModPublished.model_validate(result)
 

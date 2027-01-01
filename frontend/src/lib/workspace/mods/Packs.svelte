@@ -442,6 +442,7 @@
       {#if editingNotes}
         <PackChangelog
           {draft}
+          checkFiles={capabilities.supports_launcher_formats}
           publicationBlocked={compatibilityBlocked || !!savedGroupError}
           configurationChanged={dirty}
           {run}

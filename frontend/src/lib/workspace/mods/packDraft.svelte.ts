@@ -40,8 +40,8 @@ export class PackDraft {
   }
 
   async preview(signal: AbortSignal, onstale: () => void) {
-    const changelog = this.notes;
-    if (untrack(() => this.dirty)) await pause(previewDelayMs, signal);
+    const changelog = this.automatic ? this.notes : '';
+    if (this.automatic && untrack(() => this.dirty)) await pause(previewDelayMs, signal);
     signal.throwIfAborted();
     const reply = await api.POST(`${modsPath}/pack/preview`, {
       params: { path: this.path },

@@ -498,7 +498,7 @@ def test_publication_rechecks_changes_during_preflight(
 
     with TestClient(api) as client:
         revision = client.get(f"{MODS}/catalogue").json()["catalogue"]["revision"]
-        with patch.object(NodeClientPackService, "_preflight_curseforge_client_pack", side_effect=change_during_preflight):
+        with patch.object(NodeClientPackService, "_preflight_launcher_packs", side_effect=change_during_preflight):
             result = client.post(f"{MODS}/publish", json={"revision": revision, "changelog": "Interrupted."})
         assert result.status_code == 412
         updated = client.get(f"{MODS}/catalogue").json()["catalogue"]

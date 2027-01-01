@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import enum
 import json
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+import stat
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from threading import Event
 
@@ -11,7 +12,7 @@ import httpx2
 
 import config
 from _async_utils import run_blocking_cancellable
-from _file import has_linked_component
+from _file import FileStamp, has_linked_component
 from _mod_ops import (
     ArchiveDataEntry,
     ArchiveEntry,
@@ -21,8 +22,11 @@ from _mod_ops import (
     compress_archive_entries,
     validate_archive_entries,
 )
+from archive_safety import check_archive_cancelled
 from apps._config import ClientPackKubeJsScript, ModSide
-from apps._mod_models import KubeJsFolder
+from apps._launcher_metadata import launcher_file_identity
+from apps._launcher_models import CurseForgeModMetadata, ModPlatformMetadata, ModrinthModMetadata
+from apps._mod_models import KubeJsFolder, LauncherFileReview, LauncherFileStatus
 from apps._provider_http import HTTP_ERRORS, provider_message, provider_requests, provider_session
 
 _NO_EXCLUDED_KUBEJS_SCRIPTS: frozenset[str] = frozenset()
@@ -157,16 +161,70 @@ def client_pack_kubejs_entries(
     )
 
 
-def _json_entry(archive_path: str, payload: dict[str, object]) -> ArchiveDataEntry:
+def _json_entry(
+    archive_path: str, payload: dict[str, object], *, reserved_paths: tuple[PurePosixPath, ...] = (),
+) -> ArchiveDataEntry:
     content = json.dumps(payload, ensure_ascii=False, indent=4).encode(config.STR_ENCODE) + b"\n"
-    return ArchiveDataEntry(archive_path=PurePosixPath(archive_path), content=content)
+    return ArchiveDataEntry(archive_path=PurePosixPath(archive_path), content=content, reserved_paths=reserved_paths)
 
 
 def _mod_destination(entry: ModArchiveEntry) -> PurePosixPath:
     return PurePosixPath("mods") / entry.archive_path
 
 
+def _file_status(
+    entry: ModArchiveEntry, metadata: ModrinthModMetadata | CurseForgeModMetadata | None,
+) -> LauncherFileStatus:
+    if metadata is None:
+        return "local"
+    if not metadata.sha1:
+        return "unverified"
+    if isinstance(metadata, ModrinthModMetadata):
+        if not (metadata.filename and metadata.sha512 and metadata.size):
+            return "unverified"
+    elif not metadata.verified:
+        return "unverified"
+    try:
+        info = entry.source_path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            return "mismatch"
+        if not stat.S_ISREG(info.st_mode):
+            raise MinecraftPackExportError(f"Expected a regular mod file for {entry.mod_name}.")
+        if metadata.size is not None and info.st_size != metadata.size:
+            return "mismatch"
+        local = launcher_file_identity(entry.source_path, FileStamp.from_stat(info))
+    except OSError as error:
+        raise MinecraftPackExportError(f"Cannot verify {entry.mod_name}. Check the installed file.") from error
+    if local.sha1 != metadata.sha1 or isinstance(metadata, ModrinthModMetadata) and local.sha512 != metadata.sha512:
+        return "mismatch"
+    return "exact"
+
+
+def review_launcher_file(entry: ModArchiveEntry) -> LauncherFileReview:
+    return LauncherFileReview(
+        name=entry.mod_name, modrinth=_file_status(entry, entry.platforms.modrinth),
+        curseforge=_file_status(entry, entry.platforms.curseforge),
+    )
+
+
+def _verified_entries(
+    entries: tuple[WritableArchiveEntry, ...], pack_format: PackFormat, cancelled: Event,
+) -> tuple[WritableArchiveEntry, ...]:
+    """Use only exact matches in the selected manifest. Never change saved provider links."""
+    verified: list[WritableArchiveEntry] = []
+    for entry in entries:
+        check_archive_cancelled(cancelled)
+        if isinstance(entry, ModArchiveEntry):
+            remote = entry.platforms.modrinth if pack_format is PackFormat.MODRINTH else entry.platforms.curseforge
+            if remote is not None and _file_status(entry, remote) != "exact":
+                entry = replace(entry, platforms=ModPlatformMetadata())
+        verified.append(entry)
+    return tuple(verified)
+
+
 def _bundled_mod_entry(entry: ModArchiveEntry, *, override_root: str = "overrides") -> ArchiveEntry:
+    if not entry.bundle_eligible:
+        raise MinecraftPackExportError(f"Cannot bundle {entry.mod_name}. Downloads are disabled for this mod.")
     return ArchiveEntry(
         source_path=entry.source_path,
         archive_path=PurePosixPath(override_root) / _mod_destination(entry),
@@ -223,51 +281,51 @@ def _modrinth_env(entry: ModArchiveEntry, purpose: PackPurpose) -> dict[str, str
 
 async def _modrinth_entries(
     entries: tuple[WritableArchiveEntry, ...], spec: MinecraftPackSpec, *, http: httpx2.AsyncClient | None,
+    preflight: bool,
 ) -> tuple[WritableArchiveEntry, ...]:
     manifest_files: list[dict[str, object]] = []
     archive_entries: list[WritableArchiveEntry] = []
-    downloads: dict[str, str] = {}
+    mods = [entry for entry in entries if isinstance(entry, ModArchiveEntry)]
+    # Any download can fall back to its installed name, even after publication.
+    names = {entry.archive_path.name.casefold() for entry in mods}
+    reserved: list[PurePosixPath] = []
+    unavailable: dict[str, str] = {}
+    if not preflight:
+        urls = dict.fromkeys(entry.platforms.modrinth.download_url for entry in mods if entry.platforms.modrinth)
+        if urls:
+            async with provider_session(http) as client:
+                unavailable = await _preflight_modrinth_downloads(tuple(urls), http=client)
     bundled_override_root = "server-overrides" if spec.purpose is PackPurpose.SERVER else "overrides"
     for entry in entries:
         if not isinstance(entry, ModArchiveEntry):
             archive_entries.append(entry)
             continue
-        if entry.platforms.modrinth is None:
+        metadata = entry.platforms.modrinth
+        if metadata is None or metadata.download_url in unavailable:
+            if metadata is not None and not entry.bundle_eligible:
+                raise MinecraftPackExportError(
+                    f"Remote download for {entry.mod_name} is not reachable. {unavailable[metadata.download_url]}"
+                )
             archive_entries.append(_bundled_mod_entry(entry, override_root=bundled_override_root))
             continue
-        metadata = entry.platforms.modrinth
-        missing_fields = tuple(
-            field_name
-            for field_name, value in (
-                ("filename", metadata.filename),
-                ("sha1", metadata.sha1),
-                ("sha512", metadata.sha512),
-                ("size", metadata.size),
-            )
-            if value is None
-        )
-        if missing_fields:
-            fields = ", ".join(missing_fields)
-            raise MinecraftPackExportError(
-                f"Modrinth metadata for {entry.mod_name} is missing {fields}; resolve its provider metadata again"
-            )
         assert metadata.filename is not None
-        assert metadata.sha1 is not None
-        assert metadata.sha512 is not None
-        assert metadata.size is not None
-        downloads.setdefault(metadata.download_url, entry.mod_name)
+        destination = _mod_destination(entry)
+        key = metadata.filename.casefold()
+        if key not in names:
+            names.add(key)
+            if preflight and entry.bundle_eligible:
+                reserved.append(bundled_override_root / destination)
+            destination = destination.with_name(metadata.filename)
+        reserved.append(bundled_override_root / destination)
         manifest_files.append(
             {
-                "path": (PurePosixPath("mods") / metadata.filename).as_posix(),
+                "path": destination.as_posix(),
                 "hashes": {"sha1": metadata.sha1, "sha512": metadata.sha512},
                 "env": _modrinth_env(entry, spec.purpose),
                 "downloads": [metadata.download_url],
                 "fileSize": metadata.size,
             }
         )
-    if downloads:
-        async with provider_session(http) as client:
-            await _preflight_modrinth_downloads(downloads, http=client)
     manifest: dict[str, object] = {
         "formatVersion": 1,
         "game": "minecraft",
@@ -278,40 +336,24 @@ async def _modrinth_entries(
     }
     if spec.summary:
         manifest["summary"] = spec.summary
-    return (_json_entry("modrinth.index.json", manifest), *archive_entries)
-
-
-async def _preflight_remote_download(
-    *,
-    mod_name: str,
-    download_url: str,
-    http: httpx2.AsyncClient,
-) -> None:
-    try:
-        async with http.stream(
-            "GET",
-            download_url,
-            headers={"range": "bytes=0-0"},
-            follow_redirects=True,
-        ) as response:
-            response.raise_for_status()
-    except HTTP_ERRORS as xcp:
-        raise MinecraftPackExportError(
-            f"Remote download for {mod_name} is not reachable. {provider_message(xcp)}"
-        ) from None
+    index = _json_entry("modrinth.index.json", manifest, reserved_paths=tuple(reserved))
+    return (index, *archive_entries)
 
 
 async def _preflight_modrinth_downloads(
-    downloads: Mapping[str, str],
-    *,
-    http: httpx2.AsyncClient,
-) -> None:
+    downloads: tuple[str, ...], *, http: httpx2.AsyncClient,
+) -> dict[str, str]:
     """Bound both task count and active connections for large packs."""
-    pending = iter(downloads.items())
+    pending = iter(downloads)
+    unavailable: dict[str, str] = {}
 
     async def worker() -> None:
-        for url, name in pending:
-            await _preflight_remote_download(mod_name=name, download_url=url, http=http)
+        for url in pending:
+            try:
+                async with http.stream("GET", url, headers={"range": "bytes=0-0"}, follow_redirects=True) as response:
+                    response.raise_for_status()
+            except HTTP_ERRORS as error:
+                unavailable[url] = provider_message(error)
 
     async with provider_requests() as requests:
         count = min(_MODRINTH_PREFLIGHT_CONCURRENCY, len(downloads))
@@ -319,6 +361,7 @@ async def _preflight_modrinth_downloads(
     # A TaskGroup can exit normally when an individual request was cancelled.
     for task in workers:
         task.result()
+    return unavailable
 
 
 def _curseforge_loader_id(spec: MinecraftPackSpec) -> str | None:
@@ -346,17 +389,13 @@ def _curseforge_entries(
     manifest_files: list[dict[str, object]] = []
     archive_entries: list[WritableArchiveEntry] = []
     seen_projects: dict[int, str | None] = {}
-    unsupported_mods: list[str] = []
     for entry in entries:
         if not isinstance(entry, ModArchiveEntry):
             archive_entries.append(entry)
             continue
         metadata = entry.platforms.curseforge
         if metadata is None:
-            if entry.bundle_eligible:
-                archive_entries.append(_bundled_mod_entry(entry))
-            else:
-                unsupported_mods.append(entry.mod_name)
+            archive_entries.append(_bundled_mod_entry(entry))
             continue
         if metadata.project_id in seen_projects:
             # Publication checks every alternative, but a download can contain only one per group.
@@ -372,12 +411,6 @@ def _curseforge_entries(
                 "fileID": metadata.file_id,
                 "required": True,
             }
-        )
-    if unsupported_mods:
-        names = ", ".join(sorted(unsupported_mods, key=str.casefold))
-        raise MinecraftPackExportError(
-            "CurseForge Launcher export cannot include non-downloadable local mods without metadata: "
-            f"{names}"
         )
     loader_id = _curseforge_loader_id(spec)
     mod_loaders: list[dict[str, object]] = []
@@ -411,12 +444,15 @@ async def _prepare_minecraft_pack_entries(
     if not entries and not spec.format.allows_empty_selection(spec.purpose):
         raise MinecraftPackExportError("Minecraft pack requires at least one entry")
     _validate_purpose(entries, spec.purpose)
+    if spec.format is not PackFormat.GENERIC_ZIP:
+        cancelled = Event()
+        entries = await run_blocking_cancellable(cancelled, _verified_entries, entries, spec.format, cancelled)
     export_entries: tuple[WritableArchiveEntry, ...]
     match spec.format:
         case PackFormat.GENERIC_ZIP:
             export_entries = entries
         case PackFormat.MODRINTH:
-            export_entries = await _modrinth_entries(entries, spec, http=http)
+            export_entries = await _modrinth_entries(entries, spec, http=http, preflight=preflight)
         case PackFormat.CURSEFORGE:
             export_entries = _curseforge_entries(entries, spec, preflight=preflight)
     return export_entries

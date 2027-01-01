@@ -4944,6 +4944,18 @@ export interface components {
         };
         Label: string;
         /**
+         * LauncherFileReview
+         * @description Distribution decisions for one installed file. Never expose provider URLs or hashes.
+         */
+        LauncherFileReview: {
+            /** Name */
+            name: string;
+            modrinth: components["schemas"]["LauncherFileStatus"];
+            curseforge: components["schemas"]["LauncherFileStatus"];
+        };
+        /** @enum {string} */
+        LauncherFileStatus: "exact" | "local" | "unverified" | "mismatch";
+        /**
          * LauncherLookup
          * @description Omitted providers keep their reviewed data, or saved data without a base preview.
          */
@@ -5842,6 +5854,8 @@ export interface components {
             automation: "available" | "unchanged" | "unavailable" | "disabled";
             /** Changelog */
             changelog: string;
+            /** Launcher Files */
+            launcher_files?: components["schemas"]["LauncherFileReview"][] | null;
         };
         /** ModPackPublication */
         ModPackPublication: {

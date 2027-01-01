@@ -2206,6 +2206,10 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             overrides["max_heap_gib"] = self.cfg.max_heap_gib
         if "compatibility_overrides" in self.cfg.model_fields_set:
             overrides["compatibility_overrides"] = list(self.cfg.compatibility_overrides)
+        if "client_pack_curseforge_files" in self.cfg.model_fields_set:
+            overrides["client_pack_curseforge_files"] = [
+                file.model_dump(mode="json", exclude_none=True) for file in self.cfg.client_pack_curseforge_files
+            ]
         return overrides
 
     def _process_environment(self) -> Mapping[str, str]:

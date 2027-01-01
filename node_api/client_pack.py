@@ -7,7 +7,7 @@ import json
 import logging
 import struct
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from time import perf_counter
 from threading import Event
@@ -40,6 +40,7 @@ from _mod_ops import (
     download_entries as build_mod_download_entries,
 )
 from _security import Access_Control, Power_Level
+from archive_safety import check_archive_cancelled
 from apps._app import App, ConfigT
 from apps._client_pack_changelog import client_pack_changelog
 from apps._config import (
@@ -51,9 +52,12 @@ from apps._config import (
     ModType,
     normalise_client_pack_mod_snapshots,
 )
+from apps._launcher_metadata import fetch_curseforge_files
+from apps._launcher_models import CurseForgeModMetadata
 from apps._mod import Mod, RunningModClassificationError
-from apps._mod_models import ModPackPreview, normalise_client_pack_changelog
-from apps.minecraft import Minecraft
+from apps._mod_models import LauncherFileReview, ModPackPreview, normalise_client_pack_changelog
+from apps._mod_workspace import ModPublishRequest
+from apps.minecraft import Minecraft, Minecraft_Config
 from apps.minecraft.pack_export import (
     MinecraftPackExportError,
     MinecraftPackSpec,
@@ -64,6 +68,7 @@ from apps.minecraft.pack_export import (
     discover_client_pack_kubejs_scripts,
     export_minecraft_pack,
     preflight_minecraft_pack,
+    review_launcher_file,
     updated_kubejs_exclusions,
 )
 from apps.sevendays import SevenDays
@@ -87,6 +92,23 @@ from .mod_files import artifact_state, reviewed_mod
 from .route_contracts import HttpExceptionFactory
 
 type _PackEntries = tuple[WritableArchiveEntry, ...]
+type _CurseForgeFiles = tuple[CurseForgeModMetadata, ...]
+_LAUNCHER_RETRY_SECONDS = 60
+_RELEASE_CHANGED = "The client pack changed. Reload it and try again."
+
+
+def _with_curseforge_files(entries: _PackEntries, files: _CurseForgeFiles) -> _PackEntries:
+    """Supplement old file references without modifying the administrator's saved links."""
+    if not files:
+        return entries
+    by_id = {(file.project_id, file.file_id): file for file in files}
+    updated: list[WritableArchiveEntry] = []
+    for entry in entries:
+        if isinstance(entry, ModArchiveEntry) and (ref := entry.platforms.curseforge):
+            if not ref.sha1 and (file := by_id.get((ref.project_id, ref.file_id))):
+                entry = replace(entry, platforms=entry.platforms.model_copy(update={"curseforge": file}))
+        updated.append(entry)
+    return tuple(updated)
 
 
 def _excluded_overrides(settings: ClientPackMetadataConfig | NodeDownloadRequest | None) -> set[str]:
@@ -101,7 +123,7 @@ def _excluded_overrides(settings: ClientPackMetadataConfig | NodeDownloadRequest
 
 
 @dataclass(frozen=True, slots=True)
-class _ClientPackHashCache:
+class _ClientPackSnapshot:
     source_fingerprint: str
     content_hash: str
 
@@ -111,6 +133,14 @@ class _PreparedPack:
     entries: _PackEntries
     default_mods: tuple[ClientPackModSnapshot, ...]
     changelog: str
+
+
+@dataclass(frozen=True, slots=True)
+class _LauncherReview:
+    revision: str
+    files: _CurseForgeFiles
+    checks: tuple[LauncherFileReview, ...]
+    retry_at: float | None
 
 
 class NodeClientPackService:
@@ -135,7 +165,8 @@ class NodeClientPackService:
         self._invalidate_app_state = invalidate_app_state
         self._invalidate_mod_inventory = invalidate_mod_inventory
         self._client_pack_locks: dict[str, asyncio.Lock] = {}
-        self._client_pack_hash_cache: dict[str, _ClientPackHashCache] = {}
+        self._client_pack_hash_cache: dict[str, _ClientPackSnapshot] = {}
+        self._launcher_reviews: dict[str, _LauncherReview] = {}
         self._client_pack_hash_locks: dict[str, asyncio.Lock] = {}
         self._log = logging.getLogger(__name__)
 
@@ -174,6 +205,9 @@ class NodeClientPackService:
         app: App[ConfigT],
         entries: _PackEntries,
     ) -> str:
+        return (await self._content_snapshot(app=app, entries=entries)).content_hash
+
+    async def _content_snapshot(self, *, app: App[ConfigT], entries: _PackEntries) -> _ClientPackSnapshot:
         expected_file_hashes = (
             undead_legacy_client_file_hashes(app.directory)
             if isinstance(app, SevenDays) and app.undead_legacy_installation is not None else None
@@ -201,14 +235,14 @@ class NodeClientPackService:
         format_name: str,
         expected_file_hashes: Mapping[PurePosixPath, str] | None,
         cancelled: Event,
-    ) -> str:
+    ) -> _ClientPackSnapshot:
         fingerprint = client_pack_source_fingerprint(
             entries, format_name=format_name, expected_file_hashes=expected_file_hashes, cancelled=cancelled,
         )
         cached = self._client_pack_hash_cache.get(app_name)
         if cached is not None and cached.source_fingerprint == fingerprint:
             self._log.debug("Client-pack hash cache hit: app=%s", app_name)
-            return cached.content_hash
+            return cached
 
         self._client_pack_hash_cache.pop(app_name, None)
         content_hash = client_pack_content_hash(
@@ -218,8 +252,9 @@ class NodeClientPackService:
             entries, format_name=format_name, expected_file_hashes=expected_file_hashes, cancelled=cancelled,
         ) != fingerprint:
             raise ClientPackValidationError("Client-pack source files changed while hashing; retry publication.")
-        self._client_pack_hash_cache[app_name] = _ClientPackHashCache(fingerprint, content_hash)
-        return content_hash
+        snapshot = _ClientPackSnapshot(fingerprint, content_hash)
+        self._client_pack_hash_cache[app_name] = snapshot
+        return snapshot
 
     @staticmethod
     def overrides_dir(app: App[ConfigT]) -> Path | None:
@@ -390,6 +425,66 @@ class NodeClientPackService:
             return ModPackPreview(automation="unavailable", changelog=update.changelog)
         return client_pack_changelog(app.cfg, current, update.changelog, include_automatic=update.include_automatic)
 
+    async def _curseforge_files(self, app: App, entries: _PackEntries) -> _CurseForgeFiles:
+        """Keep only the IDs still needed by this pack. Reuse the last preview during publication."""
+        if not isinstance(app.cfg, Minecraft_Config):
+            return ()
+        needed = {
+            (ref.project_id, ref.file_id) for entry in entries
+            if isinstance(entry, ModArchiveEntry) and (ref := entry.platforms.curseforge) and not ref.sha1
+        }
+        review = self._launcher_reviews.get(app.name)
+        cached = review.files if review else ()
+        known = {
+            (file.project_id, file.file_id): file
+            for file in (*app.cfg.client_pack_curseforge_files, *cached)
+            if (file.project_id, file.file_id) in needed
+        }
+        missing = {file_id for _, file_id in needed.difference(known)}
+        if missing:
+            for file in (await fetch_curseforge_files(missing)).values():
+                if (file.project_id, file.file_id) in needed:
+                    known[file.project_id, file.file_id] = file
+        return tuple(known.values())
+
+    async def preview_pack(
+        self, app: App, update: ModPublishRequest, *, confirm_review: Callable[[], Awaitable[None]],
+    ) -> ModPackPreview:
+        preview = await run_blocking_owned(self.preview_changelog, app, update)
+        if not isinstance(app, Minecraft):
+            return preview
+        # Typing release notes changes the changelog but not the reviewed catalogue.
+        cached = self._launcher_reviews.get(app.name)
+        if cached and cached.revision == update.revision and (cached.retry_at is None or perf_counter() < cached.retry_at):
+            return preview.model_copy(update={"launcher_files": cached.checks})
+
+        def all_choices() -> _PackEntries:
+            return tuple(ModArchiveEntry.from_mod(mod) for mod in select_client_pack_mods(app.has_mod_manager, None))
+
+        cancelled = Event()
+
+        def review(entries: _PackEntries) -> tuple[LauncherFileReview, ...]:
+            checks: list[LauncherFileReview] = []
+            for entry in entries:
+                check_archive_cancelled(cancelled)
+                if isinstance(entry, ModArchiveEntry):
+                    checks.append(review_launcher_file(entry))
+            return tuple(checks)
+
+        try:
+            entries = await run_blocking_owned(all_choices)
+            files = await self._curseforge_files(app, entries)
+            checks = await run_blocking_cancellable(cancelled, review, _with_curseforge_files(entries, files))
+        except OSError as error:
+            raise self._http_exception(409, "Cannot read the installed files. Refresh the mod list.") from error
+        except (ValueError, ModuleNotFoundError, NonDownloadableModError) as error:
+            raise self._http_exception(409, str(error)) from error
+        await confirm_review()
+        unresolved = any(check.curseforge == "unverified" for check in checks)
+        retry_at = perf_counter() + _LAUNCHER_RETRY_SECONDS if unresolved else None
+        self._launcher_reviews[app.name] = _LauncherReview(update.revision, files, checks, retry_at)
+        return preview.model_copy(update={"launcher_files": checks})
+
     async def _load_mods(self, app: App, reviewed: tuple[NodeModEntry, ...] | None) -> None:
         manager = app.has_mod_manager
         if reviewed is None:
@@ -549,8 +644,10 @@ class NodeClientPackService:
             inventory_loaded_at = perf_counter()
             try:
                 pack = await run_blocking_owned(self._prepare_publication, app, update)
+                files = await self._curseforge_files(app, pack.entries)
+                entries = _with_curseforge_files(pack.entries, files)
                 entries_built_at = perf_counter()
-                content_hash = await self.content_hash(app=app, entries=pack.entries)
+                content_hash = await self.content_hash(app=app, entries=entries)
                 content_hashed_at = perf_counter()
             except (
                 ClientPackValidationError,
@@ -565,21 +662,25 @@ class NodeClientPackService:
                 )
                 raise http_exception(409, str(xcp)) from xcp
             try:
-                await self._preflight_curseforge_client_pack(app=app, entries=pack.entries)
-            except (MinecraftPackExportError, ValueError) as xcp:
+                await self._preflight_launcher_packs(app=app, entries=entries)
+            except MinecraftPackExportError as xcp:
                 self._log.warning(
-                    "Client-pack CurseForge preflight rejected publication: app=%s actor=%s error=%s",
+                    "Launcher preflight rejected publication: app=%s actor=%s error=%s",
                     app.name,
                     actor_user_id,
                     xcp,
                 )
-                raise http_exception(409, f"CurseForge client-pack preflight failed: {xcp}") from xcp
+                raise http_exception(409, str(xcp)) from xcp
             # Hashing and launcher checks can outlive both the reviewed files and the actor's access.
             if confirm_review is not None:
                 await confirm_review()
             elif app.cfg.version != version_before_review:
                 raise http_exception(409, "The server version changed. Review the client pack and publish again.")
             validated_at = perf_counter()
+            cfg = app.cfg
+            previous_files = cfg.client_pack_curseforge_files if isinstance(cfg, Minecraft_Config) else ()
+            if isinstance(cfg, Minecraft_Config) and files != previous_files:
+                cfg.client_pack_curseforge_files = files
             try:
                 version = app.publish_client_pack(
                     content_hash,
@@ -587,12 +688,17 @@ class NodeClientPackService:
                     include_automatic=False,
                     mods=pack.default_mods,
                 )
-            except ValidationError as error:
-                message = error.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
-                raise http_exception(400, message) from error
-            except ValueError as xcp:
-                raise http_exception(400, str(xcp)) from xcp
+            except Exception as error:
+                if isinstance(cfg, Minecraft_Config):
+                    cfg.client_pack_curseforge_files = previous_files
+                if isinstance(error, ValidationError):
+                    message = error.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
+                    raise http_exception(400, message) from error
+                if isinstance(error, ValueError):
+                    raise http_exception(400, str(error)) from error
+                raise
             published_at = perf_counter()
+            self._launcher_reviews.pop(app.name, None)
         self._invalidate_app_state(app.name)
         self._log.info(
             "Client-pack published: app=%s version=%s entries=%s actor=%s "
@@ -613,7 +719,7 @@ class NodeClientPackService:
             "message": f"Published client pack version {version}.",
         }
 
-    async def _preflight_curseforge_client_pack(
+    async def _preflight_launcher_packs(
         self,
         *,
         app: App[ConfigT],
@@ -621,15 +727,15 @@ class NodeClientPackService:
     ) -> None:
         if not isinstance(app, Minecraft):
             return
-        await preflight_minecraft_pack(
-            entries,
-            self._minecraft_pack_spec(
-                app=app,
-                purpose=PackPurpose.CLIENT,
-                pack_format=PackFormat.CURSEFORGE,
-                version_id=app.cfg.client_pack_published_version or app.next_client_pack_version,
-            ),
-        )
+        for format, name in ((PackFormat.CURSEFORGE, "CurseForge"), (PackFormat.MODRINTH, "Modrinth")):
+            try:
+                spec = self._minecraft_pack_spec(
+                    app=app, purpose=PackPurpose.CLIENT, pack_format=format,
+                    version_id=app.cfg.client_pack_published_version or app.next_client_pack_version,
+                )
+                await preflight_minecraft_pack(entries, spec)
+            except ValueError as error:
+                raise MinecraftPackExportError(f"{name} client-pack preflight failed: {error}") from error
 
     def _minecraft_pack_spec(
         self,
@@ -708,6 +814,8 @@ class NodeClientPackService:
         """Return the published inputs for verification and the requested subset for export."""
         kubejs = self._kubejs_entries(app) if isinstance(app, Minecraft) else ()
         base = self.entries(None, app=app, include_kubejs_scripts=False)
+        if isinstance(app.cfg, Minecraft_Config):
+            base = _with_curseforge_files(base, app.cfg.client_pack_curseforge_files)
         published = base + kubejs
         if (
             not request.mod_names
@@ -753,6 +861,7 @@ class NodeClientPackService:
             capabilities = app.mod_capabilities
             pack_purpose = request.resolved_pack_purpose
             published_hash = app.cfg.client_pack_published_hash
+            published_version = app.cfg.client_pack_published_version
             server_version = app.cfg.version
             if pack_purpose is PackPurpose.CLIENT:
                 if not capabilities.supports_client_pack:
@@ -847,19 +956,25 @@ class NodeClientPackService:
                 )
                 raise http_exception(404, detail)
 
-        current_hash: str | None = None
+        snapshot: _ClientPackSnapshot | None = None
         generated_pack_version: str | None = None
-        if pack_purpose is PackPurpose.CLIENT:
-            try:
-                current_hash = await self.content_hash(app=app, entries=published_entries)
-            except ClientPackValidationError as xcp:
-                raise http_exception(400, str(xcp)) from xcp
-            if (
+
+        def release_changed() -> bool:
+            return (
                 app.cfg.client_pack_content_dirty
                 or app.cfg.client_pack_published_hash != published_hash
+                or app.cfg.client_pack_published_version != published_version
                 or app.cfg.version != server_version
-            ):
-                raise http_exception(409, "The client pack changed. Reload it and try again.")
+            )
+
+        if pack_purpose is PackPurpose.CLIENT:
+            try:
+                snapshot = await self._content_snapshot(app=app, entries=published_entries)
+            except ClientPackValidationError as xcp:
+                raise http_exception(400, str(xcp)) from xcp
+            if release_changed():
+                raise http_exception(409, _RELEASE_CHANGED)
+            current_hash = snapshot.content_hash
             if app.cfg.client_pack_current_hash != current_hash:
                 app.record_client_pack_content_hash(current_hash)
                 self._invalidate_mod_inventory(app.name)
@@ -869,13 +984,12 @@ class NodeClientPackService:
                     409,
                     "Client pack content has changed; publish or regenerate it before download.",
                 )
-            elif app.cfg.client_pack_published_version is None:
+            if published_version is None:
                 raise http_exception(
                     409,
                     "Client pack version metadata is missing; publish the client pack again.",
                 )
-            else:
-                generated_pack_version = app.cfg.client_pack_published_version
+            generated_pack_version = published_version
 
         archive_name = self.archive_name(
             app=app,
@@ -915,8 +1029,26 @@ class NodeClientPackService:
                     archive_name,
                     unique_output=True,
                 )
-        except (MinecraftPackExportError, ValueError) as xcp:
+        except ValueError as xcp:
             raise http_exception(400, str(xcp)) from xcp
+        if snapshot is not None and isinstance(app, Minecraft):
+            # Provider requests and compression run outside the pack lock. A fallback must
+            # never distribute a replacement JAR that arrived after the release check.
+            valid = False
+            try:
+                cancelled = Event()
+                fingerprint = await run_blocking_cancellable(
+                    cancelled, client_pack_source_fingerprint, published_entries,
+                    format_name=self.publication_context(app), cancelled=cancelled,
+                )
+                valid = fingerprint == snapshot.source_fingerprint and not release_changed()
+            except (OSError, ClientPackValidationError) as error:
+                raise http_exception(409, _RELEASE_CHANGED) from error
+            finally:
+                if not valid:
+                    archive_path.unlink(missing_ok=True)
+            if not valid:
+                raise http_exception(409, _RELEASE_CHANGED)
         self._log.info(
             "Node API sending mod archive: app=%s enabled_only=%s selected=%s entries=%s archive=%s",
             app.name,

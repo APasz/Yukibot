@@ -15782,6 +15782,38 @@
         "minLength": 1,
         "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$"
       },
+      "LauncherFileReview": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "modrinth": {
+            "$ref": "#/components/schemas/LauncherFileStatus"
+          },
+          "curseforge": {
+            "$ref": "#/components/schemas/LauncherFileStatus"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "modrinth",
+          "curseforge"
+        ],
+        "title": "LauncherFileReview",
+        "description": "Distribution decisions for one installed file. Never expose provider URLs or hashes."
+      },
+      "LauncherFileStatus": {
+        "type": "string",
+        "enum": [
+          "exact",
+          "local",
+          "unverified",
+          "mismatch"
+        ]
+      },
       "LauncherLookup": {
         "properties": {
           "revision": {
@@ -18586,6 +18618,20 @@
           "changelog": {
             "type": "string",
             "title": "Changelog"
+          },
+          "launcher_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LauncherFileReview"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Launcher Files"
           }
         },
         "additionalProperties": false,
