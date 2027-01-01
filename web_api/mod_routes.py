@@ -35,8 +35,10 @@ from apps._mod_workspace import (
     ModPublished,
     ModPublishRequest,
     ModRefreshed,
+    ModRequest,
     ModResults,
     ModSelection,
+    ModSubstituteOptions,
     ModUploadDiscarded,
     ModUploadResult,
     NodeModUploadPreview,
@@ -160,6 +162,15 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
 
         return await service().mod_command(
             request, node_name, app_name, "workshop", WorkshopSaved, payload, method="PUT", level=WORKSHOP_WRITE_ACCESS,
+        )
+
+    @router.post("/compatibility/substitutes", operation_id="workspace_mod_substitutes", dependencies=write)
+    async def substitutes(request: Request, node_name: str, app_name: str, payload: ModRequest) -> ModSubstituteOptions:
+        from _security import Power_Level
+
+        return await service().mod_command(
+            request, node_name, app_name, "compatibility/substitutes", ModSubstituteOptions, payload,
+            level=Power_Level.admin, read_only=True,
         )
 
     @router.put("/compatibility", operation_id="workspace_mod_compatibility", dependencies=write)

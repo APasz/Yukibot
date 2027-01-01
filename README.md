@@ -337,6 +337,8 @@ The maximum Java heap defaults to 4 GiB. Accept the [Minecraft EULA](https://www
 
 In **Mods**, select **Compatibility issues** to filter the list. Open **Compatibility** in the toolbar to review the affected files. Confirmed server problems block startup. Confirmed client problems block publication if any allowed selection fails. Warnings do not block either action. Admins can override a specific problem for this instance. Review it again if an affected file or the runtime changes.
 
+To use a tested [substitute JAR](design/minecraft-custom-packs.md#dependency-substitutes), open **Mods → Compatibility → Dependency substitutes**. Select the side, requesting JAR, dependency and substitute. Select **Save overrides**. Yukibot uses the substitute only when it cannot confirm a compatible provider.
+
 To offer incompatible client mods, open **Client pack → Configure client pack**. Set each mod to **Alternative** and enter the same choice group name. Select the default mod. Enable **Offer None** to let players skip the group. You can also set **None** as the default. Save the configuration and review [compatibility](design/minecraft-custom-packs.md#compatibility-rules) before you publish.
 
 In **Client pack**, select the mods you want. Yukibot selects their [required dependencies](design/minecraft-custom-packs.md#client-dependencies). **Required by** shows which mods lock a choice. Deselect those mods to restore your previous choice.

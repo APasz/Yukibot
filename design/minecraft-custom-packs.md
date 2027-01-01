@@ -15,10 +15,10 @@ Use the server instance as the source for the client pack. Keep manual JAR uploa
   - [x] Verify each launcher file against the installed JAR. Show mismatches before publication.
   - [x] Bundle the local JAR when an exact match is unavailable and download permissions allow it. Test private and customised builds.
 
-- [ ] **3. Client dependencies**
+- [x] **3. Client dependencies**
   - [x] Select required dependencies when a player selects a mod. Show which mod requires each locked selection.
   - [x] Release a selection when no selected mod requires it. Keep the player's own choices.
-  - [ ] Support admin overrides for substitute mods. Store each override on the instance.
+  - [x] Support admin overrides for substitute mods. Store each override on the instance.
   - [x] Apply the same rules to the download request and the selection shown in the browser.
 
 - [ ] **4. Java selection**
@@ -53,6 +53,20 @@ The [selection rules](../apps/minecraft/client_dependencies.py) apply to the pac
 - A dependency can require other files. Each lock lasts until the last mod that needs the file is deselected. The picker then restores the player's choice, including **None**.
 - If two mods require different files from one alternative group, the player can select only one of those mods. The node rejects a download that requests both. Admins can publish both options if the defaults are compatible.
 - If the defaults conflict, open **Configure client pack**. Change the default for the affected group or clear **Selected by default** for an optional mod. Save the changes before publication.
+
+### Dependency substitutes
+
+In **Mods → Compatibility → Dependency substitutes**, select the side, requesting JAR, required dependency and substitute JAR. Select **Save overrides**. Test the substitute with the loader first. Yukibot checks the pack and selects files. It cannot change the dependencies that the loader enforces.
+
+Each rule applies to one instance, side, requesting JAR, declared mod ID and dependency range. The substitute must be available on that side. Two alternatives in the same group cannot require each other. You cannot replace Java, Minecraft or the loader.
+
+- **Active** means no installed provider has a confirmed match. Yukibot uses the substitute even if it cannot verify another provider’s version. Client selections include the substitute and its required files.
+- **Standby** means a confirmed provider is available. The usual selection rules apply. Saving a standby rule or a server rule leaves the published client pack available.
+- **Expired** means an affected JAR or the runtime changed, or the rule no longer applies. Normal checks resume. Select **Review** and choose a substitute again, or select **Remove**. Save the changes.
+
+When a substitute resolves a problem, Yukibot removes the override for that problem. If the problem returns, an admin must review it again.
+
+Publish the pack again when its active client rules change. The node checks the same rules before download.
 
 ## Client pack distribution
 

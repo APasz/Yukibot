@@ -564,16 +564,18 @@
           {#if counts.client_only}<span class="client">{counts.client_only} client only</span>{/if}
           {#if counts.server_disabled}<span class="off">{counts.server_disabled} disabled</span
             >{/if}
-          {#if issues.length}
+          {#if issues.length || (catalogue?.can_publish_pack && catalogue.compatibility)}
             <button
               class="compatibility"
-              class:off={blockers > 0}
+              class:off={blockers > 0 || !!catalogue?.expired_substitutes}
               disabled={blocked}
               onclick={() => show({ kind: 'compatibility' })}
             >
-              <Icon name="alert" />Compatibility ({issues.length}){blockers
-                ? ' · ' + blockers + ' blocking'
-                : ''}
+              <Icon name="alert" />Compatibility{issues.length
+                ? ' (' + issues.length + ')'
+                : ''}{blockers ? ' · ' + blockers + ' blocking' : ''}
+              {#if catalogue?.expired_substitutes}
+                · {catalogue.expired_substitutes} expired{/if}
             </button>
           {/if}
         {/if}

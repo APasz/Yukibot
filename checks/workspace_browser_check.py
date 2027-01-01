@@ -3699,6 +3699,77 @@ def test_workspace_mod_compatibility(workspace_preview: str, page: Page, width: 
     assert ModCompatibilityEdit.model_validate(request.value.post_data_json).overrides == ("a" * 64,)
 
 
+@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("expired", [False, True])
+def test_workspace_mod_substitutes(workspace_preview: str, page: Page, width: int, expired: bool) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ModRequirement
+    from apps._mod_workspace import ModCompatibilityEdit, ModSubstituteEdit, ModSubstituteOption, ModSubstituteOptions
+
+    def inject(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.compatibility = ()
+        catalogue.expired_substitutes = int(expired)
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    client = ModRequirement(target="client", owner="map.jar", source="map", dependency="api", ranges=(">=2",))
+    server = client.model_copy(update={"target": "server"})
+    choices = ModSubstituteOptions(
+        requirements=(
+            ModSubstituteOption(requirement=client, provider="fork.jar" if expired else None, status="expired" if expired else None),
+            ModSubstituteOption(requirement=server, provider=None, status=None),
+        ),
+        providers={"client": ("map.jar", "fork.jar"), "server": ("map.jar", "other.jar")},
+    )
+    page.set_viewport_size({"width": width, "height": 830})
+    page.route("**/mods/catalogue", inject)
+    page.route("**/mods/compatibility/substitutes", lambda route: route.fulfill(json=choices.model_dump(mode="json")))
+    page.route("**/mods/compatibility", lambda route: route.fulfill(json={"updated_count": 2, "message": "Saved."}))
+    page.goto(f"{workspace_preview}/?app_name=minecraft&tab=mods")
+    page.get_by_role("button", name=re.compile("Compatibility.*1 expired") if expired else "Compatibility").click()
+    dialog = page.get_by_role("dialog", name="Mod compatibility")
+    save = dialog.get_by_role("button", name="Save overrides")
+    expect(save).to_be_disabled()
+    if expired:
+        dialog.get_by_role("button", name="Remove", exact=True).click()
+        expect(save).to_be_enabled()
+        dialog.get_by_role("button", name="Undo").click()
+        expect(save).to_be_disabled()
+        dialog.get_by_role("button", name="Review", exact=True).click()
+    else:
+        dialog.get_by_text("Dependency substitutes", exact=True).click()
+        dialog.get_by_label("Requesting JAR").select_option(label="map.jar")
+        dialog.get_by_label("Required dependency").select_option(label="map requires api >=2")
+    provider = dialog.get_by_label("Substitute JAR")
+    expect(provider).to_have_value("")
+    expect(provider.locator("option:checked")).to_have_text("Select a substitute" if expired else "No substitute")
+    expect(provider.get_by_role("option")).to_have_count(2)
+    provider.select_option(label="fork.jar")
+    expect(save).to_be_enabled()
+    dialog.get_by_role("button", name="Undo").click()
+    expect(save).to_be_disabled()
+    expect(provider).to_have_value("")
+    provider.select_option(label="fork.jar")
+    dialog.get_by_role("combobox", name="Side", exact=True).select_option(label="Server")
+    expect(dialog.get_by_label("Requesting JAR")).to_have_value("")
+    expect(provider).to_have_count(0)
+    dialog.get_by_label("Requesting JAR").select_option(label="map.jar")
+    dialog.get_by_label("Required dependency").select_option(label="map requires api >=2")
+    provider.select_option(label="other.jar")
+    expect(dialog.get_by_text("Pending", exact=True)).to_have_count(2)
+    assert dialog.evaluate("(dialog) => dialog.scrollWidth <= dialog.clientWidth")
+    with page.expect_request("**/mods/compatibility") as request:
+        save.click()
+    update = ModCompatibilityEdit.model_validate(request.value.post_data_json)
+    assert not update.overrides
+    assert update.substitutes == (
+        ModSubstituteEdit(requirement=client, provider="fork.jar"),
+        ModSubstituteEdit(requirement=server, provider="other.jar"),
+    )
+
+
 def _open_choice_pack(page: Page, url: str, inject: Callable[[Route], None]) -> Locator:
     from apps._mod_workspace import ModPackEdit
 

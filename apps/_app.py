@@ -782,6 +782,21 @@ class App(Generic[ConfigT], ABC):
             self._instance_config_change_handler(self)
         self._name_changes_pending_persistence = False
 
+    @contextlib.contextmanager
+    def edit_instance_config(self) -> Generator[ConfigT]:
+        """Persist field assignments together. Restore values and unset fields on failure."""
+        previous = self.cfg.model_copy()
+        try:
+            yield self.cfg
+            self.persist_instance_config_overrides()
+        except Exception:
+            for name in type(self.cfg).model_fields:
+                value = cast(object, getattr(previous, name))
+                if getattr(self.cfg, name) is not value:
+                    setattr(self.cfg, name, value)
+            self.cfg.model_fields_set.intersection_update(previous.model_fields_set)
+            raise
+
     def publish_client_pack(
         self,
         content_hash: str,
@@ -789,6 +804,7 @@ class App(Generic[ConfigT], ABC):
         changelog: str,
         mods: Collection[ClientPackModSnapshot] | None = None,
         include_automatic: bool = True,
+        configure_release: Callable[[ConfigT], None] | None = None,
     ) -> str:
         published_mods = None if mods is None else normalise_client_pack_mod_snapshots(mods)
         if include_automatic:
@@ -804,22 +820,18 @@ class App(Generic[ConfigT], ABC):
                 break
         else:
             releases.append(release)
-        previous_config = self.cfg.model_copy()
-        self.cfg.client_pack_current_hash = content_hash
-        self.cfg.client_pack_published_version = published_version
-        self.cfg.client_pack_published_hash = content_hash
-        self.cfg.client_pack_published_changelog = release.changelog
-        self.cfg.client_pack_releases = tuple(releases)
-        if published_mods is not None:
-            self.cfg.client_pack_published_mods = published_mods
-        self.cfg.client_pack_name_changes = ()
-        self.cfg.client_pack_content_dirty = False
-        try:
-            self.persist_instance_config_overrides()
-        except Exception:
-            for field_name in type(self.cfg).model_fields:
-                setattr(self.cfg, field_name, getattr(previous_config, field_name))
-            raise
+        with self.edit_instance_config() as cfg:
+            if configure_release is not None:
+                configure_release(cfg)
+            cfg.client_pack_current_hash = content_hash
+            cfg.client_pack_published_version = published_version
+            cfg.client_pack_published_hash = content_hash
+            cfg.client_pack_published_changelog = release.changelog
+            cfg.client_pack_releases = tuple(releases)
+            if published_mods is not None:
+                cfg.client_pack_published_mods = published_mods
+            cfg.client_pack_name_changes = ()
+            cfg.client_pack_content_dirty = False
         return published_version
 
     @property

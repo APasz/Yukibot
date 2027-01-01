@@ -204,6 +204,12 @@
           "default": null,
           "title": "Compatibility"
         },
+        "expired_substitutes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Expired Substitutes",
+          "type": "integer"
+        },
         "client_selection": {
           "anyOf": [
             {

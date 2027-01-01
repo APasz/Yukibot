@@ -44,6 +44,7 @@ from archive_safety import check_archive_cancelled
 from apps._app import App, ConfigT
 from apps._client_pack_changelog import client_pack_changelog
 from apps._config import (
+    App_Config,
     ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
@@ -134,6 +135,7 @@ class _PreparedPack:
     entries: _PackEntries
     default_mods: tuple[ClientPackModSnapshot, ...]
     changelog: str
+    substitutes: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,7 +185,7 @@ class NodeClientPackService:
         return lock
 
     @classmethod
-    def publication_context(cls, app: App) -> str:
+    def publication_context(cls, app: App, substitutes: tuple[str, ...] = ()) -> str:
         """Use the same release metadata for workspace reviews and persisted content hashes."""
         version = app.cfg.version
         metadata = cls.metadata(app)
@@ -194,6 +196,8 @@ class NodeClientPackService:
         }
         if isinstance(app, Minecraft):
             hash_context_payload["author"] = getattr(app.cfg, "pack_author", "Yukibot")
+        if substitutes:
+            hash_context_payload["substitutes"] = substitutes
         if metadata is not None and app.cfg.client_pack_metadata is not None:
             hash_context_payload["filename_template"] = metadata.filename_template
             hash_context_payload["include_servers_dat"] = metadata.include_servers_dat
@@ -205,15 +209,18 @@ class NodeClientPackService:
         *,
         app: App[ConfigT],
         entries: _PackEntries,
+        substitutes: tuple[str, ...] = (),
     ) -> str:
-        return (await self._content_snapshot(app=app, entries=entries)).content_hash
+        return (await self._content_snapshot(app=app, entries=entries, substitutes=substitutes)).content_hash
 
-    async def _content_snapshot(self, *, app: App[ConfigT], entries: _PackEntries) -> _ClientPackSnapshot:
+    async def _content_snapshot(
+        self, *, app: App[ConfigT], entries: _PackEntries, substitutes: tuple[str, ...],
+    ) -> _ClientPackSnapshot:
         expected_file_hashes = (
             undead_legacy_client_file_hashes(app.directory)
             if isinstance(app, SevenDays) and app.undead_legacy_installation is not None else None
         )
-        format_name = self.publication_context(app)
+        format_name = self.publication_context(app, substitutes)
         async with self._app_lock(self._client_pack_hash_locks, app.name):
             try:
                 cancelled = Event()
@@ -412,7 +419,7 @@ class NodeClientPackService:
     ) -> ModPackSelection:
         mods = select_client_pack_mods(app.has_mod_manager, selection)
         if dependencies is None:
-            dependencies = app.check_mods("client", dependencies_only=True).dependencies
+            dependencies = app.check_mods("client", mode="selection").dependencies
         try:
             return dependencies.resolve(mods, preview=preview)
         except ClientPackValidationError as error:
@@ -636,11 +643,13 @@ class NodeClientPackService:
     def _prepare_publication(self, app: App, update: NodeClientPackPublishRequest) -> _PreparedPack:
         """Validate the final notes before assembling, hashing or checking the pack with providers."""
         dependencies = None
+        substitutes: tuple[str, ...] = ()
         if isinstance(app, Minecraft):
             check = app.check_mods("client")
             if blocker := check.blocker:
                 raise ClientPackValidationError(blocker)
             dependencies = check.dependencies
+            substitutes = check.substitutes.active
         snapshots = self.default_mod_snapshots(app, dependencies=dependencies)
         preview = client_pack_changelog(app.cfg, snapshots, update.changelog, include_automatic=update.include_automatic)
         try:
@@ -650,7 +659,7 @@ class NodeClientPackService:
         entries = self.entries(selection=None, app=app, include_kubejs_scripts=True)
         if not entries:
             raise ClientPackValidationError("The client pack has no content to publish.")
-        return _PreparedPack(entries, snapshots, preview.changelog)
+        return _PreparedPack(entries, snapshots, preview.changelog, substitutes)
 
     async def publish_config(
         self,
@@ -677,7 +686,7 @@ class NodeClientPackService:
                 files = await self._curseforge_files(app, pack.entries)
                 entries = _with_curseforge_files(pack.entries, files)
                 entries_built_at = perf_counter()
-                content_hash = await self.content_hash(app=app, entries=entries)
+                content_hash = await self.content_hash(app=app, entries=entries, substitutes=pack.substitutes)
                 content_hashed_at = perf_counter()
             except (
                 ClientPackValidationError,
@@ -707,26 +716,27 @@ class NodeClientPackService:
             elif app.cfg.version != version_before_review:
                 raise http_exception(409, "The server version changed. Review the client pack and publish again.")
             validated_at = perf_counter()
-            cfg = app.cfg
-            previous_files = cfg.client_pack_curseforge_files if isinstance(cfg, Minecraft_Config) else ()
-            if isinstance(cfg, Minecraft_Config) and files != previous_files:
-                cfg.client_pack_curseforge_files = files
+
+            def configure_release(cfg: App_Config) -> None:
+                if isinstance(cfg, Minecraft_Config):
+                    if files != cfg.client_pack_curseforge_files:
+                        cfg.client_pack_curseforge_files = files
+                    if pack.substitutes != cfg.client_pack_published_substitutes:
+                        cfg.client_pack_published_substitutes = pack.substitutes
+
             try:
                 version = app.publish_client_pack(
                     content_hash,
                     changelog=pack.changelog,
                     include_automatic=False,
                     mods=pack.default_mods,
+                    configure_release=configure_release,
                 )
-            except Exception as error:
-                if isinstance(cfg, Minecraft_Config):
-                    cfg.client_pack_curseforge_files = previous_files
+            except ValueError as error:
                 if isinstance(error, ValidationError):
                     message = error.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
                     raise http_exception(400, message) from error
-                if isinstance(error, ValueError):
-                    raise http_exception(400, str(error)) from error
-                raise
+                raise http_exception(400, str(error)) from error
             published_at = perf_counter()
             self._launcher_reviews.pop(app.name, None)
         self._invalidate_app_state(app.name)
@@ -839,7 +849,7 @@ class NodeClientPackService:
         raise http_exception(404, f"Mod path is neither a file nor a directory: {mod.name}")
 
     def _client_download_entries(
-        self, app: App, request: NodeDownloadRequest,
+        self, app: App, request: NodeDownloadRequest, *, dependencies: ClientDependencies | None = None,
     ) -> tuple[_PackEntries, _PackEntries]:
         """Return the published inputs for verification and the requested subset for export."""
         kubejs = self._kubejs_entries(app) if isinstance(app, Minecraft) else ()
@@ -866,7 +876,7 @@ class NodeClientPackService:
             return published, self.entries(selection, app=app, include_kubejs_scripts=False)
 
         # Select from the verified inputs. A second scan could add unreviewed overrides.
-        mod_names = set(self.pack_selection(app, selection).selected)
+        mod_names = set(self.pack_selection(app, selection, dependencies=dependencies).selected)
         excluded = _excluded_overrides(request)
 
         def included(entry: WritableArchiveEntry) -> bool:
@@ -956,10 +966,20 @@ class NodeClientPackService:
                 )
 
             published_entries: _PackEntries = ()
+            substitutes: tuple[str, ...] = ()
             entries: _PackEntries
             try:
                 if pack_purpose is PackPurpose.CLIENT:
-                    published_entries, entries = await run_blocking(self._client_download_entries, app, request)
+                    dependencies = None
+                    if isinstance(app, Minecraft) and any(
+                        rule.requirement.target == "client" for rule in app.cfg.dependency_substitutes
+                    ):
+                        check = await run_blocking_owned(app.check_mods, "client", mode="selection")
+                        dependencies = check.dependencies
+                        substitutes = check.substitutes.active
+                    published_entries, entries = await run_blocking_owned(
+                        self._client_download_entries, app, request, dependencies=dependencies,
+                    )
                 elif pack_purpose is PackPurpose.SERVER:
                     entries = build_server_pack_entries(app.has_mod_manager)
                 elif pack_purpose is PackPurpose.ADMIN:
@@ -999,7 +1019,7 @@ class NodeClientPackService:
 
         if pack_purpose is PackPurpose.CLIENT:
             try:
-                snapshot = await self._content_snapshot(app=app, entries=published_entries)
+                snapshot = await self._content_snapshot(app=app, entries=published_entries, substitutes=substitutes)
             except ClientPackValidationError as xcp:
                 raise http_exception(400, str(xcp)) from xcp
             if release_changed():
@@ -1069,7 +1089,7 @@ class NodeClientPackService:
                 cancelled = Event()
                 fingerprint = await run_blocking_cancellable(
                     cancelled, client_pack_source_fingerprint, published_entries,
-                    format_name=self.publication_context(app), cancelled=cancelled,
+                    format_name=self.publication_context(app, substitutes), cancelled=cancelled,
                 )
                 valid = fingerprint == snapshot.source_fingerprint and not release_changed()
             except (OSError, ClientPackValidationError) as error:

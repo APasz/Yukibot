@@ -15,7 +15,7 @@ from _mod_ops import ClientPackSelection, select_client_pack_mods
 from _security import Power_Level
 from apps._config import AppVersion, ClientPackConfig, ClientPackPolicy
 from apps._install_types import MinecraftLoader
-from apps._mod_workspace import ModCatalogue, ModFeed, ModPackSelection
+from apps._mod_workspace import ModCatalogue, ModFeed, ModPackSelection, ModSubstituteEdit, ModSubstituteOptions
 from apps.minecraft import Minecraft
 from apps.minecraft.version_ranges import Match, match_version
 from checks.mod_workspace_helpers import MODS, _node_workspace
@@ -579,3 +579,277 @@ def test_fallback_releases_conflicting_dependencies_of_a_displaced_choice(game: 
         after = selection(client, current, "legacy.jar", "map.jar")
         assert after.selected == ("classic.jar", "fast.jar", "map.jar")
         assert set(after.unavailable) == {"legacy.jar", "slow.jar"}
+
+
+COMPATIBILITY = f"{MODS}/compatibility"
+
+
+def substitutes(client: TestClient, current: ModCatalogue) -> ModSubstituteOptions:
+    reply = client.post(f"{COMPATIBILITY}/substitutes", json={"revision": current.revision}).raise_for_status()
+    return ModSubstituteOptions.model_validate_json(reply.content)
+
+
+def save_substitutes(client: TestClient, current: ModCatalogue, *edits: ModSubstituteEdit, status: int = 200) -> None:
+    reply = client.put(COMPATIBILITY, json={
+        "revision": current.revision, "overrides": [], "substitutes": [edit.model_dump(mode="json") for edit in edits],
+    })
+    assert reply.status_code == status, reply.text
+
+
+def test_substitute_is_scoped_to_one_requester_and_side_and_follows_client_choices(game: Minecraft) -> None:
+    for name in ("map", "compass"):
+        fabric(game, f"{name}.jar", depends={"api": ">=2", "minecraft": "*"}, recommends={"bonus": "*"})
+    fabric(game, "fork.jar", depends={"base": "*"})
+    fabric(game, "base.jar")
+    configure_choices(game, map=optional(selected=True), compass=optional(), fork=optional(), base=optional())
+    api, acl = _node_workspace(game)
+    with TestClient(api) as client, patch.object(config, "DIR_ZIPS", game.directory / "archives"):
+        initial = catalogue(client)
+        options = substitutes(client, initial)
+        assert {item.requirement.dependency for item in options.requirements} == {"api", "base"}
+        edits = {
+            (req.target, req.owner): ModSubstituteEdit(requirement=req, provider="fork.jar")
+            for item in options.requirements if (req := item.requirement).dependency == "api"
+        }
+        map_client = edits["client", "map.jar"]
+        acl.level_of.return_value = Power_Level.user
+        assert client.post(f"{COMPATIBILITY}/substitutes", json={"revision": initial.revision}).status_code == 403
+        save_substitutes(client, initial, map_client, status=403)
+        acl.level_of.return_value = Power_Level.sudo
+        save_substitutes(client, initial, map_client)
+        save_substitutes(client, initial, map_client, status=412)
+        current = catalogue(client)
+        assert current.compatibility and current.client_selection
+        assert {(item.target, item.mods) for item in current.compatibility if item.status == "blocked"} == {
+            ("client", ("compass.jar",)), ("server", ("map.jar",)), ("server", ("compass.jar",)),
+        }
+        assert current.client_selection.required_by == {"fork.jar": ("map.jar",), "base.jar": ("fork.jar",)}
+        assert not selection(client, current).selected
+        assert game.compatibility_blocker("server")
+        save_substitutes(client, current, *(edit for edit in edits.values() if edit != map_client))
+        assert not game.compatibility_blocker("server")
+        assert not game.compatibility_blocker("client")
+        assert len(game.cfg.dependency_substitutes) == 4
+        saved = game.instance_config_overrides
+        assert saved["dependency_substitutes"] == [rule.model_dump(mode="json") for rule in game.cfg.dependency_substitutes]
+        client.post(f"{MODS}/publish", json=dict(revision=catalogue(client).revision, changelog="Release.")).raise_for_status()
+        current = catalogue(client)
+        assert not current.pack_dirty
+        assert game.instance_config_overrides["client_pack_published_substitutes"] == list(
+            game.check_mods("client").substitutes.active
+        )
+        with patch.object(game, "persist_instance_config_overrides", side_effect=AssertionError("Redundant save")):
+            save_substitutes(client, current, map_client)
+        assert catalogue(client).revision == current.revision
+        chosen = selection(client, current, "compass.jar")
+        assert chosen.selected == ("base.jar", "compass.jar", "fork.jar")
+        with ZipFile(BytesIO(client.get(f"{MODS}/download?pack_purpose=client&include_servers_dat=false&mod_name=compass.jar")
+                             .raise_for_status().content)) as archive:
+            assert set(archive.namelist()) == set(chosen.selected)
+        save_substitutes(client, current, ModSubstituteEdit(requirement=edits["server", "map.jar"].requirement, provider=None))
+        assert not catalogue(client).pack_dirty and game.compatibility_blocker("server")
+        save_substitutes(client, catalogue(client), ModSubstituteEdit(requirement=map_client.requirement, provider=None))
+        assert catalogue(client).pack_dirty and game.compatibility_blocker("client")
+        assert client.get(f"{MODS}/download?pack_purpose=client").status_code == 409
+
+
+@pytest.mark.parametrize(("version", "status"), [("2", "standby"), ("unknown", "active"), ("1", "active")])
+def test_only_a_confirmed_provider_takes_priority_over_a_substitute(game: Minecraft, version: str, status: str) -> None:
+    fabric(game, "map.jar.client", depends={"api": ">=2"})
+    fabric(game, "api.jar.client", version=version)
+    fabric(game, "fork.jar.client")
+    configure_choices(game, fork=optional(), api=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        option, = substitutes(client, current).requirements
+        if status == "standby":
+            client.post(f"{MODS}/publish", json=dict(revision=current.revision, changelog="Release.")).raise_for_status()
+            current = catalogue(client)
+        save_substitutes(client, current, ModSubstituteEdit(requirement=option.requirement, provider="fork.jar"))
+        current = catalogue(client)
+        assert substitutes(client, current).requirements[0].status == status
+        assert current.client_selection and current.client_selection.selected == (
+            ("api.jar",) if status == "standby" else ("fork.jar",)
+        )
+        assert current.pack_dirty == (status == "active")
+        assert not game.compatibility_blocker("client")
+        if status == "standby":
+            assert client.get(f"{MODS}/download?pack_purpose=client").status_code == 200
+            game.has_mod_manager.get("api.jar").path.unlink()
+            asyncio.run(game.has_mod_manager.reload_mods())
+            check = game.check_mods("client")
+            assert check.substitutes.active and check.dependencies.requires == {"map.jar": {"fork.jar"}}
+
+
+@pytest.mark.parametrize("changed", ["map", "fork", "runtime"])
+def test_substitutes_expire_on_affected_changes_and_require_explicit_renewal(game: Minecraft, changed: str) -> None:
+    fabric(game, "map.jar.client", depends={"api": "*"})
+    fabric(game, "fork.jar.client")
+    configure_choices(game, fork=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        option, = substitutes(client, current).requirements
+        edit = ModSubstituteEdit(requirement=option.requirement, provider="fork.jar")
+        save_substitutes(client, current, edit)
+        fabric(game, "unrelated.jar.client")
+        asyncio.run(game.has_mod_manager.reload_mods())
+        assert not game.compatibility_blocker("client")
+        if changed == "runtime":
+            game.cfg.version = AppVersion(main="1.20.1", loader="fabric", framework="0.16.2")
+        else:
+            fabric(game, f"{changed}.jar.client", version="2", depends={"api": "*"} if changed == "map" else {})
+            asyncio.run(game.has_mod_manager.reload_mods())
+        assert game.compatibility_blocker("client")
+        with TestClient(_node_workspace(game)[0]) as refreshed:
+            expired = catalogue(refreshed)
+            assert expired.expired_substitutes == 1
+            assert substitutes(refreshed, expired).requirements[0].status == "expired"
+            save_substitutes(refreshed, expired)
+            assert game.compatibility_blocker("client")
+            save_substitutes(refreshed, catalogue(refreshed), edit)
+            assert not game.compatibility_blocker("client")
+            assert not catalogue(refreshed).expired_substitutes
+
+
+def test_invalid_substitutes_and_persistence_errors_do_not_change_the_instance(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"api": "*"})
+    fabric(game, "other.jar.client")
+    fabric(game, "fork.jar.client")
+    group = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="map", allow_none=True)
+    configure_choices(game, map=group, other=group, fork=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        option, = substitutes(client, current).requirements
+        req = option.requirement
+        for provider in ("map.jar", "other.jar", "missing.jar", None):
+            save_substitutes(client, current, ModSubstituteEdit(requirement=req, provider=provider), status=409)
+        edit = ModSubstituteEdit(requirement=req, provider="fork.jar")
+        save_substitutes(client, current, edit, edit, status=422)
+        for name in ("minecraft", "java", "fabricloader", "unknown"):
+            forged = req.model_copy(update={"dependency": name})
+            save_substitutes(client, current, ModSubstituteEdit(requirement=forged, provider="fork.jar"), status=409)
+        before = game.instance_config_overrides
+        with patch.object(game, "persist_instance_config_overrides", side_effect=OSError("Disk full")):
+            with pytest.raises(OSError, match="Disk full"):
+                save_substitutes(client, current, edit)
+        assert not game.cfg.dependency_substitutes
+        assert game.instance_config_overrides == before
+        assert catalogue(client).revision == current.revision
+
+
+def test_publication_restores_or_clears_substitute_revisions(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"api": "*"})
+    fabric(game, "fork.jar.client")
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        option, = substitutes(client, current).requirements
+        save_substitutes(client, current, ModSubstituteEdit(requirement=option.requirement, provider="fork.jar"))
+        before = game.instance_config_overrides
+        release = dict(revision=catalogue(client).revision, changelog="Release.")
+        with patch.object(game, "persist_instance_config_overrides", side_effect=OSError("Disk full")):
+            with pytest.raises(OSError, match="Disk full"):
+                client.post(f"{MODS}/publish", json=release)
+        assert game.instance_config_overrides == before
+        client.post(f"{MODS}/publish", json=release).raise_for_status()
+        assert game.cfg.client_pack_published_substitutes
+        save_substitutes(client, catalogue(client), ModSubstituteEdit(requirement=option.requirement, provider=None))
+        current = catalogue(client)
+        assert current.compatibility
+        issue, = current.compatibility
+        client.put(COMPATIBILITY, json=dict(revision=current.revision, overrides=[issue.id])).raise_for_status()
+        client.post(f"{MODS}/publish", json=dict(revision=catalogue(client).revision, changelog="Update.")).raise_for_status()
+        assert game.instance_config_overrides["client_pack_published_substitutes"] == []
+        assert not catalogue(client).pack_dirty
+
+
+def test_expired_substitute_cannot_silently_change_the_published_selection(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"api": "*"})
+    fabric(game, "fork.jar.client")
+    configure_choices(game, fork=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        option, = substitutes(client, current).requirements
+        save_substitutes(client, current, ModSubstituteEdit(requirement=option.requirement, provider="fork.jar"))
+        client.post(f"{MODS}/publish", json=dict(revision=catalogue(client).revision, changelog="Release.")).raise_for_status()
+        # Even a byte-identical reinstall changes the approval, without changing the archive content hash.
+        fork = game.has_mod_manager.get("fork.jar").path
+        fork.write_bytes(fork.read_bytes())
+        with TestClient(_node_workspace(game)[0]) as refreshed:
+            assert catalogue(refreshed).pack_dirty
+        download = client.get(f"{MODS}/download?pack_purpose=client&include_servers_dat=false")
+        assert download.status_code == 409
+        assert game.cfg.client_pack_content_dirty
+        assert game.compatibility_blocker("client")
+
+
+def test_unavailable_requirement_can_only_be_removed(game: Minecraft) -> None:
+    fabric(game, "map.jar", depends={"api": "*"})
+    fabric(game, "fork.jar")
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        req = next(item.requirement for item in substitutes(client, current).requirements if item.requirement.target == "server")
+        edit = ModSubstituteEdit(requirement=req, provider="fork.jar")
+        save_substitutes(client, current, edit)
+        assert not game.compatibility_blocker("server")
+    game.has_mod_manager.get("map.jar").path.unlink()
+    with TestClient(_node_workspace(game)[0]) as client:
+        current = catalogue(client)
+        item, = substitutes(client, current).requirements
+        assert item.status == "unavailable"
+        save_substitutes(client, current, edit, status=409)
+        save_substitutes(client, current, ModSubstituteEdit(requirement=req, provider=None))
+        assert not game.cfg.dependency_substitutes
+        assert not catalogue(client).expired_substitutes
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_substitute_retires_only_the_bypass_it_resolves(game: Minecraft, existing: bool) -> None:
+    fabric(game, "map.jar", depends={"api": "*", "unrelated": "*"})
+    fabric(game, "fork.jar")
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        assert current.compatibility
+        ids = [issue.id for issue in current.compatibility]
+        if existing:
+            client.put(COMPATIBILITY, json=dict(revision=current.revision, overrides=ids)).raise_for_status()
+            current = catalogue(client)
+        req = next(item.requirement for item in substitutes(client, current).requirements
+                   if item.requirement.target == "server" and item.requirement.dependency == "api")
+        edit = ModSubstituteEdit(requirement=req, provider="fork.jar")
+        reply = client.put(COMPATIBILITY, json=dict(
+            revision=current.revision, overrides=ids, substitutes=[edit.model_dump(mode="json")],
+        )).raise_for_status()
+        assert reply.json()["updated_count"] == (2 if existing else 4)
+        after = catalogue(client)
+        assert after.compatibility and len(after.compatibility) == 3
+        assert set(game.cfg.compatibility_overrides) == {issue.id for issue in after.compatibility}
+        assert all(issue.status == "overridden" for issue in after.compatibility)
+        fabric(game, "fork.jar", version="2")
+        asyncio.run(game.has_mod_manager.reload_mods())
+        assert game.compatibility_blocker("server")
+        assert not game.compatibility_blocker("client")
+
+
+def test_uncertain_required_copy_does_not_displace_a_confirmed_provider(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"api": ">=2"})
+    fabric(game, "uncertain.jar.client", provides=["api"], version="unknown")
+    fabric(game, "confirmed.jar.client", provides=["api"], version="2")
+    fabric(game, "fork.jar.client")
+    configure_choices(game, confirmed=optional(), fork=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        option, = substitutes(client, current).requirements
+        save_substitutes(client, current, ModSubstituteEdit(requirement=option.requirement, provider="fork.jar"))
+        current = catalogue(client)
+        assert substitutes(client, current).requirements[0].status == "standby"
+        assert current.client_selection and current.client_selection.required_by == {"confirmed.jar": ("map.jar",)}
+        assert selection(client, current) == current.client_selection
+        assert all(issue.status == "warning" for issue in current.compatibility or ())

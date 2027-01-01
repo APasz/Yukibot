@@ -44,6 +44,34 @@ CompatibilityTarget = Literal["server", "client"]
 CompatibilityKind = Literal["missing", "duplicate", "conflict", "version", "loader", "metadata"]
 
 
+class ModRequirement(BaseModel, frozen=True):
+    """Identify a single required dependency, including JARs with multiple declarations."""
+
+    model_config = ConfigDict(extra="forbid")
+    target: CompatibilityTarget
+    owner: str
+    source: str
+    dependency: str
+    ranges: tuple[str, ...]
+
+
+def require_unique_dependencies(requirements: Iterable[ModRequirement]) -> None:
+    seen: set[ModRequirement] = set()
+    for requirement in requirements:
+        if requirement in seen:
+            raise ValueError("Select only one substitute for each dependency.")
+        seen.add(requirement)
+
+
+class ModSubstitute(BaseModel):
+    """An instance approval bound to the reviewed files and runtime."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    requirement: ModRequirement
+    provider: str = Field(min_length=1)
+    revision: CompatibilityId
+
+
 class ModCompatibilityIssue(BaseModel):
     """A problem applies when all named mods are present and all alternatives in without are absent."""
 

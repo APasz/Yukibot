@@ -24,11 +24,13 @@ from _security import Power_Level, WORKSHOP_WRITE_ACCESS
 from apps._app import App
 from apps._launcher_models import LauncherLookup, LauncherLookupMode
 from apps._mod_models import (
+    CompatibilityTarget,
     ModAction,
     ModCompatibilityIssue,
     ModDownloadBlockReason,
     ModPlacement,
     ModSourceKind,
+    ModSubstitute,
     ModType,
     launcher_provider_label,
     mod_pages_in_display_order,
@@ -45,8 +47,8 @@ from apps._mod_workspace import (
     InstalledMod,
     ModBatch,
     ModCatalogue,
-    ModCompatibilityEdit,
     ModClientRequirement,
+    ModCompatibilityEdit,
     ModDescriptionEdit,
     ModEdit,
     ModFeed,
@@ -62,9 +64,12 @@ from apps._mod_workspace import (
     ModPropertiesEdit,
     ModPublished,
     ModPublishRequest,
+    ModRequest,
     ModResults,
     ModRow,
     ModSelection,
+    ModSubstituteEdit,
+    ModSubstituteOptions,
     ModUploadResult,
     WorkshopAdd,
     WorkshopAutoUpdate,
@@ -78,6 +83,7 @@ from apps.factorio.mod_portal import ModPortal, ModState, PortalError, Resolutio
 from apps.factorio.portal_http import MAX_CONCURRENT_LOOKUPS
 from apps.gmod import Gmod
 from apps.minecraft import Minecraft
+from apps.minecraft.compatibility import CheckMode, CompatibilityCheck
 from apps.minecraft.pack_export import PackPurpose
 
 from .client_pack import NodeClientPackService
@@ -229,7 +235,8 @@ def _revision(app: App, inventory: TimedModInventory, level: Power_Level, runnin
         cfg.join_direct_ip_address or cfg.join_address,
         app.friendly,
         cfg.client_pack_excluded_kubejs_scripts,
-        app.cfg.compatibility_overrides if isinstance(app, Minecraft) else (),
+        (app.cfg.compatibility_overrides, app.cfg.dependency_substitutes, app.cfg.client_pack_published_substitutes)
+        if isinstance(app, Minecraft) else (),
     )
     return sha256(repr(state).encode()).hexdigest()
 
@@ -239,16 +246,25 @@ class _PackReview:
     issues: tuple[ModCompatibilityIssue, ...]
     selection: ModPackSelection | None
     default_error: str | None
+    expired: int
+    substitutions_changed: bool
 
 
 def _mod_revisions(inventory: TimedModInventory) -> dict[str, tuple[str, str]]:
     return {entry.name: entry.installation_state for entry in inventory.mods if entry.source is ModSourceKind.LOCAL}
 
 
+def _checks(
+    app: Minecraft, revisions: dict[str, tuple[str, str]], mode: CheckMode,
+) -> tuple[CompatibilityCheck, CompatibilityCheck]:
+    return (
+        app.check_mods("server", revisions=revisions, mode=mode),
+        app.check_mods("client", revisions=revisions, mode=mode),
+    )
+
+
 def _compatibility(app: Minecraft, inventory: TimedModInventory) -> _PackReview:
-    revisions = _mod_revisions(inventory)
-    server = app.check_mods("server", revisions=revisions)
-    client = app.check_mods("client", revisions=revisions)
+    server, client = _checks(app, _mod_revisions(inventory), "review")
     dependencies = client.dependencies
     default_error = None
     selection = None
@@ -259,7 +275,57 @@ def _compatibility(app: Minecraft, inventory: TimedModInventory) -> _PackReview:
             )
         except ClientPackValidationError as error:
             default_error = str(error)
-    return _PackReview((*server.issues.values(), *client.issues.values()), selection, default_error)
+    expired = server.substitutes.expired_count + client.substitutes.expired_count
+    changed = (
+        app.cfg.client_pack_published_hash is not None
+        and client.substitutes.active != app.cfg.client_pack_published_substitutes
+    )
+    return _PackReview((*server.issues.values(), *client.issues.values()), selection, default_error, expired, changed)
+
+
+def _substitute_options(app: Minecraft, inventory: TimedModInventory) -> ModSubstituteOptions:
+    checks = _checks(app, _mod_revisions(inventory), "options")
+    return ModSubstituteOptions(
+        requirements=tuple(option for check in checks for option in check.substitutes.options()),
+        providers={check.target: tuple(sorted(check.substitutes.providers)) for check in checks},
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _CompatibilityUpdate:
+    overrides: frozenset[str]
+    rules: tuple[ModSubstitute, ...]
+    changes: tuple[ModSubstituteEdit, ...] = ()
+    client_changed: bool = False
+
+
+def _prepare_compatibility(
+    app: Minecraft, inventory: TimedModInventory, payload: ModCompatibilityEdit,
+) -> _CompatibilityUpdate:
+    """Validate against the reviewed catalogue before calculating the effect of the edits."""
+    revisions = _mod_revisions(inventory)
+    server, client = _checks(app, revisions, "edit" if payload.substitutes else "review")
+    overrides = frozenset(payload.overrides)
+    if overrides - server.confirmed_issues - client.confirmed_issues:
+        raise ValueError("Only confirmed problems can be overridden. Review the current list.")
+    if not payload.substitutes:
+        return _CompatibilityUpdate(overrides, app.cfg.dependency_substitutes)
+
+    checks: dict[CompatibilityTarget, CompatibilityCheck] = {"client": client, "server": server}
+    active = {check: check.substitutes.active for check in checks.values()}
+    changes: list[ModSubstituteEdit] = []
+    for edit in payload.substitutes:
+        if checks[edit.requirement.target].substitutes.apply(edit):
+            changes.append(edit)
+    changed = {check for check, previous in active.items() if previous != check.substitutes.active}
+    rules = tuple(rule for check in checks.values() for rule in check.substitutes.saved.values())
+    # Recheck only affected sides with approved problems. An obsolete bypass must not outlive its substitute.
+    for check in changed:
+        affected = overrides.intersection(check.confirmed_issues)
+        if affected:
+            proposed = app.check_mods(check.target, revisions=revisions, substitutes=rules)
+            overrides -= affected - proposed.confirmed_issues
+    return _CompatibilityUpdate(overrides, rules, tuple(changes), client in changed)
 
 
 class NodeModWorkspace:
@@ -297,6 +363,7 @@ class NodeModWorkspace:
             catalogue = ModCatalogue(
                 revision=revision,
                 compatibility=review.issues if review else None,
+                expired_substitutes=review.expired if review and can_publish else 0,
                 client_selection=review.selection if review else None,
                 client_default_error=review.default_error if review else None,
                 sources=inventory.source_statuses,
@@ -318,7 +385,7 @@ class NodeModWorkspace:
                 can_publish_pack=can_publish,
                 can_download_private_packs=app.mods is not None and level >= required_mod_download_level(PackPurpose.SERVER),
                 published_version=app.cfg.client_pack_published_version,
-                pack_dirty=app.cfg.client_pack_content_dirty,
+                pack_dirty=app.cfg.client_pack_content_dirty or bool(review and review.substitutions_changed),
             )
             return ModFeed(catalogue=catalogue, progress=None)
 
@@ -347,27 +414,44 @@ class NodeModWorkspace:
         inventory, _, _ = await self._review(app, actor, revision)
         return inventory
 
+    async def substitute_options(self, app: App, actor: int, payload: ModRequest) -> ModSubstituteOptions:
+        if not isinstance(app, Minecraft):
+            raise HTTPException(400, "Only Minecraft supports dependency substitutes.")
+        async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
+            inventory = await self._pack_inventory(app, actor, payload.revision)
+            return await run_blocking_owned(_substitute_options, app, inventory)
+
     async def configure_compatibility(self, app: App, actor: int, payload: ModCompatibilityEdit) -> ModPackSaved:
         if not isinstance(app, Minecraft):
             raise HTTPException(400, "Only Minecraft supports these compatibility checks.")
         async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
             inventory = await self._pack_inventory(app, actor, payload.revision)
-            issues = await run_blocking_owned(app.mod_compatibility, revisions=_mod_revisions(inventory))
-            overrides = set(payload.overrides)
-            if not overrides <= {issue.id for issue in issues if issue.status != "warning"}:
-                raise HTTPException(409, "Only confirmed problems can be overridden. Review the current list.")
-            await self._review(app, actor, payload.revision, previous=inventory)
-            previous = app.cfg.compatibility_overrides
-            app.cfg.compatibility_overrides = tuple(sorted(overrides))
             try:
-                app.persist_instance_config_overrides()
-            except Exception:
-                app.cfg.compatibility_overrides = previous
-                raise
-            changed = overrides.symmetric_difference(previous)
+                update = await run_blocking_owned(_prepare_compatibility, app, inventory, payload)
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
+            await self._review(app, actor, payload.revision, previous=inventory)
+            previous = frozenset(app.cfg.compatibility_overrides)
+            overrides = update.overrides
+            changed = len(overrides.symmetric_difference(previous)) + len(update.changes)
+            if not changed:
+                return ModPackSaved(updated_count=0, message="Compatibility overrides are unchanged.")
+            with app.edit_instance_config() as cfg:
+                if overrides != previous:
+                    cfg.compatibility_overrides = tuple(sorted(overrides))
+                if update.changes:
+                    cfg.dependency_substitutes = update.rules
+                if update.client_changed:
+                    cfg.client_pack_content_dirty = True
+            if update.client_changed:
+                self.service.invalidate_mod_content(app)
             audit_log("mods.compatibility", app_name=app.name, actor_user_id=actor,
-                      added=sorted(overrides.difference(previous)), removed=sorted(set(previous) - overrides))
-            return ModPackSaved(updated_count=len(changed), message="Saved compatibility overrides.")
+                      added=sorted(overrides.difference(previous)), removed=sorted(previous - overrides),
+                      substitutes=[edit.model_dump(mode="json") for edit in update.changes])
+            message = "Saved compatibility overrides."
+            if update.client_changed:
+                message += " Publish the client pack again."
+            return ModPackSaved(updated_count=changed, message=message)
 
     async def configure_pack(self, app: App, actor: int, payload: ModPackEdit) -> ModPackSaved:
         async with self.service.scope_lock(app):

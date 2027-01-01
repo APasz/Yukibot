@@ -5621,6 +5621,67 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/compatibility/substitutes": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Substitutes",
+        "operationId": "workspace_mod_substitutes",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModSubstituteOptions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/compatibility": {
       "put": {
         "tags": [
@@ -18072,6 +18133,12 @@
             ],
             "title": "Compatibility"
           },
+          "expired_substitutes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expired Substitutes",
+            "default": 0
+          },
           "client_selection": {
             "anyOf": [
               {
@@ -18223,6 +18290,14 @@
             },
             "type": "array",
             "title": "Overrides"
+          },
+          "substitutes": {
+            "items": {
+              "$ref": "#/components/schemas/ModSubstituteEdit"
+            },
+            "type": "array",
+            "title": "Substitutes",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -19262,6 +19337,63 @@
         ],
         "title": "ModRefreshed"
       },
+      "ModRequest": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "ModRequest"
+      },
+      "ModRequirement": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "server",
+              "client"
+            ],
+            "title": "Target"
+          },
+          "owner": {
+            "type": "string",
+            "title": "Owner"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "dependency": {
+            "type": "string",
+            "title": "Dependency"
+          },
+          "ranges": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ranges"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "owner",
+          "source",
+          "dependency",
+          "ranges"
+        ],
+        "title": "ModRequirement",
+        "description": "Identify a single required dependency, including JARs with multiple declarations."
+      },
       "ModResults": {
         "properties": {
           "results": {
@@ -19538,6 +19670,108 @@
         ],
         "title": "ModSourceStatus",
         "description": "Health and optional source-specific state for one catalogue snapshot."
+      },
+      "ModSubstituteEdit": {
+        "properties": {
+          "requirement": {
+            "$ref": "#/components/schemas/ModRequirement"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "requirement",
+          "provider"
+        ],
+        "title": "ModSubstituteEdit",
+        "description": "Set or renew a substitute. A null provider removes the saved rule."
+      },
+      "ModSubstituteOption": {
+        "properties": {
+          "requirement": {
+            "$ref": "#/components/schemas/ModRequirement"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "standby",
+                  "expired",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "requirement",
+          "provider",
+          "status"
+        ],
+        "title": "ModSubstituteOption"
+      },
+      "ModSubstituteOptions": {
+        "properties": {
+          "requirements": {
+            "items": {
+              "$ref": "#/components/schemas/ModSubstituteOption"
+            },
+            "type": "array",
+            "title": "Requirements"
+          },
+          "providers": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "enum": [
+                "server",
+                "client"
+              ]
+            },
+            "type": "object",
+            "title": "Providers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requirements",
+          "providers"
+        ],
+        "title": "ModSubstituteOptions"
       },
       "ModType": {
         "type": "string",

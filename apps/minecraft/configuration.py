@@ -7,7 +7,7 @@ from pydantic import field_validator, model_validator
 from apps._config import App_Config, AppVersion, normalise_app_version, normalise_optional_text
 from apps._install_types import MINECRAFT_LOADERS, InstallableLoader, MinecraftHeapGiB, MinecraftLoader
 from apps._launcher_models import CurseForgeModMetadata
-from apps._mod_models import CompatibilityId
+from apps._mod_models import CompatibilityId, ModSubstitute, require_unique_dependencies
 
 VERSION_PATTERN = re.compile(r"\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9_.-]+)?")
 
@@ -29,7 +29,15 @@ class Minecraft_Config(App_Config):
     relay_advancements: bool = True
     pack_author: str = "Yukibot"
     compatibility_overrides: tuple[CompatibilityId, ...] = ()
+    dependency_substitutes: tuple[ModSubstitute, ...] = ()
+    client_pack_published_substitutes: tuple[CompatibilityId, ...] = ()
     client_pack_curseforge_files: tuple[CurseForgeModMetadata, ...] = ()
+
+    @field_validator("dependency_substitutes")
+    @classmethod
+    def validate_substitutes(cls, rules: tuple[ModSubstitute, ...]) -> tuple[ModSubstitute, ...]:
+        require_unique_dependencies(rule.requirement for rule in rules)
+        return rules
 
     @model_validator(mode="after")
     def validate_managed_runtime(self) -> "Minecraft_Config":

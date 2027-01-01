@@ -64,7 +64,7 @@ from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionRe
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import DEFAULT_MINECRAFT_RCON_PORT, DEFAULT_MINECRAFT_SERVER_PORT, MinecraftLoader
 from apps._mod import Mod, humanise_mod_identifier
-from apps._mod_models import CompatibilityTarget, KubeJsFolder, ModCompatibilityIssue
+from apps._mod_models import CompatibilityTarget, KubeJsFolder, ModCompatibilityIssue, ModSubstitute
 from apps._player_access import MINECRAFT_NAME as _PLAYER_NAME_PATTERN, PlayerProfile, PlayerRole
 from apps._rcon import RconClient, rcon_password
 from apps._rcon_app import RconApp
@@ -99,7 +99,7 @@ from apps._structured_settings import SettingChange, StructuredField
 from apps._tailer import Tailer
 from apps._recipe_models import RecipeAddon, RecipeUnificationMode
 from apps.minecraft import computercraft, loaders, recipes
-from apps.minecraft.compatibility import CompatibilityCheck
+from apps.minecraft.compatibility import CheckMode, CompatibilityCheck
 from apps.minecraft.configuration import VERSION_PATTERN, Minecraft_Config as Minecraft_Config, normalise_version
 from apps.minecraft.files import managed_path
 from apps.minecraft.item_icons import ItemIcons
@@ -2206,6 +2206,10 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             overrides["max_heap_gib"] = self.cfg.max_heap_gib
         if "compatibility_overrides" in self.cfg.model_fields_set:
             overrides["compatibility_overrides"] = list(self.cfg.compatibility_overrides)
+        if "dependency_substitutes" in self.cfg.model_fields_set:
+            overrides["dependency_substitutes"] = [rule.model_dump(mode="json") for rule in self.cfg.dependency_substitutes]
+        if "client_pack_published_substitutes" in self.cfg.model_fields_set:
+            overrides["client_pack_published_substitutes"] = list(self.cfg.client_pack_published_substitutes)
         if "client_pack_curseforge_files" in self.cfg.model_fields_set:
             overrides["client_pack_curseforge_files"] = [
                 file.model_dump(mode="json", exclude_none=True) for file in self.cfg.client_pack_curseforge_files
@@ -2532,11 +2536,10 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
 
     def check_mods(
         self, target: CompatibilityTarget, *, revisions: dict[str, tuple[str, str]] | None = None,
-        dependencies_only: bool = False,
+        mode: CheckMode = "review", substitutes: tuple[ModSubstitute, ...] | None = None,
     ) -> CompatibilityCheck:
-        check = CompatibilityCheck(
-            self.cfg, target, revisions if revisions is not None else {}, dependencies_only=dependencies_only,
-        )
+        cfg = self.cfg if substitutes is None else self.cfg.model_copy(update={"dependency_substitutes": substitutes})
+        check = CompatibilityCheck(cfg, target, revisions if revisions is not None else {}, mode=mode)
         if self.mods is not None:
             check.check(
                 (mod, mod.declared_mods) for mod in self.mods.list_mods(sort_by_added=False) if isinstance(mod, Mod_MC)

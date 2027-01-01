@@ -27,19 +27,22 @@ from ._mod_models import (
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     CompatibilityId,
-    ModCompatibilityIssue,
+    CompatibilityTarget,
     LauncherProviderUrls,
     ModAction,
+    ModCompatibilityIssue,
     ModDownloadBlockReason,
     ModMetadataOverrides,
     ModPackPreview as ModPackPreview,
     ModPageLink,
     ModPlacement,
     ModReference,
+    ModRequirement,
     ModSourceKind,
     ModSourceStatus,
     ModType,
     factorio_mod_url,
+    require_unique_dependencies,
 )
 from ._workshop_models import WorkshopIds, WorkshopReference
 
@@ -335,8 +338,32 @@ class ModPackSaved(BaseModel):
     message: str
 
 
+class ModSubstituteEdit(BaseModel):
+    """Set or renew a substitute. A null provider removes the saved rule."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    requirement: ModRequirement
+    provider: str | None
+
+
+class ModSubstituteOption(ModSubstituteEdit):
+    status: Literal["active", "standby", "expired", "unavailable"] | None
+
+
+class ModSubstituteOptions(BaseModel):
+    requirements: tuple[ModSubstituteOption, ...]
+    providers: dict[CompatibilityTarget, tuple[str, ...]]
+
+
 class ModCompatibilityEdit(ModRequest):
     overrides: tuple[CompatibilityId, ...]
+    substitutes: tuple[ModSubstituteEdit, ...] = ()
+
+    @field_validator("substitutes")
+    @classmethod
+    def unique_requirements(cls, edits: tuple[ModSubstituteEdit, ...]) -> tuple[ModSubstituteEdit, ...]:
+        require_unique_dependencies(edit.requirement for edit in edits)
+        return edits
 
 
 def _unique_ids(ids: tuple[str, ...]) -> tuple[str, ...]:
@@ -462,6 +489,7 @@ class ModRow(BaseModel):
 class ModCatalogue(BaseModel):
     revision: str
     compatibility: tuple[ModCompatibilityIssue, ...] | None = None
+    expired_substitutes: int = Field(default=0, ge=0)
     client_selection: ModPackSelection | None = None
     client_default_error: str | None = None
     sources: tuple[ModSourceStatus, ...]

@@ -1834,6 +1834,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/compatibility/substitutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Substitutes */
+        post: operations["workspace_mod_substitutes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/compatibility": {
         parameters: {
             query?: never;
@@ -5667,6 +5684,11 @@ export interface components {
             revision: string;
             /** Compatibility */
             compatibility?: components["schemas"]["ModCompatibilityIssue"][] | null;
+            /**
+             * Expired Substitutes
+             * @default 0
+             */
+            expired_substitutes: number;
             client_selection?: components["schemas"]["ModPackSelection"] | null;
             /** Client Default Error */
             client_default_error?: string | null;
@@ -5716,6 +5738,11 @@ export interface components {
             revision: string;
             /** Overrides */
             overrides: string[];
+            /**
+             * Substitutes
+             * @default []
+             */
+            substitutes: components["schemas"]["ModSubstituteEdit"][];
         };
         /**
          * ModCompatibilityIssue
@@ -6055,6 +6082,30 @@ export interface components {
             /** App Name */
             app_name: string;
         };
+        /** ModRequest */
+        ModRequest: {
+            /** Revision */
+            revision: string;
+        };
+        /**
+         * ModRequirement
+         * @description Identify a single required dependency, including JARs with multiple declarations.
+         */
+        ModRequirement: {
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "server" | "client";
+            /** Owner */
+            owner: string;
+            /** Source */
+            source: string;
+            /** Dependency */
+            dependency: string;
+            /** Ranges */
+            ranges: string[];
+        };
         /** ModResults */
         ModResults: {
             /** Results */
@@ -6151,6 +6202,32 @@ export interface components {
              */
             using_cached_entries: boolean;
             workshop?: components["schemas"]["WorkshopState"] | null;
+        };
+        /**
+         * ModSubstituteEdit
+         * @description Set or renew a substitute. A null provider removes the saved rule.
+         */
+        ModSubstituteEdit: {
+            requirement: components["schemas"]["ModRequirement"];
+            /** Provider */
+            provider: string | null;
+        };
+        /** ModSubstituteOption */
+        ModSubstituteOption: {
+            requirement: components["schemas"]["ModRequirement"];
+            /** Provider */
+            provider: string | null;
+            /** Status */
+            status: ("active" | "standby" | "expired" | "unavailable") | null;
+        };
+        /** ModSubstituteOptions */
+        ModSubstituteOptions: {
+            /** Requirements */
+            requirements: components["schemas"]["ModSubstituteOption"][];
+            /** Providers */
+            providers: {
+                [key: string]: string[];
+            };
         };
         /**
          * ModType
@@ -13628,6 +13705,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkshopSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_mod_substitutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModSubstituteOptions"];
                 };
             };
             /** @description Validation Error */

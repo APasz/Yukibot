@@ -11,6 +11,12 @@ from apps._mod_workspace import ModPackSelection
 type Edges = Mapping[str, Iterable[str]]
 
 
+def can_share_client_pack(first: Mod, second: Mod) -> bool:
+    """Only distinct members of the same alternative group exclude each other."""
+    group = first.cfg.client_pack.choice_group
+    return first is second or not group or group != second.cfg.client_pack.choice_group
+
+
 def _reachable(roots: Iterable[str], edges: Edges) -> set[str]:
     """Visit each reachable file once, including circular dependencies."""
     pending = list(roots)

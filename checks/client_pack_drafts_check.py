@@ -107,6 +107,12 @@ def test_portal_draft_access_and_preview(portal: _Portal) -> None:
         assert remote.await_args.kwargs["scopes"] == (NodeApiScope.MODS_READ,)
         assert access.await_args.kwargs["level"] == Power_Level.admin
 
+        remote.return_value = {"requirements": [], "providers": {"client": [], "server": []}}
+        options = client.post(f"{BASE}/mods/compatibility/substitutes", json={"revision": REVISION})
+        assert options.json() == remote.return_value
+        assert access.await_args.kwargs["level"] == Power_Level.admin
+        assert remote.await_args.kwargs["scopes"] == (NodeApiScope.MODS_READ,)
+        assert remote.await_args.kwargs["path"].endswith("/mods/compatibility/substitutes")
         level.return_value = Power_Level.visitor
         visitor = client.get(PACK)
         assert visitor.json()["draft"] is None and "Shared notes" not in visitor.text

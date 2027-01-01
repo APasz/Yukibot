@@ -1,12 +1,13 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { api } from '../../api';
   import Icon from '../../Icon.svelte';
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
   import { result } from '../requests';
-  import { issueLabel, type Catalogue } from './catalogue';
+  import Substitutes from './Substitutes.svelte';
+  import { issueLabel, type Catalogue, type Schema } from './catalogue';
   import type { Run } from './requests';
 
   let { path, catalogue, run }: { path: InstancePath; catalogue: Catalogue; run: Run } = $props();
@@ -15,8 +16,10 @@
   const overrides = new SvelteSet(
     issues.filter((issue) => issue.status === 'overridden').map((issue) => issue.id),
   );
+  const changes = new SvelteMap<Schema['ModSubstituteOption'], string | null>();
   const dirty = $derived(
-    issues.some((issue) => overrides.has(issue.id) !== (issue.status === 'overridden')),
+    changes.size > 0 ||
+      issues.some((issue) => overrides.has(issue.id) !== (issue.status === 'overridden')),
   );
   const editable = reviewed.can_publish_pack && issues.some((issue) => issue.status !== 'warning');
 
@@ -26,7 +29,14 @@
         result(
           await api.PUT(`${modsPath}/compatibility`, {
             params: { path },
-            body: { revision: reviewed.revision, overrides: [...overrides] },
+            body: {
+              revision: reviewed.revision,
+              overrides: [...overrides],
+              substitutes: Array.from(changes, ([{ requirement }, provider]) => ({
+                requirement,
+                provider,
+              })),
+            },
           }),
         ).message,
     );
@@ -43,6 +53,12 @@
       Override a problem only after you check the affected mods. The override applies to this
       instance and expires when an affected file or the runtime changes.
     </p>
+  {/if}
+  {#if reviewed.can_publish_pack}
+    <Substitutes {path} catalogue={reviewed} {changes} />
+    {#if changes.size && overrides.size}
+      <p>Saving a substitute removes overrides for the problems it resolves.</p>
+    {/if}
   {/if}
   {#each issues as issue (issue.id)}
     <section>
@@ -63,7 +79,7 @@
       {/if}
     </section>
   {/each}
-  {#if editable}
+  {#if reviewed.can_publish_pack}
     <button class="primary" disabled={!dirty} onclick={save}
       ><Icon name="save" />Save overrides</button
     >

@@ -49,8 +49,10 @@ from apps._mod_workspace import (
     ModPublished,
     ModPublishRequest,
     ModRefreshed,
+    ModRequest,
     ModResults,
     ModSelection,
+    ModSubstituteOptions,
     ModUploadResult,
     WorkshopEdit,
     WorkshopSaved,
@@ -161,6 +163,11 @@ def register_mod_routes(
     async def _edit(app_name: str, request: Request, payload: ModEdit) -> ModOutcome:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.edit(app, actor, payload)
+
+    @api.post(f"{mods_path}/compatibility/substitutes")
+    async def _substitutes(app_name: str, request: Request, payload: ModRequest) -> ModSubstituteOptions:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
+        return await workspace.substitute_options(app, actor, payload)
 
     @api.put(f"{mods_path}/compatibility")
     async def _compatibility(app_name: str, request: Request, payload: ModCompatibilityEdit) -> ModPackSaved:
