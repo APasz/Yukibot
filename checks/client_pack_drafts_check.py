@@ -110,6 +110,16 @@ def test_portal_draft_access_and_preview(portal: _Portal) -> None:
         level.return_value = Power_Level.visitor
         visitor = client.get(PACK)
         assert visitor.json()["draft"] is None and "Shared notes" not in visitor.text
+        choices = {"revision": REVISION, "ids": []}
+        remote.return_value = {
+            "selected": ["library.jar"], "required_by": {"library.jar": ["map.jar"]}, "unavailable": {},
+        }
+        selection = client.post(f"{PACK}/selection", json=choices)
+        assert selection.json() == remote.return_value
+        assert access.await_args.kwargs["level"] == Power_Level.visitor
+        assert remote.await_args.kwargs["scopes"] == (NodeApiScope.MODS_READ,)
+        assert remote.await_args.kwargs["json_payload"] == choices
+        assert remote.await_args.kwargs["path"].endswith("/mods/pack/selection")
         load.return_value = replace(ENTRY, scope="gmod", name="example")
         assert client.put(DRAFT, json=response.json()).status_code == 404
 

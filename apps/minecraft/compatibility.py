@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
 
 from apps._install_types import MinecraftLoader
 from apps._mod import Mod
 from apps._mod_models import ClientPackPolicy, CompatibilityKind, CompatibilityTarget, ModCompatibilityIssue, ModSide
+from apps.minecraft.client_dependencies import ClientDependencies
 from apps.minecraft.configuration import Minecraft_Config
 from apps.minecraft.mod_metadata import DependencyKind, MinecraftModMetadata, ModDependency
 from apps.minecraft.version_ranges import Match, match_version
 
 type Declarations = tuple[MinecraftModMetadata, ...]
+type Matches = list[tuple[Mod, str | None, Match]]
 
 _FORGE_LOADERS = (MinecraftLoader.FORGE, MinecraftLoader.NEOFORGE)
 _LOADER_IDS = {
@@ -26,15 +29,27 @@ _LOADER_IDS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class _Requirement:
+    """Check these matches once all required client files are known."""
+    owner: Mod
+    declaration: MinecraftModMetadata
+    dependency: ModDependency
+    replacements: tuple[Mod, ...]
+    matches: Matches
+    linked: bool
+
+
 class CompatibilityCheck:
     """Index providers once. A legal selection picks at most one member of each group."""
 
     def __init__(
         self, cfg: Minecraft_Config, target: CompatibilityTarget, revisions: dict[str, tuple[str, str]],
+        *, dependencies_only: bool = False,
     ) -> None:
         self.target: CompatibilityTarget = target
         version = cfg.version
-        self.loader = MinecraftLoader(version.loader) if version and version.loader else None
+        self.loader = MinecraftLoader(version.loader) if version and version.loader in MinecraftLoader else None
         self.runtime = version.model_dump_json() if version else None
         self.builtins: dict[str, str | None] = {"minecraft": version.main if version else None, "java": None}
         if self.loader is not None and self.loader in _LOADER_IDS and version:
@@ -43,15 +58,31 @@ class CompatibilityCheck:
                 self.builtins["fabricloader"] = None
         self.overrides = frozenset(cfg.compatibility_overrides)
         self.issues: dict[str, ModCompatibilityIssue] = {}
+        self.dependencies = ClientDependencies()
+        self._dependencies_only = dependencies_only
+        self._reviews: list[_Requirement] = []
+        self._required: set[str] = set()
         self._revisions = revisions
         self._groups: dict[str, set[str]] = defaultdict(set)
         self._providers: dict[str, list[tuple[Mod, MinecraftModMetadata]]] = defaultdict(list)
+
+    @property
+    def blocker(self) -> str | None:
+        for issue in self.issues.values():
+            if issue.status == "blocked":
+                action = "start the server" if self.target == "server" else "publish the client pack"
+                return f"Cannot {action}. {issue.message} Review compatibility in Mods."
+        return None
 
     def _report(
         self, kind: CompatibilityKind, message: str, *mods: Mod,
         without: tuple[Mod, ...] = (), confirmed: bool = True,
     ) -> None:
+        if self._dependencies_only:
+            return
         present = tuple(sorted({mod.name for mod in mods}))
+        if len(present) > 1 and self.dependencies.mutually_exclusive(present):
+            return
         absent = tuple(sorted({mod.name for mod in without}))
         for mod in (*mods, *without):
             if mod.name not in self._revisions:
@@ -70,7 +101,7 @@ class CompatibilityCheck:
         group = first.cfg.client_pack.choice_group
         return not group or group != second.cfg.client_pack.choice_group
 
-    def _guaranteed(self, owner: Mod, providers: tuple[Mod, ...]) -> bool:
+    def _guaranteed(self, owner: Mod, providers: tuple[Mod, ...], *, linked: bool = False) -> bool:
         """A provider is forced by the owner, a required mod, or every choice in one mandatory group."""
         if not providers or self.target == "server":
             return bool(providers)
@@ -81,7 +112,9 @@ class CompatibilityCheck:
                 return True
             if policy.choice_group and not policy.allow_none and self._groups[policy.choice_group] <= names:
                 return True
-        return False
+        return linked and (
+            not names.isdisjoint(self._required) or not names.isdisjoint(self.dependencies.required_files((owner.name,)))
+        )
 
     def _declarations(self, mod: Mod, declared: Declarations) -> Declarations:
         roots = tuple(item for item in declared if not item.nested)
@@ -116,46 +149,90 @@ class CompatibilityCheck:
                 mod for mod, item in self._providers[declaration.mod_id]
                 if item is not declaration and item.mod_id == declaration.mod_id and self._together(owner, mod)
             )
-        if declaration.loader_range:
+        if declaration.loader_range and not self._dependencies_only:
             loader = ModDependency("forge", DependencyKind.REQUIRED, (declaration.loader_range,))
             self._requirement(owner, declaration, loader, replacements)
         for dependency in declaration.dependencies:
+            if self._dependencies_only and dependency.kind is not DependencyKind.REQUIRED:
+                continue
             if dependency.side in (ModSide.BOTH, self.target) and dependency.kind is not DependencyKind.SUGGESTED:
                 self._requirement(owner, declaration, dependency, replacements)
+
+    def _link_provider(self, owner: Mod, results: Matches) -> bool:
+        """Only a sole provider or a unique fallback makes automatic selection safe."""
+        providers = {mod.name: mod for mod, _, match in results if match is not Match.NO}
+        if not providers or self._guaranteed(owner, tuple(providers.values())):
+            return False
+        if len(providers) > 1:
+            confirmed = {mod.name: mod for mod, _, match in results if match is Match.YES}
+            if confirmed:
+                providers = confirmed
+        if len(providers) == 1:
+            self.dependencies.requires[owner.name].add(next(iter(providers)))
+            return True
+        defaults = [
+            mod.name for mod in providers.values()
+            if mod.cfg.client_pack.default_choice or mod.cfg.client_pack.default_selected
+        ]
+        if len(defaults) != 1:
+            return False
+        default, = defaults
+        self.dependencies.providers[owner.name].append((default, *sorted(providers.keys() - {default})))
+        return True
 
     def _requirement(
         self, owner: Mod, declaration: MinecraftModMetadata, dependency: ModDependency, replacements: tuple[Mod, ...],
     ) -> None:
         kind, name = dependency.kind, dependency.mod_id
         ranges = dependency.version_ranges
-        source = declaration.mod_id
+        if name in self.builtins:
+            if self._dependencies_only:
+                return
+            version = self.builtins[name]
+            results = [(owner, version, match_version(declaration.loader, version, ranges))]
+        else:
+            results = [
+                (mod, item.version, match_version(declaration.loader, item.version, ranges))
+                for mod, item in self._providers.get(name, ()) if self._together(owner, mod)
+            ]
+        linked = (
+            self.target == "client" and kind is DependencyKind.REQUIRED and not replacements
+            and self._link_provider(owner, results)
+        )
+        if self._dependencies_only:
+            return
+        if results and kind in (DependencyKind.REQUIRED, DependencyKind.RECOMMENDED, DependencyKind.OPTIONAL):
+            if all(match is Match.YES for _, _, match in results) and (
+                linked or kind is DependencyKind.OPTIONAL or self._guaranteed(owner, tuple(mod for mod, _, _ in results))
+            ):
+                return
+        self._reviews.append(_Requirement(owner, declaration, dependency, replacements, results, linked))
+
+    def _review(self, review: _Requirement) -> None:
+        owner, dependency = review.owner, review.dependency
+        kind, name = dependency.kind, dependency.mod_id
+        source = review.declaration.mod_id
+        ranges = dependency.version_ranges
+        replacements, results = review.replacements, review.matches
         conflict = kind in (DependencyKind.INCOMPATIBLE, DependencyKind.DISCOURAGED)
         advisory = kind in (DependencyKind.RECOMMENDED, DependencyKind.DISCOURAGED)
         verb = "recommends" if advisory else "requires"
         label = f"{name} {' or '.join(ranges)}" if ranges and "*" not in ranges else name
 
-        candidates: list[tuple[Mod, str | None]]
-        if name in self.builtins:
-            candidates = [(owner, self.builtins[name])]
-        else:
-            candidates = [
-                (mod, item.version) for mod, item in self._providers.get(name, ()) if self._together(owner, mod)
-            ]
-            if kind in (DependencyKind.REQUIRED, DependencyKind.RECOMMENDED):
-                providers = tuple(mod for mod, _ in candidates)
-                if not self._guaranteed(owner, providers):
-                    absent = providers + replacements
-                    uncertain = self._guaranteed(owner, absent)
-                    reason = "The selection can omit it." if providers else "No provider is active."
-                    self._report(
-                        "missing", f"{source} {verb} {label}. {reason}", owner,
-                        without=providers if uncertain else absent, confirmed=not (advisory or uncertain),
-                    )
-        if not candidates or (not conflict and (not ranges or "*" in ranges)):
+        if not review.linked and kind in (DependencyKind.REQUIRED, DependencyKind.RECOMMENDED):
+            providers = tuple(mod for mod, _, _ in results)
+            if not self._guaranteed(owner, providers, linked=True):
+                absent = providers + replacements
+                uncertain = self._guaranteed(owner, absent, linked=True)
+                reason = "The selection can omit it." if providers else "No provider is active."
+                self._report(
+                    "missing", f"{source} {verb} {label}. {reason}", owner,
+                    without=providers if uncertain else absent, confirmed=not (advisory or uncertain),
+                )
+        if not results or (not conflict and (not ranges or "*" in ranges)):
             return
 
         failed = Match.YES if conflict else Match.NO
-        results = [(mod, version, match_version(declaration.loader, version, ranges)) for mod, version in candidates]
         alternatives = replacements + tuple(mod for mod, _, match in results if match is not failed)
         for provider, version, match in results:
             if match is Match.UNKNOWN:
@@ -164,7 +241,9 @@ class CompatibilityCheck:
                     owner, provider, confirmed=False,
                 )
             elif match is failed:
-                uncertain = self._guaranteed(owner, alternatives) or provider in alternatives
+                if review.linked and not any(self._together(provider, other) for other in alternatives):
+                    continue
+                uncertain = review.linked or provider in alternatives or self._guaranteed(owner, alternatives, linked=True)
                 message = f"{source} conflicts with {label}." if conflict else f"{source} {verb} {label}. Found {version}."
                 if uncertain:
                     message += " Check which provider the loader selects."
@@ -173,7 +252,7 @@ class CompatibilityCheck:
                     without=() if uncertain else alternatives, confirmed=not (advisory or uncertain),
                 )
 
-    def check(self, mods: Iterable[tuple[Mod, Declarations]]) -> tuple[ModCompatibilityIssue, ...]:
+    def check(self, mods: Iterable[tuple[Mod, Declarations]]) -> None:
         declarations: list[tuple[Mod, MinecraftModMetadata]] = []
         for mod, declared in mods:
             if self.target == "server":
@@ -181,8 +260,11 @@ class CompatibilityCheck:
                     continue
             elif not mod.client_pack_eligible:
                 continue
+            elif mod.cfg.client_pack.policy is ClientPackPolicy.REQUIRED:
+                self._required.add(mod.name)
             elif group := mod.cfg.client_pack.choice_group:
                 self._groups[group].add(mod.name)
+                self.dependencies.groups[mod.name] = group
             for item in self._declarations(mod, declared):
                 if not item.mod_id:
                     self._report("metadata", "A declaration has no mod ID. Check the file manually.", mod, confirmed=False)
@@ -191,6 +273,14 @@ class CompatibilityCheck:
                 for name in dict.fromkeys((item.mod_id, *item.provides)):
                     self._providers[name].append((mod, item))
 
+        for mod, item in declarations:
+            self._dependencies(mod, item)
+        if self._dependencies_only:
+            return
+        self._required = self.dependencies.required_files(self._required)
+        for review in self._reviews:
+            self._review(review)
+        self._reviews.clear()
         for name, providers in self._providers.items():
             if len(providers) < 2:
                 continue
@@ -200,6 +290,3 @@ class CompatibilityCheck:
                 if self._together(first, second):
                     self._report("duplicate", f"More than one declaration provides {name}.", first, second,
                                  confirmed=left.mod_id == right.mod_id)
-        for mod, item in declarations:
-            self._dependencies(mod, item)
-        return tuple(self.issues.values())

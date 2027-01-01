@@ -339,6 +339,8 @@ In **Mods**, select **Compatibility issues** to filter the list. Open **Compatib
 
 To offer incompatible client mods, open **Client pack → Configure client pack**. Set each mod to **Alternative** and enter the same choice group name. Select the default mod. Enable **Offer None** to let players skip the group. You can also set **None** as the default. Save the configuration and review [compatibility](design/minecraft-custom-packs.md#compatibility-rules) before you publish.
 
+In **Client pack**, select the mods you want. Yukibot selects their [required dependencies](design/minecraft-custom-packs.md#client-dependencies). **Required by** shows which mods lock a choice. Deselect those mods to restore your previous choice.
+
 Open **Client pack → Changelog and publication → Launcher files** to check Modrinth and CurseForge matches. Review **Different file** and **Unverified** entries first. If a file has no exact match, the pack includes the installed JAR when downloads are allowed. This preserves private and customised builds. See [client pack distribution](design/minecraft-custom-packs.md#client-pack-distribution).
 
 To change or repair a loader, stop the server and open **Update**. Select a build and review the change. Confirm any downgrade. **Verify / repair** reinstalls the current build if the publisher still lists it. Both actions keep the Minecraft version, loader type, worlds, mods and server settings. Check mod compatibility before you restart the server. If the loader build changes, republish the client pack to enable downloads.

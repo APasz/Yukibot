@@ -204,6 +204,29 @@
           "default": null,
           "title": "Compatibility"
         },
+        "client_selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModPackSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "client_default_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Default Error"
+        },
         "sources": {
           "items": {
             "$ref": "#/$defs/ModSourceStatus"
@@ -458,6 +481,43 @@
         }
       },
       "title": "ModMetadataOverrides",
+      "type": "object"
+    },
+    "ModPackSelection": {
+      "additionalProperties": false,
+      "description": "Effective optional and alternative filenames, with the mods that lock them.",
+      "properties": {
+        "selected": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Selected",
+          "type": "array"
+        },
+        "required_by": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Required By",
+          "type": "object"
+        },
+        "unavailable": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Unavailable",
+          "type": "object"
+        }
+      },
+      "required": [
+        "selected",
+        "required_by",
+        "unavailable"
+      ],
+      "title": "ModPackSelection",
       "type": "object"
     },
     "ModPackSettings": {

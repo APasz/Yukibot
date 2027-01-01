@@ -56,8 +56,9 @@ from apps._launcher_metadata import fetch_curseforge_files
 from apps._launcher_models import CurseForgeModMetadata
 from apps._mod import Mod, RunningModClassificationError
 from apps._mod_models import LauncherFileReview, ModPackPreview, normalise_client_pack_changelog
-from apps._mod_workspace import ModPublishRequest
+from apps._mod_workspace import ModPackSelection, ModPublishRequest
 from apps.minecraft import Minecraft, Minecraft_Config
+from apps.minecraft.client_dependencies import ClientDependencies
 from apps.minecraft.pack_export import (
     MinecraftPackExportError,
     MinecraftPackSpec,
@@ -405,9 +406,34 @@ class NodeClientPackService:
         )
 
     @staticmethod
-    def default_mod_snapshots(app: App) -> tuple[ClientPackModSnapshot, ...]:
+    def pack_selection(
+        app: Minecraft, selection: ClientPackSelection, *, preview: bool = False,
+        dependencies: ClientDependencies | None = None,
+    ) -> ModPackSelection:
+        mods = select_client_pack_mods(app.has_mod_manager, selection)
+        if dependencies is None:
+            dependencies = app.check_mods("client", dependencies_only=True).dependencies
+        try:
+            return dependencies.resolve(mods, preview=preview)
+        except ClientPackValidationError as error:
+            if selection.supplied:
+                raise
+            raise ClientPackValidationError(f"Change the client pack defaults. {error}") from error
+
+    @classmethod
+    def default_mod_snapshots(
+        cls, app: App, *, dependencies: ClientDependencies | None = None,
+    ) -> tuple[ClientPackModSnapshot, ...]:
         manager = app.has_mod_manager
-        mods = select_client_pack_mods(manager, ClientPackSelection())
+        if isinstance(app, Minecraft):
+            resolved = cls.pack_selection(app, ClientPackSelection(), dependencies=dependencies)
+            selected = set(resolved.selected)
+            mods = [
+                mod for mod in manager.list_mods(sort_by_added=False)
+                if mod.name in selected or (mod.cfg.client_pack.policy is ClientPackPolicy.REQUIRED and mod.client_pack_eligible)
+            ]
+        else:
+            mods = select_client_pack_mods(manager, ClientPackSelection())
         if isinstance(app, SevenDays) and (installation := app.undead_legacy_installation) is not None:
             mods.extend(manager.get(name) for name in installation.mod_names)
         try:
@@ -609,9 +635,13 @@ class NodeClientPackService:
 
     def _prepare_publication(self, app: App, update: NodeClientPackPublishRequest) -> _PreparedPack:
         """Validate the final notes before assembling, hashing or checking the pack with providers."""
-        if isinstance(app, Minecraft) and (blocker := app.compatibility_blocker("client")):
-            raise ClientPackValidationError(blocker)
-        snapshots = self.default_mod_snapshots(app)
+        dependencies = None
+        if isinstance(app, Minecraft):
+            check = app.check_mods("client")
+            if blocker := check.blocker:
+                raise ClientPackValidationError(blocker)
+            dependencies = check.dependencies
+        snapshots = self.default_mod_snapshots(app, dependencies=dependencies)
         preview = client_pack_changelog(app.cfg, snapshots, update.changelog, include_automatic=update.include_automatic)
         try:
             normalise_client_pack_changelog(preview.changelog, required=True)
@@ -836,12 +866,12 @@ class NodeClientPackService:
             return published, self.entries(selection, app=app, include_kubejs_scripts=False)
 
         # Select from the verified inputs. A second scan could add unreviewed overrides.
-        mod_names = {mod.name for mod in select_client_pack_mods(app.has_mod_manager, selection)}
+        mod_names = set(self.pack_selection(app, selection).selected)
         excluded = _excluded_overrides(request)
 
         def included(entry: WritableArchiveEntry) -> bool:
             if isinstance(entry, ModArchiveEntry):
-                return entry.mod_name in mod_names
+                return entry.client_pack_policy is ClientPackPolicy.REQUIRED or entry.mod_name in mod_names
             return not excluded or entry.archive_path.as_posix().casefold() not in excluded
 
         selected = tuple(entry for entry in base if included(entry))

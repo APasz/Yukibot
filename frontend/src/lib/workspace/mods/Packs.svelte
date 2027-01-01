@@ -2,7 +2,7 @@
   import EdgeLatch from '../../EdgeLatch.svelte';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { api } from '../../api';
+  import { api, readSignal } from '../../api';
   import Icon from '../../Icon.svelte';
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { resource } from '../../resource.svelte';
@@ -79,16 +79,56 @@
       if (!group.allowNone && !group.selected) return `Select a default mod for ${group.name}.`;
     }
   }
-  const savedGroupError = groupError(savedGroups);
-  let choices = $state(savedGroups);
-  let selected = $state(
-    optional.filter((row) => row.client_pack.default_selected).map((row) => row.name),
+  const savedGroupError = groupError(savedGroups) ?? reviewed.client_default_error;
+  const byName = new Map(eligible.map((row) => [row.name, row]));
+  // Never replace the player's preferences with temporarily required files.
+  let preferred = $state.raw(
+    new Set(
+      eligible
+        .filter(({ client_pack }) => client_pack.default_selected || client_pack.default_choice)
+        .map((row) => row.name),
+    ),
   );
+  let resolved = $state.raw(reviewed.client_selection);
+  const selected = $derived(resolved ? new Set(resolved.selected) : preferred);
+  const optionalCount = $derived(optional.filter((row) => selected.has(row.name)).length);
+  const locked = $derived(
+    new Map(
+      Object.entries(resolved?.required_by ?? {}).map(([name, owners]) => [
+        name,
+        'Required by ' + owners.map((owner) => byName.get(owner)?.friendly ?? owner).join(', '),
+      ]),
+    ),
+  );
+  const unavailable = $derived(new Map(Object.entries(resolved?.unavailable ?? {})));
+
+  function choose(remove: string, add: string) {
+    const next = new Set(preferred);
+    if (remove) next.delete(remove);
+    if (add) next.add(add);
+    if (!resolved) {
+      preferred = next;
+      return;
+    }
+    void run(
+      async () => {
+        const ids = eligible.filter((row) => next.has(row.name)).map((row) => row.id);
+        resolved = result(
+          await api.POST(`${modsPath}/pack/selection`, {
+            params: { path },
+            body: { revision, ids },
+            signal: readSignal(),
+          }),
+        );
+        preferred = next;
+      },
+      { pending: () => true },
+    );
+  }
   const selectedIssues = $derived.by(() => {
     if (!clientIssues.length) return [];
     const names = new Set(selected);
     for (const row of eligible) if (row.client_pack.policy === 'required') names.add(row.name);
-    for (const group of choices) if (group.selected) names.add(group.selected);
     return clientIssues.filter(
       (issue) =>
         issue.mods.every((name) => names.has(name)) &&
@@ -144,8 +184,8 @@
       include_servers_dat: String(overrides.include_servers_dat),
       include_options_txt: String(overrides.include_options_txt),
     });
-    for (const name of selected) query.append('mod_name', name);
-    for (const group of choices) if (group.selected) query.append('mod_name', group.selected);
+    // Replay the same inputs as the preview. The node adds required files.
+    for (const name of preferred) query.append('mod_name', name);
     return base + '?' + query;
   });
 
@@ -233,7 +273,7 @@
     <p class="notice warning">Review client problems in Mods → Compatibility before you publish.</p>
   {/if}
   {#if savedGroupError && !configuring && reviewed.can_publish_pack}
-    <p class="notice warning">Open Configure client pack. {savedGroupError}</p>
+    <p class="notice warning">{savedGroupError} Open Configure client pack.</p>
   {/if}
   {#if details.failed}<p role="alert">Could not load pack details.</p>
   {:else if details.data}
@@ -246,24 +286,56 @@
           </select></label
         >
       {/if}
-      {#each choices as group (group.name)}
-        <label
-          >{group.name}
-          <select bind:value={group.selected}>
-            {#if group.allowNone}<option value="">None</option>{/if}
-            {#each group.options as row}<option value={row.name}>{row.friendly}</option>{/each}
+      {#each savedGroups as group (group.name)}
+        {@const current = group.options.find((row) => selected.has(row.name))?.name ?? ''}
+        {@const reason = locked.get(current)}
+        {@const fixed =
+          !!reason &&
+          group.options.every((row) => row.name === current || unavailable.has(row.name))}
+        <label>
+          {group.name}
+          <select
+            disabled={disabled || fixed}
+            value={current}
+            onchange={({ currentTarget }) => {
+              const next = currentTarget.value;
+              currentTarget.value = current;
+              choose(group.options.find((row) => preferred.has(row.name))?.name ?? '', next);
+            }}
+          >
+            {#if group.allowNone}<option value="" disabled={!!reason}>None</option>{/if}
+            {#each group.options as row}
+              <option value={row.name} disabled={unavailable.has(row.name)}>{row.friendly}</option>
+            {/each}
           </select>
+          {#if reason}<small>{reason}</small>{/if}
+          {#each group.options as row}
+            {#if !reason && unavailable.has(row.name)}<small
+                >{row.friendly} · {unavailable.get(row.name)}</small
+              >{/if}
+          {/each}
         </label>
       {/each}
       {#if optional.length}
         <details open>
-          <summary>Optional mods ({selected.length} of {optional.length})</summary>
+          <summary>Optional mods ({optionalCount} of {optional.length})</summary>
           {#each optional as row (row.id)}
-            <label class="selection-row"
-              ><input type="checkbox" value={row.name} bind:group={selected} /><SelectionLabel
-                text={row.friendly}
-              /></label
-            >
+            {@const reason = locked.get(row.name) ?? unavailable.get(row.name)}
+            <label class="selection-row">
+              <input
+                type="checkbox"
+                disabled={disabled || !!reason}
+                checked={selected.has(row.name)}
+                onchange={({ currentTarget }) => {
+                  const checked = currentTarget.checked;
+                  currentTarget.checked = selected.has(row.name);
+                  choose(row.name, checked ? row.name : '');
+                }}
+              />
+              <SelectionLabel text={row.friendly}>
+                {#if reason}<small>{reason}</small>{/if}
+              </SelectionLabel>
+            </label>
           {/each}
         </details>
       {/if}
@@ -472,6 +544,12 @@
     margin: 0;
     font-size: 0.8rem;
     padding: 10px 13px;
+  }
+  small {
+    display: block;
+    font-size: 0.75rem;
+    font-weight: 400;
+    overflow-wrap: anywhere;
   }
   .status {
     display: flex;

@@ -348,6 +348,19 @@ def _unique_ids(ids: tuple[str, ...]) -> tuple[str, ...]:
 ModIds = Annotated[tuple[ModId, ...], AfterValidator(_unique_ids)]
 
 
+class ModPackChoices(ModRequest):
+    """The player's own choices, including an explicitly empty selection."""
+    ids: ModIds
+
+
+class ModPackSelection(BaseModel):
+    """Effective optional and alternative filenames, with the mods that lock them."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    selected: tuple[str, ...]
+    required_by: dict[str, tuple[str, ...]]
+    unavailable: dict[str, str]
+
+
 class ModSelection(ModRequest):
     ids: ModIds = Field(min_length=1)
 
@@ -449,6 +462,8 @@ class ModRow(BaseModel):
 class ModCatalogue(BaseModel):
     revision: str
     compatibility: tuple[ModCompatibilityIssue, ...] | None = None
+    client_selection: ModPackSelection | None = None
+    client_default_error: str | None = None
     sources: tuple[ModSourceStatus, ...]
     mods: tuple[ModRow, ...]
     capabilities: AppModCapabilities

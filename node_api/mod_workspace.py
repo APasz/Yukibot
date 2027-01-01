@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
 from _audit import audit_log
 from _file import InsufficientDiskSpaceError
+from _mod_ops import ClientPackSelection, ClientPackValidationError, NonDownloadableModError
 from _security import Power_Level, WORKSHOP_WRITE_ACCESS
 from apps._app import App
 from apps._launcher_models import LauncherLookup, LauncherLookupMode
@@ -51,9 +52,11 @@ from apps._mod_workspace import (
     ModFeed,
     ModNotesEdit,
     ModOutcome,
+    ModPackChoices,
     ModPackEdit,
     ModPackPreview,
     ModPackSaved,
+    ModPackSelection,
     ModPackSettings,
     ModProgress,
     ModPropertiesEdit,
@@ -231,9 +234,32 @@ def _revision(app: App, inventory: TimedModInventory, level: Power_Level, runnin
     return sha256(repr(state).encode()).hexdigest()
 
 
-def _compatibility(app: Minecraft, inventory: TimedModInventory) -> tuple[ModCompatibilityIssue, ...]:
-    revisions = {entry.name: entry.installation_state for entry in inventory.mods if entry.source is ModSourceKind.LOCAL}
-    return app.mod_compatibility(revisions=revisions)
+@dataclass(frozen=True, slots=True)
+class _PackReview:
+    issues: tuple[ModCompatibilityIssue, ...]
+    selection: ModPackSelection | None
+    default_error: str | None
+
+
+def _mod_revisions(inventory: TimedModInventory) -> dict[str, tuple[str, str]]:
+    return {entry.name: entry.installation_state for entry in inventory.mods if entry.source is ModSourceKind.LOCAL}
+
+
+def _compatibility(app: Minecraft, inventory: TimedModInventory) -> _PackReview:
+    revisions = _mod_revisions(inventory)
+    server = app.check_mods("server", revisions=revisions)
+    client = app.check_mods("client", revisions=revisions)
+    dependencies = client.dependencies
+    default_error = None
+    selection = None
+    if dependencies.requires or dependencies.providers:
+        try:
+            selection = NodeClientPackService.pack_selection(
+                app, ClientPackSelection(), dependencies=dependencies, preview=True,
+            )
+        except ClientPackValidationError as error:
+            default_error = str(error)
+    return _PackReview((*server.issues.values(), *client.issues.values()), selection, default_error)
 
 
 class NodeModWorkspace:
@@ -267,9 +293,12 @@ class NodeModWorkspace:
                 return ModFeed(catalogue=None, progress=None)
             can_upload = app.mods is not None and not running and level >= Power_Level.user
             can_publish = app.mod_capabilities.supports_client_pack and level >= Power_Level.admin
+            review = await run_blocking_owned(_compatibility, app, inventory) if isinstance(app, Minecraft) else None
             catalogue = ModCatalogue(
                 revision=revision,
-                compatibility=await run_blocking(_compatibility, app, inventory) if isinstance(app, Minecraft) else None,
+                compatibility=review.issues if review else None,
+                client_selection=review.selection if review else None,
+                client_default_error=review.default_error if review else None,
                 sources=inventory.source_statuses,
                 can_manage_workshop=_can_manage_workshop(app, level),
                 mods=tuple(_row(app, entry, level, running) for entry in inventory.mods),
@@ -323,7 +352,7 @@ class NodeModWorkspace:
             raise HTTPException(400, "Only Minecraft supports these compatibility checks.")
         async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
             inventory = await self._pack_inventory(app, actor, payload.revision)
-            issues = await run_blocking(_compatibility, app, inventory)
+            issues = await run_blocking_owned(app.mod_compatibility, revisions=_mod_revisions(inventory))
             overrides = set(payload.overrides)
             if not overrides <= {issue.id for issue in issues if issue.status != "warning"}:
                 raise HTTPException(409, "Only confirmed problems can be overridden. Review the current list.")
@@ -369,6 +398,20 @@ class NodeModWorkspace:
             await self._review(app, actor, revision, previous=inventory)
 
         return confirm
+
+    async def pack_selection(self, app: App, actor: int, payload: ModPackChoices) -> ModPackSelection:
+        if not isinstance(app, Minecraft):
+            raise HTTPException(400, "Only Minecraft supports client dependency checks.")
+        async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):
+            inventory, _, _ = await self._review(app, actor, payload.revision)
+            by_id = {entry.id: entry.name for entry in inventory.mods if entry.client_pack_eligible}
+            if any(key not in by_id for key in payload.ids):
+                raise HTTPException(412, STALE_CATALOGUE)
+            selection = ClientPackSelection(frozenset(by_id[key] for key in payload.ids), supplied=True)
+            try:
+                return await run_blocking_owned(self.packs.pack_selection, app, selection, preview=True)
+            except (ClientPackValidationError, NonDownloadableModError) as error:
+                raise HTTPException(409, str(error)) from error
 
     async def preview_pack(self, app: App, actor: int, payload: ModPublishRequest) -> ModPackPreview:
         async with self.service.scope_lock(app), self.packs._client_pack_lock(app.name):

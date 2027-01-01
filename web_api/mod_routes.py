@@ -27,9 +27,11 @@ from apps._mod_workspace import (
     ModCompatibilityEdit,
     ModEdit,
     ModOutcome,
+    ModPackChoices,
     ModPackEdit,
     ModPackPreview,
     ModPackSaved,
+    ModPackSelection,
     ModPublished,
     ModPublishRequest,
     ModRefreshed,
@@ -188,6 +190,15 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
     @router.put("/pack/draft", operation_id="workspace_save_client_pack_draft", dependencies=write, responses=pack_conflicts)
     async def save_draft(request: Request, node_name: str, app_name: str, payload: ModPackDraft) -> ModPackDraft:
         return await service().save_pack_draft(request, node_name, app_name, payload)
+
+    @router.post("/pack/selection", operation_id="workspace_client_pack_selection", dependencies=write)
+    async def pack_selection(request: Request, node_name: str, app_name: str, payload: ModPackChoices) -> ModPackSelection:
+        from _security import Power_Level
+
+        return await service().mod_command(
+            request, node_name, app_name, "pack/selection", ModPackSelection, payload,
+            level=Power_Level.visitor, read_only=True,
+        )
 
     @router.post("/pack/preview", operation_id="workspace_preview_client_pack", dependencies=write)
     async def preview_pack(request: Request, node_name: str, app_name: str, payload: ModPublishRequest) -> ModPackPreview:

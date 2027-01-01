@@ -125,6 +125,7 @@ from apps.minecraft import (
     Minecraft,
     Minecraft_Setting_Group,
 )
+from apps.minecraft.client_dependencies import ClientDependencies
 from apps.minecraft.pack_export import MinecraftPackExportError, PackFormat, PackPurpose
 from apps.satisfactory import (
     Satisfactory,
@@ -4771,6 +4772,7 @@ class NodeApiTests(unittest.TestCase):
             manager.list_mods.return_value = (required,)
             manager.get.side_effect = {required.name: required}.__getitem__
             app = Mock(spec=Minecraft)
+            app.check_mods.return_value.dependencies = ClientDependencies()
             app.name = "minecraft_alpha"
             app.friendly = "Minecraft Alpha"
             app.directory = root
@@ -5288,7 +5290,7 @@ class NodeApiTests(unittest.TestCase):
         app.name = "minecraft_alpha"
         app.friendly = "Minecraft Alpha"
         app.next_client_pack_version = "2026-08-11"
-        app.compatibility_blocker.return_value = None
+        app.check_mods.return_value.blocker = None
         app.has_mod_manager = manager
         app.mod_capabilities = SimpleNamespace(supports_client_pack=True)
         app.cfg = App_Config(
@@ -8475,20 +8477,8 @@ class NodeApiTests(unittest.TestCase):
 
     def test_failed_curseforge_export_does_not_publish_client_pack(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
-            (temp_path / "client.jar.client").write_bytes(b"client")
-            client = _TestMod(
-                Mod_Config(
-                    name="client.jar",
-                    directory=temp_path,
-                    placement=ModPlacement.CLIENT_ONLY,
-                )
-            )
-            mod_manager = Mock()
-            mod_manager.reload_mods = AsyncMock()
-            mod_manager.list_mods.return_value = (client,)
-            mod_manager.get.side_effect = {client.name: client}.__getitem__
-            app = _build_app(mod_manager, app_type=cast(Any, Minecraft))
+            app = minecraft_with_mods(Path(temp_dir))
+            (app.has_mod_manager.folder / "client.jar.client").write_bytes(b"client")
             app.cfg.version = AppVersion(main="1.21.1", loader="unsupported", framework="1.0.0")
 
             with self.assertRaisesRegex(HTTPException, "Unsupported CurseForge loader") as raised:

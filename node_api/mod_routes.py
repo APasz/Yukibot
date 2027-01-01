@@ -41,9 +41,11 @@ from apps._mod_workspace import (
     ModEdit,
     ModFeed,
     ModOutcome,
+    ModPackChoices,
     ModPackEdit,
     ModPackPreview,
     ModPackSaved,
+    ModPackSelection,
     ModPublished,
     ModPublishRequest,
     ModRefreshed,
@@ -169,6 +171,11 @@ def register_mod_routes(
     async def _pack(app_name: str, request: Request, payload: ModPackEdit) -> ModPackSaved:
         app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
         return await workspace.configure_pack(app, actor, payload)
+
+    @api.post(f"{mods_path}/pack/selection")
+    async def _pack_selection(app_name: str, request: Request, payload: ModPackChoices) -> ModPackSelection:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
+        return await workspace.pack_selection(app, actor, payload)
 
     @api.post(f"{mods_path}/pack/preview")
     async def _preview_pack(app_name: str, request: Request, payload: ModPublishRequest) -> ModPackPreview:

@@ -3716,6 +3716,120 @@ def _open_choice_pack(page: Page, url: str, inject: Callable[[Route], None]) -> 
     return page.get_by_role("dialog", name="Mod packs")
 
 
+@pytest.mark.parametrize("width", [360, 1280])
+def test_workspace_mods_pack_dependencies(workspace_preview: str, page: Page, width: int) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    from playwright.sync_api import expect
+
+    from apps._mod_models import ClientPackConfig, ClientPackPolicy, ModPlacement, ModReference
+    from apps._mod_workspace import ModPackChoices, ModPackSelection, ModRow
+
+    renderers = ("Classic", "Modern", "Legacy")
+    names = ("Map", "Compass", "Library", "Terrain", *renderers)
+    ids = {name: ModReference.local(name).id for name in names}
+    defaults = ModPackSelection(selected=("Classic",), required_by={}, unavailable={})
+
+    def inject(route: Route) -> None:
+        response = route.fetch()
+        feed, catalogue = _mod_feed(response.body())
+        catalogue.published_version = "2026-07-04"
+        catalogue.pack_dirty = False
+        catalogue.client_selection = defaults
+        template = catalogue.mods[0]
+        rows: list[ModRow] = []
+        for name in names:
+            row = template.model_copy(update={"id": ids[name], "name": name, "friendly": name})
+            row.placement = ModPlacement.CLIENT_ONLY
+            row.client_pack_eligible = True
+            row.client_pack = ClientPackConfig(
+                policy=ClientPackPolicy.ALTERNATIVE, choice_group="Renderer", allow_none=True, default_choice=name == "Classic",
+            ) if name in renderers else ClientPackConfig(policy=ClientPackPolicy.OPTIONAL, default_selected=False)
+            rows.append(row)
+        catalogue.mods = tuple(rows)
+        route.fulfill(response=response, body=feed.model_dump_json())
+
+    def resolve(route: Route) -> None:
+        choices = ModPackChoices.model_validate(route.request.post_data_json)
+        selected = tuple(name for name in names if ids[name] in choices.ids)
+        if "Compass" in selected or "Legacy" in selected:
+            rejected = "Compass" if "Compass" in selected else "Legacy"
+            route.fulfill(status=409, json={"detail": f"Cannot select {rejected}."})
+            return
+        if "Map" in selected:
+            result = ModPackSelection(
+                selected=("Map", "Modern", "Library"),
+                required_by={"Modern": ("Map",), "Library": ("Map",)},
+                unavailable={
+                    "Compass": "Renderer cannot include both Classic and Modern.",
+                    "Classic": "Renderer requires Modern.", "Legacy": "Renderer requires Modern.",
+                },
+            )
+        elif "Terrain" in selected:
+            provider = "Modern" if "Modern" in selected else "Classic"
+            result = ModPackSelection(
+                selected=tuple(dict.fromkeys((*selected, provider))),
+                required_by={provider: ("Terrain",)}, unavailable={"Legacy": "Terrain requires a newer renderer."},
+            )
+        else:
+            result = ModPackSelection(selected=selected, required_by={}, unavailable={})
+        route.fulfill(json=result.model_dump(mode="json"))
+
+    page.set_viewport_size({"width": width, "height": 800})
+    page.route("**/pack/selection", resolve)
+    dialog = _open_choice_pack(page, workspace_preview, inject)
+    renderer = dialog.get_by_role("combobox", name=re.compile("Renderer"))
+    library = dialog.get_by_role("checkbox", name=re.compile("Library"))
+    owner = dialog.get_by_text("Map", exact=True)
+    compass = dialog.get_by_role("checkbox", name=re.compile("Compass"))
+    download = dialog.get_by_role("link", name="Download client pack")
+    expect(renderer).to_have_value("Classic")
+    owner.click()
+    expect(renderer).to_be_disabled()
+    expect(renderer).to_have_value("Modern")
+    expect(library).to_be_checked()
+    expect(library).to_be_disabled()
+    expect(compass).to_be_disabled()
+    expect(dialog.get_by_text("Required by Map")).to_have_count(2)
+    expect(dialog.get_by_text("Renderer cannot include both Classic and Modern.")).to_be_visible()
+    href = download.get_attribute("href")
+    assert href and set(parse_qs(urlsplit(href).query)["mod_name"]) == {"Map", "Classic"}
+    assert dialog.evaluate("(dialog) => dialog.scrollWidth <= dialog.clientWidth")
+    owner.click()
+    expect(renderer).to_be_enabled()
+    expect(renderer).to_have_value("Classic")
+    expect(library).not_to_be_checked()
+    expect(compass).to_be_enabled()
+    renderer.select_option(label="None")
+    expect(renderer).to_have_value("")
+    dialog.get_by_text("Library", exact=True).click()
+    expect(library).to_be_checked()
+    owner.click()
+    expect(library).to_be_disabled()
+    owner.click()
+    expect(library).to_be_enabled()
+    expect(library).to_be_checked()
+    expect(renderer).to_have_value("")
+    confirmed = download.get_attribute("href")
+    renderer.select_option(label="Legacy")
+    expect(dialog.get_by_text("Cannot select Legacy.", exact=True)).to_be_visible()
+    expect(renderer).to_have_value("")
+    dialog.get_by_text("Compass", exact=True).click()
+    expect(dialog.get_by_text("Cannot select Compass.", exact=True)).to_be_visible()
+    expect(compass).not_to_be_checked()
+    assert download.get_attribute("href") == confirmed
+    dialog.get_by_text("Terrain", exact=True).click()
+    expect(renderer).to_have_value("Classic")
+    expect(renderer).to_be_enabled()
+    for label in ("None", "Legacy"):
+        expect(renderer.get_by_role("option", name=label)).to_be_disabled()
+    renderer.select_option(label="Modern")
+    expect(renderer).to_have_value("Modern")
+    dialog.get_by_text("Terrain", exact=True).click()
+    expect(renderer.get_by_role("option", name="None")).to_be_enabled()
+    expect(renderer).to_have_value("Modern")
+
+
 def test_workspace_mod_group_none(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 

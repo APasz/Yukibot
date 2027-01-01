@@ -1868,6 +1868,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/pack/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pack Selection */
+        post: operations["workspace_client_pack_selection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/mods/pack/preview": {
         parameters: {
             query?: never;
@@ -5650,6 +5667,9 @@ export interface components {
             revision: string;
             /** Compatibility */
             compatibility?: components["schemas"]["ModCompatibilityIssue"][] | null;
+            client_selection?: components["schemas"]["ModPackSelection"] | null;
+            /** Client Default Error */
+            client_default_error?: string | null;
             /** Sources */
             sources: components["schemas"]["ModSourceStatus"][];
             /** Mods */
@@ -5800,6 +5820,16 @@ export interface components {
             update?: components["schemas"]["FactorioModPlan"] | null;
         };
         /**
+         * ModPackChoices
+         * @description The player's own choices, including an explicitly empty selection.
+         */
+        ModPackChoices: {
+            /** Revision */
+            revision: string;
+            /** Ids */
+            ids: string[];
+        };
+        /**
          * ModPackConflict
          * @description A newer shared draft, or a node error explaining why the pack cannot be published.
          */
@@ -5872,6 +5902,22 @@ export interface components {
             updated_count: number;
             /** Message */
             message: string;
+        };
+        /**
+         * ModPackSelection
+         * @description Effective optional and alternative filenames, with the mods that lock them.
+         */
+        ModPackSelection: {
+            /** Selected */
+            selected: string[];
+            /** Required By */
+            required_by: {
+                [key: string]: string[];
+            };
+            /** Unavailable */
+            unavailable: {
+                [key: string]: string;
+            };
         };
         /** ModPackSettings */
         ModPackSettings: {
@@ -13663,6 +13709,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModPackConflict"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_client_pack_selection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModPackChoices"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackSelection"];
                 };
             };
             /** @description Validation Error */

@@ -16,10 +16,10 @@ Use the server instance as the source for the client pack. Keep manual JAR uploa
   - [x] Bundle the local JAR when an exact match is unavailable and download permissions allow it. Test private and customised builds.
 
 - [ ] **3. Client dependencies**
-  - [ ] Select required dependencies when a player selects a mod. Show which mod requires each locked selection.
-  - [ ] Release a selection when no selected mod requires it. Keep the player's own choices.
+  - [x] Select required dependencies when a player selects a mod. Show which mod requires each locked selection.
+  - [x] Release a selection when no selected mod requires it. Keep the player's own choices.
   - [ ] Support admin overrides for substitute mods. Store each override on the instance.
-  - [ ] Apply the same rules to the download request and the selection shown in the browser.
+  - [x] Apply the same rules to the download request and the selection shown in the browser.
 
 - [ ] **4. Java selection**
   - [ ] Recommend a Java version for each Minecraft release. Offer managed Java 8, 17, 21 and 25 runtimes.
@@ -38,12 +38,21 @@ Use the server instance as the source for the client pack. Keep manual JAR uploa
 
 The [checker](../apps/minecraft/compatibility.py) uses the active loader's declarations. It checks server-enabled mods before launch. Before publication it checks all eligible client mods, including optional mods that are off by default.
 
-- Two alternatives in the same group cannot load together. A dependency is guaranteed if the requesting mod provides it, a required mod provides it, or every member of a group that requires a choice provides it. A group that offers **None** cannot guarantee a dependency.
+- Two alternatives in the same group cannot load together. A dependency needs no lock if the requesting mod provides it, a required mod provides it, or every member of a group that requires a choice provides it.
 - If a manual file change breaks a group, **Mods** stays available. Repair the group in **Configure client pack** before publication. If a player selects no files, Modrinth and CurseForge downloads still include the launcher manifest. A generic ZIP requires at least one file.
 - The client pack dialog shows the issues that apply to the player's selection. Publication requires a fix or an admin override for every confirmed problem, including problems outside that selection.
 - The [version checks](../apps/minecraft/version_ranges.py) support numeric Maven intervals and unions for [Forge](https://docs.minecraftforge.net/en/1.20.x/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/). They support [Fabric](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec) comparisons, wildcards, caret, tilde and alternative ranges. Unknown versions and unsupported comparisons produce warnings. A recommendation never blocks startup or publication.
 - The scanner reads the first level of declared Fabric and JarJar archives in memory. It limits each outer file to 128 embedded JARs and 32 MiB of embedded data. It does not run mod code. If the loader can choose between bundled versions, uncertain problems produce warnings.
 - Each override identifies the instance's server or client problem, runtime, and affected installations and file revisions. Changing an unrelated mod leaves the override in effect. Admins can revoke overrides in **Mods → Compatibility**. The node records changes in its audit log.
+
+## Client dependencies
+
+The [selection rules](../apps/minecraft/client_dependencies.py) apply to the pack defaults, the player's choices and each download. The checker uses required client dependencies for the active loader. It excludes known incompatible versions. Yukibot keeps a compatible selection. If no compatible file is selected, it uses the sole compatible file or the single compatible default. If the choice is ambiguous, review it in **Mods → Compatibility**.
+
+- **Required by** lists the mods that need a file. You can switch to another compatible option in the same group. **None** and incompatible options are unavailable while the group is required.
+- A dependency can require other files. Each lock lasts until the last mod that needs the file is deselected. The picker then restores the player's choice, including **None**.
+- If two mods require different files from one alternative group, the player can select only one of those mods. The node rejects a download that requests both. Admins can publish both options if the defaults are compatible.
+- If the defaults conflict, open **Configure client pack**. Change the default for the affected group or clear **Selected by default** for an optional mod. Save the changes before publication.
 
 ## Client pack distribution
 

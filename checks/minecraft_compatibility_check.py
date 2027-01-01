@@ -15,7 +15,7 @@ from _mod_ops import ClientPackSelection, select_client_pack_mods
 from _security import Power_Level
 from apps._config import AppVersion, ClientPackConfig, ClientPackPolicy
 from apps._install_types import MinecraftLoader
-from apps._mod_workspace import ModCatalogue, ModFeed
+from apps._mod_workspace import ModCatalogue, ModFeed, ModPackSelection
 from apps.minecraft import Minecraft
 from apps.minecraft.version_ranges import Match, match_version
 from checks.mod_workspace_helpers import MODS, _node_workspace
@@ -123,15 +123,16 @@ def test_every_choice_including_none_and_non_default_mods(game: Minecraft) -> No
     a, b = (manager.get(name).cfg for name in ("a.jar", "b.jar"))
     a.client_pack = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="map", default_choice=True)
     b.client_pack = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="map")
-    issue, = game.mod_compatibility("client")
-    assert issue.kind == "missing" and issue.mods == ("b.jar",) and issue.without == ("addon.jar",)
-    assert game.compatibility_blocker("client")
+    assert not game.mod_compatibility("client")
+    assert not game.compatibility_blocker("client")
+    assert game.check_mods("client").dependencies.requires == {"b.jar": {"addon.jar"}}
 
     a.client_pack.allow_none = True
     with pytest.raises(ValueError, match="same setting"):
         manager.validate_client_pack_configuration()
     b.client_pack.allow_none = True
-    assert {item.without for item in game.mod_compatibility("client")} == {("a.jar", "b.jar"), ("addon.jar",)}
+    assert not game.mod_compatibility("client")
+    assert game.check_mods("client").dependencies.providers["consumer.jar"] == [("a.jar", "b.jar")]
 
     def selected(selection: ClientPackSelection) -> set[str]:
         return {mod.name for mod in select_client_pack_mods(manager, selection)}
@@ -139,6 +140,8 @@ def test_every_choice_including_none_and_non_default_mods(game: Minecraft) -> No
     assert "a.jar" in selected(ClientPackSelection())
     assert selected(ClientPackSelection(supplied=True)) == {"consumer.jar"}
     a.client_pack.default_choice = False
+    issue, = game.mod_compatibility("client")
+    assert issue.status == "blocked" and issue.without == ("a.jar", "b.jar")
     asyncio.run(manager.save_mods())
     asyncio.run(manager.reload_mods())
     assert "a.jar" not in selected(ClientPackSelection())
@@ -306,10 +309,17 @@ def test_bundled_versions_only_block_if_no_compatible_copy_is_guaranteed(game: M
     asyncio.run(manager.reload_mods())
     server = game.mod_compatibility("server")
     assert {(issue.kind, issue.status) for issue in server} == {("version", "warning"), ("missing", "warning")}
-    manager.get("parent2.jar").cfg.client_pack = ClientPackConfig(policy=ClientPackPolicy.OPTIONAL)
+    manager.get("parent2.jar").cfg.client_pack = optional()
+    # The required consumer pulls in the compatible copy, whichever parent was scanned first.
+    assert {(issue.kind, issue.status) for issue in game.mod_compatibility("client")} == {
+        ("version", "warning"), ("missing", "warning"),
+    }
+    manager.get("consumer.jar").cfg.client_pack = optional()
     client = game.mod_compatibility("client")
     assert {issue.kind for issue in client} == {"version", "missing"}
-    assert all(issue.status == "blocked" and issue.without == ("parent2.jar",) for issue in client)
+    assert {(issue.kind, issue.status, issue.without) for issue in client} == {
+        ("version", "warning", ()), ("missing", "blocked", ("parent2.jar",)),
+    }
 
 
 def test_loader_versions_and_unsupported_files(game: Minecraft) -> None:
@@ -337,3 +347,235 @@ def test_failed_override_persistence_restores_previous_state(game: Minecraft) ->
             with pytest.raises(OSError, match="Disk full"):
                 client.put(f"{MODS}/compatibility", json=edit)
         assert game.cfg.compatibility_overrides == ()
+
+
+def optional(*, selected: bool = False) -> ClientPackConfig:
+    return ClientPackConfig(policy=ClientPackPolicy.OPTIONAL, default_selected=selected)
+
+
+def configure_choices(game: Minecraft, **settings: ClientPackConfig) -> None:
+    manager = game.has_mod_manager
+    asyncio.run(manager.reload_mods())
+    asyncio.run(manager.update_client_pack_configs({f"{name}.jar": cfg for name, cfg in settings.items()}))
+
+
+def selection(client: TestClient, current: ModCatalogue, *names: str) -> ModPackSelection:
+    ids = {row.name: row.id for row in current.mods}
+    payload = dict(revision=current.revision, ids=[ids[name] for name in names])
+    reply = client.post(f"{MODS}/pack/selection", json=payload).raise_for_status()
+    return ModPackSelection.model_validate_json(reply.content)
+
+
+def test_client_dependencies_follow_chains_and_shared_files_in_downloads(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"api": ">=1"}, recommends={"bonus": "*"})
+    fabric(game, "compass.jar.client", depends={"library": "*"})
+    fabric(game, "bridge.jar.client", provides=["api"], depends={"library": "*"})
+    for name in ("library", "bonus"):
+        fabric(game, f"{name}.jar.client")
+    configure_choices(game, map=optional(selected=True), compass=optional(), bridge=optional(),
+                      library=optional(), bonus=optional())
+    api, acl = _node_workspace(game)
+    with TestClient(api) as client, patch.object(config, "DIR_ZIPS", game.directory / "archives"):
+        initial = catalogue(client)
+        assert initial.client_selection
+        assert initial.client_selection.required_by == {"bridge.jar": ("map.jar",), "library.jar": ("bridge.jar",)}
+        assert set(initial.client_selection.selected) == {"map.jar", "library.jar", "bridge.jar"}
+        assert initial.compatibility and all(item.status == "warning" for item in initial.compatibility)
+        client.post(f"{MODS}/publish", json=dict(revision=initial.revision, changelog="Release.")).raise_for_status()
+        assert {mod.name for mod in game.cfg.client_pack_published_mods} == set(initial.client_selection.selected)
+        acl.level_of.return_value = Power_Level.visitor
+        current = catalogue(client)
+        both = selection(client, current, "map.jar", "compass.jar")
+        assert both.required_by["library.jar"] == ("bridge.jar", "compass.jar")
+        one = selection(client, current, "compass.jar")
+        assert one.required_by == {"library.jar": ("compass.jar",)}
+        assert not selection(client, current).selected
+        assert client.post(f"{MODS}/pack/selection", json=dict(revision=initial.revision, ids=[])).status_code == 412
+        download = f"{MODS}/download?pack_purpose=client&include_servers_dat=false"
+        for query, expected in (("", initial.client_selection), ("&mod_name=compass.jar", one)):
+            with ZipFile(BytesIO(client.get(download + query).raise_for_status().content)) as archive:
+                assert set(archive.namelist()) == set(expected.selected)
+
+
+def test_provider_choice_respects_versions_defaults_and_advisories(game: Minecraft) -> None:
+    fabric(game, "owner.jar.client", depends={"api": ">=2"}, suggests={"bonus": "*"})
+    for name, version in (("old", "1"), ("new", "2"), ("other", "2")):
+        fabric(game, f"{name}.jar.client", version=version, provides=["api"])
+    fabric(game, "bonus.jar.client")
+    configure_choices(game, old=optional(selected=True), new=optional(), other=optional(), bonus=optional())
+    assert game.compatibility_blocker("client")
+    asyncio.run(game.has_mod_manager.update_client_pack_configs({"new.jar": optional(selected=True)}))
+    check = game.check_mods("client")
+    assert not check.blocker
+    assert {issue.kind for issue in check.issues.values()} == {"version", "duplicate"}
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        assert selection(client, current).selected == ("new.jar",)
+        chosen = selection(client, current, "other.jar")
+        assert chosen.selected == ("other.jar",)
+        assert chosen.required_by == {"other.jar": ("owner.jar",)}
+
+
+def test_conflicting_group_requirements_only_block_invalid_selections_and_defaults(game: Minecraft) -> None:
+    for name, required in (("map", ">=2"), ("compass", "<2")):
+        fabric(game, f"{name}.jar.client", depends={"renderer": required},
+               breaks={"compass": "*", "classic": "*"} if name == "map" else {})
+    for name, version in (("classic", "1"), ("modern", "2")):
+        fabric(game, f"{name}.jar.client", id="renderer", version=version, provides=[name])
+    group = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="Renderer", allow_none=True)
+    configure_choices(game, map=optional(), compass=optional(), classic=group, modern=group)
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client, patch.object(config, "DIR_ZIPS", game.directory / "archives"):
+        current = catalogue(client)
+        assert not current.compatibility
+        assert current.client_selection and not current.client_selection.selected
+        client.post(f"{MODS}/publish", json=dict(revision=current.revision, changelog="Release.")).raise_for_status()
+        current = catalogue(client)
+        result = selection(client, current, "map.jar", "classic.jar")
+        assert result.selected == ("map.jar", "modern.jar")
+        assert result.required_by == {"modern.jar": ("map.jar",)}
+        assert "Renderer" in result.unavailable["compass.jar"]
+        assert selection(client, current, "classic.jar").selected == ("classic.jar",)
+        download = f"{MODS}/download?pack_purpose=client&include_servers_dat=false&mod_name=map.jar"
+        with ZipFile(BytesIO(client.get(download + "&mod_name=classic.jar").raise_for_status().content)) as archive:
+            assert set(archive.namelist()) == set(result.selected)
+        invalid = client.get(download + "&mod_name=compass.jar")
+        assert invalid.status_code == 400 and "Renderer" in invalid.text
+        mods = {row.id: optional(selected=True).model_dump() for row in current.mods
+                if row.client_pack.policy is ClientPackPolicy.OPTIONAL}
+        client.put(f"{MODS}/pack", json=dict(revision=current.revision, mods=mods)).raise_for_status()
+        changed = catalogue(client)
+        assert changed.client_default_error and "Renderer" in changed.client_default_error
+        rejected = client.post(f"{MODS}/publish", json=dict(revision=changed.revision, changelog="Bad defaults."))
+        assert rejected.status_code == 409 and changed.client_default_error in rejected.text
+
+
+def test_dependency_cycles_keep_a_player_choice_editable(game: Minecraft) -> None:
+    fabric(game, "a.jar.client", depends={"b": "*"})
+    fabric(game, "b.jar.client", depends={"a": "*"})
+    configure_choices(game, a=optional(), b=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        result = selection(client, current, "b.jar")
+        assert result.selected == ("a.jar", "b.jar")
+        assert result.required_by == {"a.jar": ("b.jar",)}
+        assert not selection(client, current).selected
+
+
+@pytest.mark.parametrize(("loader", "descriptor", "required", "advisory"), [
+    ("forge", "mods.toml", "mandatory=true", "mandatory=false"),
+    ("neoforge", "neoforge.mods.toml", 'type="required"', 'type="optional"'),
+])
+def test_client_locks_use_loader_dependency_type_and_side(
+    game: Minecraft, loader: str, descriptor: str, required: str, advisory: str,
+) -> None:
+    game.cfg.version = AppVersion(main="1.21.1", loader=loader, framework="1.0")
+    for name in ("owner", "library", "server", "extra"):
+        data = f'[[mods]]\nmodId="{name}"\nversion="1.0"\n'
+        if name == "owner":
+            for target, side, kind in (("library", "CLIENT", required), ("server", "SERVER", required),
+                                       ("extra", "BOTH", advisory)):
+                data += f'[[dependencies.owner]]\nmodId="{target}"\nside="{side}"\n{kind}\nversionRange="[1,2)"\n'
+        with ZipFile(game.directory / f"mods/{name}.jar.client", "w") as jar:
+            jar.writestr(f"META-INF/{descriptor}", data)
+    configure_choices(game, library=optional(), server=optional(), extra=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        assert current.client_selection
+        assert current.client_selection.selected == ("library.jar",)
+        assert current.client_selection.required_by == {"library.jar": ("owner.jar",)}
+
+
+def test_displaced_alternative_releases_its_dependencies(game: Minecraft) -> None:
+    fabric(game, "player.jar.client", depends={"new": "*"})
+    fabric(game, "old.jar.client", depends={"library": "*"})
+    fabric(game, "new.jar.client")
+    fabric(game, "library.jar.client")
+    group = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="Renderer")
+    configure_choices(game, player=optional(), old=group.model_copy(update={"default_choice": True}),
+                      new=group, library=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        assert current.client_selection
+        assert current.client_selection.selected == ("library.jar", "old.jar")
+        changed = selection(client, current, "player.jar", "old.jar")
+        assert changed.selected == ("new.jar", "player.jar")
+        assert changed.required_by == {"new.jar": ("player.jar",)}
+        assert selection(client, current, "old.jar") == current.client_selection
+
+
+def test_compatible_alternatives_override_the_fallback_in_previews_and_downloads(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"renderer": ">=2"})
+    fabric(game, "shaders.jar.client", depends={"renderer": ">=3"})
+    for name, version in (("legacy", "1"), ("classic", "2"), ("modern", "3")):
+        fabric(game, f"{name}.jar.client", id="renderer", version=version)
+    group = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="Renderer", allow_none=True)
+    configure_choices(game, legacy=group, classic=group.model_copy(update={"default_choice": True}),
+                      modern=group, shaders=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client, patch.object(config, "DIR_ZIPS", game.directory / "archives"):
+        initial = catalogue(client)
+        assert initial.client_selection and not initial.compatibility
+        assert initial.client_selection.selected == ("classic.jar",)
+        assert set(initial.client_selection.unavailable) == {"legacy.jar"}
+        client.post(f"{MODS}/publish", json=dict(revision=initial.revision, changelog="Release.")).raise_for_status()
+        current = catalogue(client)
+        assert selection(client, current) == selection(client, current, "legacy.jar") == initial.client_selection
+        chosen = selection(client, current, "modern.jar")
+        assert chosen.selected == ("modern.jar",)
+        assert chosen.required_by == {"modern.jar": ("map.jar",)}
+        assert set(chosen.unavailable) == {"legacy.jar"}
+        forced = selection(client, current, "shaders.jar", "classic.jar")
+        assert forced.required_by == {"modern.jar": ("map.jar", "shaders.jar")}
+        assert set(forced.unavailable) == {"classic.jar", "legacy.jar"}
+        choices = ((["modern.jar"], chosen), (["shaders.jar", "classic.jar"], forced))
+        for format_name in ("generic_zip", "mrpack", "curseforge"):
+            for requested, expected in choices:
+                reply = client.get(f"{MODS}/download", params={
+                    "pack_purpose": "client", "pack_format": format_name, "mod_name": requested,
+                    "include_servers_dat": False, "selected_only": True,
+                }).raise_for_status()
+                with ZipFile(BytesIO(reply.content)) as archive:
+                    files = {Path(path).name for path in archive.namelist() if path.endswith(".jar")}
+                    assert files == {"map.jar", *expected.selected}
+
+
+def test_only_the_upstream_dependency_cycle_is_editable(game: Minecraft) -> None:
+    fabric(game, "a.jar.client", depends={"b": "*"})
+    fabric(game, "b.jar.client", depends={"a": "*"})
+    fabric(game, "y.jar.client", depends={"z": "*", "a": "*"})
+    fabric(game, "z.jar.client", depends={"y": "*"})
+    configure_choices(game, a=optional(), b=optional(), y=optional(), z=optional())
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        both = selection(client, current, "a.jar", "z.jar")
+        assert both.required_by == {"a.jar": ("b.jar", "y.jar"), "b.jar": ("a.jar",), "y.jar": ("z.jar",)}
+        assert selection(client, current, "a.jar").required_by == {"b.jar": ("a.jar",)}
+
+
+def test_fallback_releases_conflicting_dependencies_of_a_displaced_choice(game: Minecraft) -> None:
+    fabric(game, "map.jar.client", depends={"renderer": ">=2", "fast": "*"}, breaks={"legacy": "*"})
+    fabric(game, "legacy.jar.client", id="renderer", provides=["legacy"], depends={"slow": "*"})
+    for name in ("classic", "modern"):
+        fabric(game, f"{name}.jar.client", id="renderer", version="2")
+    for name in ("fast", "slow"):
+        fabric(game, f"{name}.jar.client")
+    renderer = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="Renderer", allow_none=True)
+    engine = ClientPackConfig(policy=ClientPackPolicy.ALTERNATIVE, choice_group="Engine", allow_none=True)
+    configure_choices(game, map=optional(), legacy=renderer, classic=renderer.model_copy(update={"default_choice": True}),
+                      modern=renderer, fast=engine, slow=engine)
+    api, _ = _node_workspace(game)
+    with TestClient(api) as client:
+        current = catalogue(client)
+        assert not current.compatibility
+        before = selection(client, current, "legacy.jar")
+        assert before.selected == ("legacy.jar", "slow.jar")
+        assert "map.jar" not in before.unavailable
+        after = selection(client, current, "legacy.jar", "map.jar")
+        assert after.selected == ("classic.jar", "fast.jar", "map.jar")
+        assert set(after.unavailable) == {"legacy.jar", "slow.jar"}

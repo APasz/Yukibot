@@ -5753,6 +5753,67 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/mods/pack/selection": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Pack Selection",
+        "operationId": "workspace_client_pack_selection",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModPackChoices"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackSelection"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/mods/pack/preview": {
       "post": {
         "tags": [
@@ -18011,6 +18072,27 @@
             ],
             "title": "Compatibility"
           },
+          "client_selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModPackSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "client_default_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Default Error"
+          },
           "sources": {
             "items": {
               "$ref": "#/components/schemas/ModSourceStatus"
@@ -18454,6 +18536,31 @@
         ],
         "title": "ModOutcome"
       },
+      "ModPackChoices": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "title": "Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "ids"
+        ],
+        "title": "ModPackChoices",
+        "description": "The player's own choices, including an explicitly empty selection."
+      },
       "ModPackConflict": {
         "properties": {
           "detail": {
@@ -18696,6 +18803,43 @@
           "message"
         ],
         "title": "ModPackSaved"
+      },
+      "ModPackSelection": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected"
+          },
+          "required_by": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Required By"
+          },
+          "unavailable": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Unavailable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected",
+          "required_by",
+          "unavailable"
+        ],
+        "title": "ModPackSelection",
+        "description": "Effective optional and alternative filenames, with the mods that lock them."
       },
       "ModPackSettings": {
         "properties": {

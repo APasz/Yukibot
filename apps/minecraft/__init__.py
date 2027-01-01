@@ -2530,28 +2530,30 @@ class Minecraft(RconApp[Minecraft_Config, "Players", "Activities"]):
             self._rcon_host, self._rcon_port = endpoint
             self._relay = self._rcon_client()
 
+    def check_mods(
+        self, target: CompatibilityTarget, *, revisions: dict[str, tuple[str, str]] | None = None,
+        dependencies_only: bool = False,
+    ) -> CompatibilityCheck:
+        check = CompatibilityCheck(
+            self.cfg, target, revisions if revisions is not None else {}, dependencies_only=dependencies_only,
+        )
+        if self.mods is not None:
+            check.check(
+                (mod, mod.declared_mods) for mod in self.mods.list_mods(sort_by_added=False) if isinstance(mod, Mod_MC)
+            )
+        return check
+
     def mod_compatibility(
         self, target: CompatibilityTarget | None = None, *, revisions: dict[str, tuple[str, str]] | None = None,
     ) -> tuple[ModCompatibilityIssue, ...]:
         """Use the reviewed file revisions for both sides, or read each affected file state once."""
-        if self.mods is None:
-            return ()
-        mods = tuple(
-            (mod, mod.declared_mods) for mod in self.mods.list_mods(sort_by_added=False) if isinstance(mod, Mod_MC)
-        )
-        if not mods:
-            return ()
         if revisions is None:
             revisions = {}
         targets: tuple[CompatibilityTarget, ...] = (target,) if target else ("server", "client")
-        return tuple(issue for side in targets for issue in CompatibilityCheck(self.cfg, side, revisions).check(mods))
+        return tuple(issue for side in targets for issue in self.check_mods(side, revisions=revisions).issues.values())
 
     def compatibility_blocker(self, target: CompatibilityTarget) -> str | None:
-        for issue in self.mod_compatibility(target):
-            if issue.status == "blocked":
-                action = "start the server" if target == "server" else "publish the client pack"
-                return f"Cannot {action}. {issue.message} Review compatibility in Mods."
-        return None
+        return self.check_mods(target).blocker
 
     async def start(self) -> bool:
         log.info(f"{__name__}.start")
