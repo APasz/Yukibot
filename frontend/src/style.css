@@ -6,6 +6,7 @@
   --layout-gap: 16px;
   --panel-padding: 16px;
   --control-height: 40px;
+  --control-rail-height: 10px;
   --selection-checked-weight: 700;
   --transparency-grid: repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
   --ui-font:
@@ -735,14 +736,14 @@ main {
     transform: translateX(3px);
   }
 }
-/* Flush switches share the same rail on native form controls and toolbar buttons. */
+/* Leave room for the recessed marker above the rail. */
 .latch,
 button:is([aria-pressed], [aria-checked]):has(> .toggle-rail) {
-  --rail-height: var(--toggle-rail-height, 14px);
+  --rail-height: var(--toggle-rail-height, var(--control-rail-height));
   --rail-surface: color-mix(in srgb, var(--mod-muted) 5%, var(--mod-card-2));
   position: relative;
   min-width: 0;
-  padding-block: 3px calc(var(--rail-height) + 3px);
+  padding-block: 2px calc(var(--rail-height) + 8px);
   background: var(--rail-surface);
   color: var(--mod-text);
   text-align: center;

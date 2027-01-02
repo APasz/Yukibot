@@ -4,6 +4,7 @@
   import { onDestroy } from 'svelte';
   import type { InstancePath } from './api';
   import LogsDrawer from './LogsDrawer.svelte';
+  import ChoiceLatch from '../ChoiceLatch.svelte';
   import ConsoleSearch from './ConsoleSearch.svelte';
   import Icon from '../Icon.svelte';
   import Dialog from '../Dialog.svelte';
@@ -138,19 +139,20 @@
     <h2>Console</h2>
     <span role="status" data-state={status}><span class="sr-only">Feed </span>{status}</span>
   </div>
-  <div class="sources">
+  <div class="sources" class:filtered={hasActions}>
     {#if hasActions}
-      <div class="action-group filters" role="group" aria-label="Feed source">
-        {#each filters as item}
-          <button
-            aria-pressed={filter === item}
-            onclick={() => {
-              selectedFilter = item;
-              follow = true;
-            }}>{item}</button
-          >
-        {/each}
-      </div>
+      <ChoiceLatch
+        compact
+        label="Feed source"
+        options={filters}
+        bind:value={
+          () => selectedFilter,
+          (item) => {
+            selectedFilter = item;
+            follow = true;
+          }
+        }
+      />
     {/if}
     <ConsoleSearch
       label="Filter console"
@@ -358,8 +360,9 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 1px;
   }
-  .sources:has(.filters) {
-    grid-template-columns: auto minmax(0, 1fr);
+  .sources.filtered {
+    --latch-font-size: 0.75rem;
+    grid-template-columns: min(60%, 12rem) minmax(0, 1fr);
   }
   .toolbar .action-group {
     flex-wrap: nowrap;
@@ -367,17 +370,6 @@
   .toolbar .action-group > :is(button, a) {
     white-space: nowrap;
     min-height: 44px;
-  }
-  .filters button {
-    color: var(--mod-muted);
-    font-weight: 500;
-    background: var(--mod-card);
-  }
-  .filters button[aria-pressed='true'] {
-    color: var(--mod-accent-text);
-    background: var(--mod-accent-wash);
-    box-shadow: inset 0 2px var(--mod-accent);
-    font-weight: 700;
   }
   .tools .paused {
     color: var(--mod-warning-text);
@@ -513,9 +505,6 @@
     .sources {
       grid-column: 1/-1;
     }
-    .filters button {
-      padding-inline: 9px;
-    }
   }
   @container (max-width: 470px) {
     .status h2 {
@@ -527,8 +516,8 @@
     .tools > :is(button, a) {
       width: 40px;
     }
-    .filters button {
-      padding-inline: 8px;
+    .sources.filtered {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   @container (max-width: 350px) {

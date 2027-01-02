@@ -316,9 +316,9 @@ def test_remember_latch_drag(
         assert track and start and center
         assert start["x"] == track["x"]
         assert start["width"] == pytest.approx(track["width"] / 2, abs=0.5)
-        assert start["height"] == center["width"] == center["height"] == 14
+        assert start["height"] == 10
         assert start["y"] + start["height"] == track["y"] + track["height"]
-        assert center["x"] + center["width"] / 2 == pytest.approx(track["x"] + start["width"], abs=0.5)
+        assert center["x"] + center["width"] / 2 == pytest.approx(track["x"] + start["width"] / 2, abs=0.5)
         assert_flush_toggle(label, checked=False)
         assert label.evaluate("el => el.scrollWidth <= el.clientWidth")
         travel = track["width"] - start["width"]
@@ -342,7 +342,8 @@ def test_remember_latch_drag(
         end = thumb.bounding_box()
         assert end and end["x"] == pytest.approx(start["x"] + travel, abs=0.5)
         assert end["x"] + end["width"] == pytest.approx(track["x"] + track["width"], abs=0.5)
-        assert mark.bounding_box() == center
+        active_mark = mark.bounding_box()
+        assert active_mark and active_mark["x"] >= end["x"]
         assert_flush_toggle(label, checked=True)
         assert (
             remember.evaluate("input => new FormData(input.form).get(input.name)")
@@ -361,9 +362,12 @@ def test_remember_latch_drag(
             page.mouse.move(x, y)
             page.mouse.down()
             page.mouse.move(x + travel, y, steps=4)
+            expect(remember).not_to_be_checked()
+            assert_flush_toggle(label, checked=True)
             page.evaluate("window.dispatchEvent(new Event('blur'))")
             page.mouse.up()
             expect(remember).not_to_be_checked()
+            assert_flush_toggle(label, checked=False)
             remember.press("Space")
             expect(remember).to_be_checked()
             remember.uncheck()

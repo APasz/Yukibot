@@ -171,7 +171,7 @@
 <style>
   .track {
     --thumb: var(--slider-grip-width, 16px);
-    --rail: var(--slider-rail-height, 10px);
+    --rail: var(--slider-rail-height, var(--control-rail-height));
     --travel: calc(100% - var(--thumb));
     --left: 0px;
     --right: calc(var(--thumb) / 2 + var(--travel) * (1 - var(--end)));

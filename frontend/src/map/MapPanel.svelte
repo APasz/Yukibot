@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChoiceLatch from '../lib/ChoiceLatch.svelte';
   import SnapToggle from './SnapToggle.svelte';
   import ErrorToast from '../lib/notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
@@ -238,16 +239,13 @@
       </div>
     </form>
   {:else if drawer === 'options' && client && prefs}
+    {@const preferences = prefs}
     <div class="tray">
-      <div class="action-group" role="group" aria-label="Labels">
-        <strong>Labels</strong>
-        {#each labelModes as mode}
-          <button
-            aria-pressed={prefs.data.labels === mode}
-            onclick={() => prefs?.update({ labels: mode })}>{mode}</button
-          >
-        {/each}
-      </div>
+      <ChoiceLatch
+        label="Map labels"
+        options={labelModes}
+        bind:value={() => preferences.data.labels, (labels) => preferences.update({ labels })}
+      />
       <div class="action-group">
         <SnapToggle {prefs} />
         <button
@@ -441,12 +439,10 @@
     background: var(--mod-card);
     flex: 1 0 auto;
   }
-  .tray strong {
-    align-self: center;
-    padding: 0 12px;
-    font-size: 0.75rem;
+  .tray > :global(.latch) {
+    flex: 1 1 14rem;
   }
-  .tray :global(.latch) {
+  .tray .action-group :global(.latch) {
     flex: 1;
   }
   .feedback {

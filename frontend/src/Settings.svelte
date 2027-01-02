@@ -327,12 +327,13 @@
                     </select>
                   </div>
                 {/each}
+                <ChoiceLatch
+                  label="Home Stop colour"
+                  options={['Warning', 'Error']}
+                  keystones={['var(--mod-warning)', 'var(--mod-negative)']}
+                  bind:checked={buttons.home_stop_error}
+                />
               </div>
-              <ChoiceLatch
-                label="Home Stop colour"
-                options={['Warning', 'Error']}
-                bind:checked={buttons.home_stop_error}
-              />
               <ChoiceLatch
                 label="Touch tooltip position"
                 options={['Below', 'Above']}

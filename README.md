@@ -223,7 +223,8 @@ Build the frontend first. Then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 
 
 **Settings** has three sections. **Appearance** includes editable colour codes. **Pinned Actions** lets you pin authorised actions in the header. **Regional** includes country and time zone settings.
 
-- Click a switch, drag it or press **Space** to change a setting. A checkmark in the centre of the bottom bar means the setting is on.
+- Click a switch, drag it or press **Space** to change a setting. A tick means on and a cross means off.
+- For named choices, click or tap anywhere to cycle through the options. Drag to an option or use the arrow keys to select it directly. The keystone under **Home Stop colour** previews the selected warning or error colour.
 - The action picker shows pinned actions in bold on a tinted background. **Icon only** hides the labels in the header. The picker keeps the labels.
 - Under **Pinned Actions → Avatar action**, choose what a click or tap opens. The default is **Aliases**. You can choose **Home** or any available utility, including calculators and **Log out**, without pinning it. **Tooltip only** keeps the avatar on the current page. If the saved action becomes unavailable, the avatar shows only the tooltip until access returns.
 - Select **Save** to apply the complete draft to your account. **Discard** and section resets leave the saved settings unchanged. Existing timestamp defaults stay in place.

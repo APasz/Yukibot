@@ -393,15 +393,15 @@ For individual and bulk checks, send `POST /batch` with `action: "check_update"`
 
 Choose the control by what the user decides. A stored boolean can represent either an on/off setting or two modes.
 
-- **On or off** — Use [EdgeLatch](src/lib/EdgeLatch.svelte). Give the checkbox a stable, affirmative label, such as **Remember me**. The centre checkmark means on. Press **Space** to toggle it.
-- **Two named modes** — Use [ChoiceLatch](src/lib/ChoiceLatch.svelte). Name the setting and show both options. For example, **Home Stop colour** offers **Warning** and **Error**. The highlighted half of the diagonal rail shows the selection. Click or tap anywhere on the control to switch modes. Drag to a side or use the arrow keys to select a specific mode.
-- **Three or more options** — Use a dropdown. Also use a dropdown if two labels cannot fit side by side at the smallest supported width.
+- **On or off** — Use [EdgeLatch](src/lib/EdgeLatch.svelte) with `bind:checked` and a stable, affirmative label such as **Remember me**. A tick means on and a cross means off. Press **Space** to toggle it.
+- **Two or three named modes** — Use [ChoiceLatch](src/lib/ChoiceLatch.svelte). Click or tap anywhere to cycle through the options and wrap to the first. Drag to a segment or use the arrow keys to select a mode directly. The native radio buttons share one tab stop.
+- **Four or more options** — Use a dropdown. Also use a dropdown if the labels cannot fit side by side at the smallest supported width.
 
-Both components bind `checked`. For a choice, pass exactly two labels in `options`. The left option maps to `false` and the right option maps to `true`. Keep the order fixed. The native radio buttons share one tab stop.
+Pass a fixed tuple of labels in `options`. With two choices, bind `checked` to a boolean. The left option maps to `false` and the right to `true`. With three choices, bind `value` to one of the three labels, as in [Map labels](src/map/MapPanel.svelte). The keystone uses the accent colour by default. Pass one CSS colour per option in `keystones` for a live drag preview, as in [Home Stop colour](src/Settings.svelte).
 
 For a toolbar toggle, put [ToggleRail](src/lib/ToggleRail.svelte) directly inside the existing button. Set `aria-pressed` or use `role="switch"` with `aria-checked`. Keep the action in the button’s click handler. A drag that changes the value uses the same handler once. Custom checkbox layouts can put the rail after the input inside `<label class="latch">`.
 
-The [Flush design](../design/toggles/03-cut-rail.html) uses a 14px rail by default. Override `--toggle-rail-height` for size or `--toggle-accent`, `--toggle-inactive`, `--toggle-outline` and `--toggle-check` for colours on a container. The [Factorio generation editor](src/lib/workspace/generation/Generation.svelte) keeps its native amber checkboxes.
+The Recess design shares the slider’s 10px rail height and uses 3px diagonal dividers. Override `--toggle-rail-height`, `--toggle-accent` or `--toggle-inactive` on a container. A pixel cat has a 1.5% chance of appearing on each toggle interaction that changes the selection. The [Factorio generation editor](src/lib/workspace/generation/Generation.svelte) keeps its native amber checkboxes.
 
 Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) together inside `<label class="selection-row">` for selectable rows. The shared styles handle focus, disabled and checked states, and hide the native box when the checkmark is present. Pass the main label as `text` and optional details as children. Keep independent actions outside the label, as in [Server logs](src/lib/workspace/LogsDrawer.svelte).
 

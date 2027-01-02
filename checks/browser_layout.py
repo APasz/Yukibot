@@ -114,8 +114,8 @@ def assert_connected(*controls: Locator, stacked: bool = False, divider: int = 0
         assert first[extent] == pytest.approx(second[extent], abs=0.5)
 
 
-def background_colour(control: Locator) -> str:
-    return cast(str, control.evaluate("el => getComputedStyle(el).backgroundColor"))
+def background_colour(control: Locator, pseudo: str | None = None) -> str:
+    return cast(str, control.evaluate("(el, pseudo) => getComputedStyle(el, pseudo).backgroundColor", pseudo))
 
 
 def foreground_rgba(control: Locator) -> list[int]:
@@ -135,11 +135,11 @@ def assert_flush_toggle(control: Locator, *, checked: bool) -> None:
     rail = control.locator(".toggle-rail")
     expect(rail).to_be_visible()
     expect(rail).to_have_css("--rail-position", "1" if checked else "0")
-    tick = rail.locator(".mark svg")
-    if checked:
-        expect(tick).to_be_visible()
-    else:
-        expect(tick).to_be_hidden()
+    expect(rail).to_have_css("height", "10px")
+    expect(rail.locator(".divider")).to_have_css("width", "3px")
+    symbols = rail.locator(".mark svg")
+    expect(symbols.nth(0 if checked else 1)).to_be_visible()
+    expect(symbols.nth(1 if checked else 0)).to_be_hidden()
 
 
 def assert_strip_pulses(strip: Locator) -> None:

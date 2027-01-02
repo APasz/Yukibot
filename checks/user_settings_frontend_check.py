@@ -38,7 +38,7 @@ from web_api.unit_routes import create_unit_router
 from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
+    from playwright.sync_api import Locator, Page
 
 
 AUTH = {"x-test-level": "visitor"}
@@ -1072,6 +1072,43 @@ def test_hidden_value_style_previews_and_saves_per_account(settings: SettingsFix
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_toggle_cat_preserves_state_markers(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH, reduced_motion="reduce")
+        page.goto("/mod-web/settings")
+        icon = page.get_by_role("button", name="Icon only for pinned actions")
+        colour = page.get_by_role("radiogroup", name="Home Stop colour")
+        mode = page.get_by_role("radiogroup", name="Touch tooltip position")
+
+        def click_with_roll(control: Locator, roll: float) -> None:
+            control.evaluate("""(element, roll) => {
+                const random = Math.random;
+                try {
+                    Math.random = () => roll;
+                    element.click();
+                } finally {
+                    Math.random = random;
+                }
+            }""", roll)
+
+        expect(icon.locator(".cat")).to_have_count(0)
+        click_with_roll(icon, 0.0149)
+        expect(icon.locator(".cat")).to_be_visible()
+        assert_flush_toggle(icon, checked=True)
+        click_with_roll(icon, 0.015)
+        expect(icon.locator(".cat")).to_have_count(0)
+        assert_flush_toggle(icon, checked=False)
+
+        for group in (colour, mode):
+            click_with_roll(group.get_by_role("radio", checked=False), 0)
+            expect(group.locator(".cat")).to_be_visible()
+        expect(colour.locator(".stone")).to_be_visible()
+        expect(mode.locator(".stone")).to_have_count(0)
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
 def test_power_button_style_previews_follow_the_draft(settings: SettingsFixture) -> None:
     from playwright.sync_api import expect
 
@@ -1089,21 +1126,42 @@ def test_power_button_style_previews_follow_the_draft(settings: SettingsFixture)
             expect(control).to_have_value("classic")
             styles = cast(list[str], control.evaluate("select => Array.from(select.options, option => option.value)"))
             assert styles == list(PowerButtonStyle)
+        stone = stop_colour.locator(".stone")
+        expect(stone).to_be_visible()
+
         expect(warning).to_be_checked()
         warning.press("Space")
         expect(page.get_by_role("button", name="Save changes")).to_be_disabled()
         home.select_option(label="Solid")
         expect(stops.first).to_have_css("background-color", "rgb(245, 158, 11)")
+        assert background_colour(stone, "::before") == background_colour(stops.first)
+        stop_colour.scroll_into_view_if_needed()
+        box = stop_colour.bounding_box()
+        assert box
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(box["x"] + box["width"] / 4, y)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 0.75, y, steps=4)
+        expect(warning).to_be_checked()
+        expect(stop_colour.locator("label.active")).to_have_text("Error")
+        assert background_colour(stone, "::before") == "rgb(248, 113, 113)"
+        page.evaluate("window.dispatchEvent(new Event('blur'))")
+        page.mouse.up()
+        expect(warning).to_be_checked()
+        expect(stop_colour.locator("label.active")).to_have_text("Warning")
+        assert background_colour(stone, "::before") == background_colour(stops.first)
         warning.press("ArrowRight")
         expect(error).to_be_focused()
         expect(error).to_be_checked()
         error.press("Enter")
         expect(page.get_by_role("button", name="Save changes")).to_be_enabled()
         expect(stops.first).to_have_css("background-color", "rgb(248, 113, 113)")
+        assert background_colour(stone, "::before") == background_colour(stops.first)
         expect(stops.last).to_have_attribute("data-power-tone", "warning")
         colour = page.get_by_label("Error colour", exact=True)
         colour.fill("#AA3399")
         expect(stops.first).to_have_css("background-color", "rgb(170, 51, 153)")
+        assert background_colour(stone, "::before") == background_colour(stops.first)
         colour.fill("#050505")
         icon = stops.first.locator(".icon")
         assert foreground_rgba(icon) == [255, 255, 255, 255]

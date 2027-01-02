@@ -5077,7 +5077,7 @@ def test_output_only_console(workspace_preview: str, page: Page, width: int) -> 
     output = page.get_by_label("Console output", exact=True)
     expect(output).to_contain_text("First line")
     expect(page.get_by_role("region", name="Console actions")).to_have_count(0)
-    expect(page.get_by_role("group", name="Feed source")).to_have_count(0)
+    expect(page.get_by_role("radiogroup", name="Feed source")).to_have_count(0)
     assert page.request.post(f"{workspace_preview}/append").ok
     expect(output).to_contain_text("Next line")
     search = page.get_by_label("Filter console")
@@ -5091,6 +5091,51 @@ def test_output_only_console(workspace_preview: str, page: Page, width: int) -> 
         page.screenshot(path=f"/tmp/yukibot-output-only-{width}.png")
     page.get_by_role("button", name="Logs", exact=True).click()
     expect(page.get_by_role("dialog", name="Server logs")).to_contain_text("stdout.log")
+
+
+@pytest.mark.parametrize("touch", [False, True])
+def test_three_way_toggle(workspace_preview: str, browser: Browser, touch: bool) -> None:
+    from playwright.sync_api import expect
+
+    with browser.new_page(
+        has_touch=touch, viewport={"width": 320 if touch else 1280, "height": 800}, reduced_motion="reduce",
+    ) as page:
+        page.goto(f"{workspace_preview}/?tab=console")
+        source = page.get_by_role("radiogroup", name="Feed source")
+        expect(source.locator(".divider")).to_have_count(2)
+        expect(source.locator(".stone")).to_be_visible()
+        expect(source.locator(".mark")).to_have_count(0)
+        box = source.bounding_box()
+        assert box
+        slot = box["width"] / 3
+        y = box["height"] / 2
+        press = source.tap if touch else source.click
+
+        def assert_choice(index: int) -> None:
+            active = source.get_by_role("radio").nth(index)
+            expect(active).to_be_checked()
+            expect(active).to_be_focused()
+            thumb = source.locator(".thumb").bounding_box()
+            assert thumb
+            assert thumb["width"] == pytest.approx(slot, abs=0.5)
+            assert thumb["x"] == pytest.approx(box["x"] + index * slot, abs=0.5)
+
+        # A press on the same corner cycles through all three options and wraps.
+        for index in (1, 2, 0):
+            press(position={"x": 2, "y": 2})
+            assert_choice(index)
+        page.keyboard.press("ArrowLeft")
+        assert_choice(2)
+        session = page.context.new_cdp_session(page) if touch else None
+        for start, end in ((2, 1), (1, 0), (0, 2)):
+            x = (start + 0.5) * slot
+            dx = (end - start) * slot
+            if session:
+                swipe(session, x=box["x"] + x, y=box["y"] + y, dx=dx, dy=0)
+            else:
+                source.drag_to(source, source_position={"x": x, "y": y}, target_position={"x": x + dx, "y": y})
+            assert_choice(end)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
@@ -5126,10 +5171,13 @@ def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
     expect(output).to_contain_text(
         re.compile("First line.*Ran status.*Ran save.*Next line", re.S)
     )
-    page.get_by_role("button", name="Output", exact=True).click()
+    source = page.get_by_role("radiogroup", name="Feed source")
+    source.click()
+    expect(source.get_by_role("radio", name="Output")).to_be_checked()
     expect(output).to_contain_text("Next line")
     expect(output).not_to_contain_text("Ran status")
-    page.get_by_role("button", name="Actions", exact=True).click()
+    source.click()
+    expect(source.get_by_role("radio", name="Actions")).to_be_checked()
     expect(output).not_to_contain_text("Next line")
     expect(output).to_contain_text("RCON")
     search = page.get_by_label("Filter console")
@@ -5142,9 +5190,7 @@ def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
     search.fill("no such line")
     output.get_by_role("button", name="Clear filters").click()
     expect(search).to_have_value("")
-    expect(page.get_by_role("button", name="All", exact=True)).to_have_attribute(
-        "aria-pressed", "true"
-    )
+    expect(source.get_by_role("radio", name="All")).to_be_checked()
     expect(output).to_contain_text("Next line")
     page.get_by_role("button", name="Set time", exact=True).click()
     expect(page.get_by_label("Time", exact=True)).to_be_focused()
@@ -7460,7 +7506,7 @@ def test_settings_align_single_line_controls(
             editor.locator(".latch").first,
         ):
             expect(control).to_have_css("height", f"{control_height}px")
-        expect(editor.locator(".toggle-rail").first).to_have_css("height", "14px")
+        expect(editor.locator(".toggle-rail").first).to_have_css("height", "10px")
         assert editor.locator(".line:has(textarea)").evaluate("(row, height) => row.offsetHeight > height", row_height)
 
         exact = xp.get_by_role("textbox")
@@ -9687,7 +9733,10 @@ def test_workspace_map(workspace_preview: str, page: Page, width: int, tmp_path:
         north.fill("448")
         button("Go").click()
         button("Map options").click()
-        button("Selected").click()
+        labels = panel.get_by_role("radiogroup", name="Map labels")
+        labels.click()
+        labels.click()
+        expect(labels.get_by_role("radio", name="Selected")).to_be_checked()
         expect(canvas.get_by_text("Updated line")).to_have_count(0)
         button("Map options").click()
         button("Fullscreen").click()
