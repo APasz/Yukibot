@@ -2,12 +2,15 @@ import { branchKind, type ReleaseKind } from './releases';
 import type { components } from '../generated/api';
 import { installableLoaders } from '../generated/installable-loaders';
 import defaults from '../generated/installer.json';
+import type { PresetDirection } from './slider';
 
 const PREFLIGHT_SECRET = 'preflight-secret';
 export const MAX_PORT = defaults.maxPort;
+export const minecraftHeapScale = { min: 1, max: 16, step: 1 } as const;
 export type InstallableLoader = components['schemas']['MinecraftLoaderBuild']['loader'];
 export type LoaderCatalog = components['schemas']['MinecraftLoaderCatalog'];
-export type JavaMajor = NonNullable<components['schemas']['MinecraftInstallOptions']['java_major']>;
+type MinecraftOptions = components['schemas']['MinecraftInstallOptions'];
+export type JavaMajor = NonNullable<MinecraftOptions['java_major']>;
 export type ServerSoftware = 'vanilla' | InstallableLoader;
 export const softwareNames = defaults.minecraftLoaders;
 const softwareOptions: readonly ServerSoftware[] = ['vanilla', ...installableLoaders];
@@ -58,12 +61,18 @@ export function releaseKind(recipe: InstallRecipe, draft: InstallDraft): Release
   return branch ? branchKind(branch) : null;
 }
 
+// Svelte number bindings yield null while an input is empty or incomplete.
+type MinecraftDraft = Omit<MinecraftOptions, 'max_heap_gib' | 'rcon_port'> & {
+  max_heap_gib: number | null;
+  rcon_port: number | null;
+};
+
 export interface InstallDraft {
   instanceKey: string;
   friendlyName: string;
   subfolder: string;
   port: string;
-  minecraft: components['schemas']['MinecraftInstallOptions'] | null;
+  minecraft: MinecraftDraft | null;
   branch: string;
   profile: InstallProfile;
   archiveSource: string;
@@ -302,9 +311,10 @@ export function changeFactorioCredential(
   };
 }
 
-function installPort(input: string | number, service: 'Game' | 'RCON'): number {
-  const port = Number(input);
+function installPort(input: string | number | null, service: 'Game' | 'RCON'): number {
+  const port = typeof input === 'string' ? Number(input) : input;
   if (
+    port === null ||
     (typeof input === 'string' && !/^\d+$/.test(input)) ||
     !Number.isInteger(port) ||
     port < 1 ||
@@ -312,6 +322,43 @@ function installPort(input: string | number, service: 'Game' | 'RCON'): number {
   )
     throw new Error(`${service} port must be between 1 and ${MAX_PORT}.`);
   return port;
+}
+
+export function validMinecraftHeap(value: number | null): value is number {
+  return value !== null && Number.isSafeInteger(value) && value >= minecraftHeapScale.min;
+}
+
+/** Step from the exact edit, not the browser's clamped range position. */
+export function stepMinecraftHeap(value: number | null, direction: PresetDirection): number {
+  const { min, step } = minecraftHeapScale;
+  if (value === null || value < min) return min;
+  const next = direction === 'higher' ? Math.floor(value) + step : Math.ceil(value) - step;
+  return Number.isSafeInteger(next) ? Math.max(min, next) : value;
+}
+
+function minecraftOptions(
+  draft: MinecraftDraft,
+  branch: InstallRecipe['branches'][number] | undefined,
+  gamePort: number | null,
+): MinecraftOptions {
+  const { accept_eula, max_heap_gib, mod_loader } = draft;
+  const java = draft.java_major ?? branch?.java_versions?.[0];
+  if (mod_loader && (!mod_loader.version || !supportsLoader(branch, mod_loader.loader)))
+    throw new Error('Choose an available Minecraft loader build.');
+  if (java && !branch?.java_versions?.includes(java))
+    throw new Error('Select an available Java version.');
+  const rcon_port = installPort(draft.rcon_port, 'RCON');
+  if (rcon_port === gamePort) throw new Error('Game and RCON ports must be different.');
+  if (!validMinecraftHeap(max_heap_gib))
+    throw new Error('Enter a whole number of GiB for the Java heap.');
+  if (!accept_eula) throw new Error('Accept the Minecraft EULA before installing.');
+  return {
+    accept_eula,
+    max_heap_gib,
+    rcon_port,
+    ...(java && { java_major: java }),
+    ...(mod_loader && { mod_loader: { ...mod_loader } }),
+  };
 }
 
 export function installRequest(
@@ -323,19 +370,8 @@ export function installRequest(
   const gamePort = draft.port.trim();
   const port = gamePort ? installPort(gamePort, 'Game') : null;
   const branch = recipe.branches.find((item) => item.branch_id === draft.branch);
-  const java = draft.minecraft?.java_major ?? branch?.java_versions?.[0];
-  if (draft.minecraft) {
-    const { accept_eula, max_heap_gib, rcon_port, mod_loader } = draft.minecraft;
-    if (mod_loader && (!mod_loader.version || !supportsLoader(branch, mod_loader.loader)))
-      throw new Error('Choose an available Minecraft loader build.');
-    if (java && !branch?.java_versions?.includes(java))
-      throw new Error('Select an available Java version.');
-    if (installPort(rcon_port, 'RCON') === (port ?? recipe.default_port))
-      throw new Error('Game and RCON ports must be different.');
-    if (!Number.isSafeInteger(max_heap_gib) || max_heap_gib < 1)
-      throw new Error('Enter a whole number of GiB for the Java heap.');
-    if (!accept_eula) throw new Error('Accept the Minecraft EULA before installing.');
-  }
+  const minecraft =
+    draft.minecraft && minecraftOptions(draft.minecraft, branch, port ?? recipe.default_port);
   if (![draft.instanceKey, draft.friendlyName, draft.subfolder].every((value) => value.trim()))
     throw new Error('Server name, instance ID and install folder are required.');
   const profile = selectedProfile(recipe, draft.profile);
@@ -352,13 +388,7 @@ export function installRequest(
     friendly_name: draft.friendlyName.trim(),
     subfolder: draft.subfolder.trim(),
     port,
-    ...(draft.minecraft && {
-      minecraft: {
-        ...draft.minecraft,
-        ...(java && { java_major: java }),
-        ...(draft.minecraft.mod_loader && { mod_loader: { ...draft.minecraft.mod_loader } }),
-      },
-    }),
+    ...(minecraft && { minecraft }),
     branch_id: profile.steam_branch_id ?? draft.branch,
     public_listing: recipe.scope === 'factorio' && draft.publicListing,
     ...(credentialScope(recipe, draft) &&

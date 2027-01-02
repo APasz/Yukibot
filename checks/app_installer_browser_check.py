@@ -9,14 +9,16 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from pydantic import JsonValue
 
+from _json_data import decode_json
 from apps._config import FactorioUpdateConfig
 from apps._install_types import AppInstallProfile, MinecraftLoader
 from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults, AppNativeInstallRecipe
 from apps._registry import load_app_registration
 from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
 from checks.browser_layout import browser as browser
-from checks.browser_layout import error_toast, mock_preview_api
+from checks.browser_layout import background_colour, error_toast, mock_preview_api
 from checks.browser_layout import page as page
 from checks.installer_helpers import RECIPE, STATUS
 from node_api.app_install_models import (
@@ -35,7 +37,18 @@ from web_api.app_installer_routes import (
 from web_api.browser import BrowserDeployment, BrowserIdentity
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, Page
+    from playwright.sync_api import Browser, Page, Route
+
+type InstallPayload = dict[str, JsonValue]
+
+
+def _install_payload(route: Route) -> InstallPayload:
+    """Inspect the submitted JSON before the server applies defaults."""
+    body = route.request.post_data
+    assert body is not None
+    payload = decode_json(body)
+    assert isinstance(payload, dict)
+    return payload
 
 
 def _check_secret_visibility(page: Page, label: str, value: str) -> None:
@@ -72,7 +85,7 @@ def _configuration(*nodes: str) -> InstallerConfiguration:
 def test_app_artwork_loads_and_recovers_after_a_failed_image(
     browser: Browser, width: int, tmp_path: Path
 ) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     recipes = (
         RECIPE,
@@ -163,8 +176,7 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         )
 
 
-def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[dict[str, object]]:
-    from playwright.sync_api import Route
+def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[InstallPayload]:
 
     template = load_app_registration(scope).template
     assert template.native_releases is not None
@@ -195,21 +207,19 @@ def _native_preview(page: Page, scope: str, latest: str, *pinned: str) -> list[d
         "forge": {"game_version": "1.20.1", "loader": "forge", "stable": ["47.4.10", "47.4.9"], "prereleases": ["47.4.11"]},
         "neoforge": {"game_version": "1.21.1", "loader": "neoforge", "stable": ["21.1.9"], "prereleases": ["21.1.10-beta"]},
     }
-    requests: list[dict[str, object]] = []
+    requests: list[InstallPayload] = []
 
     def respond(route: Route) -> None:
         endpoint = urlsplit(route.request.url).path.split("/")[-1]
         if endpoint == "preflight":
-            body = route.request.post_data_json
-            assert isinstance(body, dict)
-            requests.append(body)
+            requests.append(_install_payload(route))
         route.fulfill(json=replies[endpoint])
 
     mock_preview_api(page, "**/api/app-installer/**", respond)
     return requests
 
 
-def _open_minecraft(page: Page, *pinned: str) -> list[dict[str, object]]:
+def _open_minecraft(page: Page, *pinned: str) -> list[InstallPayload]:
     requests = _native_preview(page, "minecraft", "26.4.1", *pinned)
     page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
     page.get_by_role("button", name="Erin", exact=True).click()
@@ -227,7 +237,9 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         release = page.get_by_label("Minecraft version", exact=True)
         expect(page.get_by_role("heading", name="Server software")).to_be_visible()
         fabric = page.get_by_role("button", name="Fabric", exact=True)
-        selected_icon = page.locator(".wizard-header .app-icon img")
+        selected_icon = page.locator(".wizard-header .selected-app .app-icon img")
+        install = page.get_by_role("button", name="Install", exact=True)
+        install_icon = install.locator(".app-icon img")
         icons: dict[str, str] = {}
         for name in ("Vanilla", "Fabric", "Forge", "NeoForge"):
             icon = page.get_by_role("button", name=name, exact=True).locator(".app-icon img")
@@ -299,6 +311,7 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         review = page.get_by_role("button", name="Review install")
         review.click()
         expect(page.locator("dl")).to_contain_text("Fabric 0.12.12")
+        expect(install_icon).to_have_attribute("src", icons["Fabric"])
         expect(page.locator("dl")).to_contain_text("Java 17")
         assert requests[-1]["branch_id"] == "1.16.5"
         assert requests[-1]["minecraft"] == {
@@ -330,6 +343,8 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         review.click()
         expect(page.locator("dl")).to_contain_text("NeoForge 21.1.10-beta")
         expect(selected_icon).to_have_attribute("src", icons["NeoForge"])
+        expect(install_icon).to_have_attribute("src", icons["NeoForge"])
+        expect(install_icon).not_to_have_js_property("naturalWidth", 0)
         assert requests[-1]["branch_id"] == "1.21.1"
         assert requests[-1]["minecraft"] == {
             "accept_eula": True, "max_heap_gib": 4, "rcon_port": 25575,
@@ -337,9 +352,18 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
         }
         status = replace(STATUS, scope="minecraft", minecraft_loader=MinecraftLoader.NEOFORGE)
         job = InstallJob(status=status, running=status.running).model_dump(mode="json")
-        page.route("**/jobs", lambda route: route.fulfill(json=job))
+        starts: list[Route] = []
+        page.route("**/jobs", lambda route: starts.append(route))
         page.route(f"**/jobs/{status.job_id}", lambda route: route.fulfill(json=job))
-        page.get_by_role("button", name="Install", exact=True).click()
+        ready_box = install.bounding_box()
+        install.click()
+        starting = page.get_by_role("button", name="Starting install", exact=True)
+        expect(starting).to_be_disabled()
+        expect(starting).to_have_text("Starting…" if width == 320 else "Starting install…", use_inner_text=True)
+        expect(starting).to_have_attribute("aria-busy", "true")
+        assert starting.bounding_box() == ready_box
+        assert len(starts) == 1
+        starts[0].fulfill(json=job)
         expect(page.get_by_role("region", name="Install status")).to_be_visible()
         assert parse_qs(urlsplit(page.url).query)["job"] == [status.job_id]
         page.reload()
@@ -349,7 +373,7 @@ def test_minecraft_loader_selection(browser: Browser, width: int) -> None:
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("prereleases", [[], [None]], ids=["empty", "malformed"])
 def test_minecraft_invalid_builds_and_pending_availability(page: Page, prereleases: list[str | None]) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     _native_preview(page, "minecraft", "1.20.1")
     availability: list[Route] = []
@@ -453,8 +477,10 @@ def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
         expect(page.get_by_label("Game port")).to_have_value("25565")
         rcon = page.get_by_label("RCON port")
         heap = page.get_by_label("Maximum Java heap (GiB)")
+        slider = page.get_by_role("slider", name="Maximum Java heap")
         expect(rcon).to_have_value("25575")
         expect(heap).to_have_value("4")
+        expect(slider).to_have_value("4")
         consent = page.get_by_role("checkbox", name="I accept the Minecraft EULA")
         expect(consent).not_to_be_checked()
         review = page.get_by_role("button", name="Review install")
@@ -464,7 +490,23 @@ def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
         heap.fill("")
         review.click()
         assert not requests and not heap.evaluate("element => element.validity.valid")
-        heap.fill("6")
+        slider.press("ArrowRight")
+        expect(heap).to_have_value("1")
+        slider.scroll_into_view_if_needed()
+        track = slider.bounding_box()
+        assert track
+        middle = track["y"] + track["height"] / 2
+        page.mouse.move(track["x"] + track["width"], middle)
+        page.mouse.down()
+        expect(heap).to_have_value("16")
+        page.mouse.move(track["x"], middle)
+        page.mouse.up()
+        expect(heap).to_have_value("1")
+        heap.fill("5")
+        expect(slider).to_have_value("5")
+        slider.press("ArrowRight")
+        expect(heap).to_have_value("6")
+        expect(slider).to_have_attribute("aria-valuetext", "6 GiB")
         rcon.fill("25565")
         review.click()
         expect(page.get_by_text("Game and RCON ports must be different.", exact=True)).to_be_visible()
@@ -481,9 +523,46 @@ def test_minecraft_vanilla_setup(browser: Browser, width: int) -> None:
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+def test_custom_heap_and_review_with_large_text(page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": 320, "height": 900})
+    page.emulate_media(reduced_motion="reduce")
+    requests = _open_minecraft(page)
+    page.get_by_role("button", name="Vanilla", exact=True).click()
+    page.get_by_role("button", name="Next", exact=True).click()
+    heap = page.get_by_label("Maximum Java heap (GiB)")
+    slider = page.get_by_role("slider", name="Maximum Java heap")
+    heap.fill("24")
+    slider.focus()
+    expect(heap).to_have_value("24")
+    expect(slider).to_have_attribute("aria-valuetext", "24 GiB")
+    slider.press("ArrowLeft")
+    expect(heap).to_have_value("23")
+    slider.press("ArrowRight")
+    expect(heap).to_have_value("24")
+    page.get_by_role("checkbox", name="I accept the Minecraft EULA").check()
+    page.get_by_role("button", name="Review install").click()
+    expect(page.locator("dl")).to_contain_text("24 GiB")
+    options = requests[-1]["minecraft"]
+    assert isinstance(options, dict) and options["max_heap_gib"] == 24
+    page.evaluate("document.documentElement.style.fontSize = '200%'")
+    install = page.get_by_role("button", name="Install", exact=True)
+    install.hover()
+    assert install.evaluate("element => element.getAnimations({subtree: true}).length === 0")
+    title = page.get_by_role("heading", name="Review install", exact=True).bounding_box()
+    button = install.bounding_box()
+    assert title and button
+    assert title["y"] + title["height"] <= button["y"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Back", exact=True).click()
+    expect(heap).to_have_value("24")
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("width", [320, 1280])
 def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     with browser.new_page(viewport={"width": width, "height": 1000}) as page:
         requests = _native_preview(page, "beammp", "v3.9.3", "v3.9.2")
@@ -544,7 +623,7 @@ def test_beammp_auth_key_and_copy(browser: Browser, width: int) -> None:
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("width", [320, 1280])
 def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int, tmp_path: Path) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     template = FACTORIO_REGISTRATION.template
     recipe = NodeAppInstallerService._catalog_recipe(
@@ -554,8 +633,8 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
         ),
         defaults=AppInstanceInstallDefaults(instance_key="alpha", subfolder="factorio-alpha"),
     )
-    preflights: list[dict[str, object]] = []
-    submissions: list[dict[str, object]] = []
+    preflights: list[InstallPayload] = []
+    submissions: list[InstallPayload] = []
     source_available = True
     sources_failed = False
     deferred_sources: list[Route] = []
@@ -591,13 +670,10 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
                 }]},
             ])
         elif path.endswith("/preflight"):
-            body = route.request.post_data_json
-            assert isinstance(body, dict)
-            preflights.append(body)
+            preflights.append(_install_payload(route))
             route.fulfill(json={"node": "erin", "scope": "factorio", "message": "Ready."})
         elif path.endswith("/jobs"):
-            body = route.request.post_data_json
-            assert isinstance(body, dict)
+            body = _install_payload(route)
             submissions.append(body)
             if body.get("credential_source"):
                 route.fulfill(status=403, json={"detail": "Source server settings read access denied."})
@@ -662,11 +738,9 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
             "Nova", "Unconfigured",
         ]
         expect(source_select.get_by_role("option", name="Unconfigured Factory", exact=False)).to_be_disabled()
-        option_background = source_select.locator("option").first.evaluate(
-            "element => getComputedStyle(element).backgroundColor"
-        )
+        option_background = background_colour(source_select.locator("option").first)
         for group in groups.all():
-            assert group.evaluate("element => getComputedStyle(element).backgroundColor") == option_background
+            assert background_colour(group) == option_background
         expect(page.get_by_label("Factorio username", exact=True)).to_have_count(0)
         expect(page.get_by_label("Factorio token", exact=True)).to_have_count(0)
         page.get_by_role("button", name="Next", exact=True).click()
@@ -744,11 +818,11 @@ def test_factorio_public_listing_and_direct_connect(browser: Browser, width: int
 )
 @pytest.mark.parametrize("width", [320, 768, 1920])
 def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int, tmp_path: Path) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     config = _configuration("erin")
     status = replace(STATUS, log_lines=("Downloading game files",))
-    submissions: list[dict[str, object]] = []
+    submissions: list[InstallPayload] = []
     status_reads = 0
     status_failure = False
     preflight_requests: list[Route] = []
@@ -772,16 +846,12 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
         elif path.endswith("/apps/gmod"):
             route.fulfill(json=RECIPE.to_mapping())
         elif path.endswith("/preflight"):
-            payload = route.request.post_data_json
-            assert isinstance(payload, dict)
-            assert payload["inputs"] == {
+            assert _install_payload(route)["inputs"] == {
                 "steam_game_server_login_token": "preflight-secret"
             }
             preflight_requests.append(route)
         elif path.endswith("/jobs"):
-            payload = route.request.post_data_json
-            assert isinstance(payload, dict)
-            submissions.append(payload)
+            submissions.append(_install_payload(route))
             route.fulfill(json=job_view())
         elif path.endswith("/cancel"):
             status = replace(
@@ -834,9 +904,8 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
         assert not page.get_by_label("Server name").evaluate("element => element.validity.valid")
         page.get_by_label("Server name").fill("  Garry's Mod  ")
         page.get_by_label("Game port").fill("00027015")
-        server_field_height = page.get_by_label("Server name").locator("..").evaluate(
-            "element => element.getBoundingClientRect().height"
-        )
+        server_box = page.get_by_label("Server name").locator("..").bounding_box()
+        assert server_box
         page.get_by_role("button", name="Show advanced settings").click()
         expect(page.get_by_label("Instance ID")).to_have_value("alpha")
         page.get_by_label("Instance ID").fill("beta")
@@ -855,6 +924,19 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
             }
         )
         expect(header_status).to_have_text("Ready to install")
+        instructions = page.get_by_text("Check these choices before the installer begins.", exact=True)
+        note = instructions.bounding_box()
+        ready = header_status.bounding_box()
+        assert note and ready
+        assert note["x"] + note["width"] <= ready["x"]
+        assert note["y"] + note["height"] / 2 == pytest.approx(ready["y"] + ready["height"] / 2, abs=1)
+        install = page.get_by_role("button", name="Install", exact=True)
+        artwork = install.locator("img")
+        expect(artwork).to_have_css("object-fit", "contain")
+        icon = artwork.bounding_box()
+        button = install.bounding_box()
+        assert icon and button
+        assert icon["width"] == icon["height"] < button["height"]
         expect(
             page.get_by_text("Server setup is ready to install.", exact=True)
         ).to_have_count(0)
@@ -862,9 +944,8 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
             page.get_by_role("heading", name="Review install", exact=True)
         ).to_be_visible()
         review_field = page.locator("dl").get_by_text("Server name", exact=True).locator("..")
-        assert review_field.evaluate(
-            "element => element.getBoundingClientRect().height"
-        ) == pytest.approx(server_field_height)
+        review_box = review_field.bounding_box()
+        assert review_box and review_box["height"] == pytest.approx(server_box["height"])
         assert review_field.locator("dd").text_content() == "Garry's Mod"
         expect(page.locator("dl").get_by_text("Game port", exact=True).locator("..").locator("dd")).to_have_text("27015")
         expect(page.locator("body")).not_to_contain_text("write-only-secret")
@@ -879,7 +960,9 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
                 path=str(Path(directory) / f"installer-review-{width}.png"),
                 full_page=True,
             )
-        page.get_by_role("button", name="Install", exact=True).click()
+        header_status.hover()
+        expect(page.get_by_role("tooltip")).to_have_text("Server setup is ready to install")
+        install.click()
         expect(page.get_by_role("region", name="Install status")).to_be_visible()
         expect(
             page.get_by_label("Installer output", exact=True)
@@ -891,12 +974,7 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
         }
         assert submissions[0]["instance_key"] == "beta"
         assert "job=job-1" in page.url
-        assert (
-            page.evaluate(
-                "JSON.stringify(localStorage) + JSON.stringify(sessionStorage)"
-            ).find("write-only-secret")
-            == -1
-        )
+        assert "write-only-secret" not in page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
         page.reload()
         expect(page.get_by_role("button", name="Cancel install")).to_be_visible()
         assert status_reads > 0
@@ -930,7 +1008,7 @@ def test_installer_workflow_reload_and_cancellation(browser: Browser, width: int
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 def test_switching_nodes_ignores_late_catalog_and_availability(browser: Browser) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     deferred: dict[str, Route] = {}
 
@@ -978,7 +1056,7 @@ def test_switching_nodes_ignores_late_catalog_and_availability(browser: Browser)
 @pytest.mark.parametrize("width", [320, 1280])
 @pytest.mark.parametrize("scope", ["sevendays", "ets", "ats"])
 def test_branch_order_indicators_and_compact_status(browser: Browser, scope: str, width: int) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     beta_id = "latest_experimental" if scope == "sevendays" else "public_beta"
     pinned_id = "v3.5" if scope == "sevendays" else "temporary_1_56"
@@ -1157,7 +1235,7 @@ def test_branch_order_indicators_and_compact_status(browser: Browser, scope: str
 def test_monitor_preserves_log_disclosure_and_follows_output(
     browser: Browser, width: int, terminal_state: NodeAppInstallState
 ) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     reads = 0
     state = NodeAppInstallState.INSTALLING
@@ -1235,7 +1313,7 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
 )
 @pytest.mark.parametrize("outcome", [200, 401, 403, 404, 502])
 def test_monitor_polling_stops_or_backs_off_as_appropriate(browser: Browser, outcome: int) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     reads = 0
     availability_reads = 0
@@ -1348,7 +1426,7 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(browser: Browser, out
 def test_busy_installer_hides_setup_and_restores_the_draft(
     browser: Browser, width: int, tmp_path: Path,
 ) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     configuration = _configuration("erin")
     busy = InstallAvailability(node="erin", blocked=True, job_id="job-1")

@@ -12,8 +12,10 @@ import {
   installerSteps,
   softwareChoices,
   installRequest,
+  minecraftHeapScale,
   refreshInstallDraft,
   releaseKind,
+  stepMinecraftHeap,
   type InstallRecipe,
 } from './installer';
 
@@ -217,7 +219,7 @@ describe('installer drafts', () => {
     draft.minecraft = { accept_eula: true, rcon_port: 25565, max_heap_gib: 6 };
     draft.port = '';
     expect(() => installRequest(minecraft, draft)).toThrow('different');
-    for (const port of [0, 1.5, 65536]) {
+    for (const port of [null, 0, 1.5, 65536]) {
       draft.minecraft.rcon_port = port;
       expect(() => installRequest(minecraft, draft)).toThrow('RCON port');
     }
@@ -225,11 +227,21 @@ describe('installer drafts', () => {
     const request = installRequest(minecraft, draft);
     expect(request).toMatchObject({ branch_id: '1.20.1', minecraft: draft.minecraft, inputs: {} });
     expect(installRequest(minecraft, draft, true)).toEqual(request);
-    draft.minecraft.max_heap_gib = 1.5;
+    for (const heap of [null, 0, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      draft.minecraft.max_heap_gib = heap;
+      expect(() => installRequest(minecraft, draft)).toThrow('whole number');
+    }
     expect(request.minecraft?.max_heap_gib).toBe(6);
-    expect(() => installRequest(minecraft, draft)).toThrow('whole number');
     expect(installDraft(minecraft).minecraft?.accept_eula).toBe(false);
     expect(installDraft(recipe).minecraft).toBeNull();
+  });
+
+  it('steps from incomplete or custom heap edits without rounding past a valid size', () => {
+    expect(stepMinecraftHeap(null, 'higher')).toBe(minecraftHeapScale.min);
+    expect(stepMinecraftHeap(0, 'lower')).toBe(minecraftHeapScale.min);
+    expect(stepMinecraftHeap(1.5, 'higher')).toBe(2);
+    expect(stepMinecraftHeap(1.5, 'lower')).toBe(1);
+    expect(stepMinecraftHeap(Number.MAX_SAFE_INTEGER, 'higher')).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it('refreshes release defaults while preserving customized IDs and current requirements', () => {

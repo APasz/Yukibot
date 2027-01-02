@@ -42,7 +42,6 @@
   const first = $derived(fraction(value, scale));
   const start = $derived(dual ? first : 0);
   const end = $derived(upper === undefined ? first : fraction(upper, upperScale ?? scale));
-  const inputs: HTMLInputElement[] = [];
 
   function fraction(position: number, { min, max }: NumericScale) {
     if (!domain || min == null || max == null || !(min <= position && position <= max)) return;
@@ -54,13 +53,14 @@
 
   function startDrag(event: PointerEvent & { currentTarget: HTMLDivElement }) {
     if (!event.isPrimary || event.button !== 0 || !domain || drag) return;
+    const track = event.currentTarget;
+    const inputs = track.getElementsByTagName('input');
     const low = inputs[0];
     const high = dual ? inputs[1] : low;
     if (!low || !high) return;
     const lowEnabled = low.matches(':enabled');
     const highEnabled = dual && high.matches(':enabled');
     if (!lowEnabled && !highEnabled) return;
-    const track = event.currentTarget;
     // The native input spans the grip's travel, including fractional and relative CSS sizes.
     const { left: origin, width } = low.getBoundingClientRect();
     if (width <= 0) return;
@@ -137,7 +137,6 @@
     {@const position = index === 0 ? value : upper!}
     {@const offScale = (index === 0 ? first : end) === undefined}
     <input
-      bind:this={inputs[index]}
       id={index === 0 ? id : undefined}
       type="range"
       {min}

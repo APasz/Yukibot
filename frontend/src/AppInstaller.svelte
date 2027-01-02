@@ -1,12 +1,13 @@
 <script lang="ts">
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
-  import AppIcon from './lib/AppIcon.svelte';
+  import AppIcon, { type AppIconSize } from './lib/AppIcon.svelte';
   import { minecraftSoftwareLabel } from './lib/app-icons';
   import AppShell from './lib/AppShell.svelte';
   import LoaderBuildPicker from './lib/LoaderBuildPicker.svelte';
   import JavaPicker from './lib/JavaPicker.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
+  import Slider from './lib/Slider.svelte';
   import Avatar from './lib/Avatar.svelte';
   import ReleaseIndicator from './lib/ReleaseIndicator.svelte';
   import { orderedBranches } from './lib/releases';
@@ -32,6 +33,7 @@
     installFields,
     installRequest,
     MAX_PORT,
+    minecraftHeapScale,
     softwareNames,
     softwareChoices,
     type SoftwareChoice,
@@ -44,6 +46,8 @@
     selectCredentialSource,
     stepHeadings,
     stepLabels,
+    stepMinecraftHeap,
+    validMinecraftHeap,
     validateRequirements,
     type InstallerCredentialNode,
     type InstallAvailability,
@@ -158,6 +162,7 @@
         source.app_name === draft?.credentialSource?.app_name,
     ),
   );
+  const heapLabel = 'Maximum Java heap';
   type ReviewItem = { label: string; value: string };
   const reviewItems = $derived.by((): ReviewItem[] => {
     if (step !== 'review' || !recipe || !draft || !profile) return [];
@@ -182,7 +187,7 @@
     if (payload.minecraft?.java_major)
       items.push({ label: 'Java version', value: `Java ${payload.minecraft.java_major}` });
     if (payload.minecraft)
-      items.push({ label: 'Maximum Java heap', value: `${payload.minecraft.max_heap_gib} GiB` });
+      items.push({ label: heapLabel, value: `${payload.minecraft.max_heap_gib} GiB` });
     items.push({
       label: 'Game port',
       value: String(payload.port ?? recipe.default_port ?? 'Use game default'),
@@ -987,7 +992,31 @@
               <span>{index + 1}</span>{stepLabels[item]}
             </li>{/each}
         </ol>
-        <div class="wizard-header panel-heading">
+        {#snippet selectedIcon(size: AppIconSize)}
+          <AppIcon
+            scope={recipe?.scope}
+            profile={draft?.profile}
+            software={selectedSoftware}
+            {size}
+          />
+        {/snippet}
+        {#snippet wizardStatus()}
+          {#if headerStatus}
+            <div class="wizard-status" role="status" aria-atomic="true">
+              <span
+                class="status-message"
+                class:busy={headerStatus.tone === 'busy'}
+                class:error={headerStatus.tone === 'error'}
+                class:warning={headerStatus.tone === 'warning'}
+                data-tooltip={headerStatus.detail ?? headerStatus.label}
+              >
+                <Icon name={statusIcons[headerStatus.tone]} spin={headerStatus.tone === 'busy'} />
+                <span class="wizard-status-text">{headerStatus.label}</span>
+              </span>
+            </div>
+          {/if}
+        {/snippet}
+        <div class="wizard-header panel-heading" class:review={step === 'review'}>
           <div class="wizard-title">
             <h2 bind:this={heading} tabindex="-1">
               {stepHeadings[step]}
@@ -997,28 +1026,21 @@
             <div class="wizard-meta heading-meta">
               <span class="muted wizard-node" data-tooltip={node?.label}>{node?.label}</span>
               {#if recipe}<p class="muted selected-app" data-tooltip={appLabel}>
-                  <AppIcon
-                    scope={recipe.scope}
-                    profile={draft?.profile}
-                    software={selectedSoftware}
-                    size="small"
-                  /><span class="game-label">{appLabel}</span>
+                  {@render selectedIcon('small')}<span class="game-label">{appLabel}</span>
                 </p>{/if}
-              {#if headerStatus}<div class="wizard-status" role="status" aria-atomic="true">
-                  <span
-                    class="status-message"
-                    class:busy={headerStatus.tone === 'busy'}
-                    class:error={headerStatus.tone === 'error'}
-                    class:warning={headerStatus.tone === 'warning'}
-                    data-tooltip={headerStatus.detail ?? headerStatus.label}
-                  >
-                    <Icon
-                      name={statusIcons[headerStatus.tone]}
-                      spin={headerStatus.tone === 'busy'}
-                    />
-                    <span class="wizard-status-text">{headerStatus.label}</span>
-                  </span>
-                </div>{/if}
+              {#if step !== 'review'}{@render wizardStatus()}{/if}
+            </div>
+          {/if}
+          {#if step === 'review'}
+            <div class="review-summary">
+              <p class="muted">
+                {#if draft?.minecraft}
+                  Check the whitelist in Settings before you start the server.
+                {:else}
+                  Check these choices before the installer begins.
+                {/if}
+              </p>
+              {@render wizardStatus()}
             </div>
           {/if}
           {#if step === 'app' && availability?.job_id}
@@ -1042,11 +1064,24 @@
                   ><Icon name="check" /><span>Review install</span></button
                 >
               {:else if step === 'review'}
-                <button class="primary" disabled={!canInstall} onclick={startInstall}
-                  ><Icon name="download" /><span
-                    >{pending === 'start' ? 'Starting install…' : 'Install'}</span
-                  ></button
+                {@const starting = pending === 'start'}
+                <button
+                  class="primary install"
+                  data-scope={recipe.scope}
+                  data-profile={draft.profile}
+                  aria-label={starting ? headerStatus?.label : undefined}
+                  aria-busy={starting}
+                  disabled={!canInstall}
+                  onclick={startInstall}
                 >
+                  <span class="install-art">{@render selectedIcon('medium')}</span>
+                  <span class="install-label">
+                    <Icon name={starting ? 'spinner' : 'download'} spin={starting} />
+                    {#if starting}
+                      <span>Starting<span class="install-detail">{' install'}</span>…</span>
+                    {:else}Install{/if}
+                  </span>
+                </button>
               {:else}
                 <button
                   disabled={pending === 'release' ||
@@ -1423,15 +1458,33 @@
                     <input bind:value={draft.friendlyName} required />
                   </label>
                   {#if draft.minecraft}
-                    <label class="field-cell">
-                      <span class="field-label">Maximum Java heap (GiB)</span>
-                      <input
-                        type="number"
-                        min="1"
-                        bind:value={draft.minecraft.max_heap_gib}
-                        required
-                      />
-                    </label>
+                    {@const minecraft = draft.minecraft}
+                    {@const heap = minecraft.max_heap_gib}
+                    {@const validHeap = validMinecraftHeap(heap)}
+                    <div class="field-cell">
+                      <label class="field-label" for={`${releaseHintId}-heap`}
+                        >{heapLabel} (GiB)</label
+                      >
+                      <div class="control-group heap">
+                        <Slider
+                          label={heapLabel}
+                          scale={minecraftHeapScale}
+                          value={validHeap ? heap : NaN}
+                          valueText={validHeap ? `${heap} GiB` : 'No valid heap size'}
+                          stepCustom={(direction) =>
+                            (minecraft.max_heap_gib = stepMinecraftHeap(heap, direction))}
+                          update={(value) => (minecraft.max_heap_gib = value)}
+                        />
+                        <input
+                          id={`${releaseHintId}-heap`}
+                          type="number"
+                          min={minecraftHeapScale.min}
+                          step={minecraftHeapScale.step}
+                          bind:value={minecraft.max_heap_gib}
+                          required
+                        />
+                      </div>
+                    </div>
                   {/if}
                   <label class="field-cell">
                     <span class="field-label">Game port</span>
@@ -1521,13 +1574,6 @@
             </form>
           {:else if step === 'review'}
             <div class="step-fields">
-              <p class="muted">
-                {#if draft.minecraft}
-                  Check the whitelist in Settings before you start the server.
-                {:else}
-                  Check these choices before the installer begins.
-                {/if}
-              </p>
               <dl>
                 {#each reviewItems as { label, value }}<div>
                     <dt>{label}</dt>
@@ -1544,6 +1590,7 @@
 
 <style>
   .installer {
+    container: installer / inline-size;
     --wizard-unit: 4px;
     --wizard-gap: calc(2 * var(--wizard-unit));
     --wizard-padding: calc(3 * var(--wizard-unit));
@@ -1573,6 +1620,10 @@
   .wizard-header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas:
+      'back title next'
+      'meta meta meta'
+      'summary summary summary';
     align-items: stretch;
     gap: 0;
     margin-block-start: 0;
@@ -1613,14 +1664,20 @@
   .status-message.warning {
     color: var(--mod-warning-text);
   }
-  .release-summary {
+  .release-summary,
+  .review-summary {
     display: flex;
     align-items: center;
     gap: var(--wizard-padding);
   }
-  .release-summary > p {
+  .release-summary > p,
+  .review-summary > p {
     flex: 1;
     min-width: 0;
+  }
+  .review-summary {
+    grid-area: summary;
+    border-top: 1px solid var(--mod-border);
   }
   .installer,
   .wizard,
@@ -1638,29 +1695,27 @@
     margin-bottom: 0;
   }
   .wizard-header .wizard-title {
-    grid-column: 2;
-    grid-row: 1;
+    grid-area: title;
     align-self: center;
     min-height: var(--control-height);
     padding: calc((var(--control-height) - var(--wizard-heading-line-height)) / 2) var(--wizard-gap);
     text-align: center;
   }
   .wizard-title h2 {
-    line-height: var(--wizard-heading-line-height);
+    line-height: max(1.15em, var(--wizard-heading-line-height));
   }
   .wizard-header .panel-actions {
-    grid-row: 1;
     max-width: 100%;
     margin-inline: 0;
     border-inline-start: 0;
   }
   .wizard-header .wizard-back {
-    grid-column: 1;
+    grid-area: back;
     justify-self: start;
     border-inline-end: 1px solid var(--mod-border);
   }
   .wizard-header .wizard-next {
-    grid-column: 3;
+    grid-area: next;
     justify-self: end;
     border-inline-start: 1px solid var(--mod-border);
   }
@@ -1668,11 +1723,117 @@
     gap: var(--wizard-unit);
     padding-inline: var(--wizard-gap);
   }
+  .install {
+    --install-accent: var(--mod-accent);
+  }
+  .install[data-scope='minecraft'] {
+    --install-accent: #7ab749;
+  }
+  .install:is([data-scope='beammp'], [data-scope='factorio'], [data-scope='satisfactory']) {
+    --install-accent: #f59b36;
+  }
+  .install:is([data-scope='gmod'], [data-scope='ets']) {
+    --install-accent: #399de5;
+  }
+  .install:is([data-scope='sevendays'], [data-scope='ats']) {
+    --install-accent: #e64d47;
+  }
+  .install[data-profile='undead_legacy'] {
+    --install-accent: #51dcad;
+  }
+  .wizard-next button.primary.install {
+    --action-border-color: color-mix(in srgb, var(--install-accent) 55%, transparent);
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    width: clamp(7.75rem, 100cqi - 12rem, 11.25rem);
+    padding: var(--wizard-unit);
+    background: color-mix(in srgb, var(--install-accent) 18%, black);
+    color: var(--mod-control-foreground);
+    font-size: 0.875rem;
+  }
+  .install-art {
+    display: flex;
+    pointer-events: none;
+  }
+  .install::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to top, #0006, transparent 60%);
+    border-bottom: 2px solid var(--install-accent);
+    pointer-events: none;
+  }
+  .install-label {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    flex: 1;
+    justify-content: center;
+    align-items: center;
+    gap: var(--wizard-unit);
+    text-shadow: 0 1px 3px black;
+  }
+  .install-label :global(.icon) {
+    color: color-mix(in srgb, var(--install-accent) 35%, white);
+    stroke-width: 2.2;
+  }
+  .install:is(:hover, :focus-visible):enabled {
+    filter: brightness(1.15);
+  }
+  .install:disabled:not([aria-busy='true']) {
+    filter: grayscale(0.85);
+  }
+  .install[aria-busy='true'] {
+    opacity: 1;
+  }
+  .install[aria-busy='true'] .install-label {
+    font-size: 0.75rem;
+  }
+  .install[aria-busy='true'] .install-label :global(.icon) {
+    width: 16px;
+    height: 16px;
+  }
+  .install[aria-busy='true']::after {
+    --pitch: 20px;
+    left: calc(-1 * var(--pitch));
+    background: linear-gradient(-45deg, #0004 25%, #0006 25% 50%, #0004 50% 75%, #0006 75%);
+    background-size: var(--pitch) var(--pitch);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .install-art {
+      transition: transform var(--mod-motion-slow) var(--mod-motion-ease);
+    }
+    .install:is(:hover, :focus-visible):enabled .install-art {
+      transform: scale(1.15);
+    }
+    .install:is(:hover, :focus-visible):enabled .install-label :global(.icon) {
+      animation: download 640ms ease-in-out;
+    }
+    @keyframes download {
+      38% {
+        transform: translateY(-2px);
+      }
+      65% {
+        transform: translateY(1px);
+      }
+    }
+    .install:active:enabled .install-label {
+      transform: translateY(1px);
+    }
+    .install[aria-busy='true']::after {
+      animation: installing 800ms linear infinite;
+    }
+    @keyframes installing {
+      to {
+        transform: translateX(var(--pitch));
+      }
+    }
+  }
   .wizard-header .wizard-meta {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
-    grid-column: 1 / -1;
-    grid-row: 2;
+    grid-area: meta;
     align-items: center;
     gap: var(--wizard-gap);
     min-height: calc(var(--control-height) + 1px);
@@ -1747,6 +1908,14 @@
   .field-cell option:disabled {
     color: var(--mod-muted);
   }
+  .heap {
+    --slider-borders: 0;
+  }
+  .heap > input {
+    flex: 0 0 5rem;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
   .control-group > button {
     padding: 0;
     border: 0;
@@ -1761,7 +1930,8 @@
     align-items: center;
     justify-content: space-between;
   }
-  .step-fields > :is(.release-summary, p) {
+  .step-fields > :is(.release-summary, p),
+  .review-summary {
     background: var(--mod-card);
     padding: var(--wizard-padding);
   }
@@ -2022,6 +2192,47 @@
     .minecraft :is(dt, dd) {
       padding: 0;
       min-height: 0;
+    }
+  }
+  @container installer (width < 31rem) {
+    .wizard-header.review {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+    .review .wizard-next button.primary.install {
+      font-size: 0.8125rem;
+    }
+    .install-detail {
+      display: none;
+    }
+  }
+  @container installer (width < 23rem) {
+    .review .wizard-title {
+      padding-inline: 0;
+    }
+    .review .wizard-title h2 {
+      font-size: 0.875rem;
+    }
+  }
+  @container installer (width < 18rem) {
+    .wizard-header.review {
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-areas:
+        'title title'
+        'back next'
+        'meta meta'
+        'summary summary';
+    }
+    .review-summary {
+      flex-direction: column;
+      align-items: start;
+      gap: var(--wizard-gap);
+    }
+    .review-summary .wizard-status {
+      align-self: end;
+    }
+    .review .muted,
+    .review .status-message {
+      line-height: 1.4;
     }
   }
   @media (max-width: 380px) {
