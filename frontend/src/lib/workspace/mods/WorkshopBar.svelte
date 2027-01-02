@@ -45,7 +45,7 @@
       {#if id}
         {#if editable}
           <button role="switch" aria-checked={workshop.auto_update} {disabled} onclick={toggle}>
-            {autoUpdate}<ToggleRail />
+            {autoUpdate}<ToggleRail checked={workshop.auto_update} />
           </button>
         {:else}
           <span>{autoUpdate} <b>{workshop.auto_update ? 'On' : 'Off'}</b></span>

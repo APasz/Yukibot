@@ -15,8 +15,16 @@ import pytest
 
 import authority_service
 import config
-from user_preferences import DEFAULT_USER_SETTINGS, ModWebUserSettings, user_settings_revision
-from _authority import read_pending
+from _authority import read_json_object, read_pending
+from user_preferences import (
+    DEFAULT_USER_SETTINGS,
+    ModWebUserPlateAction,
+    ModWebUserSettings,
+    PinnedAction,
+    parse_user_settings_payload,
+    serialize_user_settings_payload,
+    user_settings_revision,
+)
 
 
 def test_name_mutation_queue_stops_after_failure_and_preserves_order() -> None:
@@ -209,7 +217,7 @@ def test_remote_settings_receipts_are_validated_before_cache_changes(tmp_path: P
         with pytest.raises(RuntimeError, match="did not match"):
             authority_service.mutate_remote_user_settings(user_id=42, settings=settings)
         cache.assert_not_called()
-        client.post_json.return_value = {"data": {"version": 1, "users": {"42": settings.model_dump(mode="json")}}}
+        client.post_json.return_value = {"data": serialize_user_settings_payload({42: settings})}
         assert authority_service.mutate_remote_user_settings(user_id=42, settings=settings) == {42: settings}
         assert warning.call_count == int(cache_fails)
 
@@ -273,7 +281,7 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         "11":{"timestamp":{"timezone_name":"UTC"}},
         "12":{"timestamp":{"timezone_name":"Asia/Tokyo"}},
         "13":{"web_chat":{"use_24_hour_time":false}},
-        "14":{"timestamp":{"format_template":"<t:{}:S>"}}
+        "14":{"timestamp":{"format_template":"<t:{}:S>"},"user_plate":{"icon_only":true}}
     }}""")
     original = json.loads(path.read_text())
     legacy = {10: "Australia/Melbourne", 11: "Europe/London", 12: "Europe/Zurich", 13: "Europe/Helsinki", 15: "Europe/London"}
@@ -285,7 +293,7 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         authority_service.upgrade_user_settings()
         assert json.loads((tmp_path / ".yukibot/settings.v1.json").read_text()) == original
         saved = json.loads(path.read_text())
-        assert saved["version"] == 2
+        assert saved["version"] == 3
         users = saved["users"]
         assert users["10"]["timestamp"] == {
             "timezone_name": "Australia/Melbourne", "style": "F", "starred": ["R", "t"], "rounding_unit": "MI",
@@ -297,12 +305,68 @@ def test_one_time_timestamp_upgrade_only_seeds_missing_zones(tmp_path: Path) -> 
         assert users["13"]["web_chat"]["use_24_hour_time"] is False
         assert users["14"]["timestamp"]["style"] == "S"
         assert users["14"]["timestamp"]["timezone_name"] == "UTC"
+        assert users["14"]["user_plate"]["pins"] == [{"action": "settings", "icon_only": True}]
         assert users["15"]["timestamp"]["timezone_name"] == "Europe/London"
         del users["15"]
         path.write_text(json.dumps(saved))
         with patch.object(authority_service, "write_json_object") as write:
             authority_service.upgrade_user_settings()
             write.assert_not_called()
+
+
+def test_settings_upgrade_preserves_each_pin_without_reseeding_timezones(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    original: dict[str, object] = {
+        "version": 2,
+        "users": {
+            "10": {"user_plate": {"visible_actions": ["settings", "about"], "icon_only": True, "avatar_action": None}},
+            "11": {"user_plate": {"visible_actions": ["currency"]}},
+            "12": {"user_plate": {"visible_actions": [], "icon_only": True}},
+        },
+    }
+    path.write_text(json.dumps(original))
+    with (
+        patch.object(config, "USER_SETTINGS", path),
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
+        patch.object(authority_service, "_LEGACY_TIMEZONES", {10: "Europe/London", 15: "Europe/London"}),
+    ):
+        authority_service.upgrade_user_settings()
+        authority_service.upgrade_user_settings()
+    assert read_json_object(tmp_path / ".yukibot/settings.v2.json") == original
+    saved = read_json_object(path)
+    assert saved["version"] == 3
+    users = parse_user_settings_payload(saved)
+    assert set(users) == {10, 11, 12}
+    assert users[10].timestamp.timezone_name == "UTC"
+    assert users[10].user_plate.avatar_action is None
+    assert users[10].user_plate.pins == (
+        PinnedAction(action=ModWebUserPlateAction.ABOUT, icon_only=True),
+        PinnedAction(action=ModWebUserPlateAction.SETTINGS, icon_only=True),
+    )
+    assert users[11].user_plate.pins == (PinnedAction(action=ModWebUserPlateAction.CURRENCY),)
+    assert not users[12].user_plate.pins
+
+
+@pytest.mark.parametrize("plate", [
+    {"visible_actions": ["about", "about"]},
+    {"visible_actions": ["unknown"]},
+    {"visible_actions": "about"},
+    {"visible_actions": [], "icon_only": "false"},
+    {"pins": []},
+    {"pins": [], "visible_actions": ["about"]},
+])
+def test_invalid_legacy_pins_leave_settings_and_backup_untouched(tmp_path: Path, plate: dict[str, object]) -> None:
+    path = tmp_path / "settings.json"
+    original = json.dumps({"version": 2, "users": {"10": {}, "11": {"user_plate": plate}}})
+    path.write_text(original)
+    with (
+        patch.object(config, "USER_SETTINGS", path),
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
+        pytest.raises(ValueError),
+    ):
+        authority_service.upgrade_user_settings()
+    assert path.read_text() == original
+    assert not (tmp_path / ".yukibot/settings.v2.json").exists()
 
 
 def test_settings_upgrade_requires_a_successful_backup(tmp_path: Path) -> None:

@@ -13,13 +13,6 @@
     throw new Error('A toggle rail requires a checkbox label, toggle button or radio group.');
   }
 
-  function isChecked(control: HTMLInputElement | HTMLButtonElement): boolean {
-    if (control instanceof HTMLInputElement) return control.checked;
-    const value = control.ariaChecked ?? control.ariaPressed;
-    if (value !== 'true' && value !== 'false') throw new Error('Missing binary toggle state.');
-    return value === 'true';
-  }
-
   function suppressClick(event: Event) {
     if (!(event instanceof MouseEvent) || !event.detail) return;
     event.preventDefault();
@@ -28,24 +21,49 @@
 </script>
 
 <script lang="ts">
-  import Icon from './Icon.svelte';
+  import Icon, { type IconName } from './Icon.svelte';
 
   type Rail =
-    | { selected: number; count: 2 | 3; keystone?: string; preview?: number }
-    | { selected?: never; count?: never; keystone?: never; preview?: never };
+    | {
+        selected: number;
+        count: 2 | 3;
+        keystone?: string;
+        marker?: IconName;
+        preview?: number;
+        checked?: never;
+      }
+    | {
+        checked: boolean;
+        selected?: never;
+        count?: never;
+        keystone?: never;
+        marker?: never;
+        preview?: never;
+      };
 
-  let { selected, count = 2, keystone, preview = $bindable() }: Rail = $props();
-  let visitor = $state(false);
+  let { checked, selected, count = 2, keystone, marker, preview = $bindable() }: Rail = $props();
+  const current = $derived(selected ?? Number(checked));
+  const displayed = $derived(preview ?? current);
+  const active = $derived(selected !== undefined || displayed === 1);
+  let visitorAt = $state<number>();
+  const visitor = $derived(visitorAt === current);
+
+  function visit() {
+    // Reset and discard can return to this position without another user activation.
+    const position = current;
+    return () => {
+      if (visitorAt === position) visitorAt = undefined;
+    };
+  }
 
   function attachToggle(rail: HTMLElement) {
     const target = targetFor(rail);
-    const detachVisitor = on(
-      target,
-      target instanceof HTMLButtonElement ? 'click' : 'change',
-      () => {
-        visitor = Math.random() < visitorChance;
-      },
-    );
+    // Button actions can be asynchronous. Only show a visitor once the new state takes effect.
+    const button = target instanceof HTMLButtonElement;
+    const detachVisitor = on(target, button ? 'click' : 'change', () => {
+      const destination = button ? Number(!checked) : current;
+      visitorAt = Math.random() < visitorChance ? destination : undefined;
+    });
     let gesture: AbortController | undefined;
 
     const detach = on(target, 'pointerdown', (start) => {
@@ -59,7 +77,7 @@
       const options = { capture: true, signal: gesture.signal };
       let travel = 0;
       let origin = 0;
-      let position = selected ?? Number(isChecked(control));
+      let position = current;
 
       function clearGesture() {
         gesture?.abort();
@@ -116,7 +134,7 @@
           if (!radio || radio.type !== 'radio') throw new Error(`Missing radio at index ${index}.`);
           if (radio.checked) radio.focus({ preventScroll: true });
           else radio.click();
-        } else if (Boolean(index) !== isChecked(target)) {
+        } else if (index !== current) {
           // A mouse click will follow on the captured control. Touch drags can omit it.
           if (event.pointerType === 'mouse' && event.target === target) return;
           target.click();
@@ -144,20 +162,29 @@
   class="toggle-rail"
   class:choice={selected !== undefined}
   class:visiting={visitor}
-  data-preview={preview}
-  style:--rail-position={selected}
+  class:dragging={preview !== undefined}
+  class:active
+  style:--rail-position={displayed}
   style:--keystone={keystone}
   aria-hidden="true"
   {@attach attachToggle}
 >
   <span class="thumb">
-    {#if selected === undefined}
-      <span class="mark"><Icon name="check" /><Icon name="close" /></span>
+    {#if selected === undefined || marker}
+      <span class="mark" class:pin={marker === 'pin'}
+        ><Icon name={marker ?? (active ? 'check' : 'close')} /></span
+      >
     {:else if !visitor || keystone}
       <span class="stone"></span>
     {/if}
     {#if visitor}
-      <svg class="cat" class:beside={!!keystone} viewBox="0 0 32 20" shape-rendering="crispEdges">
+      <svg
+        class="cat"
+        class:beside={!!keystone}
+        viewBox="0 0 32 20"
+        shape-rendering="crispEdges"
+        {@attach visit}
+      >
         <path fill="var(--rail-fill)" d="M4 18V9H6V0H8V2H10V4H12V5H20V4H22V2H24V0H26V9H28V18Z" />
         <path fill="#ffcadf" d="M7 3h1v1h1v1h1v1H7zM25 3h-1v1h-1v1h-1v1h3z" />
         <path fill="#fcf2ff" d="M6 15v-4h2V8h5v1h2v1h2V9h2V8h5v3h2v4h-2v2H8v-2z" />
@@ -180,7 +207,6 @@
 
 <style>
   .toggle-rail {
-    --rail-position: 0;
     --slot: calc(100% / var(--rail-count, 2));
     --rail-fill: var(--toggle-inactive, color-mix(in srgb, var(--mod-muted), var(--mod-dim)));
     --active: var(--toggle-accent, var(--mod-accent));
@@ -200,24 +226,25 @@
     /* Keep the glow behind both rows of labels. */
     z-index: -1;
   }
-  .choice,
-  .toggle-rail[data-preview='1'],
-  :global(input:checked) ~ .toggle-rail:not([data-preview]),
-  :global(button:is([aria-pressed='true'], [aria-checked='true']))
-    > .toggle-rail:not([data-preview]) {
-    --rail-position: 1;
-    --tick: block;
-    --cross: none;
+  .active {
     --rail-fill: var(--active);
     --ink: var(--mod-accent-text);
   }
+  /* Paint the dividers above the fill but below the moving marker. */
+  .toggle-rail::before,
   .thumb {
     position: absolute;
     inset: 0 auto 0 0;
     width: var(--slot);
+    transform: translateX(calc(var(--drag-position, var(--rail-position)) * 100%));
+  }
+  .toggle-rail::before {
+    content: '';
     background: var(--rail-fill);
     box-shadow: inset 0 2px color-mix(in srgb, var(--rail-fill), white 38%);
-    transform: translateX(calc(var(--drag-position, var(--rail-position)) * 100%));
+  }
+  .thumb {
+    z-index: 1;
   }
   .choice .thumb::before {
     content: '';
@@ -274,10 +301,16 @@
     width: 14px;
     height: 14px;
     stroke-width: 3.2;
-    display: var(--tick, none);
   }
-  .mark :global(.icon:last-child) {
-    display: var(--cross, block);
+  .choice .mark :global(.icon) {
+    stroke-width: 2.4;
+    color: var(--toggle-marker, var(--ink));
+  }
+  .mark.pin :global(.icon) {
+    width: 15px;
+    height: 15px;
+    fill: currentColor;
+    stroke-width: 2;
   }
   .thumb .cat {
     position: absolute;
@@ -307,7 +340,8 @@
     }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .toggle-rail:not([data-preview]) .thumb {
+    .toggle-rail:not(.dragging)::before,
+    .toggle-rail:not(.dragging) .thumb {
       transition: transform var(--mod-motion-medium) var(--mod-motion-ease);
     }
     .cat {
@@ -336,6 +370,7 @@
       forced-color-adjust: none;
       background: Canvas;
       --active: Highlight;
+      --toggle-marker: CanvasText;
       --toggle-inactive: CanvasText;
       --rail-surface: Canvas;
       --mod-accent-text: CanvasText;

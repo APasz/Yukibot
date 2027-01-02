@@ -50,6 +50,10 @@ class BrowserUtilityLink(BaseModel):
     dialog: BrowserUtilityDialog | None = None
 
 
+class BrowserPinnedUtility(BrowserUtilityLink):
+    icon_only: bool
+
+
 class BrowserIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -63,8 +67,7 @@ class BrowserIdentity(BaseModel):
     level_label: str | None = None
     level_tone: BadgeTone = "grey"
     utilities: tuple[BrowserUtilityLink, ...] = ()
-    pinned_utilities: tuple[BrowserUtilityLink, ...] = ()
-    pinned_utilities_icon_only: bool = False
+    pinned_utilities: tuple[BrowserPinnedUtility, ...] = ()
     tooltip_above_on_touch_device: bool = True
     power_buttons: PowerButtonSettings = PowerButtonSettings()
     css_variables: dict[str, str] = {}

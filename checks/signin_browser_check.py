@@ -320,6 +320,9 @@ def test_remember_latch_drag(
         assert start["y"] + start["height"] == track["y"] + track["height"]
         assert center["x"] + center["width"] / 2 == pytest.approx(track["x"] + start["width"] / 2, abs=0.5)
         assert_flush_toggle(label, checked=False)
+        symbol = mark.locator("path")
+        cross = symbol.get_attribute("d")
+        assert cross
         assert label.evaluate("el => el.scrollWidth <= el.clientWidth")
         travel = track["width"] - start["width"]
         x = start["x"] + start["width"] / 2
@@ -345,6 +348,7 @@ def test_remember_latch_drag(
         active_mark = mark.bounding_box()
         assert active_mark and active_mark["x"] >= end["x"]
         assert_flush_toggle(label, checked=True)
+        expect(symbol).not_to_have_attribute("d", cross)
         assert (
             remember.evaluate("input => new FormData(input.form).get(input.name)")
             == "true"
@@ -353,6 +357,7 @@ def test_remember_latch_drag(
         expect(remember).not_to_be_checked()
         assert thumb.bounding_box() == start
         assert_flush_toggle(label, checked=False)
+        expect(symbol).to_have_attribute("d", cross)
         assert remember.evaluate("input => !new FormData(input.form).has(input.name)")
         if session:
             swipe(session, x=x, y=y, dx=4, dy=-80)

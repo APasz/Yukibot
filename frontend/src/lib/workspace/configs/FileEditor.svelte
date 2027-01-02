@@ -118,7 +118,7 @@
       onclick={() => {
         compare = !compare;
         menu = false;
-      }}><Icon name="compare" /><span>Compare</span><ToggleRail /></button
+      }}><Icon name="compare" /><span>Compare</span><ToggleRail checked={compare} /></button
     >
   {/if}
   <button
@@ -149,7 +149,7 @@
         ><Icon name="search" /><span>Find</span></button
       >
       <button aria-label="Wrap lines" aria-pressed={prefs.wrap} onclick={toggleWrap}
-        ><Icon name="wrap" /><span>Wrap</span><ToggleRail /></button
+        ><Icon name="wrap" /><span>Wrap</span><ToggleRail checked={prefs.wrap} /></button
       >
     {/if}
     {@render links()}
@@ -243,7 +243,7 @@
         </select></label
       >
       <button aria-pressed={prefs.wrap} onclick={toggleWrap}
-        ><Icon name="wrap" />Wrap lines<ToggleRail /></button
+        ><Icon name="wrap" />Wrap lines<ToggleRail checked={prefs.wrap} /></button
       >
     </div>
     {#if preferences.warning}<ErrorToast

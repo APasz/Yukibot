@@ -209,10 +209,9 @@ class AuthorityServer:
             raise web.HTTPBadRequest(text="Expected a versioned user settings document.")
         cls._validated_settings(data)
         with authority_service.user_settings_transaction(config.USER_SETTINGS):
-            if (
-                data["version"] != USER_SETTINGS_SCHEMA_VERSION
-                and cls._read_user_settings().get("version") == USER_SETTINGS_SCHEMA_VERSION
-            ):
+            version = data["version"]
+            stored = cls._read_user_settings().get("version")
+            if isinstance(version, int) and isinstance(stored, int) and stored > version:
                 raise web.HTTPBadRequest(text="Cannot downgrade the user settings schema.")
             write_json_object(path=config.USER_SETTINGS, payload=data)
 

@@ -22,7 +22,7 @@ from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH
 from currency_definitions import Currency
 from currency_fallback import DAILY_CALL_LIMIT, QUOTE_HOURS, CurrencyPair, FallbackFailure, FallbackRate
 from currency_rates import STALE_AFTER, CurrencyRateProvider, CurrencyRateSnapshot, ReferenceRates, publication_date
-from user_preferences import ModWebUserPlateAction, ModWebUserPlateSettings, ModWebUserSettings
+from user_preferences import ModWebUserPlateAction, ModWebUserPlateSettings, ModWebUserSettings, PinnedAction
 from web_api.browser import MAX_BROWSER_JSON_BYTES
 from web_api.currency_routes import create_currency_router
 
@@ -48,7 +48,7 @@ def calculator(settings: SettingsFixture) -> Iterator[SettingsFixture]:
         user_id=42,
         settings=ModWebUserSettings(
             country=Country.AUSTRALIA,
-            user_plate=ModWebUserPlateSettings(visible_actions=(ModWebUserPlateAction.CURRENCY,)),
+            user_plate=ModWebUserPlateSettings(pins=(PinnedAction(action=ModWebUserPlateAction.CURRENCY),)),
         ),
     )
     now = datetime.now(UTC)

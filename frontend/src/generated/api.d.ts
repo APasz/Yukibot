@@ -3299,12 +3299,7 @@ export interface components {
              * Pinned Utilities
              * @default []
              */
-            pinned_utilities: components["schemas"]["BrowserUtilityLink"][];
-            /**
-             * Pinned Utilities Icon Only
-             * @default false
-             */
-            pinned_utilities_icon_only: boolean;
+            pinned_utilities: components["schemas"]["BrowserPinnedUtility"][];
             /**
              * Tooltip Above On Touch Device
              * @default true
@@ -3326,6 +3321,23 @@ export interface components {
             css_variables: {
                 [key: string]: string;
             };
+        };
+        /** BrowserPinnedUtility */
+        BrowserPinnedUtility: {
+            /** Label */
+            label: string;
+            /** Href */
+            href: string;
+            icon?: components["schemas"]["BrowserUtilityIcon"] | null;
+            /**
+             * New Tab
+             * @default false
+             */
+            new_tab: boolean;
+            /** Dialog */
+            dialog?: ("standard_drinks" | "currency" | "discord_time" | "unit_converter") | null;
+            /** Icon Only */
+            icon_only: boolean;
         };
         /** @enum {string} */
         BrowserUtilityIcon: "cloud_sync" | "download" | "settings" | "network_check" | "local_bar" | "currency_exchange" | "schedule" | "straighten" | "badge" | "info" | "github" | "logout" | "terminal";
@@ -6426,17 +6438,15 @@ export interface components {
          */
         "ModWebUserPlateSettings-Input": {
             /**
-             * Visible Actions
+             * Pins
              * @default [
-             *       "settings"
+             *       {
+             *         "action": "settings",
+             *         "icon_only": false
+             *       }
              *     ]
              */
-            visible_actions: components["schemas"]["ModWebUserPlateAction"][];
-            /**
-             * Icon Only
-             * @default false
-             */
-            icon_only: boolean;
+            pins: components["schemas"]["PinnedAction-Input"][];
             /** @default aliases */
             avatar_action: components["schemas"]["AvatarAction"] | null;
         };
@@ -6446,17 +6456,15 @@ export interface components {
          */
         "ModWebUserPlateSettings-Output": {
             /**
-             * Visible Actions
+             * Pins
              * @default [
-             *       "settings"
+             *       {
+             *         "action": "settings",
+             *         "icon_only": false
+             *       }
              *     ]
              */
-            visible_actions: components["schemas"]["ModWebUserPlateAction"][];
-            /**
-             * Icon Only
-             * @default false
-             */
-            icon_only: boolean;
+            pins: components["schemas"]["PinnedAction-Output"][];
             /** @default aliases */
             avatar_action: components["schemas"]["AvatarAction"] | null;
         };
@@ -6489,10 +6497,12 @@ export interface components {
             web_chat: components["schemas"]["ModWebChatSettings-Input"];
             /**
              * @default {
-             *       "visible_actions": [
-             *         "settings"
+             *       "pins": [
+             *         {
+             *           "action": "settings",
+             *           "icon_only": false
+             *         }
              *       ],
-             *       "icon_only": false,
              *       "avatar_action": "aliases"
              *     }
              */
@@ -6561,10 +6571,12 @@ export interface components {
             web_chat: components["schemas"]["ModWebChatSettings-Output"];
             /**
              * @default {
-             *       "visible_actions": [
-             *         "settings"
+             *       "pins": [
+             *         {
+             *           "action": "settings",
+             *           "icon_only": false
+             *         }
              *       ],
-             *       "icon_only": false,
              *       "avatar_action": "aliases"
              *     }
              */
@@ -7936,6 +7948,24 @@ export interface components {
             path: components["schemas"]["LocalPath"];
         };
         Percent: number;
+        /** PinnedAction */
+        "PinnedAction-Input": {
+            action: components["schemas"]["ModWebUserPlateAction"];
+            /**
+             * Icon Only
+             * @default false
+             */
+            icon_only: boolean;
+        };
+        /** PinnedAction */
+        "PinnedAction-Output": {
+            action: components["schemas"]["ModWebUserPlateAction"];
+            /**
+             * Icon Only
+             * @default false
+             */
+            icon_only: boolean;
+        };
         /** PlayerAccessEdit */
         PlayerAccessEdit: {
             /** Revision */

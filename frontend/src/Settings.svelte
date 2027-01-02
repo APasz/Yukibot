@@ -36,7 +36,7 @@
 </script>
 
 <script lang="ts">
-  import ToggleRail from './lib/ToggleRail.svelte';
+  import PinnedActions from './lib/PinnedActions.svelte';
   import ChoiceLatch from './lib/ChoiceLatch.svelte';
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount } from 'svelte';
@@ -45,7 +45,6 @@
   import Icon from './lib/Icon.svelte';
   import MaskArt from './lib/MaskArt.svelte';
   import { hiddenValueStyles } from './lib/hidden-glyphs';
-  import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
   import { api, ApiError, errorMessage, readSignal, sessionExpired } from './lib/api';
   import { saveSettings, settingsData } from './lib/user-settings-api';
@@ -352,15 +351,6 @@
               <div class="panel-actions action-group">
                 <button
                   type="button"
-                  aria-label="Icon only for pinned actions"
-                  aria-pressed={draft.user_plate.icon_only}
-                  disabled={saving || loading}
-                  onclick={() => {
-                    if (draft) draft.user_plate.icon_only = !draft.user_plate.icon_only;
-                  }}>Icon only<ToggleRail /></button
-                >
-                <button
-                  type="button"
                   aria-label="Reset pinned actions"
                   disabled={saving || loading}
                   onclick={() => reset('user-plate')}>Reset</button
@@ -368,7 +358,7 @@
               </div>
             </div>
             <div class="colour-field workspace-preference avatar-preference">
-              <label for="settings-avatar-action">Avatar action</label>
+              <label for="settings-avatar-action"><Icon name="account" />Avatar action</label>
               <select
                 id="settings-avatar-action"
                 disabled={saving || loading}
@@ -385,19 +375,11 @@
             </div>
             <fieldset disabled={saving || loading}>
               <legend class="sr-only">Pinned actions</legend>
-              <div class="action-grid">
-                {#each configuration.actions as option}
-                  <label class="selection-row action-choice">
-                    <input
-                      type="checkbox"
-                      value={option.value}
-                      bind:group={draft.user_plate.visible_actions}
-                    />
-                    <Icon name={option.icon} />
-                    <SelectionLabel text={option.label} />
-                  </label>
-                {/each}
-              </div>
+              <PinnedActions
+                actions={configuration.actions}
+                available={configuration.avatar_actions}
+                bind:pins={draft.user_plate.pins}
+              />
             </fieldset>
           </section>
 
@@ -588,17 +570,16 @@
     color: var(--mod-text);
     font-weight: 500;
   }
-  .action-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-    gap: 0;
-  }
   .avatar-preference {
+    grid-template-columns: 1fr clamp(8.25rem, 33%, 190px);
     padding-left: 0;
     border-bottom: 1px solid var(--mod-border);
   }
-  .action-choice {
-    box-shadow: inset -1px -1px var(--mod-border);
+  .avatar-preference label {
+    gap: 8px;
+  }
+  .avatar-preference :global(.icon) {
+    color: var(--mod-muted);
   }
   .regional-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr);
@@ -643,9 +624,6 @@
     }
     .preview-preference select {
       grid-column: 1 / -1;
-    }
-    .action-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

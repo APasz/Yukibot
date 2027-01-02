@@ -22,7 +22,7 @@ const defaults: UserSettings = {
     negative_color_hex: null,
     info_color_hex: null,
   },
-  user_plate: { visible_actions: ['settings'], icon_only: false, avatar_action: 'aliases' },
+  user_plate: { pins: [{ action: 'settings', icon_only: false }], avatar_action: 'aliases' },
   web_chat: { use_24_hour_time: true },
   timestamp: { timezone_name: 'UTC', style: 's', starred: [], rounding_unit: 'S' },
   country: null,
@@ -39,8 +39,7 @@ function editedSettings(): UserSettings {
   values.appearance.hidden_value_style = 'single_stroke';
   values.appearance.primary_color_hex = '#22C55E';
   values.appearance.tooltip_above_on_touch_device = false;
-  values.user_plate.visible_actions = ['about', 'settings'];
-  values.user_plate.icon_only = true;
+  values.user_plate.pins.push({ action: 'about', icon_only: true });
   values.web_chat.use_24_hour_time = false;
   values.timestamp = {
     timezone_name: 'Australia/Melbourne',
@@ -102,10 +101,9 @@ describe('settings drafts', () => {
     expect(regional.web_chat.use_24_hour_time).toBe(true);
     expect(regional.appearance).toEqual(original.appearance);
     const plate = resetSettingsSection(original, defaults, 'user-plate');
-    expect(plate.user_plate.visible_actions).toEqual(['settings']);
-    expect(plate.user_plate.icon_only).toBe(false);
-    plate.user_plate.visible_actions.push('currency');
-    expect(defaults.user_plate.visible_actions).toEqual(['settings']);
+    expect(plate.user_plate.pins).toEqual(defaults.user_plate.pins);
+    plate.user_plate.pins.push({ action: 'currency', icon_only: false });
+    expect(defaults.user_plate.pins).toEqual([{ action: 'settings', icon_only: false }]);
     expect(original).toEqual(editedSettings());
   });
 
@@ -125,7 +123,7 @@ describe('settings drafts', () => {
   it('compares selections without treating click order as a preference', () => {
     const values = editedSettings();
     const same = editedSettings();
-    same.user_plate.visible_actions.reverse();
+    same.user_plate.pins.reverse();
     expect(settingsEqual(values, same)).toBe(true);
     same.appearance.primary_color_hex = null;
     expect(settingsEqual(values, same)).toBe(false);
@@ -134,7 +132,7 @@ describe('settings drafts', () => {
 
   it('detects changes to pinned action labels without changing the selection', () => {
     const values = structuredClone(defaults);
-    values.user_plate.icon_only = true;
+    values.user_plate.pins[0]!.icon_only = true;
     expect(settingsEqual(values, defaults)).toBe(false);
   });
 

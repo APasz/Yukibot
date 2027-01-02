@@ -21,6 +21,7 @@
   import type { NotificationCenter, NotificationView } from './notifications/center';
 
   type Utility = Identity['utilities'][number];
+  type PinnedUtility = Identity['pinned_utilities'][number];
   const calculators = {
     standard_drinks: () => import('./standard-drinks/StandardDrinksDialog.svelte'),
     currency: () => import('./currency/CurrencyDialog.svelte'),
@@ -101,13 +102,11 @@
 
   $effect(() => {
     identity?.pinned_utilities;
-    identity?.pinned_utilities_icon_only;
     const nav = accountNav;
     const pinned = shortcuts;
     if (!nav || !pinned) return;
     const links = pinned.querySelectorAll('a');
-    const first = links[0];
-    const canCompact = first?.querySelector('.shortcut-label') != null;
+    const firstLabelled = pinned.querySelector('a:has(.shortcut-label)');
 
     const fitShortcuts = (): void => {
       // Measure the full row before hiding overflow so shortcuts can return after a resize.
@@ -117,7 +116,7 @@
       }
       const right = pinned.getBoundingClientRect().right + 0.5;
       // Keep labels whenever at least one shortcut fits at its full width.
-      if (canCompact && first.getBoundingClientRect().right > right)
+      if (firstLabelled && firstLabelled.getBoundingClientRect().right > right)
         pinned.classList.add('compact');
       let overflow = false;
       for (const link of links) {
@@ -202,19 +201,19 @@
   }}
 />
 
-{#snippet utilityLink(utility: Utility, pinned: boolean)}
-  {@const pinnedIcon = pinned && utility.icon != null}
-  {@const iconOnly = pinnedIcon && identity?.pinned_utilities_icon_only}
+{#snippet utilityLink(utility: Utility | PinnedUtility)}
+  {@const pinned = 'icon_only' in utility && utility.icon != null}
+  {@const iconOnly = pinned && utility.icon_only}
   <a
     class:icon-button={iconOnly}
     {...utilityAttributes(utility)}
     target={utility.new_tab ? '_blank' : undefined}
     rel={utility.new_tab ? 'noopener' : undefined}
-    aria-label={pinnedIcon ? utility.label : undefined}
+    aria-label={pinned ? utility.label : undefined}
     data-tooltip={iconOnly ? utility.label : utility.new_tab ? 'Opens in a new tab' : undefined}
   >
     {#if utility.icon}<Icon name={utility.icon} />{/if}
-    {#if !iconOnly}<span class:shortcut-label={pinnedIcon}>{utility.label}</span>{/if}
+    {#if !iconOnly}<span class:shortcut-label={pinned}>{utility.label}</span>{/if}
   </a>
 {/snippet}
 
@@ -277,7 +276,7 @@
         {#if identity?.pinned_utilities?.length}
           <div class="account-shortcuts" aria-label="Pinned actions" bind:this={shortcuts}>
             {#each identity.pinned_utilities as utility}
-              {@render utilityLink(utility, true)}
+              {@render utilityLink(utility)}
             {/each}
           </div>
         {/if}
@@ -291,7 +290,7 @@
             <div class="utility-menu-items">
               <span class="eyebrow">Utilities</span>
               {#each identity.utilities as utility}
-                {@render utilityLink(utility, false)}
+                {@render utilityLink(utility)}
               {/each}
             </div>
           </details>

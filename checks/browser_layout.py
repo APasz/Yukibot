@@ -137,9 +137,7 @@ def assert_flush_toggle(control: Locator, *, checked: bool) -> None:
     expect(rail).to_have_css("--rail-position", "1" if checked else "0")
     expect(rail).to_have_css("height", "10px")
     expect(rail.locator(".divider")).to_have_css("width", "3px")
-    symbols = rail.locator(".mark svg")
-    expect(symbols.nth(0 if checked else 1)).to_be_visible()
-    expect(symbols.nth(1 if checked else 0)).to_be_hidden()
+    expect(rail.locator(".mark svg")).to_be_visible()
 
 
 def assert_strip_pulses(strip: Locator) -> None:

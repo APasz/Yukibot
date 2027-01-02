@@ -10874,16 +10874,11 @@
           },
           "pinned_utilities": {
             "items": {
-              "$ref": "#/components/schemas/BrowserUtilityLink"
+              "$ref": "#/components/schemas/BrowserPinnedUtility"
             },
             "type": "array",
             "title": "Pinned Utilities",
             "default": []
-          },
-          "pinned_utilities_icon_only": {
-            "type": "boolean",
-            "title": "Pinned Utilities Icon Only",
-            "default": false
           },
           "tooltip_above_on_touch_device": {
             "type": "boolean",
@@ -10916,6 +10911,62 @@
           "is_admin"
         ],
         "title": "BrowserIdentity"
+      },
+      "BrowserPinnedUtility": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserUtilityIcon"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new_tab": {
+            "type": "boolean",
+            "title": "New Tab",
+            "default": false
+          },
+          "dialog": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "standard_drinks",
+                  "currency",
+                  "discord_time",
+                  "unit_converter"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dialog"
+          },
+          "icon_only": {
+            "type": "boolean",
+            "title": "Icon Only"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "href",
+          "icon_only"
+        ],
+        "title": "BrowserPinnedUtility"
       },
       "BrowserUtilityIcon": {
         "type": "string",
@@ -20248,20 +20299,19 @@
       },
       "ModWebUserPlateSettings-Input": {
         "properties": {
-          "visible_actions": {
+          "pins": {
             "items": {
-              "$ref": "#/components/schemas/ModWebUserPlateAction"
+              "$ref": "#/components/schemas/PinnedAction-Input"
             },
             "type": "array",
-            "title": "Visible Actions",
+            "maxItems": 11,
+            "title": "Pins",
             "default": [
-              "settings"
+              {
+                "action": "settings",
+                "icon_only": false
+              }
             ]
-          },
-          "icon_only": {
-            "type": "boolean",
-            "title": "Icon Only",
-            "default": false
           },
           "avatar_action": {
             "anyOf": [
@@ -20282,20 +20332,19 @@
       },
       "ModWebUserPlateSettings-Output": {
         "properties": {
-          "visible_actions": {
+          "pins": {
             "items": {
-              "$ref": "#/components/schemas/ModWebUserPlateAction"
+              "$ref": "#/components/schemas/PinnedAction-Output"
             },
             "type": "array",
-            "title": "Visible Actions",
+            "maxItems": 11,
+            "title": "Pins",
             "default": [
-              "settings"
+              {
+                "action": "settings",
+                "icon_only": false
+              }
             ]
-          },
-          "icon_only": {
-            "type": "boolean",
-            "title": "Icon Only",
-            "default": false
           },
           "avatar_action": {
             "anyOf": [
@@ -20312,8 +20361,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "visible_actions",
-          "icon_only",
+          "pins",
           "avatar_action"
         ],
         "title": "ModWebUserPlateSettings",
@@ -20346,10 +20394,12 @@
           "user_plate": {
             "$ref": "#/components/schemas/ModWebUserPlateSettings-Input",
             "default": {
-              "visible_actions": [
-                "settings"
+              "pins": [
+                {
+                  "action": "settings",
+                  "icon_only": false
+                }
               ],
-              "icon_only": false,
               "avatar_action": "aliases"
             }
           },
@@ -20439,10 +20489,12 @@
           "user_plate": {
             "$ref": "#/components/schemas/ModWebUserPlateSettings-Output",
             "default": {
-              "visible_actions": [
-                "settings"
+              "pins": [
+                {
+                  "action": "settings",
+                  "icon_only": false
+                }
               ],
-              "icon_only": false,
               "avatar_action": "aliases"
             }
           },
@@ -24706,6 +24758,43 @@
         "type": "integer",
         "maximum": 100.0,
         "minimum": 0.0
+      },
+      "PinnedAction-Input": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ModWebUserPlateAction"
+          },
+          "icon_only": {
+            "type": "boolean",
+            "title": "Icon Only",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "PinnedAction"
+      },
+      "PinnedAction-Output": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ModWebUserPlateAction"
+          },
+          "icon_only": {
+            "type": "boolean",
+            "title": "Icon Only",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "icon_only"
+        ],
+        "title": "PinnedAction"
       },
       "PlayerAccessEdit": {
         "properties": {

@@ -26,7 +26,7 @@
         aria-label="Pin index"
         data-tooltip={pinned ? 'Unpin index' : 'Pin index'}
         aria-pressed={pinned}
-        onclick={togglePin}><Icon name="pin" /><ToggleRail /></button
+        onclick={togglePin}><Icon name="pin" /><ToggleRail checked={pinned} /></button
       >{/if}
     <button aria-label="Close index" onclick={close}><Icon name="close" /></button>
   </header>

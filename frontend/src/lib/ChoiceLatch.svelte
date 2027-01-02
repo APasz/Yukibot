@@ -1,4 +1,6 @@
 <script lang="ts" generics="Mode extends string">
+  import type { Snippet } from 'svelte';
+  import type { IconName } from './Icon.svelte';
   import { preventImplicitSubmit } from './gestures';
   import SelectionLabel from './SelectionLabel.svelte';
   import ToggleRail from './ToggleRail.svelte';
@@ -6,8 +8,20 @@
   type Pair<T> = readonly [T, T];
   type Triple<T> = readonly [T, T, T];
   type Choice =
-    | { options: Pair<Mode>; checked: boolean; value?: never; keystones?: Pair<string> }
-    | { options: Triple<Mode>; value: NoInfer<Mode>; checked?: never; keystones?: Triple<string> };
+    | {
+        options: Pair<Mode>;
+        checked: boolean;
+        value?: never;
+        keystones?: Pair<string>;
+        markers?: Pair<IconName>;
+      }
+    | {
+        options: Triple<Mode>;
+        value: NoInfer<Mode>;
+        checked?: never;
+        keystones?: Triple<string>;
+        markers?: Triple<IconName>;
+      };
 
   let {
     label,
@@ -15,12 +29,15 @@
     options,
     disabled,
     keystones,
+    markers,
+    summary,
     checked = $bindable(),
     value = $bindable(),
   }: Choice & {
     label: string;
     compact?: boolean;
     disabled?: boolean;
+    summary?: Snippet<[Mode]>;
   } = $props();
 
   const id = $props.id();
@@ -41,12 +58,15 @@
 <div
   class="latch"
   class:compact
+  class:summary={!!summary}
   style:--rail-count={options.length}
   role="radiogroup"
-  aria-label={compact ? label : undefined}
-  aria-labelledby={compact ? undefined : id}
+  aria-label={compact || summary ? label : undefined}
+  aria-labelledby={compact || summary ? undefined : id}
 >
-  {#if !compact}<span {id}>{label}</span>{/if}
+  {#if summary}
+    {@render summary(options[active]!)}
+  {:else if !compact}<span {id}>{label}</span>{/if}
   {#each options as option, index}
     <label class:active={index === active}>
       <!-- Only the next radio receives pointer presses. Arrow keys retain native radio navigation. -->
@@ -54,6 +74,7 @@
         type="radio"
         class:next={index === next}
         name={id}
+        aria-label={summary ? option : undefined}
         value={options.length === 2 ? index === 1 : option}
         checked={index === selected}
         {disabled}
@@ -65,10 +86,16 @@
         }}
         onkeydown={preventImplicitSubmit}
       />
-      <SelectionLabel text={option} checkmark={false} />
+      {#if !summary}<SelectionLabel text={option} checkmark={false} />{/if}
     </label>
   {/each}
-  <ToggleRail {selected} count={options.length} keystone={keystones?.[active]} bind:preview />
+  <ToggleRail
+    {selected}
+    count={options.length}
+    keystone={keystones?.[active]}
+    marker={markers?.[active]}
+    bind:preview
+  />
 </div>
 
 <style>
@@ -82,6 +109,12 @@
   }
   .compact {
     min-height: var(--control-height);
+  }
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .summary label {
+    display: contents;
   }
   span {
     grid-column: 1 / -1;

@@ -27,6 +27,7 @@ from .browser_contracts import (
     PORTAL_CONNECTION_REPORT_PATH,
     BrowserDeployment as BrowserDeployment,
     BrowserIdentity as BrowserIdentity,
+    BrowserPinnedUtility as BrowserPinnedUtility,
     BrowserUtilityDialog as BrowserUtilityDialog,
     BrowserUtilityIcon as BrowserUtilityIcon,
     BrowserUtilityLink as BrowserUtilityLink,

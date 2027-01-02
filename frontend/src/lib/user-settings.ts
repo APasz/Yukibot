@@ -74,10 +74,9 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     left.timestamp.rounding_unit === right.timestamp.rounding_unit &&
     sameValue(left.appearance, right.appearance) &&
     left.user_plate.avatar_action === right.user_plate.avatar_action &&
-    left.user_plate.icon_only === right.user_plate.icon_only &&
-    left.user_plate.visible_actions.length === right.user_plate.visible_actions.length &&
-    left.user_plate.visible_actions.every((value) =>
-      right.user_plate.visible_actions.includes(value),
+    left.user_plate.pins.length === right.user_plate.pins.length &&
+    left.user_plate.pins.every(({ action, icon_only }) =>
+      right.user_plate.pins.some((pin) => pin.action === action && pin.icon_only === icon_only),
     )
   );
 }

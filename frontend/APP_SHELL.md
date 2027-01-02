@@ -399,7 +399,9 @@ Choose the control by what the user decides. A stored boolean can represent eith
 
 Pass a fixed tuple of labels in `options`. With two choices, bind `checked` to a boolean. The left option maps to `false` and the right to `true`. With three choices, bind `value` to one of the three labels, as in [Map labels](src/map/MapPanel.svelte). The keystone uses the accent colour by default. Pass one CSS colour per option in `keystones` for a live drag preview, as in [Home Stop colour](src/Settings.svelte).
 
-For a toolbar toggle, put [ToggleRail](src/lib/ToggleRail.svelte) directly inside the existing button. Set `aria-pressed` or use `role="switch"` with `aria-checked`. Keep the action in the button’s click handler. A drag that changes the value uses the same handler once. Custom checkbox layouts can put the rail after the input inside `<label class="latch">`.
+For a compact grid like [Pinned Actions](src/lib/PinnedActions.svelte), pass a `summary` snippet to show the current choice and a tuple of `markers` to put a state icon in the notch. Keep the option labels for the native radios. The preview uses the draft pins. After saving, the header reads `icon_only` from each authorised pinned utility.
+
+For a toolbar toggle, put [ToggleRail](src/lib/ToggleRail.svelte) directly inside the existing button. Pass the same boolean to the rail’s `checked` prop and the button’s `aria-pressed` attribute. For `role="switch"`, use `aria-checked`. Keep the action in the button’s click handler. A drag that changes the value uses the same handler once. Custom checkbox layouts can put `<ToggleRail {checked} />` after the input inside `<label class="latch">`.
 
 The Recess design shares the slider’s 10px rail height and uses 3px diagonal dividers. Override `--toggle-rail-height`, `--toggle-accent` or `--toggle-inactive` on a container. A pixel cat has a 1.5% chance of appearing on each toggle interaction that changes the selection. The [Factorio generation editor](src/lib/workspace/generation/Generation.svelte) keeps its native amber checkboxes.
 

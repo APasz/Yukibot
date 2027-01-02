@@ -28,6 +28,7 @@
   const entryError = $derived(name && checkNames(draft.group, [name]).error);
   let query = $state('');
   let order = $state<Order>('original');
+  const duplicates = $derived(order === 'duplicates');
   type PageAnchor = { start: number } | { end: number };
   let page = $state.raw<PageAnchor>({ start: 0 });
   // Indices identify occurrences only while the underlying list is unchanged.
@@ -163,11 +164,11 @@
     {#if locate}
       <h3><Icon name="grid" />Live mosaic</h3>
       <button
-        aria-pressed={order === 'duplicates'}
+        aria-pressed={duplicates}
         onclick={() => {
-          order = order === 'duplicates' ? 'original' : 'duplicates';
+          order = duplicates ? 'original' : 'duplicates';
           void navigate();
-        }}><Icon name="repeat" />Duplicates<ToggleRail /></button
+        }}><Icon name="repeat" />Duplicates<ToggleRail checked={duplicates} /></button
       >
     {:else if !locked}
       <form onsubmit={add}>
@@ -239,7 +240,7 @@
           ? 'Check the raw text.'
           : search
             ? 'No matching names.'
-            : order === 'duplicates'
+            : duplicates
               ? 'No repeated names.'
               : 'No names yet.'}</span
       >
@@ -256,7 +257,7 @@
         Line {draft.spans[located].line}
         {#if match.length > 1}
           · Match {match.indexOf(located) + 1} of {match.length}{/if}
-      {:else if search || order === 'duplicates'}
+      {:else if search || duplicates}
         {total} {total === 1 ? 'match' : 'matches'}
       {:else if locate}
         <Icon name="search" />Select a name to find it in the text.

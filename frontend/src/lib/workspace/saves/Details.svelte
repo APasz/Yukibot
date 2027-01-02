@@ -128,7 +128,7 @@
         <input type="checkbox" bind:checked={portable} />
         Include terrain
         <span class="muted">{terrain.world} · {bytes(terrain.size_bytes)}</span>
-        <ToggleRail />
+        <ToggleRail checked={portable} />
       </label>
     {/if}
     {#if offered(row, 'download')}

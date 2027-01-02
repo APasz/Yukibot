@@ -173,6 +173,19 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthorityServerUserSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_writes_cannot_replace_per_action_pins(self) -> None:
+        with TemporaryDirectory() as tmp, patch.object(config, "USER_SETTINGS", Path(tmp) / "settings.json"):
+            pins = [{"action": "about", "icon_only": True}, {"action": "settings", "icon_only": False}]
+            original = json.dumps({"version": 3, "users": {"42": {"user_plate": {"pins": pins}}}})
+            config.USER_SETTINGS.write_text(original)
+            legacy = {"user_plate": {"visible_actions": ["settings"], "icon_only": True}}
+            with self.assertRaises(web.HTTPBadRequest) as rejected:
+                AuthorityServer._replace_user_settings({"version": 2, "users": {"42": legacy}})
+            self.assertEqual(rejected.exception.text, "Cannot downgrade the user settings schema.")
+            with self.assertRaises(web.HTTPBadRequest):
+                AuthorityServer._mutate_user_settings({"user_id": 42, "settings": legacy}, check_revision=False)
+            self.assertEqual(config.USER_SETTINGS.read_text(), original)
+
     async def test_legacy_writes_cannot_break_or_downgrade_migrated_settings(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(config, "USER_SETTINGS", Path(tmp) / "settings.json"):
             original = '{"version":2,"users":{"42":{"timestamp":{"style":"F"}}}}'

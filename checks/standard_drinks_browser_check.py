@@ -15,7 +15,7 @@ from checks.user_settings_helpers import settings as settings
 from checks.utility_browser import check_expression_limit, guest_page
 from country import Country
 from standard_drinks import MAX_DRINK_EXPRESSION_LENGTH
-from user_preferences import ModWebUserPlateAction, ModWebUserPlateSettings, ModWebUserSettings
+from user_preferences import ModWebUserPlateAction, ModWebUserPlateSettings, ModWebUserSettings, PinnedAction
 from web_api.standard_drinks_routes import create_standard_drinks_router
 
 pytestmark = pytest.mark.skipif(
@@ -32,7 +32,7 @@ def calculator_page(settings: SettingsFixture, width: int, mobile: bool) -> Iter
         user_id=42,
         settings=ModWebUserSettings(
             country=Country.SWITZERLAND,
-            user_plate=ModWebUserPlateSettings(visible_actions=(ModWebUserPlateAction.STANDARD_DRINKS,)),
+            user_plate=ModWebUserPlateSettings(pins=(PinnedAction(action=ModWebUserPlateAction.STANDARD_DRINKS),)),
         ),
     )
     with guest_page(settings, width, mobile) as page:

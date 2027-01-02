@@ -136,15 +136,10 @@
         "pinned_utilities": {
           "default": [],
           "items": {
-            "$ref": "#/$defs/BrowserUtilityLink"
+            "$ref": "#/$defs/BrowserPinnedUtility"
           },
           "title": "Pinned Utilities",
           "type": "array"
-        },
-        "pinned_utilities_icon_only": {
-          "default": false,
-          "title": "Pinned Utilities Icon Only",
-          "type": "boolean"
         },
         "tooltip_above_on_touch_device": {
           "default": true,
@@ -175,6 +170,64 @@
         "is_admin"
       ],
       "title": "BrowserIdentity",
+      "type": "object"
+    },
+    "BrowserPinnedUtility": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserUtilityIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "new_tab": {
+          "default": false,
+          "title": "New Tab",
+          "type": "boolean"
+        },
+        "dialog": {
+          "anyOf": [
+            {
+              "enum": [
+                "standard_drinks",
+                "currency",
+                "discord_time",
+                "unit_converter"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dialog"
+        },
+        "icon_only": {
+          "title": "Icon Only",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label",
+        "href",
+        "icon_only"
+      ],
+      "title": "BrowserPinnedUtility",
       "type": "object"
     },
     "BrowserUtilityIcon": {

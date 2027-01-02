@@ -27,6 +27,7 @@ from user_preferences import (
     ModWebUserPlateAction,
     ModWebUserPlateSettings,
     ModWebUserSettings,
+    PinnedAction,
     UnitCategorySettings,
     UnitConverterSettings,
     UserSettingsConflictError,
@@ -58,14 +59,10 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                 ),
                 web_chat=ModWebChatSettings(use_24_hour_time=False),
                 user_plate=ModWebUserPlateSettings(
-                    visible_actions=(
-                        ModWebUserPlateAction.SETTINGS,
-                        ModWebUserPlateAction.CURRENCY,
-                        ModWebUserPlateAction.INSTALL_APP,
-                        ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
-                        ModWebUserPlateAction.ABOUT,
+                    pins=(
+                        PinnedAction(action=ModWebUserPlateAction.SETTINGS),
+                        PinnedAction(action=ModWebUserPlateAction.CURRENCY, icon_only=True),
                     ),
-                    icon_only=True,
                     avatar_action=ModWebUserPlateAction.UNIT_CONVERTER,
                 ),
                 timestamp=ModWebTimestampSettings(
@@ -95,7 +92,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
             payload = json.loads(path.read_text(encoding="utf-8"))
 
         self.assertEqual(restored, settings)
-        self.assertEqual(payload["version"], 2)
+        self.assertEqual(payload["version"], 3)
         self.assertEqual(payload["users"]["42"]["appearance"]["primary_color_hex"], "#22C55E")
         self.assertEqual(payload["users"]["42"]["appearance"]["positive_color_hex"], "#16A34A")
         self.assertEqual(payload["users"]["42"]["appearance"]["warning_color_hex"], "#FACC15")
@@ -105,8 +102,10 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
         self.assertEqual(
             payload["users"]["42"]["user_plate"],
             {
-                "visible_actions": ["settings", "currency", "install_app", "network_diagnostics", "about"],
-                "icon_only": True,
+                "pins": [
+                    {"action": "currency", "icon_only": True},
+                    {"action": "settings", "icon_only": False},
+                ],
                 "avatar_action": "unit_converter",
             },
         )
@@ -145,17 +144,12 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
     def test_user_plate_settings_default_to_the_settings_button(self) -> None:
         settings = ModWebUserSettings.model_validate({})
 
-        self.assertEqual(settings.user_plate.visible_actions, (ModWebUserPlateAction.SETTINGS,))
+        pin = PinnedAction(action=ModWebUserPlateAction.SETTINGS)
+        self.assertEqual(settings.user_plate.pins, (pin,))
         self.assertIs(settings.user_plate.avatar_action, ModWebUserPlateAction.ALIASES)
-        self.assertFalse(settings.user_plate.icon_only)
-        self.assertFalse(ModWebUserPlateSettings.model_validate({"visible_actions": ["about"]}).icon_only)
+        self.assertFalse(pin.icon_only)
         with self.assertRaisesRegex(ValueError, "duplicates"):
-            ModWebUserPlateSettings(
-                visible_actions=(
-                    ModWebUserPlateAction.SETTINGS,
-                    ModWebUserPlateAction.SETTINGS,
-                )
-            )
+            ModWebUserPlateSettings(pins=(pin, pin.model_copy(update={"icon_only": True})))
 
     def test_unit_preferences_preserve_pin_order_and_ignore_category_order(self) -> None:
         self.assertEqual(ModWebUserSettings.model_validate({}).unit_converter, UnitConverterSettings())

@@ -69,12 +69,13 @@ def upgrade_user_settings() -> None:
         users = parse_user_settings_payload(payload)
         if payload.get("version") == USER_SETTINGS_SCHEMA_VERSION:
             return
-        for user_id, zone in _LEGACY_TIMEZONES.items():
-            settings = users.get(user_id, DEFAULT_USER_SETTINGS)
-            current = settings.timestamp
-            if "timezone_name" not in current.model_fields_set:
-                seeded = ModWebTimestampSettings.model_validate({**current.model_dump(), "timezone_name": zone})
-                users[user_id] = settings.model_copy(update={"timestamp": seeded})
+        if not payload or payload["version"] == 1:
+            for user_id, zone in _LEGACY_TIMEZONES.items():
+                settings = users.get(user_id, DEFAULT_USER_SETTINGS)
+                current = settings.timestamp
+                if "timezone_name" not in current.model_fields_set:
+                    seeded = ModWebTimestampSettings.model_validate({**current.model_dump(), "timezone_name": zone})
+                    users[user_id] = settings.model_copy(update={"timestamp": seeded})
         if payload:
             # A rollback to the old authority cannot read the upgraded document.
             backup = path.parent / ".yukibot" / f"{path.stem}.v{payload['version']}.json"

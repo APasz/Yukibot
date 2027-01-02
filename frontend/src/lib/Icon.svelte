@@ -74,6 +74,9 @@
     alert: 'M12 3 2 21h20L12 3 M12 9v5 M12 17v1',
     'shield-check': 'M12 3 3 6v6c0 5 9 9 9 9s9-4 9-9V6l-9-3 M8 12l3 3 5-6',
     pin: 'm16 3 5 5-4 1-4 4v4l-6-6h4l4-4z M9 15l-6 6',
+    'icon-only': 'M5 5h14v14H5z M9 9h6v6H9z',
+    account:
+      'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M9 10a3 3 0 1 1 6 0 3 3 0 1 1-6 0 M6 18c1-5 11-5 12 0',
     branch: 'M6 3v18 M6 15c0-5 12-1 12-7V3 M3 3h6 M3 21h6 M15 3h6',
     refresh: refreshPath,
     repeat: 'M16 2l4 4-4 4 M20 6H7a4 4 0 0 0-4 4v2 M8 22l-4-4 4-4 M4 18h13a4 4 0 0 0 4-4v-2',

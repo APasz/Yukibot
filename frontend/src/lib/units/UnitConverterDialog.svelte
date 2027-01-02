@@ -286,7 +286,7 @@
             aria-label="Only show pinned units"
             onclick={() => (onlyPins = !onlyPins)}
           >
-            <Icon name="pin" /><span>Pinned</span><ToggleRail />
+            <Icon name="pin" /><span>Pinned</span><ToggleRail checked={onlyPins} />
           </button>
         </div>
         <CalculatorClipboard bind:this={clipboard} {result} label="value" />

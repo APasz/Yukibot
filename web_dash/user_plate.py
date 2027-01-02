@@ -8,9 +8,10 @@ from functools import cache
 from types import MappingProxyType
 
 from _security import Power_Level
-from user_preferences import AvatarAction, ModWebUserPlateAction
+from user_preferences import AvatarAction, ModWebUserPlateAction, PinnedAction
 from web_api.browser import (
-    BROWSER_UTILITY_DIALOGS, USER_SETTINGS_PATH, BrowserUtilityDialog, BrowserUtilityIcon, BrowserUtilityLink,
+    BROWSER_UTILITY_DIALOGS, USER_SETTINGS_PATH, BrowserPinnedUtility, BrowserUtilityDialog, BrowserUtilityIcon,
+    BrowserUtilityLink,
 )
 from web_api.preview_routes import DEV_PREVIEWS_PATH
 from web_api.user_settings_models import AvatarActionOption, UserSettingsActionOption
@@ -27,6 +28,20 @@ class UserPlateLinks:
     by_action: Mapping[AvatarAction, BrowserUtilityLink]
     utilities: tuple[BrowserUtilityLink, ...]
     avatar_actions: tuple[AvatarActionOption, ...]
+
+    def pinned_utilities(self, pins: tuple[PinnedAction, ...]) -> tuple[BrowserPinnedUtility, ...]:
+        """Follow menu order and skip unavailable actions without dropping their preferences."""
+        modes = {pin.action: pin.icon_only for pin in pins}
+        return tuple(
+            _pinned_link(action, modes[action])
+            for action in self.by_action
+            if isinstance(action, ModWebUserPlateAction) and action in modes
+        )
+
+
+@cache
+def _pinned_link(action: ModWebUserPlateAction, icon_only: bool) -> BrowserPinnedUtility:
+    return BrowserPinnedUtility.model_validate({**_UTILITY_LINKS[action].model_dump(), "icon_only": icon_only})
 
 
 @dataclass(frozen=True, slots=True)

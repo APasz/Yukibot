@@ -43,7 +43,7 @@
   />
   {#if icon}<Icon name={icon} />{/if}
   {label}
-  <ToggleRail />
+  <ToggleRail {checked} />
 </label>
 {#if hint}
   <span class="tooltip" {id} role="tooltip" popover="hint">{hint}</span>

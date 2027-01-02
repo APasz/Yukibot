@@ -15,7 +15,6 @@ import identity
 from _security import Power_Level
 from checks.browser_layout import (
     assert_connected,
-    assert_flush_toggle,
     background_colour,
     chromium_session,
     error_toast,
@@ -28,14 +27,16 @@ from user_preferences import (
     HiddenValueStyle,
     ModWebTimestampSettings,
     ModWebUserPlateAction,
+    ModWebUserPlateSettings,
     ModWebUserSettings,
+    PinnedAction,
     PowerButtonSettings,
     PowerButtonStyle,
     UserSettingsAuthorityUpgradeRequiredError,
 )
 from web_api.browser import MAX_BROWSER_JSON_BYTES
 from web_api.unit_routes import create_unit_router
-from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
+from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile, UserSettingsSaveResult
 
 if TYPE_CHECKING:
     from playwright.sync_api import Locator, Page
@@ -74,8 +75,9 @@ def test_settings_page_authentication_and_utility_links(
     }
     settings_link = next(link for link in config_data.identity.utilities if link.label == "Settings")
     assert settings_link.href == "/mod-web/settings" and not settings_link.new_tab
-    assert config_data.identity.pinned_utilities == (settings_link,)
-    assert not config_data.identity.pinned_utilities_icon_only
+    pin, = config_data.identity.pinned_utilities
+    assert pin.model_dump(exclude={"icon_only"}) == settings_link.model_dump()
+    assert not pin.icon_only
     assert {option.value for option in config_data.actions} == set(ModWebUserPlateAction)
     settings_option = next(option for option in config_data.actions if option.value is ModWebUserPlateAction.SETTINGS)
     assert settings_option.icon == settings_link.icon == "settings"
@@ -255,8 +257,10 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     payload["values"]["country"] = "AU"
     payload["values"]["timestamp"]["timezone_name"] = "Melbourne"
     payload["values"]["web_chat"]["use_24_hour_time"] = False
-    payload["values"]["user_plate"]["visible_actions"] = ["about", "currency"]
-    payload["values"]["user_plate"]["icon_only"] = True
+    payload["values"]["user_plate"]["pins"] = [
+        {"action": "about", "icon_only": True}, {"action": "currency", "icon_only": False},
+        {"action": "install_app", "icon_only": True},
+    ]
     response = client.put("/api/user-settings", headers=AUTH, json=payload)
     assert response.status_code == 200, response.text
     saved = store.get(user_id=42)
@@ -266,21 +270,26 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert store.get(user_id=7).appearance.hidden_value_style is HiddenValueStyle.SEGMENTS
     assert not saved.appearance.tooltip_above_on_touch_device and not saved.web_chat.use_24_hour_time
     assert saved.country is config.Country.AUSTRALIA
-    assert saved.user_plate.icon_only
+    assert len(saved.user_plate.pins) == 3
     assert saved.timestamp == ModWebTimestampSettings(
         timezone_name="Australia/Melbourne",
         style=TimestampStyle.FULL_DATE_TIME,
         rounding_unit=RoundingUnit.MINUTE,
     )
-    assert response.json()["identity"]["css_variables"]["--mod-accent"] == "#22C55E"
-    assert response.json()["identity"]["css_variables"]["--mod-info"] == "#60A5FA"
-    assert [link["label"] for link in response.json()["identity"]["pinned_utilities"]] == ["Currency", "About"]
-    assert response.json()["identity"]["pinned_utilities_icon_only"]
-    assert not response.json()["identity"]["tooltip_above_on_touch_device"]
-    profile = UserSettingsProfile.model_validate(response.json()["profile"])
-    assert profile.values == saved
-    noop = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
-    assert noop.status_code == 200 and not noop.json()["changed"]
+    result = UserSettingsSaveResult.model_validate_json(response.content)
+    assert result.identity.css_variables["--mod-accent"] == "#22C55E"
+    assert result.identity.css_variables["--mod-info"] == "#60A5FA"
+    assert [(link.label, link.icon_only) for link in result.identity.pinned_utilities] == [
+        ("Currency", False), ("About", True),
+    ]
+    assert not result.identity.tooltip_above_on_touch_device
+    assert result.profile.values == saved
+    reordered = result.profile.model_dump(mode="json")
+    reordered["values"]["user_plate"]["pins"].reverse()
+    noop = client.put("/api/user-settings", headers=AUTH, json=reordered)
+    assert noop.status_code == 200
+    unchanged = UserSettingsSaveResult.model_validate_json(noop.content)
+    assert not unchanged.changed and unchanged.profile == result.profile
 
 
 def test_power_button_preferences_are_optional_and_account_specific(settings: SettingsFixture) -> None:
@@ -350,7 +359,9 @@ def test_stale_save_and_invalid_forms_do_not_write_partial_settings(
         assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
         assert store.get(user_id=42) == original.values
     payload = original.model_dump(mode="json")
-    payload["values"]["user_plate"]["visible_actions"] = ["settings", "settings"]
+    payload["values"]["user_plate"]["pins"] = [
+        {"action": "settings", "icon_only": False}, {"action": "settings", "icon_only": True},
+    ]
     assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
     updated = original.values.model_copy(update={"country": config.Country.JAPAN})
     store.set(user_id=42, settings=updated)
@@ -585,7 +596,10 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
     store.set(
         user_id=42,
         settings=saved.model_copy(update={
-            "user_plate": saved.user_plate.model_copy(update={"visible_actions": tuple(ModWebUserPlateAction)}),
+            "user_plate": ModWebUserPlateSettings(
+                pins=tuple(PinnedAction(action=action) for action in ModWebUserPlateAction),
+                avatar_action=saved.user_plate.avatar_action,
+            ),
         }),
     )
     try:
@@ -1072,13 +1086,43 @@ def test_hidden_value_style_previews_and_saves_per_account(settings: SettingsFix
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_pin_preview_keeps_tiles_still_and_reveals_the_edited_pin(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH, viewport={"width": 320, "height": 1000})
+        page.goto("/mod-web/settings")
+        grid = page.get_by_role("group", name="Pinned actions", exact=True)
+        preview = grid.get_by_role("group", name="Header preview")
+        first = grid.get_by_role("radiogroup", name="Settings", exact=True)
+        first.click()
+        grid.get_by_role("radiogroup", name="Install App").click()
+        expect(preview).to_contain_text("No pinned actions")
+        first.click()
+        icon = preview.get_by_role("img", name="Settings")
+        icon.hover()
+        expect(page.get_by_role("tooltip")).to_have_text("Settings")
+        bounds = preview.bounding_box()
+        assert bounds
+        for name in ("Network", "Standard drinks", "Currency", "Discord Time", "Unit converter"):
+            tile = grid.get_by_role("radiogroup", name=name, exact=True)
+            tile.dblclick()
+            expect(tile.get_by_role("radio", name="Pinned", exact=True)).to_be_checked()
+            expect(preview.get_by_text(name, exact=True)).to_be_in_viewport(ratio=0.99)
+            expect(preview).to_have_css("height", f"{bounds['height']:g}px")
+        first.click()
+        expect(preview.get_by_text("Settings", exact=True)).to_be_in_viewport(ratio=0.99)
+        expect(page.locator(".account-shortcuts a")).to_have_text(["Settings"])
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
 def test_toggle_cat_preserves_state_markers(settings: SettingsFixture) -> None:
     from playwright.sync_api import expect
 
     with settings_server(settings) as base_url, chromium_session() as browser:
         page = browser.new_page(base_url=base_url, extra_http_headers=AUTH, reduced_motion="reduce")
         page.goto("/mod-web/settings")
-        icon = page.get_by_role("button", name="Icon only for pinned actions")
+        icon = page.get_by_role("radiogroup", name="About", exact=True)
         colour = page.get_by_role("radiogroup", name="Home Stop colour")
         mode = page.get_by_role("radiogroup", name="Touch tooltip position")
 
@@ -1094,18 +1138,31 @@ def test_toggle_cat_preserves_state_markers(settings: SettingsFixture) -> None:
             }""", roll)
 
         expect(icon.locator(".cat")).to_have_count(0)
-        click_with_roll(icon, 0.0149)
+        click_with_roll(icon.get_by_role("radio", name="Icon only"), 0.0149)
         expect(icon.locator(".cat")).to_be_visible()
-        assert_flush_toggle(icon, checked=True)
-        click_with_roll(icon, 0.015)
+        expect(icon.locator(".mark svg")).to_be_visible()
+        click_with_roll(icon.get_by_role("radio", name="Pinned", exact=True), 0.015)
         expect(icon.locator(".cat")).to_have_count(0)
-        assert_flush_toggle(icon, checked=False)
-
+        click_with_roll(icon.get_by_role("radio", name="Icon only"), 0)
         for group in (colour, mode):
             click_with_roll(group.get_by_role("radio", checked=False), 0)
             expect(group.locator(".cat")).to_be_visible()
         expect(colour.locator(".stone")).to_be_visible()
         expect(mode.locator(".stone")).to_have_count(0)
+        page.get_by_role("button", name="Discard changes").click()
+        for control in (icon, colour, mode):
+            expect(control.locator(".cat")).to_have_count(0)
+        expect(mode.locator(".stone")).to_be_visible()
+
+        click_with_roll(icon.get_by_role("radio", name="Icon only"), 0)
+        save = page.get_by_role("button", name="Save changes")
+        save.click()
+        expect(save).to_be_disabled()
+        page.get_by_role("button", name="Reset pinned actions").click()
+        expect(icon.locator(".cat")).to_have_count(0)
+        page.get_by_role("button", name="Discard changes").click()
+        expect(icon.get_by_role("radio", name="Icon only")).to_be_checked()
+        expect(icon.locator(".cat")).to_have_count(0)
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
@@ -1141,7 +1198,21 @@ def test_power_button_style_previews_follow_the_draft(settings: SettingsFixture)
         y = box["y"] + box["height"] / 2
         page.mouse.move(box["x"] + box["width"] / 4, y)
         page.mouse.down()
-        page.mouse.move(box["x"] + box["width"] * 0.75, y, steps=4)
+        page.mouse.move(box["x"] + box["width"] / 2, y, steps=2)
+        # The keystone must stay above the cut as the thumb crosses the divider.
+        assert stone.evaluate("""el => {
+            const box = el.getBoundingClientRect();
+            const rail = el.closest('.toggle-rail');
+            const style = rail.style;
+            style.pointerEvents = 'auto';
+            try {
+                const hits = document.elementsFromPoint(box.x + box.width / 2, box.bottom - 5);
+                return hits.includes(el) && hits.indexOf(el) < hits.indexOf(rail.querySelector('.divider'));
+            } finally {
+                style.removeProperty('pointer-events');
+            }
+        }""")
+        page.mouse.move(box["x"] + box["width"] * 0.75, y, steps=2)
         expect(warning).to_be_checked()
         expect(stop_colour.locator("label.active")).to_have_text("Error")
         assert background_colour(stone, "::before") == "rgb(248, 113, 113)"
@@ -1251,51 +1322,50 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             check_account_toolbar(page, width, settings)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             pinned_actions = page.get_by_role("group", name="Pinned actions", exact=True)
-            expect(pinned_actions.locator(".action-choice > svg")).to_have_count(len(ModWebUserPlateAction))
-            about_pin = pinned_actions.get_by_role("checkbox", name="About", exact=True)
-            about_cell = pinned_actions.locator(".action-choice").filter(
-                has=page.get_by_role("checkbox", name="About", exact=True)
-            )
-            expect(about_cell).to_have_css("font-weight", "500")
-            expect(about_cell.locator(".selection-check")).not_to_be_visible()
-            original_bounds = about_cell.bounding_box()
-            assert original_bounds is not None
-            pinned_actions.get_by_text("About", exact=True).click()
-            expect(about_pin).to_be_checked()
-            expect(about_cell).to_have_css("font-weight", "700")
-            expect(about_cell.locator(".selection-check")).to_be_visible()
-            checked_bounds = about_cell.bounding_box()
-            assert checked_bounds is not None
-            assert (checked_bounds["width"], checked_bounds["height"]) == pytest.approx(
-                (original_bounds["width"], original_bounds["height"]), abs=0.1
-            )
-            about_pin.press("Space")
-            expect(about_pin).not_to_be_checked()
-            expect(about_cell).to_have_css("font-weight", "500")
-            expect(about_cell.locator(".selection-check")).not_to_be_visible()
-            expect(about_pin).to_be_focused()
-            pin_display = page.get_by_role("button", name="Icon only for pinned actions", exact=True)
-            expect(pin_display).to_have_attribute("aria-pressed", "false")
-            assert_flush_toggle(pin_display, checked=False)
-            pin_display.click()
-            assert_flush_toggle(pin_display, checked=True)
-            bounds = pin_display.bounding_box()
+            expect(pinned_actions.get_by_role("radiogroup")).to_have_count(len(ModWebUserPlateAction))
+            preview = pinned_actions.get_by_role("group", name="Header preview")
+            expect(preview.locator(".shortcut")).to_have_text(["Settings"])
+            about = pinned_actions.get_by_role("radiogroup", name="About", exact=True)
+            unpinned = about.get_by_role("radio", name="Not pinned")
+            icon_only = about.get_by_role("radio", name="Icon only")
+            labelled = about.get_by_role("radio", name="Pinned", exact=True)
+            expect(unpinned).to_be_checked()
+            expect(about.locator(".divider")).to_have_count(2)
+            expect(about.locator(".stone")).to_have_count(0)
+            marker = about.locator(".mark path")
+            cross = marker.get_attribute("d")
+            assert cross
+            bounds = about.bounding_box()
             assert bounds
-            pin_display.drag_to(
-                pin_display,
-                source_position={"x": bounds["width"] * 0.75, "y": bounds["height"] / 2},
-                target_position={"x": bounds["width"] * 0.25, "y": bounds["height"] / 2},
-            )
-            expect(pin_display).to_have_attribute("aria-pressed", "false")
-            pin_display.press("Space")
-            expect(pin_display).to_have_attribute("aria-pressed", "true")
-            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
-            page.get_by_role("button", name="Reset pinned actions", exact=True).click()
-            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            press = about.tap if width == 320 else about.click
+            press(position={"x": 3, "y": 3})
+            expect(icon_only).to_be_checked()
+            expect(icon_only).to_be_focused()
+            icon = marker.get_attribute("d")
+            assert icon and icon != cross
+            expect(preview.locator('[data-tooltip="About"]')).to_be_visible()
+            expect(page.locator(".account-shortcuts a")).to_have_count(1)
+            press(position={"x": 3, "y": 3})
+            expect(labelled).to_be_checked()
+            assert marker.get_attribute("d") not in (cross, icon)
+            expect(preview.get_by_text("About", exact=True)).to_be_visible()
+            expect(preview.locator('[data-tooltip="About"]')).to_have_count(0)
+            assert about.evaluate("el => el.offsetHeight") == pytest.approx(bounds["height"], abs=0.5)
+            labelled.press("ArrowRight")
+            expect(unpinned).to_be_checked()
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
-            pin_display.click()
+            about.drag_to(
+                about,
+                source_position={"x": 5, "y": bounds["height"] / 2},
+                target_position={"x": bounds["width"] - 5, "y": bounds["height"] / 2},
+            )
+            expect(labelled).to_be_checked()
+            page.get_by_role("button", name="Reset pinned actions", exact=True).click()
+            expect(unpinned).to_be_checked()
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            about.click()
             page.get_by_role("button", name="Discard changes", exact=True).click()
-            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            expect(unpinned).to_be_checked()
             position = page.get_by_role("radiogroup", name="Touch tooltip position")
             below = position.get_by_role("radio", name="Below")
             above = position.get_by_role("radio", name="Above")
@@ -1337,14 +1407,17 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
             page.get_by_role("radiogroup", name="Time format").get_by_role("radio", name="12-hour").check()
             page.get_by_label("Country", exact=True).select_option("AU")
-            pinned_actions.get_by_text("Settings", exact=True).click()
-            pinned_actions.get_by_text("About", exact=True).click()
-            pin_display.click()
+            about.click()
+            expect(icon_only).to_be_checked()
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("Australia/Melbourne")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             assert store.get(user_id=42).country is config.Country.AUSTRALIA
-            assert store.get(user_id=42).user_plate.icon_only
+            assert store.get(user_id=42).user_plate.pins == (
+                PinnedAction(action=ModWebUserPlateAction.ABOUT, icon_only=True),
+                PinnedAction(action=ModWebUserPlateAction.SETTINGS),
+            )
+            expect(settings_link).to_have_text("Settings")
             assert store.get(user_id=42).appearance.workspace_mode == "compact"
             assert store.get(user_id=42).appearance.app_settings_page_size == 16
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
@@ -1358,12 +1431,16 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(about_link).to_be_attached()
             expect(about_link).to_have_text("")
             expect(about_link).to_have_attribute("data-tooltip", "About")
+            page.reload()
+            expect(icon_only).to_be_checked()
+            expect(settings_link).to_have_text("Settings")
+            expect(about_link).to_have_attribute("data-tooltip", "About")
             page.get_by_role("button", name="Reset pinned actions", exact=True).click()
-            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            expect(unpinned).to_be_checked()
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             expect(settings_link).to_have_text("Settings")
-            assert not store.get(user_id=42).user_plate.icon_only
+            assert store.get(user_id=42).user_plate == ModWebUserSettings().user_plate
             page.get_by_role("button", name="Reset regional", exact=True).click()
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("UTC")
             assert store.get(user_id=42).timestamp.timezone_name == "Australia/Melbourne"
