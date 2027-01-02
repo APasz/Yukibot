@@ -7,16 +7,22 @@
     href,
     newTab = false,
     label,
+    'aria-describedby': describedBy,
     children,
     class: className,
     tone,
     style,
+    ...linkAttributes
   }: {
     class: string;
     tone?: 'negative' | 'warning' | 'neutral';
     style?: string;
     href?: string;
     newTab?: boolean;
+    onclick?: (event: MouseEvent) => void;
+    'aria-haspopup'?: 'dialog';
+    'aria-current'?: 'page';
+    'aria-describedby'?: string;
     tooltip: string | Snippet;
     label?: string;
     children: Snippet;
@@ -32,6 +38,7 @@
   this={href ? 'a' : 'button'}
   role={href ? 'link' : 'button'}
   {href}
+  {...linkAttributes}
   target={href && newTab ? '_blank' : undefined}
   rel={href && newTab ? 'noopener noreferrer' : undefined}
   type={href ? undefined : 'button'}
@@ -40,7 +47,7 @@
   {style}
   data-tooltip-id={id}
   aria-label={accessibleName}
-  aria-describedby={accessibleName !== tooltip ? id : undefined}
+  aria-describedby={describedBy ?? (accessibleName !== tooltip ? id : undefined)}
   >{@render children()}</svelte:element
 >
 <span {id} class="tooltip" role="tooltip" popover="hint">

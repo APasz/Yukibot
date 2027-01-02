@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict
 from country import Country
 from user_appearance import AppearanceColorKey
 from user_preferences import (
+    AvatarAction,
     ModWebUserPlateAction,
     ModWebUserSettings,
     UserSettingsRevision,
@@ -39,16 +40,25 @@ class UserSettingsActionOption(UserSettingsModel):
     icon: BrowserUtilityIcon
 
 
-class UserSettingsConfiguration(UserSettingsModel):
+class AvatarActionOption(UserSettingsModel):
+    value: AvatarAction
+    label: str
+
+
+class UserSettingsState(UserSettingsModel):
+    """Account data refreshed on both load and save."""
+
     identity: BrowserIdentity
     profile: UserSettingsProfile
+    avatar_actions: tuple[AvatarActionOption, ...]
+
+
+class UserSettingsConfiguration(UserSettingsState):
     defaults: ModWebUserSettings
     colors: tuple[UserSettingsColorOption, ...]
     countries: tuple[UserSettingsCountryOption, ...]
     actions: tuple[UserSettingsActionOption, ...]
 
 
-class UserSettingsSaveResult(UserSettingsModel):
-    profile: UserSettingsProfile
-    identity: BrowserIdentity
+class UserSettingsSaveResult(UserSettingsState):
     changed: bool

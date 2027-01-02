@@ -187,7 +187,7 @@ The build regenerates TypeScript API types and the browser-draft validation sche
 
 For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=home`, `?page=monitor&node=erin`, `?page=aliases`, `?page=about`, `?page=installer`, `?page=mirrors`, `?page=settings` or `?page=signin` to develop those pages. About and Sign-in also work while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
-The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`. The header pairs `Yukibot / <page title>` with the user's avatar, power level badge and authorised utilities. Hover, focus or tap the avatar to see the Discord identity and any distinct display name override. Page actions stay below the header. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
+The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`. The header pairs `Yukibot / <page title>` with the user's avatar, power level badge and authorised utilities. Hover, focus or press and hold the avatar to see the Discord identity, any distinct display name override and the selected action. Page actions stay below the header. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
 
 The first section meets the shared header. Use `page-stack` to separate independent panels and `panel-stack` for spacing inside them. Add `flush-panel` when a heading and its rows should meet the panel edges. Related rows share a single divider. Keep padding around readable content and reuse the existing palette and control heights.
 
@@ -225,6 +225,7 @@ Build the frontend first. Then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 
 
 - Click a switch, drag it or press **Space** to change a setting. A checkmark in the centre of the bottom bar means the setting is on.
 - The action picker shows pinned actions in bold on a tinted background. **Icon only** hides the labels in the header. The picker keeps the labels.
+- Under **Pinned Actions → Avatar action**, choose what a click or tap opens. The default is **Aliases**. You can choose **Home** or any available utility, including calculators and **Log out**, without pinning it. **Tooltip only** keeps the avatar on the current page. If the saved action becomes unavailable, the avatar shows only the tooltip until access returns.
 - Select **Save** to apply the complete draft to your account. **Discard** and section resets leave the saved settings unchanged. Existing timestamp defaults stay in place.
 - The save bar shows validation errors and conflicts with other tabs. It keeps your draft. If your session expires, sign in again in another tab. If you leave with unsaved changes, the browser asks for confirmation.
 

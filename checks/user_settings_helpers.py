@@ -17,6 +17,7 @@ import identity
 from _security import Power_Level
 from checks.browser_server import (
     portal_service,
+    request_level,
     request_viewer,
     serve_frontend,
     stub_frontend,
@@ -40,21 +41,17 @@ def settings(tmp_path: Path) -> Iterator[SettingsFixture]:
         assets = tmp_path / "frontend"
         stub_frontend(assets)
         app = FastAPI()
+        level = request_level(app, Power_Level.visitor)
         app.add_middleware(BrowserBodyLimitMiddleware)
         app.include_router(create_user_settings_router(service, frontend_root=assets))
         app.include_router(create_home_router(service, frontend_root=assets))
         with (
             patch.object(config, "mirror_hosting_enabled", return_value=False),
             patch.object(service, "_require_http_user", side_effect=partial(request_viewer, use_user_header=True)),
-            patch.object(
-                service,
-                "_user_has_level",
-                side_effect=lambda _user, level: level <= Power_Level.user,
-            ),
+            patch.object(service, "_user_has_level", side_effect=lambda _user, required: level.get() >= required),
+            patch.object(service, "_user_level", side_effect=lambda _user: level.get()),
             isolated_name_cache(tmp_path) as names,
             patch.object(service, "_user_avatar_uri", return_value=None),
-            patch.object(service, "_user_level_label", return_value="Visitor"),
-            patch.object(service, "_user_level_tone", return_value="grey"),
             TestClient(app) as client,
         ):
             names.by_id[42] = identity.UserNames(

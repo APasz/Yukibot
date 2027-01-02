@@ -22,7 +22,7 @@ const defaults: UserSettings = {
     negative_color_hex: null,
     info_color_hex: null,
   },
-  user_plate: { visible_actions: ['settings'], icon_only: false },
+  user_plate: { visible_actions: ['settings'], icon_only: false, avatar_action: 'aliases' },
   web_chat: { use_24_hour_time: true },
   timestamp: { timezone_name: 'UTC', style: 's', starred: [], rounding_unit: 'S' },
   country: null,
@@ -136,6 +136,15 @@ describe('settings drafts', () => {
     const values = structuredClone(defaults);
     values.user_plate.icon_only = true;
     expect(settingsEqual(values, defaults)).toBe(false);
+  });
+
+  it('tracks the avatar action independently of pins and resets it with the user plate', () => {
+    const values = structuredClone(defaults);
+    for (const action of ['home', 'currency', 'log_out', null] as const) {
+      values.user_plate.avatar_action = action;
+      expect(settingsEqual(values, defaults)).toBe(false);
+      expect(resetSettingsSection(values, defaults, 'user-plate')).toEqual(defaults);
+    }
   });
 
   it('tracks comparison pins and timestamp stars in saved order', () => {

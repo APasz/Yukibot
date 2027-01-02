@@ -259,6 +259,7 @@ h2 {
   display: grid;
   grid-template: 1fr auto / 1fr;
   align-items: stretch;
+  text-align: center;
   flex: none;
   align-self: stretch;
   min-width: var(--control-height);

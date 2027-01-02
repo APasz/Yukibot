@@ -81,11 +81,15 @@ from .types import (
     ModWebNodeLink,
     RemoteChatBrokerEvent,
 )
+from .user_plate import UserPlateLinks, available_user_plate_links
 from .utils import _http_exception
 
 
 class BrowserIdentityPresenter(Protocol):
-    def __call__(self, user: ModWebUser, *, settings: ModWebUserSettings | None = None) -> BrowserIdentity: ...
+    def __call__(
+        self, user: ModWebUser, *, settings: ModWebUserSettings | None = None,
+        links: UserPlateLinks | None = None,
+    ) -> BrowserIdentity: ...
 
 
 class RemoteAppMutation(Protocol):
@@ -644,6 +648,13 @@ class ModWebServiceSupport:
 
     def _user_has_level(self, user: ModWebUser, required_level: Power_Level) -> bool:
         return self._backend.user_has_level(user_id=user.discord_id, required_level=required_level)
+
+    def _user_plate_links(self, user: ModWebUser) -> UserPlateLinks:
+        return available_user_plate_links(
+            level=self._user_level(user),
+            include_mirrors=config.mirror_hosting_enabled(),
+            indev=config.INDEV,
+        )
 
     def _require_user_level(self, *, user: ModWebUser, required_level: Power_Level) -> None:
         if not self._user_has_level(user, required_level):

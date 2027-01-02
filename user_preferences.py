@@ -132,11 +132,15 @@ class ModWebUserPlateAction(StrEnum):
     LOG_OUT = "log_out"
 
 
+type AvatarAction = ModWebUserPlateAction | Literal["home", "dev_previews"]
+
+
 class ModWebUserPlateSettings(_UserSettingsModel):
     """Saved selection and presentation of utility actions on the user plate."""
 
     visible_actions: tuple[ModWebUserPlateAction, ...] = (ModWebUserPlateAction.SETTINGS,)
     icon_only: bool = False
+    avatar_action: AvatarAction | None = ModWebUserPlateAction.ALIASES
 
     @field_validator("visible_actions")
     @classmethod

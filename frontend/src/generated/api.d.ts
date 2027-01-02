@@ -3183,6 +3183,13 @@ export interface components {
          * @description Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched.
          */
         AttributionURL: string;
+        AvatarAction: components["schemas"]["ModWebUserPlateAction"] | ("home" | "dev_previews");
+        /** AvatarActionOption */
+        AvatarActionOption: {
+            value: components["schemas"]["AvatarAction"];
+            /** Label */
+            label: string;
+        };
         /**
          * BannerImage
          * @description A canvas change replaces assets. Edits and live values can change independently.
@@ -3274,6 +3281,7 @@ export interface components {
             display_alias?: string | null;
             /** Avatar Uri */
             avatar_uri?: string | null;
+            avatar_link?: components["schemas"]["BrowserUtilityLink"] | null;
             /** Level Label */
             level_label?: string | null;
             /**
@@ -6429,6 +6437,8 @@ export interface components {
              * @default false
              */
             icon_only: boolean;
+            /** @default aliases */
+            avatar_action: components["schemas"]["AvatarAction"] | null;
         };
         /**
          * ModWebUserPlateSettings
@@ -6447,6 +6457,8 @@ export interface components {
              * @default false
              */
             icon_only: boolean;
+            /** @default aliases */
+            avatar_action: components["schemas"]["AvatarAction"] | null;
         };
         /**
          * ModWebUserSettings
@@ -6480,7 +6492,8 @@ export interface components {
              *       "visible_actions": [
              *         "settings"
              *       ],
-             *       "icon_only": false
+             *       "icon_only": false,
+             *       "avatar_action": "aliases"
              *     }
              */
             user_plate: components["schemas"]["ModWebUserPlateSettings-Input"];
@@ -6551,7 +6564,8 @@ export interface components {
              *       "visible_actions": [
              *         "settings"
              *       ],
-             *       "icon_only": false
+             *       "icon_only": false,
+             *       "avatar_action": "aliases"
              *     }
              */
             user_plate: components["schemas"]["ModWebUserPlateSettings-Output"];
@@ -9856,6 +9870,8 @@ export interface components {
         UserSettingsConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
             profile: components["schemas"]["UserSettingsProfile-Output"];
+            /** Avatar Actions */
+            avatar_actions: components["schemas"]["AvatarActionOption"][];
             defaults: components["schemas"]["ModWebUserSettings-Output"];
             /** Colors */
             colors: components["schemas"]["UserSettingsColorOption"][];
@@ -9883,8 +9899,10 @@ export interface components {
         UserSettingsRevision: string;
         /** UserSettingsSaveResult */
         UserSettingsSaveResult: {
-            profile: components["schemas"]["UserSettingsProfile-Output"];
             identity: components["schemas"]["BrowserIdentity"];
+            profile: components["schemas"]["UserSettingsProfile-Output"];
+            /** Avatar Actions */
+            avatar_actions: components["schemas"]["AvatarActionOption"][];
             /** Changed */
             changed: boolean;
         };

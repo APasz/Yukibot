@@ -43,6 +43,7 @@
   });
   const shellId = $props.id();
   const pageTitleId = `${shellId}-page-title`;
+  const accountNamesId = `${shellId}-account-names`;
   let {
     identity,
     deployment = null,
@@ -143,10 +144,16 @@
     if (utilities?.open) utilities.open = false;
   }
 
-  function openUtility(
-    event: MouseEvent & { currentTarget: HTMLAnchorElement },
-    utility: Utility,
-  ): void {
+  function utilityAttributes(utility: Utility) {
+    return {
+      href: utility.href,
+      onclick: (event: MouseEvent) => openUtility(event, utility),
+      'aria-haspopup': utility.dialog ? 'dialog' : undefined,
+      'aria-current': utility.href === currentPage ? 'page' : undefined,
+    } as const;
+  }
+
+  function openUtility(event: MouseEvent, utility: Utility): void {
     closeMenu();
     if (
       !utility.dialog ||
@@ -158,7 +165,8 @@
     )
       return;
     event.preventDefault();
-    if (utilities?.contains(event.currentTarget)) utilities.querySelector('summary')?.focus();
+    if (event.currentTarget instanceof Node && utilities?.contains(event.currentTarget))
+      utilities.querySelector('summary')?.focus();
     activeDialog = utility;
   }
 
@@ -199,12 +207,9 @@
   {@const iconOnly = pinnedIcon && identity?.pinned_utilities_icon_only}
   <a
     class:icon-button={iconOnly}
-    href={utility.href}
-    onclick={(event) => openUtility(event, utility)}
-    aria-haspopup={utility.dialog ? 'dialog' : undefined}
+    {...utilityAttributes(utility)}
     target={utility.new_tab ? '_blank' : undefined}
     rel={utility.new_tab ? 'noopener' : undefined}
-    aria-current={utility.href === currentPage ? 'page' : undefined}
     aria-label={pinnedIcon ? utility.label : undefined}
     data-tooltip={iconOnly ? utility.label : utility.new_tab ? 'Opens in a new tab' : undefined}
   >
@@ -239,13 +244,20 @@
         {#if identity}
           {@const discord = identity.discord_name ?? identity.display_name}
           {@const alias = identity.display_alias}
+          {@const account = identity.level_label ? `Account · ${identity.level_label}` : 'Account'}
+          {@const names =
+            alias && alias !== discord ? `Discord · ${discord}\nAlias · ${alias}` : discord}
+          {@const link = identity.avatar_link}
           <TooltipControl
             class="account-identity"
-            label={identity.level_label ? `Account · ${identity.level_label}` : 'Account'}
-            tooltip={alias && alias !== discord
-              ? `Discord · ${discord}\nAlias · ${alias}`
-              : discord}
+            {...link && utilityAttributes(link)}
+            newTab={link?.new_tab}
+            label={link ? `${account} · ${link.label}` : account}
+            aria-describedby={accountNamesId}
           >
+            {#snippet tooltip()}
+              <span id={accountNamesId}>{names}</span>{#if link}{`\n→ ${link.label}`}{/if}
+            {/snippet}
             <Avatar class="account-avatar" src={identity.avatar_uri}>
               <Icon name="badge" />
             </Avatar>

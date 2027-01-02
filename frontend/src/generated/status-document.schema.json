@@ -90,6 +90,17 @@
           "default": null,
           "title": "Avatar Uri"
         },
+        "avatar_link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserUtilityLink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "level_label": {
           "anyOf": [
             {

@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
 import pytest
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 import config
 import identity
+from _security import Power_Level
 from checks.browser_layout import (
     assert_connected,
     assert_flush_toggle,
@@ -33,6 +34,7 @@ from user_preferences import (
     UserSettingsAuthorityUpgradeRequiredError,
 )
 from web_api.browser import MAX_BROWSER_JSON_BYTES
+from web_api.unit_routes import create_unit_router
 from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
 
 if TYPE_CHECKING:
@@ -42,9 +44,9 @@ if TYPE_CHECKING:
 AUTH = {"x-test-level": "visitor"}
 
 
-def configuration(settings: SettingsFixture) -> UserSettingsConfiguration:
+def configuration(settings: SettingsFixture, *, level: Power_Level = Power_Level.visitor) -> UserSettingsConfiguration:
     return UserSettingsConfiguration.model_validate_json(
-        settings[0].get("/api/user-settings/config", headers=AUTH).content
+        settings[0].get("/api/user-settings/config", headers={"x-test-level": level.name}).content
     )
 
 
@@ -77,6 +79,134 @@ def test_settings_page_authentication_and_utility_links(
     assert {option.value for option in config_data.actions} == set(ModWebUserPlateAction)
     settings_option = next(option for option in config_data.actions if option.value is ModWebUserPlateAction.SETTINGS)
     assert settings_option.icon == settings_link.icon == "settings"
+
+
+def test_avatar_actions_follow_utility_access_and_preserve_unavailable_choices(settings: SettingsFixture) -> None:
+    client, store, _, _ = settings
+    config_data = configuration(settings)
+    assert [action.label for action in config_data.avatar_actions] == [
+        "Home", *(link.label for link in config_data.identity.utilities),
+    ]
+    assert config_data.identity.avatar_link == next(
+        link for link in config_data.identity.utilities if link.label == "Aliases"
+    )
+    payload = config_data.profile.model_dump(mode="json")
+    plate = cast(dict[str, object], payload["values"]["user_plate"])
+    assert plate.pop("avatar_action") == "aliases"
+    assert UserSettingsProfile.model_validate(payload) == config_data.profile
+    plate["avatar_action"] = "https://example.org/"
+    assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+    assert store.get(user_id=42) == config_data.profile.values
+
+    guest = configuration(settings, level=Power_Level.guest)
+    assert guest.identity.avatar_link is None
+    assert {action.label for action in guest.avatar_actions} == {link.label for link in guest.identity.utilities}
+
+    with patch.object(config, "INDEV", True):
+        privileged = configuration(settings, level=Power_Level.root)
+        assert "dev_previews" in {action.value for action in privileged.avatar_actions}
+        plate["avatar_action"] = "dev_previews"
+        saved = client.put("/api/user-settings", headers={"x-test-level": "root"}, json=payload)
+        assert saved.status_code == 200
+        assert saved.json()["identity"]["avatar_link"]["href"] == "/mod-web/dev/previews"
+    restricted = configuration(settings)
+    assert restricted.identity.avatar_link is None
+    assert restricted.profile.values.user_plate.avatar_action == "dev_previews"
+    assert "dev_previews" not in {action.value for action in restricted.avatar_actions}
+
+
+@pytest.mark.parametrize(("action", "href"), [("home", "/mod-web"), ("log_out", "/auth/logout"), (None, None)])
+def test_avatar_action_does_not_require_a_pin(settings: SettingsFixture, action: str | None, href: str | None) -> None:
+    client, _, _, _ = settings
+    payload = configuration(settings).profile.model_dump(mode="json")
+    payload["values"]["user_plate"]["avatar_action"] = action
+    response = client.put("/api/user-settings", headers=AUTH, json=payload)
+    assert response.status_code == 200
+    saved = configuration(settings)
+    assert saved.profile.values.user_plate.avatar_action == action
+    assert (saved.identity.avatar_link.href if saved.identity.avatar_link else None) == href
+    assert [link.label for link in saved.identity.pinned_utilities] == ["Settings"]
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_avatar_options_refresh_when_access_changes_during_edit(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    _, store, _, _ = settings
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
+        page.goto("/mod-web/settings")
+        action = page.get_by_role("combobox", name="Avatar action")
+        aliases = action.get_by_role("option", name="Aliases", exact=True)
+        avatar = page.locator(".account-identity")
+        save = page.get_by_role("button", name="Save changes")
+        country = page.get_by_label("Country", exact=True)
+        expect(aliases).to_be_enabled()
+        page.set_extra_http_headers({"x-test-level": "guest"})
+        country.select_option("AU")
+        save.click()
+        expect(avatar).to_have_accessible_name("Account · Guest")
+        expect(aliases).to_have_count(0)
+        expect(action.locator("option:checked")).to_be_disabled()
+        assert store.get(user_id=42).user_plate.avatar_action is ModWebUserPlateAction.ALIASES
+        page.set_extra_http_headers(AUTH)
+        country.select_option("JP")
+        save.click()
+        expect(avatar).to_have_attribute("href", "/aliases")
+        expect(aliases).to_be_enabled()
+        expect(action).to_have_value("aliases")
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+def test_avatar_navigation_and_dialog_follow_saved_action(settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    client, _, service, _ = settings
+    assert isinstance(client.app, FastAPI)
+    client.app.include_router(create_unit_router(service))
+    with settings_server(settings) as base_url, chromium_session() as browser:
+        page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
+        page.goto("/mod-web/settings?test=avatar")
+        action = page.get_by_role("combobox", name="Avatar action")
+        avatar = page.locator(".account-identity")
+        save = page.get_by_role("button", name="Save changes")
+        expect(action).to_have_value("aliases")
+        expect(avatar).to_have_attribute("href", "/aliases")
+        action.select_option("home")
+        expect(avatar).to_have_attribute("href", "/aliases")
+        page.get_by_role("button", name="Discard changes").click()
+        expect(action).to_have_value("aliases")
+        action.select_option("unit_converter")
+        save.click()
+        expect(avatar).to_have_attribute("aria-haspopup", "dialog")
+        expect(avatar).to_have_attribute("href", "/mod-web/settings?utility=unit_converter")
+        page.reload()
+        expect(action).to_have_value("unit_converter")
+        action.select_option("home")
+        avatar.press("Enter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        expect(dialog).to_be_visible()
+        expect(page).to_have_url(f"{base_url}/mod-web/settings?test=avatar")
+        with page.expect_response("**/api/user-settings") as response:
+            dialog.get_by_label("Significant figures").select_option(label="4 sig. figs.")
+        assert response.value.ok
+        page.keyboard.press("Escape")
+        expect(avatar).to_be_focused()
+        expect(action).to_have_value("home")
+        expect(avatar).to_have_accessible_name("Account · Visitor · Unit converter")
+        expect(avatar).to_have_accessible_description("Finch")
+        action.select_option(label="Tooltip only")
+        save.click()
+        expect(page.get_by_role("button", name="Account · Visitor", exact=True)).to_be_visible()
+        avatar.click()
+        expect(page.get_by_role("tooltip")).to_have_text("Finch")
+        page.get_by_role("button", name="Reset pinned actions").click()
+        expect(action).to_have_value("aliases")
+        action.select_option("settings")
+        save.click()
+        expect(avatar).to_have_attribute("href", "/mod-web/settings")
+        avatar.click()
+        expect(page).to_have_url(f"{base_url}/mod-web/settings")
 
 
 def test_settings_configuration_accepts_legacy_return_queries(settings: SettingsFixture) -> None:
@@ -470,7 +600,7 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
         ):
             page.reload()
             nav = page.get_by_role("navigation", name="Account and utilities", exact=True)
-            account = nav.get_by_role("button", name="Account · Visitor", exact=True)
+            account = nav.get_by_role("link", name="Account · Visitor · Aliases", exact=True)
             expect(account).to_have_text("Visitor")
             history = nav.get_by_role("button", name="Notification history", exact=True)
             menu = nav.get_by_label("Utilities", exact=True)
@@ -478,7 +608,7 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
             page.keyboard.press("Shift+Tab")
             expect(account).to_be_focused()
             tooltip = nav.get_by_role("tooltip")
-            expect(tooltip).to_have_text(f"Discord · Finch\nAlias · {alias}")
+            expect(tooltip).to_have_text(f"Discord · Finch\nAlias · {alias}\n→ Aliases")
             expect(tooltip).to_be_in_viewport(ratio=1)
             page.keyboard.press("Escape")
             expect(tooltip).not_to_be_visible()
@@ -590,7 +720,7 @@ def check_colour_picker(page: Page, width: int) -> None:
     expect(picker).to_be_in_viewport(ratio=1)
     if width == 1440:
         page.locator(".account-identity").hover()
-        expect(page.get_by_role("tooltip")).to_have_text("Finch")
+        expect(page.get_by_role("tooltip")).to_have_text("Finch\n→ Aliases")
         expect(picker).to_be_visible()
         picker.hover()
         expect(page.get_by_role("tooltip")).not_to_be_visible()

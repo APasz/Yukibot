@@ -59,6 +59,7 @@ class BrowserIdentity(BaseModel):
     discord_name: str | None = None
     display_alias: str | None = None
     avatar_uri: str | None = None
+    avatar_link: BrowserUtilityLink | None = None
     level_label: str | None = None
     level_tone: BadgeTone = "grey"
     utilities: tuple[BrowserUtilityLink, ...] = ()

@@ -55,6 +55,7 @@
     effectiveColor,
     pageSizeOptions,
     resetSettingsSection,
+    savedConfiguration,
     settingsEqual,
     timeFormatChoice,
     USER_SETTINGS_PATH,
@@ -86,12 +87,13 @@
     configuration !== null && draft !== null && !settingsEqual(draft, configuration.profile.values),
   );
 
-  const settingsSaved: SettingsSaved = (previousRevision, { profile, identity }) => {
+  const settingsSaved: SettingsSaved = (previousRevision, saved) => {
+    const { profile, identity } = saved;
     if (!configuration || !draft || identity.user_id !== configuration.identity.user_id) return;
     if (configuration.profile.revision !== previousRevision) {
       // The utility reloaded newer settings. Never rebase unrelated edits onto an unseen revision.
       if (dirty || saving || loading) return;
-      configuration = { ...configuration, profile, identity };
+      configuration = savedConfiguration(configuration, saved);
       draft = structuredClone(profile.values);
       appearanceResetRevision += 1;
       return;
@@ -102,7 +104,7 @@
     draft.timestamp.style = timestamp.style;
     draft.timestamp.starred = [...timestamp.starred];
     draft.timestamp.rounding_unit = timestamp.rounding_unit;
-    configuration = { ...configuration, profile, identity };
+    configuration = savedConfiguration(configuration, saved);
     draft.pinned_currencies = [...profile.values.pinned_currencies];
     draft.pinned_drink_units = [...profile.values.pinned_drink_units];
     draft.unit_converter = structuredClone(profile.values.unit_converter);
@@ -167,7 +169,7 @@
         values: $state.snapshot(draft),
         revision: configuration.profile.revision,
       });
-      configuration = { ...configuration, profile: result.profile, identity: result.identity };
+      configuration = savedConfiguration(configuration, result);
       draft = structuredClone(result.profile.values);
       status = 'Saved';
     } catch (cause) {
@@ -203,6 +205,7 @@
       <p role="status">{loading ? 'Loading…' : 'Settings unavailable.'}</p>
     {:else if draft}
       {@const buttons = draft.appearance.power_buttons}
+      {@const avatarAction = draft.user_plate.avatar_action}
       <form onsubmit={save} aria-busy={saving || loading}>
         <div class="settings-content">
           <section
@@ -362,6 +365,22 @@
                   onclick={() => reset('user-plate')}>Reset</button
                 >
               </div>
+            </div>
+            <div class="colour-field workspace-preference avatar-preference">
+              <label for="settings-avatar-action">Avatar action</label>
+              <select
+                id="settings-avatar-action"
+                disabled={saving || loading}
+                bind:value={draft.user_plate.avatar_action}
+              >
+                <option value={null}>Tooltip only</option>
+                {#if avatarAction && !configuration.avatar_actions.some(({ value }) => value === avatarAction)}
+                  <option value={avatarAction} disabled>Unavailable · Tooltip only</option>
+                {/if}
+                {#each configuration.avatar_actions as option}
+                  <option value={option.value}>{option.label}</option>
+                {/each}
+              </select>
             </div>
             <fieldset disabled={saving || loading}>
               <legend class="sr-only">Pinned actions</legend>
@@ -572,6 +591,10 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
     gap: 0;
+  }
+  .avatar-preference {
+    padding-left: 0;
+    border-bottom: 1px solid var(--mod-border);
   }
   .action-choice {
     box-shadow: inset -1px -1px var(--mod-border);

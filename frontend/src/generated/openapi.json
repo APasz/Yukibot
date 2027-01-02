@@ -10534,6 +10534,38 @@
         "format": "uri",
         "description": "Absolute HTTP or HTTPS URL without credentials. Attribution only, never fetched."
       },
+      "AvatarAction": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ModWebUserPlateAction"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "home",
+              "dev_previews"
+            ]
+          }
+        ]
+      },
+      "AvatarActionOption": {
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/AvatarAction"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "AvatarActionOption"
+      },
       "BannerImage": {
         "properties": {
           "identity": {
@@ -10798,6 +10830,16 @@
               }
             ],
             "title": "Avatar Uri"
+          },
+          "avatar_link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserUtilityLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "level_label": {
             "anyOf": [
@@ -20220,6 +20262,17 @@
             "type": "boolean",
             "title": "Icon Only",
             "default": false
+          },
+          "avatar_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AvatarAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "aliases"
           }
         },
         "additionalProperties": false,
@@ -20243,13 +20296,25 @@
             "type": "boolean",
             "title": "Icon Only",
             "default": false
+          },
+          "avatar_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AvatarAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "aliases"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "visible_actions",
-          "icon_only"
+          "icon_only",
+          "avatar_action"
         ],
         "title": "ModWebUserPlateSettings",
         "description": "Saved selection and presentation of utility actions on the user plate."
@@ -20284,7 +20349,8 @@
               "visible_actions": [
                 "settings"
               ],
-              "icon_only": false
+              "icon_only": false,
+              "avatar_action": "aliases"
             }
           },
           "timestamp": {
@@ -20376,7 +20442,8 @@
               "visible_actions": [
                 "settings"
               ],
-              "icon_only": false
+              "icon_only": false,
+              "avatar_action": "aliases"
             }
           },
           "timestamp": {
@@ -30429,6 +30496,13 @@
           "profile": {
             "$ref": "#/components/schemas/UserSettingsProfile-Output"
           },
+          "avatar_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AvatarActionOption"
+            },
+            "type": "array",
+            "title": "Avatar Actions"
+          },
           "defaults": {
             "$ref": "#/components/schemas/ModWebUserSettings-Output"
           },
@@ -30459,6 +30533,7 @@
         "required": [
           "identity",
           "profile",
+          "avatar_actions",
           "defaults",
           "colors",
           "countries",
@@ -30524,11 +30599,18 @@
       },
       "UserSettingsSaveResult": {
         "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
           "profile": {
             "$ref": "#/components/schemas/UserSettingsProfile-Output"
           },
-          "identity": {
-            "$ref": "#/components/schemas/BrowserIdentity"
+          "avatar_actions": {
+            "items": {
+              "$ref": "#/components/schemas/AvatarActionOption"
+            },
+            "type": "array",
+            "title": "Avatar Actions"
           },
           "changed": {
             "type": "boolean",
@@ -30538,8 +30620,9 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "profile",
           "identity",
+          "profile",
+          "avatar_actions",
           "changed"
         ],
         "title": "UserSettingsSaveResult"

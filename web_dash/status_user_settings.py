@@ -14,14 +14,12 @@ from timezones import TimezoneSelectionOption, timezone_selection_options
 from user_appearance import APPEARANCE_COLOR_SPECS
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
-    ModWebUserPlateAction,
     ModWebUserSettings,
     UserSettingsAuthorityUpgradeRequiredError,
     UserSettingsConflictError,
     user_settings_revision,
 )
 from web_api.user_settings_models import (
-    UserSettingsActionOption,
     UserSettingsColorOption,
     UserSettingsConfiguration,
     UserSettingsCountryOption,
@@ -30,7 +28,7 @@ from web_api.user_settings_models import (
 )
 
 from .service_base import ModWebServiceSupport
-from .user_plate import user_plate_action_spec
+from .user_plate import PINNED_ACTION_OPTIONS
 
 
 def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsProfile:
@@ -54,9 +52,11 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
     def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration:
         user = self.authorize_utility(request)
         profile = self._current_profile(user)
+        links = self._user_plate_links(user)
         return UserSettingsConfiguration(
-            identity=self.browser_identity_for(user, settings=profile.values),
+            identity=self.browser_identity_for(user, settings=profile.values, links=links),
             profile=profile,
+            avatar_actions=links.avatar_actions,
             defaults=DEFAULT_USER_SETTINGS,
             colors=tuple(
                 UserSettingsColorOption(
@@ -70,10 +70,7 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
                 UserSettingsCountryOption(value=country, label=country.display_name)
                 for country in config.supported_conversion_countries()
             ),
-            actions=tuple(
-                UserSettingsActionOption(value=spec.action, label=spec.label, icon=spec.icon)
-                for spec in map(user_plate_action_spec, ModWebUserPlateAction)
-            ),
+            actions=PINNED_ACTION_OPTIONS,
         )
 
     async def save_browser_user_settings(
@@ -90,7 +87,8 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
         """Keep writes serialized through authority sync, including disconnected requests."""
         user = self.authorize_utility(request)
         # Resolve fallible account metadata before committing any preference changes.
-        identity = self.browser_identity_for(user, settings=payload.values)
+        links = self._user_plate_links(user)
+        identity = self.browser_identity_for(user, settings=payload.values, links=links)
         try:
             changed = self._backend.save_user_settings(
                 user_id=user.discord_id,
@@ -104,6 +102,7 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
         return UserSettingsSaveResult(
             profile=_settings_profile(user.discord_id, payload.values),
             identity=identity,
+            avatar_actions=links.avatar_actions,
             changed=changed,
         )
 

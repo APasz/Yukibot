@@ -8,10 +8,8 @@ type Schemas = components['schemas'];
 export type UserSettings = Schemas['ModWebUserSettings-Output'];
 export type UserSettingsConfiguration = Schemas['UserSettingsConfiguration'];
 export type UserSettingsProfile = UserSettingsConfiguration['profile'];
-export type SettingsSaved = (
-  previousRevision: string,
-  saved: Schemas['UserSettingsSaveResult'],
-) => void;
+export type UserSettingsSaveResult = Schemas['UserSettingsSaveResult'];
+export type SettingsSaved = (previousRevision: string, saved: UserSettingsSaveResult) => void;
 export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
 export type UserSettingsTimezoneOption = Schemas['TimezoneSelectionOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';
@@ -23,6 +21,13 @@ export const pageSizeOptions = appSettingsPageSizes.map((size) => ({
   label: size === 'all' ? 'All rows' : `${size} rows`,
 }));
 export const minimumPageSize = appSettingsPageSizes[0];
+
+export function savedConfiguration(
+  current: UserSettingsConfiguration,
+  { profile, identity, avatar_actions }: UserSettingsSaveResult,
+): UserSettingsConfiguration {
+  return { ...current, profile, identity, avatar_actions };
+}
 
 export function effectiveColor(settings: UserSettings, option: UserSettingsColorOption): string {
   return settings.appearance[option.key] ?? option.default;
@@ -68,6 +73,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     samePins(left.timestamp.starred, right.timestamp.starred) &&
     left.timestamp.rounding_unit === right.timestamp.rounding_unit &&
     sameValue(left.appearance, right.appearance) &&
+    left.user_plate.avatar_action === right.user_plate.avatar_action &&
     left.user_plate.icon_only === right.user_plate.icon_only &&
     left.user_plate.visible_actions.length === right.user_plate.visible_actions.length &&
     left.user_plate.visible_actions.every((value) =>

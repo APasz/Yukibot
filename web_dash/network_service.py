@@ -18,7 +18,7 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.process import NodeAppProcessSummary
 from node_auth import NodeApiScope
-from web_api.browser import BrowserIdentity, BrowserUtilityLink
+from web_api.browser import BrowserIdentity
 from web_api.home_models import HomeAvailability as RemoteNodeAvailability
 from web_api.network_bandwidth import (
     PORTAL_BANDWIDTH_PREFIX,
@@ -52,7 +52,7 @@ from .constants import log
 from .node_transport import NodeHttpError
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
-from .user_plate import DEV_PREVIEWS_LEVEL, DEV_PREVIEWS_UTILITY, available_user_plate_actions
+from .user_plate import UserPlateLinks
 
 _APP_TELEMETRY_TIMEOUT_SECONDS: Final[float] = 3.0
 type _BandwidthDestinations = dict[str, tuple[ModWebNodeLink, NetworkTarget]]
@@ -86,24 +86,16 @@ class ModWebNetworkMixin(ModWebServiceSupport):
         )
         return self.browser_identity_for(user)
 
-    def browser_identity_for(self, user: ModWebUser, *, settings: ModWebUserSettings | None = None) -> BrowserIdentity:
+    def browser_identity_for(
+        self, user: ModWebUser, *, settings: ModWebUserSettings | None = None,
+        links: UserPlateLinks | None = None,
+    ) -> BrowserIdentity:
         """Present an existing session; page access checks remain with the caller."""
         if settings is None:
             settings = self._backend.user_settings_for(user_id=user.discord_id)
-        actions = available_user_plate_actions(
-            has_level=lambda level: self._user_has_level(user, level),
-            include_mirrors=config.mirror_hosting_enabled(),
-        )
-        utilities = tuple(
-            BrowserUtilityLink(
-                label=spec.label,
-                href=spec.href,
-                icon=spec.icon,
-                dialog=spec.dialog,
-            )
-            for spec in actions
-        )
-        show_previews = config.INDEV and self._user_has_level(user, DEV_PREVIEWS_LEVEL)
+        if links is None:
+            links = self._user_plate_links(user)
+        plate = settings.user_plate
         names = identity.Name_Cache()
         return BrowserIdentity(
             user_id=str(user.discord_id),
@@ -112,14 +104,12 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             display_alias=names.get_display_override(user.discord_id),
             is_admin=self._user_has_level(user, Power_Level.admin),
             avatar_uri=self._user_avatar_uri(user),
+            avatar_link=links.by_action.get(plate.avatar_action) if plate.avatar_action is not None else None,
             level_label=self._user_level_label(user),
             level_tone=self._user_level_tone(user),
-            utilities=(DEV_PREVIEWS_UTILITY, *utilities) if show_previews else utilities,
-            pinned_utilities=tuple(
-                link for spec, link in zip(actions, utilities, strict=True)
-                if spec.action in settings.user_plate.visible_actions
-            ),
-            pinned_utilities_icon_only=settings.user_plate.icon_only,
+            utilities=links.utilities,
+            pinned_utilities=tuple(link for action, link in links.by_action.items() if action in plate.visible_actions),
+            pinned_utilities_icon_only=plate.icon_only,
             tooltip_above_on_touch_device=settings.appearance.tooltip_above_on_touch_device,
             power_buttons=settings.appearance.power_buttons,
             css_variables=appearance_css_variables(settings.appearance),

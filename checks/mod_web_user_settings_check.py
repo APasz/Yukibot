@@ -66,6 +66,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                         ModWebUserPlateAction.ABOUT,
                     ),
                     icon_only=True,
+                    avatar_action=ModWebUserPlateAction.UNIT_CONVERTER,
                 ),
                 timestamp=ModWebTimestampSettings(
                     timezone_name="Australia/Melbourne",
@@ -106,6 +107,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
             {
                 "visible_actions": ["settings", "currency", "install_app", "network_diagnostics", "about"],
                 "icon_only": True,
+                "avatar_action": "unit_converter",
             },
         )
         self.assertEqual(
@@ -144,6 +146,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
         settings = ModWebUserSettings.model_validate({})
 
         self.assertEqual(settings.user_plate.visible_actions, (ModWebUserPlateAction.SETTINGS,))
+        self.assertIs(settings.user_plate.avatar_action, ModWebUserPlateAction.ALIASES)
         self.assertFalse(settings.user_plate.icon_only)
         self.assertFalse(ModWebUserPlateSettings.model_validate({"visible_actions": ["about"]}).icon_only)
         with self.assertRaisesRegex(ValueError, "duplicates"):
